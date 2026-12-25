@@ -813,7 +813,11 @@ fn a_key_an_unreadable_connection_may_name_is_kept_when_the_last_readable_user_g
     covers!("LOC-015", "SEC-007");
     let rig = Rig::new();
     let (mut store, keeper) = saved_with_key(&rig, 1, 2);
+    let given_up = |store: &crate::Store| run(keeper.given_up(store, &id(1))).unwrap().unwrap();
+    assert!(given_up(&store).destroyed && given_up(&store).on_device);
     save_unreadable(&rig, &mut store, &keeper, &id(4), id(2));
+    let told = given_up(&store);
+    assert!(told.kept_for_unreadable && !told.destroyed, "{told:?}");
     let removal = run(keeper.remove(&mut store, &id(1))).unwrap();
     assert!(
         run(keeper.credential(&store, &id(2))).unwrap().is_some(),

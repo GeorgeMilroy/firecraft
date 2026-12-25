@@ -29,9 +29,9 @@ pub use emulators::{
     CheckEmulatorAddresses, CheckEmulatorOutput, DiscoverEmulators, DiscoverOutput, DiscoverParams,
 };
 pub use remove::{
-    CredentialUsers, CredentialUsersOutput, Remove, RemoveConnection, RemoveConnectionParams,
-    RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams, RemoveOutput, RemoveParams,
-    RemovedKind,
+    CredentialUsers, CredentialUsersOutput, OldKey, Remove, RemoveConnection,
+    RemoveConnectionParams, RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams,
+    RemoveOutput, RemoveParams, RemovedKind,
 };
 pub use resources::{
     AddResource, AddResourceParams, RemoveResource, RemoveResourceParams, ResourceOutput,
@@ -56,6 +56,7 @@ use crate::connections::view::{
     WRONG_KIND,
 };
 use crate::connections::{Held, Holding, Net, NetworkPorts, access};
+use crate::firestore::writes::connection_changed;
 use crate::local::{Held as Guard, Slot};
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -72,6 +73,19 @@ pub(crate) fn saved(slot: &mut Slot, id: &RecordId) -> Result<Held, Error> {
     book.get(id)
         .cloned()
         .ok_or_else(|| Error::new(Category::NotFound, view::UNKNOWN))
+}
+
+/// The saved connection `id` as held now, for a command that acts on it. An import can turn a
+/// connection into another project's under the same ID (LOC-041): what was asked about the project
+/// it led to before is refused, as `connections.changed_meanwhile`, before anything of it is
+/// changed. A caller that says no place acts on the connection as it is.
+pub(crate) fn meant(context: &Context, slot: &mut Slot, id: &RecordId) -> Result<Held, Error> {
+    let held = saved(slot, id)?;
+    if context.given().fits(&held.record) {
+        Ok(held)
+    } else {
+        Err(connection_changed())
+    }
 }
 
 /// The network ports, or the refusal of a program that has none.

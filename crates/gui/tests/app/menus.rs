@@ -318,7 +318,7 @@ fn what_cannot_be_written_is_offered_with_the_reason() {
         "connection": id, "kind": "firestore_database", "name": "(default)", "read_only": true,
     }))
     .unwrap();
-    rig.call::<SetReadOnlyMark>(mark).unwrap();
+    rig.call_elsewhere::<SetReadOnlyMark>(mark, "").unwrap();
     let mut stage = unfolded(&rig);
     let writes = [
         ("users", vec!["New document…"]),

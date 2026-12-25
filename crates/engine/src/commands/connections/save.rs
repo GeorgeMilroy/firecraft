@@ -13,7 +13,7 @@ use firecraft_store::records::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{open, saved, shown};
+use super::{meant, open, shown};
 use crate::command::{Command, Context};
 use crate::connections::Held;
 use crate::connections::view::{ConnectionView, WRONG_KIND, parse_id};
@@ -98,7 +98,7 @@ impl Command for SaveCredential {
             if local.vault_now(&mut slot).await? != Some(VaultState::Unlocked) {
                 return Err(vault::not_set());
             }
-            let held = saved(&mut slot, &id)?;
+            let held = meant(&context, &mut slot, &id)?;
             if held.record.method != Method::ServiceAccountKey {
                 return Err(Error::new(Category::InvalidInput, WRONG_KIND));
             }

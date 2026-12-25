@@ -1074,7 +1074,10 @@ impl Firestore {
                     self.collection(tab).map(|it| it.as_view(edition))
                 };
                 match (state, of) {
-                    (Some(Ok(state)), Some(of)) => self.views.save(invoker, of, deed, state),
+                    (Some(Ok(state)), Some(of)) => {
+                        let place = self.leads.get(&of.connection).cloned();
+                        self.views.save(invoker, of, deed, state, place);
+                    }
                     (Some(Err(why)), _) => self.views.refuse(deed, why),
                     _ => {}
                 }
@@ -1146,11 +1149,16 @@ impl Firestore {
     /// Saves the ID of a database that was typed and has answered (FS-004).
     fn save(&mut self, engine: &Reader, spot: Spot) {
         self.unsaved.remove(&spot);
-        let running = engine.call::<AddResource>(AddResourceParams {
+        let params = AddResourceParams {
             connection: spot.connection.clone(),
             kind: ResourceKindName::FirestoreDatabase,
             name: spot.database.clone(),
-        });
+        };
+        // It answered where the connection led then, and is listed for no other place.
+        let running = match self.leads.get(&spot.connection) {
+            Some(place) => engine.call_there::<AddResource>(params, None, place),
+            None => engine.call::<AddResource>(params),
+        };
         self.saving.push((spot, running));
     }
 

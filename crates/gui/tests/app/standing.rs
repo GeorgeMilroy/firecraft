@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use firecraft_engine::commands::connections::{
-    AddResource, AddResourceParams, SetReadOnlyMark, SetReadOnlyMarkParams,
+    AddResource, AddResourceParams, Duplicate, DuplicateParams, SetReadOnlyMark,
+    SetReadOnlyMarkParams,
 };
 use firecraft_engine::connections::view::{ConnectionView, ResourceKindName, Tag};
 use firecraft_gui::app::AppView;
@@ -15,6 +16,7 @@ use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::Stage;
 use gpui::Keystroke;
 
+use crate::elsewhere::turned;
 use crate::firestore::{browse, collection, stocked};
 use crate::pictures::{first, furnished, pictures};
 use crate::rig::key::key_file;
@@ -42,7 +44,7 @@ fn mark(rig: &Rig, id: &str) {
         name: id.to_owned(),
         read_only: true,
     };
-    rig.call::<SetReadOnlyMark>(params).unwrap();
+    rig.call_elsewhere::<SetReadOnlyMark>(params, "").unwrap();
 }
 
 /// Opens what can be done to the database `id` from the list of databases.
@@ -564,6 +566,89 @@ fn a_replaced_key_is_no_longer_said_to_be_saved_and_can_be_saved_again() {
     assert_says(&mut stage, FOR_NOW);
     assert!(enabled(&mut stage, SAVE));
     assert!(!says(&mut stage, "protected by your passphrase."));
+}
+
+/// Whoever replaces a key that leaked is not told that it is gone while another connection keeps
+/// it: not before, not in the question and not afterwards.
+#[test]
+fn a_key_that_another_connection_uses_is_said_to_stay_when_it_is_replaced() {
+    covers!(UI: "SEC-076", "CON-101");
+    let (rig, mut stage) = with_key();
+    saving(&rig, &mut stage, PASS);
+    rig.derive(&mut stage);
+    rig.click(&mut stage, "Button", "Actions for Shop, live");
+    rig.click(&mut stage, "MenuItem", "Duplicate");
+    assert_eq!(rig.connections().len(), 2);
+    rig.click(&mut stage, "Button", "Actions for Shop, live");
+    rig.click(&mut stage, "MenuItem", "Replace credential");
+    let stays = "The old key stays saved in this browser, because 1 other connection uses it.";
+    let goes = |stage: &mut Stage<AppView>| {
+        ["is deleted when", "was deleted from"].map(|it| says(stage, it))
+    };
+    assert_says(&mut stage, stays);
+    assert_eq!(goes(&mut stage), [false; 2]);
+    let chosen = FakeFileSource::new("next.json", key_file(OTHER_ACCOUNT, 2).into_bytes());
+    rig.picker.choose_files(vec![chosen]);
+    rig.click(&mut stage, "Button", "Choose a key file");
+    assert!(has(&mut stage, "Button", "Replace the credential"));
+    assert_says(&mut stage, stays);
+    assert_eq!(goes(&mut stage), [false; 2]);
+    pictures(&rig, &mut stage, "replace-shared-key", false);
+    rig.adapt(&mut stage, window(1_280.0, 3_000.0));
+    rig.click(&mut stage, "Button", "Replace the credential");
+    assert_says(&mut stage, "uses the new credential");
+    assert_says(&mut stage, stays);
+    assert_eq!(goes(&mut stage), [false; 2]);
+}
+
+/// The other connection goes while the question is open: the key now goes with the replacement, so
+/// the question is asked again and says so.
+#[test]
+fn a_replacement_is_asked_about_again_when_what_becomes_of_the_old_key_changed() {
+    covers!(UI: "SEC-076", "CON-101");
+    let (rig, mut stage) = with_key();
+    saving(&rig, &mut stage, PASS);
+    rig.derive(&mut stage);
+    rig.click(&mut stage, "Button", "Actions for Shop, live");
+    rig.click(&mut stage, "MenuItem", "Replace credential");
+    let chosen = FakeFileSource::new("next.json", key_file(OTHER_ACCOUNT, 2).into_bytes());
+    rig.picker.choose_files(vec![chosen]);
+    rig.click(&mut stage, "Button", "Choose a key file");
+    assert_says(&mut stage, "The key saved in this browser is deleted");
+    let before = shop(&rig);
+    rig.call::<Duplicate>(DuplicateParams {
+        connection: before.id.clone(),
+        name: None,
+        read_only: None,
+        environment: None,
+    })
+    .unwrap();
+    rig.click(&mut stage, "Button", "Replace the credential");
+    assert_eq!(shop(&rig).principal, before.principal, "it was replaced");
+    assert_says(&mut stage, "The old key stays saved in this browser");
+    rig.click(&mut stage, "Button", "Replace the credential");
+    assert_ne!(shop(&rig).principal, before.principal);
+}
+
+/// The key is asked for of the connection as it led then.
+#[test]
+fn a_key_is_not_saved_for_another_project() {
+    covers!(UI: "SEC-076", "LOC-041");
+    for before_it_is_seen in [false, true] {
+        let (rig, mut stage) = with_key();
+        let account = shop(&rig).principal.unwrap().details;
+        rig.click(&mut stage, "Button", SAVE);
+        paste(&rig, &mut stage, &key_file(&account, 1));
+        fill(&rig, &mut stage, "Passphrase", PASS);
+        turned(&rig, "Shop, live");
+        if before_it_is_seen {
+            stage.click_on("Button", "Save the key");
+        }
+        rig.derive(&mut stage);
+        assert!(!has(&mut stage, "Button", "Save the key"));
+        assert_says(&mut stage, "leads elsewhere now");
+        assert!(!says(&mut stage, "protected by your passphrase."));
+    }
 }
 
 #[test]

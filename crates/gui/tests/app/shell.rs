@@ -419,7 +419,7 @@ fn a_database_marked_read_only_is_said_in_both_bars() {
     let mark = serde_json::json!({
         "connection": id, "kind": "firestore_database", "name": "(default)", "read_only": true,
     });
-    rig.call::<SetReadOnlyMark>(serde_json::from_value(mark).unwrap())
+    rig.call_elsewhere::<SetReadOnlyMark>(serde_json::from_value(mark).unwrap(), "")
         .unwrap();
     let mut stage = rig.mount(window(1_280.0, 800.0));
     rig.open_project(&mut stage, "Shop");

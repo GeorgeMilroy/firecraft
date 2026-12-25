@@ -49,7 +49,7 @@ use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::add::{
     AddOutput, Notice, Settings, name_of, new_record, test_and_save,
 };
-use crate::commands::connections::{open, real_project_tag, saved, shown, usable};
+use crate::commands::connections::{meant, open, real_project_tag, shown, usable};
 use crate::connections::gcloud::{
     ANSWER_INVALID, AccountShown, DECISION_LIFETIME, GcloudPorts, NO_PRINCIPAL_OFFERED,
     NO_SWITCH_OFFERED, Pending, Stage, account_shown, failure_error, record_of,
@@ -57,6 +57,7 @@ use crate::connections::gcloud::{
 use crate::connections::view::{
     ConnectionView, NOT_READY, SETTING_INVALID, Shown, Tag, WRONG_KIND, parse_id,
 };
+use crate::firestore::writes::connection_changed;
 use crate::spec::{CommandMeta, StoreNeed};
 
 /// The location named by `typed`, or the one CON-125's search finds.
@@ -311,7 +312,7 @@ impl Command for AddGcloud {
                 Some(connection) => {
                     let id = parse_id(connection)?;
                     let mut slot = open(&context).await?;
-                    let held = saved(&mut slot, &id)?;
+                    let held = meant(&context, &mut slot, &id)?;
                     let Some(credential) = held
                         .record
                         .credential
@@ -885,7 +886,7 @@ impl Command for ConfirmPrincipal {
             let net = context.local().net();
             let id = parse_id(&params.connection)?;
             let mut slot = open(&context).await?;
-            let held = saved(&mut slot, &id)?;
+            let held = meant(&context, &mut slot, &id)?;
             if held.record.method != Method::Gcloud {
                 return Err(Error::new(Category::InvalidInput, WRONG_KIND));
             }
@@ -1019,7 +1020,7 @@ impl Command for SwitchPrincipal {
             let id = parse_id(&params.connection)?;
             let held = {
                 let mut slot = open(&context).await?;
-                saved(&mut slot, &id)?
+                meant(&context, &mut slot, &id)?
             };
             if held.record.method != Method::Gcloud {
                 return Err(Error::new(Category::InvalidInput, WRONG_KIND));
@@ -1063,6 +1064,9 @@ impl Command for SwitchPrincipal {
                     crate::connections::view::UNKNOWN,
                 ));
             };
+            if !context.given().fits(&entry.record) {
+                return Err(connection_changed());
+            }
             if entry.record.principal.as_deref() != Some(principal.as_str()) {
                 // Changed by another command while the token was asked for.
                 return Err(not_offered());

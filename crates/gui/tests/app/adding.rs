@@ -11,6 +11,7 @@ use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 
+use crate::elsewhere::turned;
 use crate::pictures::{ending, everywhere, is_brief};
 use crate::rig::browser::Browsing;
 use crate::rig::key::{key_file, key_file_in};
@@ -650,6 +651,40 @@ fn switching_the_account_closes_its_question_and_says_so() {
     rig.confirm(&mut stage);
     assert_closed(&mut stage);
     assert_says(&mut stage, "now uses the account next@example.com");
+}
+
+/// The question which account to use is about the connection as it led when it was asked: it closes
+/// when the connection leads elsewhere, and an answer given before that was seen switches nothing.
+#[test]
+fn the_account_is_not_switched_for_another_project() {
+    covers!(UI: "CON-021", "LOC-041");
+    for before_it_is_seen in [false, true] {
+        let rig = Rig::open();
+        let mut stage = to_account(&rig, tall());
+        paste(&rig, &mut stage, "Project ID", PROJECT);
+        choose(&rig, &mut stage, "Development");
+        press(&rig, &mut stage, "Keep and test");
+        press(&rig, &mut stage, "Done");
+        rig.network.signs_in(
+            "next@example.com",
+            &["https://www.googleapis.com/auth/cloud-platform"],
+        );
+        rig.with_gcloud(true);
+        rig.clock.advance(std::time::Duration::from_secs(7_200));
+        press(&rig, &mut stage, "Test again");
+        press(&rig, &mut stage, "Use this account");
+        rig.read(&mut stage);
+        turned(&rig, &rig.connections()[0].name);
+        let before = rig.connections()[0].principal.clone();
+        if before_it_is_seen {
+            rig.confirm(&mut stage);
+        } else {
+            rig.settle(&mut stage);
+        }
+        assert_closed(&mut stage);
+        assert_says(&mut stage, "leads elsewhere now");
+        assert_eq!(rig.connections()[0].principal, before);
+    }
 }
 
 /// The Google sign-in up to the choice of the services, with the client typed.

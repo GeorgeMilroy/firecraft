@@ -7,12 +7,13 @@ use firecraft_engine::commands::connections::{
     Duplicate, DuplicateParams, RemoveConnection, RemoveConnectionParams, RemoveOutput,
 };
 use firecraft_engine::connections::view::ConnectionView;
-use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Invoker, Options};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, LeadsTo};
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
 use crate::app::following::{all_ended, ended};
 use crate::app::home::{Removal, failure};
+use crate::app::old_key::once_removed;
 use crate::app::view::{self, ErrorReport, Load};
 
 /// What an action on a connection ended in, shown until the next one begins.
@@ -66,7 +67,11 @@ impl Home {
                 Ok(output) if output.kept_for_unreadable => {
                     Outcome::Done(kept_for_unreadable(&name))
                 }
-                Ok(_) => Outcome::Done(tr!("{name} was removed.", name = name)),
+                Ok(output) => {
+                    let key = output.key.as_ref();
+                    let stays = key.and_then(|key| once_removed(&name, key));
+                    Outcome::Done(stays.unwrap_or_else(|| tr!("{name} was removed.", name = name)))
+                }
                 Err(error) => Outcome::Failed(failure(&error)),
             });
         }
@@ -86,25 +91,37 @@ impl Home {
         self.outcomes.clear();
         self.duplicating.push((
             view.name.clone(),
-            engine.call::<Duplicate>(DuplicateParams {
-                connection: view.id.clone(),
-                name: None,
-                read_only: None,
-                environment: None,
-            }),
+            engine.call_confirming::<Duplicate>(
+                DuplicateParams {
+                    connection: view.id.clone(),
+                    name: None,
+                    read_only: None,
+                    environment: None,
+                },
+                Given::default().prepared_for(LeadsTo::of(view)),
+            ),
         ));
     }
 
     /// Asks the engine what removing `view` would do, for the dialog that confirms it.
     pub fn ask_remove(&mut self, engine: &Invoker, view: &ConnectionView) {
-        self.removing.asking = Some(engine.call::<RemoveConnection>(RemoveConnectionParams {
-            connection: view.id.clone(),
-            delete_activity: false,
-        }));
         self.removing.delete_activity = false;
         self.removing.target = Some(view.clone());
-        self.removing.statement = Some(Load::Loading);
         self.outcomes.clear();
+        self.ask_again(engine, view);
+    }
+
+    /// Asks once more what the open question says, since what it depends on changed. `view` is the
+    /// connection as it is now.
+    pub(super) fn ask_again(&mut self, engine: &Invoker, view: &ConnectionView) {
+        let params = RemoveConnectionParams {
+            connection: view.id.clone(),
+            delete_activity: false,
+        };
+        let given = Given::default().prepared_for(LeadsTo::of(view));
+        self.removing.target = Some(view.clone());
+        self.removing.asking = Some(engine.call_confirming::<RemoveConnection>(params, given));
+        self.removing.statement = Some(Load::Loading);
     }
 
     /// Removes the connection of the open dialog, once its statement was read.
@@ -112,13 +129,13 @@ impl Home {
         if let (Some(target), Some(Load::Ready(_))) =
             (&self.removing.target, &self.removing.statement)
         {
-            let options = Options::default().confirmed(target.name.clone());
-            let running = engine.call_with::<RemoveConnection>(
+            let given = Given::from(vec![target.name.clone()]).prepared_for(LeadsTo::of(target));
+            let running = engine.call_confirming::<RemoveConnection>(
                 RemoveConnectionParams {
                     connection: target.id.clone(),
                     delete_activity: self.removing.delete_activity,
                 },
-                options,
+                given,
             );
             self.removing.running.push((target.name.clone(), running));
             self.cancel_remove();

@@ -924,7 +924,16 @@ All notable changes to FireCraft are recorded here. The format follows
   up a change at another emulator with the same project ID is refused, also after a restart.
 - Refreshing a result after one of its pages broke off reads as far as was loaded.
 - After **Replace credential** the web app no longer says that the key is saved in this browser. The
-  replacement says that the saved key is deleted, and the new one can be saved.
+  replacement says what becomes of the saved key, and the new one can be saved.
+- Replacing a service account key, or removing its connection, no longer says that the saved key is
+  deleted when another connection still uses it or has a copy of it. It says that the key stays on
+  the device and for how many connections, before and after. On the desktop too.
+- A question about a read-only mark, or about removing, replacing, saving or signing out, that is
+  open when its connection becomes another project's closes or is asked anew, and nothing is changed
+  there. Before, a mark on a database of the same name in the other project could be taken away.
+- A message hidden behind a dialog no longer ends unseen: its time runs only while it is shown.
+- **Undo the earlier change** undoes nothing when the activity log cannot be read just then, and
+  says why.
 - **Cancel** while a key is being saved in the browser stops it before anything is written, and
   cannot be chosen any more once the key is being written. A failure that arrives later names the
   connection and says that its key was not saved.

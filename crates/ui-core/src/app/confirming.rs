@@ -8,10 +8,11 @@
 
 mod statement;
 
-use firecraft_engine::StatedChange;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::settings::SettingChange;
+use firecraft_engine::{CONFIRMATION_REQUIRED, LeadsTo, StatedChange};
 use firecraft_i18n::tr;
+use firecraft_model::Error;
 
 pub use self::statement::{Confirming, Statement, Weakened, change_words};
 use crate::wire;
@@ -40,8 +41,9 @@ impl Question {
 }
 
 /// Whether a confirmation made for the connection `asked` is still true of it as it is `now`,
-/// listed under the same ID: the same name, which confirms it, environment tag and read-only
-/// state. When it is not, or the connection is gone, the confirmation closes and nothing is saved.
+/// listed under the same ID: the same name, which confirms it, environment tag, read-only state and
+/// place it leads to. When it is not, or the connection is gone, the confirmation closes and nothing
+/// is saved.
 #[must_use]
 pub fn still_holds(asked: &ConnectionView, now: Option<&ConnectionView>) -> bool {
     now.is_some_and(|now| {
@@ -49,7 +51,66 @@ pub fn still_holds(asked: &ConnectionView, now: Option<&ConnectionView>) -> bool
             && now.name == asked.name
             && now.environment == asked.environment
             && now.read_only == asked.read_only
+            && !leads_elsewhere(asked, now)
     })
+}
+
+/// Whether the connection `asked` leads elsewhere as it is `now`: to another project, or to an
+/// emulator instead of the real project. What was asked about it was asked of another place, whose
+/// databases can have the same names (LOC-041).
+#[must_use]
+pub fn leads_elsewhere(asked: &ConnectionView, now: &ConnectionView) -> bool {
+    now.id == asked.id && LeadsTo::of(now) != LeadsTo::of(asked)
+}
+
+/// The saved connections as far as what a removal does depends on them: which there are, what they
+/// are called, which credential each uses and where it leads. Once they are others, an open question
+/// about a removal is asked anew.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Standing(Vec<(String, String, Option<String>, LeadsTo)>);
+
+impl Standing {
+    #[must_use]
+    pub fn of(listed: &[ConnectionView]) -> Self {
+        let one = |view: &ConnectionView| {
+            let credential = view.credential.clone();
+            (
+                view.id.clone(),
+                view.name.clone(),
+                credential,
+                LeadsTo::of(view),
+            )
+        };
+        Self(listed.iter().map(one).collect())
+    }
+}
+
+/// What a question about the connection `name` says when it closed because of [`leads_elsewhere`].
+#[must_use]
+pub fn closed_elsewhere(name: &str) -> String {
+    tr!(
+        "{name} leads elsewhere now, so the question about it was closed. Nothing was changed.",
+        name = name
+    )
+}
+
+/// Why the engine did not do what was chosen, when what it was chosen for changed meanwhile: the
+/// connection leads elsewhere, or the action would now do something else than was said.
+#[must_use]
+pub fn overtaken(error: &Error) -> Option<String> {
+    if error.code().as_str() == wire!("connections.changed_meanwhile") {
+        Some(tr!(
+            "Nothing was changed: the connection leads elsewhere now. Look at it, then choose \
+             again."
+        ))
+    } else if error.code() == CONFIRMATION_REQUIRED {
+        Some(tr!(
+            "Nothing was changed: what this does is not what you were shown any more. Choose it \
+             again to see what it does now."
+        ))
+    } else {
+        None
+    }
 }
 
 /// What a confirmation that closed because of [`still_holds`] says in its place.

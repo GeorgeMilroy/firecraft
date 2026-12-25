@@ -823,13 +823,13 @@ fn nothing_is_changed_through_a_read_only_connection_or_in_a_marked_database() {
     for marked in [false, true] {
         let project = project();
         if marked {
-            project.rig.ok(
-                "connections.read_only_marks.set",
-                &json!({
-                    "connection": project.id, "kind": "firestore_database", "name": DB,
-                    "read_only": true,
-                }),
-            );
+            let marks = json!({
+                "connection": project.id, "kind": "firestore_database", "name": DB,
+                "read_only": true,
+            });
+            let writer = project.rig.writer();
+            let id = "connections.read_only_marks.set";
+            project.rig.run_with(&writer, id, &marks).unwrap();
         } else {
             project.update(&json!({"read_only": true}));
         }

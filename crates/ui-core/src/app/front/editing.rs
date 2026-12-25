@@ -13,17 +13,17 @@ use firecraft_engine::connections::view::{
     ConnectionView, LOCAL_IS_FOR_EMULATORS, MethodName, QuotaProject, SETTING_INVALID, Tag,
     WRONG_KIND,
 };
-use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, Options, StatedChange};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, LeadsTo, StatedChange};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
 use super::home::Outcome;
 use crate::app::add::words;
 use crate::app::asked::asked;
-use crate::app::confirming;
+use crate::app::confirming::{self, overtaken};
 use crate::app::connections;
 use crate::app::following::{all_ended, ended};
-use crate::app::home::SavedWith;
+use crate::app::home::{SavedWith, key_stays};
 use crate::app::view::{self, Load};
 use crate::wire;
 
@@ -273,6 +273,19 @@ impl Refusal {
         }
     }
 
+    /// The connection leads elsewhere than when its settings were opened: what the form shows and
+    /// changes was another project's, and is saved for no other.
+    fn elsewhere() -> Self {
+        Self {
+            field: None,
+            sentence: tr!(
+                "This connection leads elsewhere now, so nothing is saved. Close its settings, look \
+                 at the connection, and open them again."
+            ),
+            error: None,
+        }
+    }
+
     /// The engine's refusal of `fields`, the settings that were sent.
     pub fn of(error: &Error, fields: &[Field]) -> Self {
         Self {
@@ -309,6 +322,9 @@ impl Refusal {
                      again to confirm it."
                 ),
             };
+        }
+        if code.as_str() == wire!("connections.changed_meanwhile") {
+            return Self::elsewhere();
         }
         match field {
             Some(Field::Quota) => Self::at(
@@ -559,9 +575,7 @@ impl CredentialRemoval {
     /// What removing the credential does, in a sentence, where the action is offered.
     pub fn explained(self) -> String {
         match self {
-            Self::Key => tr!(
-                "Removing the key destroys it on this device, with every connection that uses it."
-            ),
+            Self::Key => tr!("Removing the key also removes every connection that uses it."),
             Self::Token => {
                 tr!("Removing the token discards it, with every connection that holds it.")
             }
@@ -646,7 +660,8 @@ impl Weakening {
 
     /// What to send for a user who confirmed: the connection's name, for these changes alone.
     fn into_given(self) -> Given {
-        Given::of(vec![self.before.name], self.stated)
+        let place = LeadsTo::of(&self.before);
+        Given::of(vec![self.before.name], self.stated).prepared_for(place)
     }
 }
 
@@ -764,7 +779,8 @@ impl SettingsFlow {
             Ok((_, fields)) if fields.is_empty() => self.close(),
             Ok((params, fields)) => {
                 self.refusal = None;
-                self.saving = Some(engine.call::<Update>(params.clone()));
+                let given = Given::default().prepared_for(LeadsTo::of(&view));
+                self.saving = Some(engine.call_confirming::<Update>(params.clone(), given));
                 self.sent = Some(Request {
                     view,
                     params,
@@ -795,6 +811,15 @@ impl SettingsFlow {
                 });
             }
         }
+        let of = self.target.as_ref();
+        let now = of.and_then(|of| listed.iter().find(|one| one.id == of.id));
+        let is_elsewhere = of.zip(now);
+        if is_elsewhere.is_some_and(|(of, now)| confirming::leads_elsewhere(of, now)) {
+            self.asks = None;
+            if self.saving.is_none() {
+                self.refusal = Some(Refusal::elsewhere());
+            }
+        }
         let result = ended(self.saving.as_mut()?)?;
         self.saving = None;
         let request = self.sent.clone()?;
@@ -807,7 +832,9 @@ impl SettingsFlow {
         };
         // What the change weakens is told against the connection as it is now.
         let now = listed.iter().find(|one| one.id == request.view.id);
-        self.asks = Weakening::of(&error, now.unwrap_or(&request.view), &request.params);
+        let now = now.unwrap_or(&request.view);
+        self.asks = Weakening::of(&error, now, &request.params)
+            .filter(|_| !confirming::leads_elsewhere(&request.view, now));
         if self.asks.is_none() {
             self.refusal = Some(Refusal::of(&error, &request.fields));
         }
@@ -828,6 +855,14 @@ impl User {
         match self {
             Self::Listed(view) => view.name.clone(),
             Self::Unlisted(id) => id.clone(),
+        }
+    }
+
+    /// Its ID, and where it leads; `None` when it is not listed.
+    fn leads(&self) -> Option<(String, LeadsTo)> {
+        match self {
+            Self::Listed(view) => Some((view.id.clone(), LeadsTo::of(view))),
+            Self::Unlisted(_) => None,
         }
     }
 
@@ -862,16 +897,14 @@ impl CredentialFlow {
     /// Asks which connections use the credential of `view`, for the dialog that confirms its
     /// removal.
     pub fn ask(&mut self, engine: &Invoker, view: &ConnectionView, removal: CredentialRemoval) {
-        self.asking = Some(engine.call::<CredentialUsers>(RemoveCredentialParams {
-            connection: Some(view.id.clone()),
-            account: None,
-        }));
-        // Without a confirmation nothing is removed: the engine says what would be.
-        let params = RemoveCredentialParams {
+        let params = || RemoveCredentialParams {
             connection: Some(view.id.clone()),
             account: None,
         };
-        self.asking_saved = Some(engine.call::<RemoveCredential>(params));
+        let given = || Given::default().prepared_for(LeadsTo::of(view));
+        self.asking = Some(engine.call_confirming::<CredentialUsers>(params(), given()));
+        // Without a confirmation nothing is removed: the engine says what would be.
+        self.asking_saved = Some(engine.call_confirming::<RemoveCredential>(params(), given()));
         self.saved = None;
         self.target = Some((view.clone(), removal));
         self.users = Some(Load::Loading);
@@ -891,17 +924,32 @@ impl CredentialFlow {
         matches!(self.users, Some(Load::Ready(_))) && self.saved.is_some()
     }
 
+    /// Whether another connection has the same key saved by itself, which stays on the device.
+    #[must_use]
+    pub fn key_stays(&self) -> bool {
+        self.saved.is_some_and(|saved| saved.key_copies > 0)
+    }
+
     /// Removes the credential of the open dialog, once its connections were named.
     pub fn remove(&mut self, engine: &Invoker) {
         if let (Some((target, _)), Some(Load::Ready(users)), true) =
             (&self.target, &self.users, self.is_told())
         {
-            let running = engine.call_with::<RemoveCredential>(
+            let texts = vec![target.name.clone()];
+            // Those the question named go, where they led then, and no others.
+            let given = match users.iter().map(User::leads).collect::<Option<Vec<_>>>() {
+                Some(going) => {
+                    let going = StatedChange::removed_with_credential(&going);
+                    Given::of(texts, vec![going])
+                }
+                None => Given::from(texts),
+            };
+            let running = engine.call_confirming::<RemoveCredential>(
                 RemoveCredentialParams {
                     connection: Some(target.id.clone()),
                     account: None,
                 },
-                Options::default().confirmed(target.name.clone()),
+                given.prepared_for(LeadsTo::of(target)),
             );
             self.running
                 .push((users.iter().map(User::name).collect(), running));
@@ -935,23 +983,41 @@ impl CredentialFlow {
                 )));
             }
         }
-        let told =
-            |(names, result): (Vec<String>, Result<RemoveCredentialOutput, Error>)| match result {
-                Ok(output) => Outcome::Done(tr!(
-                    one: "The credential was destroyed, with {count} connection: {names}.",
-                    other: "The credential was destroyed, with {count} connections: {names}.",
-                    count = output.removed.len(),
-                    names = names.join(", "),
-                )),
-                Err(error) => Outcome::Failed(view::stated(
-                    &error,
-                    tr!(
-                        "The credential was not removed: {problem}, code {code}.",
-                        problem = view::category_name(error.category()).to_lowercase(),
-                        code = error.code().as_str()
+        let told = |(names, result): (Vec<String>, Result<RemoveCredentialOutput, Error>)| {
+            match result {
+                Ok(output) => {
+                    let (count, names) = (output.removed.len(), names.join(", "));
+                    Outcome::Done(match key_stays(output.others) {
+                        Some(stays) => {
+                            let removed = tr!(
+                                one: "The credential was removed, with {count} connection: {names}.",
+                                other: "The credential was removed, with {count} connections: {names}.",
+                                count = count,
+                                names = names,
+                            );
+                            format!("{removed} {stays}")
+                        }
+                        None => tr!(
+                            one: "The credential was destroyed, with {count} connection: {names}.",
+                            other: "The credential was destroyed, with {count} connections: {names}.",
+                            count = count,
+                            names = names,
+                        ),
+                    })
+                }
+                Err(error) => Outcome::Failed(match overtaken(&error) {
+                    Some(overtaken) => view::stated_alone(&error, overtaken),
+                    None => view::stated(
+                        &error,
+                        tr!(
+                            "The credential was not removed: {problem}, code {code}.",
+                            problem = view::category_name(error.category()).to_lowercase(),
+                            code = error.code().as_str()
+                        ),
                     ),
-                )),
-            };
+                }),
+            }
+        };
         all_ended(&mut self.running).into_iter().map(told).collect()
     }
 }

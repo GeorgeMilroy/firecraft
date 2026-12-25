@@ -7,11 +7,12 @@ use firecraft_engine::commands::connections::{
     RemoveResource, RemoveResourceParams, ResourceOutput, SetReadOnlyMark, SetReadOnlyMarkParams,
 };
 use firecraft_engine::connections::view::{ConnectionView, ResourceKindName, ResourceView};
-use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Invoker, Options};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, LeadsTo};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
 use super::home::Outcome;
+use crate::app::confirming::{closed_elsewhere, overtaken};
 use crate::app::following::all_ended;
 use crate::app::view;
 use crate::data_views::value::inert;
@@ -31,6 +32,9 @@ pub enum MarkDeed {
 pub struct OnDatabase {
     pub connection: String,
     pub database: String,
+    /// Where the connection led when the deed was offered. Another project can have a database of
+    /// the same name, whose mark is another one (LOC-041).
+    pub leads: LeadsTo,
     pub deed: MarkDeed,
 }
 
@@ -75,27 +79,36 @@ pub struct Marking {
 impl Marking {
     /// Does it, or asks first when it takes the mark of the database away.
     pub fn begin(&mut self, engine: &Invoker, view: &ConnectionView, on: OnDatabase) {
-        if on.deed != MarkDeed::Mark && is_marked(view, &on.database) {
+        if on.leads != LeadsTo::of(view) {
+            self.closed(&view.name);
+        } else if on.deed != MarkDeed::Mark && is_marked(view, &on.database) {
             self.asked = Some(on);
         } else {
-            self.send(engine, on, Options::default());
+            self.send(engine, on, Vec::new());
         }
     }
 
     /// Does what was asked about.
     pub fn confirm(&mut self, engine: &Invoker) {
         if let Some(on) = self.asked.take() {
-            let options = Options::default().confirmed(on.database.clone());
-            self.send(engine, on, options);
+            let confirmed = vec![on.database.clone()];
+            self.send(engine, on, confirmed);
         }
     }
 
-    fn send(&mut self, engine: &Invoker, on: OnDatabase, options: Options) {
+    /// Says that nothing was asked or done, since the connection `name` leads elsewhere.
+    pub(super) fn closed(&mut self, name: &str) {
+        let said = view::said(closed_elsewhere(name));
+        self.outcomes.push(Outcome::Failed(said));
+    }
+
+    fn send(&mut self, engine: &Invoker, on: OnDatabase, confirmed: Vec<String>) {
         // A press on what is already on its way is the same wish.
         if self.running.iter().any(|(running, _)| *running == on) {
             return;
         }
         let kind = ResourceKindName::FirestoreDatabase;
+        let given = Given::from(confirmed).prepared_for(on.leads.clone());
         let (connection, name) = (on.connection.clone(), on.database.clone());
         let running = if on.deed == MarkDeed::Remove {
             let params = RemoveResourceParams {
@@ -103,7 +116,7 @@ impl Marking {
                 kind,
                 name,
             };
-            engine.call_with::<RemoveResource>(params, options)
+            engine.call_confirming::<RemoveResource>(params, given)
         } else {
             let params = SetReadOnlyMarkParams {
                 connection,
@@ -111,7 +124,7 @@ impl Marking {
                 name,
                 read_only: on.deed == MarkDeed::Mark,
             };
-            engine.call_with::<SetReadOnlyMark>(params, options)
+            engine.call_confirming::<SetReadOnlyMark>(params, given)
         };
         self.running.push((on, running));
     }
@@ -154,6 +167,9 @@ fn done(on: &OnDatabase) -> String {
 }
 
 fn failed(on: &OnDatabase, error: &Error) -> view::ErrorReport {
+    if let Some(overtaken) = overtaken(error) {
+        return view::stated_alone(error, overtaken);
+    }
     let what = match on.deed {
         MarkDeed::Mark => tr!("The database was not marked read-only."),
         MarkDeed::Unmark => tr!("The read-only mark was not removed."),

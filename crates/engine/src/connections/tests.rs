@@ -35,8 +35,9 @@ use serde_json::{Value, json};
 
 use super::NetworkPorts;
 use crate::commands;
+use crate::given::LeadsTo;
 use crate::store_tests::{Source, about, new_source, plaintexts};
-use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Options, Ports, StorePorts};
+use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Given, Options, Ports, StorePorts};
 
 // ----- a synthetic key -------------------------------------------------------------------------
 
@@ -463,9 +464,32 @@ impl Rig {
         let options = Options {
             confirm: confirm.map(str::to_owned),
         };
-        let mut invocation = self.engine.by(caller).invoke_with(id, params, options);
+        let mut given = Given::from(options);
+        if caller == Caller::Interface
+            && let Some(place) = self.place_of_marks(id, params)
+        {
+            given = given.prepared_for(place);
+        }
+        let mut invocation = self.engine.by(caller).invoke_confirming(id, params, given);
         self.spawner.run_until_stalled();
         block_on(invocation.outcome()).expect("the invocation ends")
+    }
+
+    /// Where the connection of `params` leads, when `id` is a command that changes the marks of its
+    /// databases: the interface has to say so, as nothing else tells two projects apart.
+    fn place_of_marks(&self, id: &str, params: &Value) -> Option<LeadsTo> {
+        let states = [
+            "connections.read_only_marks.set",
+            "connections.resources.remove",
+        ];
+        if !states.contains(&id) {
+            return None;
+        }
+        let of = self
+            .list()
+            .into_iter()
+            .find(|one| one["id"] == params["connection"])?;
+        Some(LeadsTo::real(of["project_id"].as_str()?))
     }
 
     fn run(&self, id: &str, params: &Value) -> Result<Value, Error> {

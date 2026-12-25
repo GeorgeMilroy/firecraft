@@ -26,9 +26,9 @@ fn mark(rig: &Rig, read_only: bool) {
         read_only,
     };
     if read_only {
-        rig.call::<SetReadOnlyMark>(params).unwrap();
+        rig.call_elsewhere::<SetReadOnlyMark>(params, "").unwrap();
     } else {
-        rig.call_confirming::<SetReadOnlyMark>(params, DEFAULT)
+        rig.call_elsewhere::<SetReadOnlyMark>(params, DEFAULT)
             .unwrap();
     }
 }

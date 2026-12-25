@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use firecraft_engine::commands::activity::{List as Log, ListParams as LogParams};
-use firecraft_engine::commands::connections::Update;
+use firecraft_engine::commands::connections::{Duplicate, Update};
 use firecraft_engine::commands::google::{
     AddGoogle, AddGoogleParams, Answer as Keep, AnswerParams, AnswerSignIn, SignInOutput,
 };
@@ -19,6 +19,7 @@ use serde_json::json;
 use crate::activity::creates;
 use crate::firestore::stocked;
 use crate::pictures::{furnished, pictures};
+use crate::querying::last;
 use crate::rig::network::Answer;
 use crate::rig::{ADDRESS, OTHER_PROJECT, PROJECT, Rig, Saved, window};
 
@@ -296,6 +297,81 @@ fn a_removal_says_what_can_no_longer_be_undone_and_deletes_the_log_only_when_cho
         rig.click(&mut stage, "Button", "Remove connection");
         assert_eq!(entries(&rig), if deletes { 0 } else { 2 });
     }
+}
+
+/// Another connection `name` with the credential of `id`, as another window makes it.
+fn copied(rig: &Rig, id: &str, name: &str) {
+    let params = json!({ "connection": id, "name": name });
+    rig.call::<Duplicate>(serde_json::from_value(params).unwrap())
+        .unwrap();
+}
+
+/// The same key file was given for two connections, and a third shares the key of the first: what is
+/// removed says each time whether the key is still there.
+#[test]
+fn removing_a_connection_or_a_key_says_who_keeps_the_same_key() {
+    covers!(UI: "CON-054", "CON-109");
+    let rig = Rig::open();
+    // Names of one length get one key.
+    let first = rig.add_key("Shop", Tag::Staging, PROJECT);
+    rig.add_key("Stop", Tag::Staging, PROJECT);
+    copied(&rig, &first, "Shop copy");
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    let shared = "Its credential is kept, because 1 other connection uses it.";
+    let same = "The same key stays saved here for 1 other connection";
+    offer(&rig, &mut stage, "Shop", "Remove");
+    assert!(says(&mut stage, shared) && says(&mut stage, same));
+    rig.confirm(&mut stage);
+    assert!(says(
+        &mut stage,
+        "Its service account key is still saved here, because 2 other connections use it."
+    ));
+    assert_eq!(rig.connections().len(), 2);
+
+    // The key of the copy goes, and the other one stays.
+    offer(
+        &rig,
+        &mut stage,
+        "Shop copy",
+        "Remove key and its connections",
+    );
+    assert!(says(&mut stage, same) && !says(&mut stage, "destroy"));
+    rig.confirm(&mut stage);
+    assert!(says(&mut stage, "The credential was removed"));
+    assert!(says(&mut stage, same) && !says(&mut stage, "destroy"));
+
+    offer(&rig, &mut stage, "Stop", "Remove");
+    assert!(says(&mut stage, "no other connection uses it"));
+    assert!(!says(&mut stage, same));
+    rig.confirm(&mut stage);
+    assert!(says(&mut stage, "Stop was removed."));
+    assert!(!says(&mut stage, "still saved here"));
+}
+
+/// What the question says is asked anew when another connection begins to share the key.
+#[test]
+fn a_question_about_a_removal_says_what_holds_now() {
+    covers!(UI: "CON-054", "CON-109");
+    let rig = Rig::open();
+    let id = rig.add_key("Shop", Tag::Staging, PROJECT);
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    offer(&rig, &mut stage, "Shop", "Remove");
+    assert!(says(&mut stage, "no other connection uses it"));
+    copied(&rig, &id, "Second");
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, "because 1 other connection uses it"));
+    rig.press(&mut stage, "escape");
+
+    offer(&rig, &mut stage, "Shop", "Remove key and its connections");
+    assert!(says(&mut stage, "2 connections are removed"));
+    let button = last(&mut stage, "Button", "Remove key and its connections");
+    rig.read(&mut stage);
+    copied(&rig, &id, "Third");
+    // Pressed before the window took it in: the third was not named, so nothing goes.
+    stage.click(&button);
+    rig.settle(&mut stage);
+    assert_eq!(rig.connections().len(), 3);
+    assert!(says(&mut stage, "is not what you were shown any more"));
 }
 
 #[test]

@@ -20,7 +20,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::add::attach_shared;
-use super::{open, real_project_tag, saved, shown};
+use super::remove::{OldKey, old_key};
+use super::{meant, open, real_project_tag, shown};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::Held;
 use crate::connections::view::{
@@ -73,6 +74,8 @@ pub struct SetCredentialOutput {
     /// The credential it no longer uses would have been deleted, but is kept: some saved
     /// connections cannot be read, and one of them may use it (LOC-015).
     pub kept_for_unreadable: bool,
+    /// What became of the service account key it used before, if it used one (SEC-076).
+    pub old_key: Option<OldKey>,
 }
 
 /// `connections.set_credential` (CON-028, CON-101, CON-054, LOC-041): supplies a missing
@@ -103,6 +106,7 @@ fn old_principal(record: &ConnectionRecord) -> CredentialPrincipal {
 fn replaces(
     record: &ConnectionRecord,
     new: &CredentialPrincipal,
+    old_key: Option<OldKey>,
 ) -> (Option<Confirmation>, Vec<StatedChange>) {
     let asked = replacement_confirmation(&old_principal(record), new);
     if !asked.asks() {
@@ -114,12 +118,16 @@ fn replaces(
     };
     (
         Some(wanted),
-        vec![StatedChange::credential(&compared(record, new))],
+        vec![StatedChange::credential(&compared(record, new, old_key))],
     )
 }
 
 /// The connection's credential beside a new one, as the user is shown them (CON-101).
-fn compared(record: &ConnectionRecord, new: &CredentialPrincipal) -> CheckCredentialOutput {
+fn compared(
+    record: &ConnectionRecord,
+    new: &CredentialPrincipal,
+    old_key: Option<OldKey>,
+) -> CheckCredentialOutput {
     let old = old_principal(record);
     let asked = replacement_confirmation(&old, new);
     CheckCredentialOutput {
@@ -128,6 +136,7 @@ fn compared(record: &ConnectionRecord, new: &CredentialPrincipal) -> CheckCreden
         new: PrincipalShown::of(new),
         principals: principals_of(&asked),
         asks_confirmation: asked.asks(),
+        old_key,
     }
 }
 
@@ -174,9 +183,10 @@ impl Command for SetCredential {
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
-            let held = {
+            let (held, key) = {
                 let mut slot = open(context).await?;
-                saved(&mut slot, &id)?
+                let held = meant(context, &mut slot, &id)?;
+                (held, old_key(&mut slot, &id).await?)
             };
             let new = match (&params.key, &params.token) {
                 (Some(key), None) => match read_key_file(&key.duplicate()) {
@@ -187,7 +197,7 @@ impl Command for SetCredential {
                 (None, Some(_)) => CredentialPrincipal::Pasted { label: None },
                 _ => return Ok(None),
             };
-            let (wanted, changes) = replaces(&held.record, &new);
+            let (wanted, changes) = replaces(&held.record, &new, key);
             context.judged_on(changes);
             Ok(wanted)
         })
@@ -205,7 +215,7 @@ impl Command for SetCredential {
             let network = super::network(net)?;
             let held = {
                 let mut slot = open(&context).await?;
-                saved(&mut slot, &id)?
+                meant(&context, &mut slot, &id)?
             };
             if held.record.method == Method::Emulator {
                 return Err(wrong_kind());
@@ -236,16 +246,18 @@ impl Command for SetCredential {
             // a tag set meanwhile stays (SEC-131). A text confirms only what it was judged on: when
             // any fact of the question changed since, it is asked again.
             let mut slot = open(&context).await?;
-            let judged = saved(&mut slot, &id).and_then(|held| {
-                let (wanted, changes) = replaces(&held.record, &new);
+            let old = old_key(&mut slot, &id).await;
+            let judged = meant(&context, &mut slot, &id).and_then(|held| {
+                let key = old?;
+                let (wanted, changes) = replaces(&held.record, &new, key);
                 if wanted.is_some() && !context.judged_the_same(&changes) {
                     return Err(outdated(wanted.into_iter().collect()));
                 }
                 context.still_confirmed(wanted.into_iter().collect(), &changes)?;
-                Ok(held)
+                Ok((held, key))
             });
-            let held = match judged {
-                Ok(held) => held,
+            let (held, old_key) = match judged {
+                Ok(judged) => judged,
                 Err(refused) => {
                     if let Some((_, key)) = &credential {
                         network.signer.release(&key.signing_key());
@@ -321,6 +333,7 @@ impl Command for SetCredential {
             Ok(SetCredentialOutput {
                 connection: view,
                 kept_for_unreadable,
+                old_key,
             })
         })
     }
@@ -404,6 +417,8 @@ pub struct CheckCredentialOutput {
     /// Whether `connections.set_credential` with this credential asks for the connection's name
     /// as its confirmation (CON-101).
     pub asks_confirmation: bool,
+    /// What becomes of the service account key it uses now (SEC-076).
+    pub old_key: Option<OldKey>,
 }
 
 /// `connections.check_credential` (CON-101): reads a credential that would replace a
@@ -445,9 +460,10 @@ impl Command for CheckCredential {
     ) -> BoxFuture<'a, Result<CheckCredentialOutput, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
-            let held = {
+            let (held, key) = {
                 let mut slot = open(&context).await?;
-                saved(&mut slot, &id)?
+                let held = meant(&context, &mut slot, &id)?;
+                (held, old_key(&mut slot, &id).await?)
             };
             if held.record.method == Method::Emulator {
                 return Err(wrong_kind());
@@ -465,7 +481,7 @@ impl Command for CheckCredential {
                 }
                 _ => return Err(invalid()),
             };
-            Ok(compared(&held.record, &new))
+            Ok(compared(&held.record, &new, key))
         })
     }
 }
@@ -656,7 +672,7 @@ impl Command for Update {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             let mut slot = open(context).await?;
-            let before = saved(&mut slot, &id)?.record;
+            let before = meant(context, &mut slot, &id)?.record;
             drop(slot);
             let after = updated(before.clone(), params.clone())?;
             Ok(weakens(&before, &after).0)
@@ -671,7 +687,7 @@ impl Command for Update {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             let mut slot = open(&context).await?;
-            let held = saved(&mut slot, &id)?;
+            let held = meant(&context, &mut slot, &id)?;
             let record = updated(held.record.clone(), params)?;
             // Another command may have changed the connection since the confirmation was judged.
             let (wanted, changes) = weakens(&held.record, &record);
@@ -753,7 +769,7 @@ impl Command for Duplicate {
             let id = parse_id(&params.connection)?;
             let from = {
                 let mut slot = open(&context).await?;
-                saved(&mut slot, &id)?
+                meant(&context, &mut slot, &id)?
             };
             let random = context.local().random()?;
             let mut record = from.record.clone();

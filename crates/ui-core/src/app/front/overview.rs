@@ -11,11 +11,12 @@ use firecraft_engine::commands::gcloud::{
 use firecraft_engine::commands::projects::{List, ListOutput, ListParams};
 use firecraft_engine::connections::gcloud::NO_SWITCH_OFFERED;
 use firecraft_engine::connections::view::{ConnectionView, Shown};
-use firecraft_engine::{Invocation, Invoker};
+use firecraft_engine::{Given, Invocation, Invoker, LeadsTo};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 
 use crate::app::add::words::failure as failure_words;
+use crate::app::confirming::overtaken;
 use crate::app::connections::{self, Connections};
 use crate::app::following::ended;
 use crate::app::overview::{changed_meanwhile, refreshed};
@@ -56,6 +57,8 @@ pub struct Switch {
     /// The connection, and its name as the overview showed it.
     connection: String,
     pub name: String,
+    /// Where it led when it was asked about.
+    leads: LeadsTo,
     pub step: SwitchStep,
 }
 
@@ -145,11 +148,11 @@ impl Overview {
                 Err(error) => {
                     self.principal_problem = Some((
                         id,
-                        tr!(
+                        overtaken(&error).unwrap_or_else(|| tr!(
                             "The account was not confirmed: {failure}. Test the connection again \
                              to see what the Google Cloud CLI names now.",
                             failure = failure_words(&error)
-                        ),
+                        )),
                     ));
                 }
             }
@@ -216,10 +219,12 @@ impl Overview {
         if view.principal.is_some() || self.confirming.is_some() {
             return;
         }
-        let invocation = engine.call::<ConfirmPrincipal>(ConfirmPrincipalParams {
+        let params = ConfirmPrincipalParams {
             connection: view.id.clone(),
             address: offered.details.clone(),
-        });
+        };
+        let given = Given::default().prepared_for(LeadsTo::of(view));
+        let invocation = engine.call_confirming::<ConfirmPrincipal>(params, given);
         self.principal_problem = None;
         self.confirming = Some((view.id.clone(), invocation));
     }
@@ -235,12 +240,26 @@ impl Overview {
         self.switch = Some(Switch {
             connection: view.id.clone(),
             name: view.name.clone(),
+            leads: LeadsTo::of(view),
             step: SwitchStep::Reading(engine.call::<SwitchPrincipal>(SwitchPrincipalParams {
                 connection: view.id.clone(),
                 address: None,
                 replaces: None,
             })),
         });
+    }
+
+    /// Closes the question which account to use when its connection leads elsewhere now, and gives
+    /// back the name it had. A switch that was confirmed ends by itself: the engine refuses it.
+    pub(super) fn close_elsewhere(&mut self, connections: &Connections) -> Option<String> {
+        let switch = self.switch.as_ref()?;
+        let now = connections.get(&switch.connection)?;
+        if switch.leads == LeadsTo::of(now) || matches!(switch.step, SwitchStep::Saving(_)) {
+            return None;
+        }
+        let name = switch.name.clone();
+        self.cancel_switch();
+        Some(name)
     }
 
     /// Takes in the answers of a switch. The question closes with the last one, so that how it
@@ -286,10 +305,12 @@ impl Overview {
             Err(error) => {
                 self.principal_problem = Some((
                     id,
-                    tr!(
-                        "The account was not switched: {failure}.",
-                        failure = failure_words(&error)
-                    ),
+                    overtaken(&error).unwrap_or_else(|| {
+                        tr!(
+                            "The account was not switched: {failure}.",
+                            failure = failure_words(&error)
+                        )
+                    }),
                 ));
             }
         }
@@ -344,12 +365,14 @@ impl Overview {
             return;
         };
         if let SwitchStep::Confirm { principal, account } = &switch.step {
-            switch.step =
-                SwitchStep::Saving(engine.call::<SwitchPrincipal>(SwitchPrincipalParams {
-                    connection: switch.connection.clone(),
-                    address: Some(account.details.clone()),
-                    replaces: Some(principal.details.clone()),
-                }));
+            let params = SwitchPrincipalParams {
+                connection: switch.connection.clone(),
+                address: Some(account.details.clone()),
+                replaces: Some(principal.details.clone()),
+            };
+            let given = Given::default().prepared_for(switch.leads.clone());
+            let saving = engine.call_confirming::<SwitchPrincipal>(params, given);
+            switch.step = SwitchStep::Saving(saving);
         }
     }
 

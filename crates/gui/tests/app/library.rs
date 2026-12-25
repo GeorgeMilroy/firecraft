@@ -12,6 +12,7 @@ use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKvStore};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 
+use crate::elsewhere::turned;
 use crate::firestore::{ids, items, menu_of, says, stocked, tabs};
 use crate::pictures::{first, pictures};
 use crate::querying::{as_json, building, choose, condition, last, run, types};
@@ -315,6 +316,34 @@ fn a_query_is_saved_in_a_folder_opened_and_changed() {
     // A folder folds.
     rig.click(&mut stage, "TreeItem", "people");
     assert!(!items(&mut stage).contains(&"Over forty".to_owned()));
+}
+
+/// A query is saved for the connection that its tab was of when the form was opened. What was typed
+/// stays, and the query can be saved for every connection instead.
+#[test]
+fn a_query_is_not_saved_for_a_connection_that_leads_elsewhere() {
+    covers!(UI: "FS-056", "LOC-041");
+    for before_it_is_seen in [false, true] {
+        let rig = stocked();
+        let mut stage = after_saves(&rig);
+        let names = || -> Vec<String> { kept(&rig).into_iter().map(|it| it.name).collect() };
+        let there = names();
+        rig.click(&mut stage, "Button", "Actions for the query");
+        rig.click(&mut stage, "MenuItem", "Save as a new query");
+        types(&rig, &mut stage, "Mine");
+        turned(&rig, "Shop, live");
+        if !before_it_is_seen {
+            rig.settle(&mut stage);
+            assert!(says(&mut stage, "so the query is not saved for it"));
+        }
+        rig.confirm(&mut stage);
+        assert_eq!(names(), there);
+        assert!(says(&mut stage, "so the query is not saved for it"));
+        assert_eq!(text_of(&mut stage, "Name"), "Mine");
+        rig.click(&mut stage, "RadioButton", "Every connection");
+        rig.confirm(&mut stage);
+        assert_eq!(names().len(), there.len().saturating_add(1));
+    }
 }
 
 #[test]

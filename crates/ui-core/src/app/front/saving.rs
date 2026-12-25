@@ -13,7 +13,7 @@ use firecraft_engine::commands::connections::save::{
 };
 use firecraft_engine::commands::vault::VaultStatus;
 use firecraft_engine::connections::view::{ConnectionView, MethodName};
-use firecraft_engine::{Invocation, Invoker, Notify, StoreState};
+use firecraft_engine::{Given, Invocation, Invoker, LeadsTo, Notify, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, SecretBytes};
 use firecraft_ports::{FilePicker, PlatformKind, Spawner, vault};
@@ -23,6 +23,7 @@ use super::home::Outcome;
 use crate::app::add::file::{self, Mailbox, Read};
 use crate::app::add::secret::parameter;
 use crate::app::add::words::key_refusal;
+use crate::app::confirming::{leads_elsewhere, overtaken};
 use crate::app::connections::Connections;
 use crate::app::following::ended_after;
 use crate::app::vault::why_not;
@@ -82,6 +83,19 @@ impl Saving {
         }
     }
 
+    /// Closes the question when its connection leads elsewhere now, and gives back the name it had.
+    /// A key on its way ends by itself: the engine refuses it.
+    pub(super) fn close_elsewhere(&mut self, connections: &Connections) -> Option<String> {
+        let target = self.target.as_ref().filter(|_| self.running.is_none())?;
+        let now = connections.get(&target.id)?;
+        if !leads_elsewhere(target, now) {
+            return None;
+        }
+        let name = target.name.clone();
+        self.close();
+        Some(name)
+    }
+
     /// Closes the question. A file that is chosen after that is dropped unread.
     fn close(&mut self) {
         self.target = None;
@@ -117,7 +131,10 @@ impl Saving {
         };
         self.running = Some(Running {
             of: target.clone(),
-            invocation: engine.call::<SaveCredential>(params),
+            invocation: engine.call_confirming::<SaveCredential>(
+                params,
+                Given::default().prepared_for(LeadsTo::of(target)),
+            ),
             writes: false,
             left: false,
         });
@@ -243,7 +260,9 @@ fn late(name: &str, result: &Result<SaveCredentialOutput, Error>, left: bool) ->
 /// Why the key was not saved.
 fn refusal(error: &Error) -> ErrorReport {
     let code = error.code();
-    if code == OTHER_PRINCIPAL {
+    if let Some(overtaken) = overtaken(error) {
+        view::stated_alone(error, overtaken)
+    } else if code == OTHER_PRINCIPAL {
         view::stated_alone(
             error,
             tr!(

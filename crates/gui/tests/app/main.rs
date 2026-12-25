@@ -42,6 +42,7 @@ mod pressing;
 mod previewing;
 mod privacy;
 mod querying;
+mod questions;
 mod rig;
 mod say;
 mod settings;

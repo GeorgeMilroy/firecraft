@@ -17,14 +17,16 @@ use firecraft_engine::commands::connections::edit::SetCredentialOutput;
 use firecraft_engine::commands::connections::{
     AddAccessToken, AddAccessTokenParams, AddOutput, AddProject, AddProjectParams,
     AddServiceAccount, AddServiceAccountParams, CheckCredential, CheckCredentialOutput,
-    CheckCredentialParams, Notice, SetCredential, SetCredentialParams,
+    CheckCredentialParams, CredentialUsers, CredentialUsersOutput, Notice, OldKey,
+    RemoveCredentialParams, SetCredential, SetCredentialParams,
 };
 use firecraft_engine::connections::emulators::FoundView;
 use firecraft_engine::connections::view::{
     ConnectionState, ConnectionView, MethodName, ServiceName,
 };
 use firecraft_engine::{
-    CANCELLED, CONFIRMATION_REQUIRED, Given, Invocation, SecretText, StatedChange, StoreState,
+    CANCELLED, CONFIRMATION_REQUIRED, Given, Invocation, LeadsTo, SecretText, StatedChange,
+    StoreState,
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Error, SecretBytes};
@@ -38,6 +40,7 @@ use crate::app::add::file::{self, Mailbox, Read};
 use crate::app::add::methods::{self, Availability, Method};
 use crate::app::add::secret::parameter;
 use crate::app::add::{Form, not_read, oauth_client, words};
+use crate::app::confirming::{Standing, leads_elsewhere, overtaken};
 use crate::app::emulators::typed_address;
 use crate::app::following::ended;
 use crate::app::suggest::{Chosen, Suggestions};
@@ -181,9 +184,9 @@ enum Pending {
 /// How adding ended.
 pub enum Outcome {
     Added(Box<AddOutput>),
-    /// The connection with its new credential, and whether the old key was kept because a saved
-    /// connection that cannot be read may still use it (SEC-007).
-    Credential(Box<ConnectionView>, bool),
+    /// The connection with its new credential, and what became of the key it used before
+    /// (SEC-007).
+    Credential(Box<ConnectionView>, Option<OldKey>),
 }
 
 /// A file being read: nothing while it is, and nothing in it when no file was chosen.
@@ -212,6 +215,11 @@ pub struct Adding {
     clipboard: Clipboard,
     confirm: Option<Box<CheckCredentialOutput>>,
     credential_check: Option<(Invocation<CheckCredentialOutput>, bool)>,
+    /// What becomes of the key that is replaced, as far as it is known before another is given.
+    old_key: Option<OldKey>,
+    asking_old_key: Option<Invocation<CredentialUsersOutput>>,
+    /// The saved connections as the last answer was of them.
+    standing: Option<Standing>,
     /// Whether it was said that a key is long-lived.
     warned: bool,
     suggestions: Suggestions,
@@ -306,6 +314,9 @@ impl Adding {
             clipboard: Clipboard::default(),
             confirm: None,
             credential_check: None,
+            old_key: None,
+            asking_old_key: None,
+            standing: None,
             warned: false,
             suggestions: Suggestions::default(),
             suggested_key: None,
@@ -842,14 +853,17 @@ impl Adding {
                     read_only: form.read_only,
                 })
             }
-            (Flow::Project(from), _) => front.engine.call::<AddProject>(AddProjectParams {
-                from: Some(from.id.clone()),
-                account: None,
-                project_id: form.project().unwrap_or_default(),
-                name: form.name(),
-                environment: Some(tag),
-                read_only: form.read_only,
-            }),
+            (Flow::Project(from), _) => front.engine.call_confirming::<AddProject>(
+                AddProjectParams {
+                    from: Some(from.id.clone()),
+                    account: None,
+                    project_id: form.project().unwrap_or_default(),
+                    name: form.name(),
+                    environment: Some(tag),
+                    read_only: form.read_only,
+                },
+                Given::default().prepared_for(LeadsTo::of(from)),
+            ),
             _ => return,
         };
         self.problem = None;
@@ -895,6 +909,14 @@ impl Adding {
         })
     }
 
+    /// `given` for the connection as it led when the dialog opened, and for no other place.
+    fn for_its_place(&self, given: Given) -> Given {
+        match &self.flow {
+            Flow::Credential(view) => given.prepared_for(LeadsTo::of(view)),
+            _ => given,
+        }
+    }
+
     fn check_credential(&mut self, front: &Front, ask_anyway: bool) {
         if let Some((connection, key, token)) = self.next_credential() {
             let params = CheckCredentialParams {
@@ -903,8 +925,11 @@ impl Adding {
                 token,
             };
             self.problem = None;
-            self.credential_check =
-                Some((front.engine.call::<CheckCredential>(params), ask_anyway));
+            let given = self.for_its_place(Given::default());
+            let checking = front
+                .engine
+                .call_confirming::<CheckCredential>(params, given);
+            self.credential_check = Some((checking, ask_anyway));
             self.stage = Stage::Running;
         }
     }
@@ -917,6 +942,7 @@ impl Adding {
                 token,
             };
             self.problem = None;
+            let given = self.for_its_place(given);
             self.pending = Some(Pending::Set(
                 front.engine.call_confirming::<SetCredential>(params, given),
             ));
@@ -949,9 +975,65 @@ impl Adding {
         self.problem = Some(tr!("The credential was not replaced."));
     }
 
+    /// What becomes of the key that is replaced; `None` when there is none, or it is not known yet.
+    #[must_use]
+    pub const fn old_key(&self) -> Option<&OldKey> {
+        self.old_key.as_ref()
+    }
+
+    /// Asks what becomes of the key that is replaced, and again when the connections that could
+    /// keep it are others.
+    fn follow_old_key(&mut self, front: &Front) {
+        let Flow::Credential(view) = &self.flow else {
+            return;
+        };
+        if view.method != MethodName::ServiceAccountKey || self.outcome.is_some() {
+            return;
+        }
+        let now = Standing::of(front.connections.listed());
+        if ready(front) && self.standing.as_ref() != Some(&now) {
+            self.standing = Some(now);
+            let params = RemoveCredentialParams {
+                connection: Some(view.id.clone()),
+                account: None,
+            };
+            let given = Given::default().prepared_for(LeadsTo::of(view));
+            let asking = front
+                .engine
+                .call_confirming::<CredentialUsers>(params, given);
+            self.asking_old_key = Some(asking);
+        }
+        if let Some(result) = self.asking_old_key.as_mut().and_then(ended) {
+            self.asking_old_key = None;
+            self.old_key = result.ok().and_then(|output| output.key);
+        }
+    }
+
+    /// The connection whose credential is given to it, or taken from it, leads elsewhere now: a
+    /// key is not taken for what took its place. What is on its way ends by itself, since the
+    /// engine refuses it.
+    fn follow_place(&mut self, front: &Front) {
+        let (Flow::Credential(view) | Flow::Project(view)) = &self.flow else {
+            return;
+        };
+        let now = front.connections.get(&view.id);
+        let elsewhere = now.is_some_and(|now| leads_elsewhere(view, now));
+        let runs = self.pending.is_some() || self.credential_check.is_some();
+        if elsewhere && !runs && self.outcome.is_none() {
+            self.confirm = None;
+            self.kept = None;
+            self.problem = Some(tr!(
+                "{name} leads elsewhere now, so nothing is saved here. Close this, look at the \
+                 connection, and begin again.",
+                name = view.name.as_str()
+            ));
+        }
+    }
+
     /// Takes in what the commands and the reading have brought.
     fn follow(&mut self, front: &mut Front) {
         self.suggestions.follow();
+        self.follow_old_key(front);
         if let Some(result) = self.reading.as_ref().and_then(Mailbox::take) {
             self.reading = None;
             match result {
@@ -963,6 +1045,7 @@ impl Adding {
         self.follow_check();
         self.follow_credential(front);
         self.follow_pending(front);
+        self.follow_place(front);
         match &mut self.flow {
             Flow::Google(flow) => flow.follow(front),
             Flow::Emulator(flow) => flow.follow(&self.form, front),
@@ -1071,7 +1154,7 @@ impl Adding {
                 self.kept = None;
                 self.outcome = Some(Outcome::Credential(
                     Box::new(output.connection),
-                    output.kept_for_unreadable,
+                    output.old_key,
                 ));
                 self.stage = Stage::Result;
             }
@@ -1093,6 +1176,8 @@ impl Adding {
             words::key_refusal(error, &self.source())
         } else if code.as_str().starts_with(wire!("auth.pasted_token")) {
             words::token_refusal(error)
+        } else if let Some(overtaken) = overtaken(error) {
+            overtaken
         } else if code == CANCELLED {
             tr!("The test was cancelled. Nothing was saved.")
         } else {

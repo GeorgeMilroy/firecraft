@@ -18,7 +18,8 @@ use firecraft_engine::commands::saved_queries::{
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::firestore::queries::MAX_TARGETS;
 use firecraft_engine::{
-    CONFIRMATION_REQUIRED, Changes, Invocation, Invoker, STORE_UNAVAILABLE, StoreState,
+    CONFIRMATION_REQUIRED, Changes, Given, Invocation, Invoker, LeadsTo, STORE_UNAVAILABLE,
+    StoreState,
 };
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Timestamp;
@@ -312,6 +313,8 @@ pub struct Saving {
     /// What the query of the tab was when the form was opened.
     mark: Option<Mark>,
     connection: String,
+    /// Where that connection led when the form was opened.
+    leads: Option<LeadsTo>,
     database: String,
     /// Counts the forms, so that a view takes each over anew.
     pub number: u64,
@@ -408,14 +411,24 @@ impl Saving {
         }
     }
 
-    /// Lets go of the databases of the connection `id`, which leads elsewhere now.
+    /// Lets go of the databases of the connection `id`, which leads elsewhere now. A query that is
+    /// to be saved for that connection, or for a database of it, is not saved for what took its
+    /// place: the engine refuses it by the place the form was opened for.
     fn leads_elsewhere(&mut self, id: &str) {
+        if self.is_new() && self.connection == id && self.states_place() {
+            self.problem = Some((Part::Whole, scope_elsewhere()));
+        }
         if self.databases.let_go(id) && self.reach == Reach::Databases {
             self.problem = Some((
                 Part::Databases,
                 tr!("A chosen connection leads elsewhere now, and its databases are left out."),
             ));
         }
+    }
+
+    /// Whether the scope names the connection of the tab, or a database of it.
+    const fn states_place(&self) -> bool {
+        matches!(self.reach, Reach::Database | Reach::Connection)
     }
 
     fn send(&mut self, engine: &Invoker, replace: bool) {
@@ -469,7 +482,14 @@ impl Saving {
                 return;
             }
         };
-        self.waits = Some(engine.call::<saved_queries::Save>(params));
+        let mut given = Given::default();
+        if self.is_new()
+            && self.states_place()
+            && let Some(leads) = &self.leads
+        {
+            given = given.prepared_for(leads.clone());
+        }
+        self.waits = Some(engine.call_confirming::<saved_queries::Save>(params, given));
     }
 
     /// What the tab learns once its query is `saved`.
@@ -529,11 +549,21 @@ impl Saving {
                 "There are {limit} saved queries, which is the most. Delete one first.",
                 limit = saved_queries::MAX_QUERIES.to_string()
             )
+        } else if code.as_str() == wire!("connections.changed_meanwhile") {
+            scope_elsewhere()
         } else {
             failure(error).message
         };
         self.problem = Some((part, message));
     }
+}
+
+/// Why a query is not saved for a connection that leads elsewhere than when the form was opened.
+fn scope_elsewhere() -> String {
+    tr!(
+        "The connection leads elsewhere now, so the query is not saved for it. Save it for every \
+         connection, or close this and save it from its tab again."
+    )
 }
 
 /// Makes the IDs of the documents in the path of `query` wildcards, named after the collection
@@ -1172,6 +1202,7 @@ impl Library {
             taken: false,
             problem: None,
             connection: view.map(|it| it.id.clone()).unwrap_or_default(),
+            leads: view.map(LeadsTo::of),
             database: database.unwrap_or(default_database),
             number: self.number,
             waits: None,

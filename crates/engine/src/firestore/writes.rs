@@ -524,7 +524,7 @@ pub(crate) fn document_changed(documents: usize) -> Error {
 }
 
 /// The refusal of a change whose connection is not what it was when the change was prepared.
-pub(super) const fn connection_changed() -> Error {
+pub(crate) const fn connection_changed() -> Error {
     Error::new(Category::Conflict, CONNECTION_CHANGED)
 }
 

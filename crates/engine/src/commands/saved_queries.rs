@@ -60,7 +60,8 @@ use crate::connections::Book;
 use crate::connections::view::{Shown, UNKNOWN, parse_id};
 use crate::dispatch::outdated;
 use crate::firestore::queries::{CURSOR_INVALID, MAX_TARGETS};
-use crate::given::StatedChange;
+use crate::firestore::writes::connection_changed;
+use crate::given::{Given, StatedChange};
 use crate::local::Slot;
 use crate::local::queries::Saved;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -613,13 +614,17 @@ fn scope_view(book: &Book, scope: &QueryScope) -> ScopeView {
 }
 
 /// `scope` as it is kept: every connection is saved, and each database is named once with the
-/// project its connection has now (FS-212).
-fn stored_scope(book: &Book, scope: &ScopeParams) -> Result<QueryScope, Error> {
+/// project its connection has now (FS-212). One chosen for another place than its connection leads
+/// to by now is refused (LOC-041).
+fn stored_scope(book: &Book, scope: &ScopeParams, given: &Given) -> Result<QueryScope, Error> {
     let known = |id: &str| -> Result<(RecordId, String), Error> {
         let id = parse_id(id)?;
         let held = book
             .get(&id)
             .ok_or_else(|| Error::new(Category::NotFound, UNKNOWN))?;
+        if !given.fits(&held.record) {
+            return Err(connection_changed());
+        }
         Ok((id, held.record.project_id.clone()))
     };
     match scope {
@@ -1425,7 +1430,7 @@ impl Command for Save {
             let scope = params
                 .scope
                 .as_ref()
-                .map(|scope| stored_scope(book, scope))
+                .map(|scope| stored_scope(book, scope, context.given()))
                 .transpose()?;
             let Some(id) = &params.id else {
                 let mut query = query.ok_or_else(|| save_invalid(text!("query_missing")))?;
@@ -1997,7 +2002,7 @@ impl Command for Import {
             let folder = params.folder.as_deref().map(new_folder).transpose()?;
             let mut slot = open(&context).await?;
             let (_, _, book) = slot.connections()?;
-            let mut scope = stored_scope(book, &params.scope)?;
+            let mut scope = stored_scope(book, &params.scope, context.given())?;
             let bytes = params.contents.as_bytes();
             let read = match only_database(book, &scope) {
                 Some(database) => read_pasted(bytes, &database),

@@ -2,6 +2,7 @@
 //! one that was added by hand (SEC-110, CON-042, CON-104); and the state of a project that has
 //! none (CON-115).
 
+use firecraft_engine::LeadsTo;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
@@ -35,6 +36,7 @@ impl AppView {
             Action::OnDatabase(OnDatabase {
                 connection: view.id.clone(),
                 database: database.to_owned(),
+                leads: LeadsTo::of(view),
                 deed,
             })
         };

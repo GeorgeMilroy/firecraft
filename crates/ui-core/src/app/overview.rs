@@ -195,15 +195,15 @@ pub fn revoking(method: MethodName) -> (String, Option<&'static str>) {
         MethodName::ServiceAccountKey => (
             tr!(
                 "To revoke the key, delete it from its service account in the Google Cloud \
-                 console. Removing the connection deletes FireCraft's copy only; the key stays \
-                 valid until it is deleted there."
+                 console. Removing the connection does not do that: the key stays valid until it \
+                 is deleted there."
             ),
             Some(super::add::SERVICE_ACCOUNTS_PAGE),
         ),
         MethodName::GoogleSignIn => (
             tr!(
                 "To revoke FireCraft's access, remove FireCraft from the third-party access of \
-                 your Google Account. Removing the connection deletes FireCraft's copy only."
+                 your Google Account. Removing the connection does not do that."
             ),
             Some(GOOGLE_PERMISSIONS_PAGE.as_str()),
         ),

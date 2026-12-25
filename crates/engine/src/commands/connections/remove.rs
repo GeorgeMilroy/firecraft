@@ -12,12 +12,12 @@ use firecraft_i18n::key;
 use firecraft_model::{Category, Confirm, Effect, Error, FactValue, RunsAs, Scope, StaticText};
 use firecraft_model::{Undo, text};
 use firecraft_ports::BoxFuture;
-use firecraft_store::keeping::Removal;
+use firecraft_store::keeping::{GivenUp, Removal};
 use firecraft_store::records::{CredentialRecord, Method, RecordId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{open, saved};
+use super::{meant, open};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::google::account_confirmation;
 use crate::commands::usage_history::copy_facts;
@@ -27,6 +27,7 @@ use crate::connections::google::{
 use crate::connections::removal;
 use crate::connections::view::{SETTING_INVALID, WRONG_KIND, parse_id};
 use crate::connections::{Book, Holding};
+use crate::given::{LeadsTo, StatedChange};
 use crate::local::Slot;
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -43,6 +44,59 @@ const fn kind_of(credential: Option<&CredentialRecord>, method: Method) -> Stati
         (None, Method::Emulator) => text!("emulator"),
         (None, _) => text!("none"),
     }
+}
+
+/// What becomes of the service account key a connection used when it no longer uses it: the
+/// connection is removed (CON-054), or its credential is replaced (CON-101, SEC-076).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct OldKey {
+    /// The key is saved on this device for the connection. On the web it can be held for the
+    /// session only.
+    pub on_device: bool,
+    /// It is deleted, as no other connection uses it. The same key can still be saved once more:
+    /// see `other_copies`.
+    pub destroyed: bool,
+    /// How many other connections share it, so that it is kept for them.
+    pub other_connections: u64,
+    /// How many other connections have the same key saved on this device by themselves, because its
+    /// file was given more than once. Those stay whatever becomes of this one.
+    pub other_copies: u64,
+    /// It is kept only because a saved connection that cannot be read may use it (LOC-015).
+    pub kept_for_unreadable: bool,
+}
+
+impl OldKey {
+    /// The key is on this device afterwards, for how many connections that can be read.
+    #[must_use]
+    pub const fn stays_for(&self) -> u64 {
+        let shared = if self.on_device {
+            self.other_connections
+        } else {
+            0
+        };
+        shared.saturating_add(self.other_copies)
+    }
+
+    fn of(key: GivenUp) -> Self {
+        Self {
+            on_device: key.on_device,
+            destroyed: key.destroyed,
+            other_connections: count(key.others),
+            other_copies: count(key.copies),
+            kept_for_unreadable: key.kept_for_unreadable,
+        }
+    }
+}
+
+fn count(items: usize) -> u64 {
+    u64::try_from(items).unwrap_or(u64::MAX)
+}
+
+/// What becomes of the key of the connection `id` when it no longer uses it; `None` when it has
+/// none.
+pub(super) async fn old_key(slot: &mut Slot, id: &RecordId) -> Result<Option<OldKey>, Error> {
+    let (store, keeper, _) = slot.connections()?;
+    Ok(keeper.given_up(store, id).await?.map(OldKey::of))
 }
 
 /// What removing `connections` takes from what was saved for them, as facts: how many changes
@@ -83,10 +137,12 @@ fn forget(context: &Context, book: &mut Book, removed: &[RecordId]) {
 
 /// What removing `id` alone destroys and keeps, as facts (CON-054, CON-132, SEC-007).
 async fn removal_facts(
+    context: &Context,
     slot: &mut Slot,
     id: &RecordId,
 ) -> Result<(String, Vec<(StaticText, FactValue)>), Error> {
-    let held = saved(slot, id)?;
+    let held = meant(context, slot, id)?;
+    let key = old_key(slot, id).await?;
     let (store, keeper, book) = slot.connections()?;
     let credential = match &held.record.credential {
         Some(credential) => keeper.credential(store, credential).await?,
@@ -95,19 +151,25 @@ async fn removal_facts(
     let others = held.record.credential.as_ref().map_or(0, |credential| {
         book.users_of(credential).len().saturating_sub(1)
     });
-    let destroyed = others == 0
-        && credential
-            .as_ref()
-            .is_some_and(CredentialRecord::goes_with_its_last_connection);
+    let goes = || {
+        let last = CredentialRecord::goes_with_its_last_connection;
+        others == 0 && credential.as_ref().is_some_and(last)
+    };
+    let destroyed = key.map_or_else(goes, |key| key.destroyed);
     let facts = vec![
         (
             text!("credential_kind"),
             kind_of(credential.as_ref(), held.record.method).into(),
         ),
         (text!("credential_destroyed"), destroyed.into()),
+        (text!("other_connections"), count(others).into()),
         (
-            text!("other_connections"),
-            u64::try_from(others).unwrap_or(u64::MAX).into(),
+            text!("other_copies"),
+            key.map_or(0, |key| key.other_copies).into(),
+        ),
+        (
+            text!("kept_for_unreadable"),
+            key.is_some_and(|key| key.kept_for_unreadable).into(),
         ),
         (
             text!("google_sign_in_stays"),
@@ -163,6 +225,8 @@ pub struct RemoveOutput {
     /// Its credential would have been deleted with it, but is kept: some saved connections
     /// cannot be read, and one of them may use it (LOC-015).
     pub kept_for_unreadable: bool,
+    /// What became of the service account key it used, if it used one.
+    pub key: Option<OldKey>,
 }
 
 /// `connections.remove` (CON-054, SEC-007, CON-132, CON-136, SEC-124).
@@ -201,7 +265,7 @@ impl Command for RemoveConnection {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             let mut slot = open(context).await?;
-            let (name, mut facts) = removal_facts(&mut slot, &id).await?;
+            let (name, mut facts) = removal_facts(context, &mut slot, &id).await?;
             removal_allowed(context, &mut slot).await?;
             facts.extend(saved_facts(&mut slot, std::slice::from_ref(&id)).await?);
             facts.push((text!("deletes_activity"), params.delete_activity.into()));
@@ -220,8 +284,9 @@ impl Command for RemoveConnection {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             let mut slot = open(&context).await?;
-            saved(&mut slot, &id)?;
+            meant(&context, &mut slot, &id)?;
             removal_allowed(&context, &mut slot).await?;
+            let key = old_key(&mut slot, &id).await?;
             let (store, keeper, book) = slot.connections()?;
             let also = removal::saved_for(store, std::slice::from_ref(&id), params.delete_activity)
                 .await?;
@@ -237,6 +302,7 @@ impl Command for RemoveConnection {
                 removed: id.as_str().to_owned(),
                 credential_destroyed: removal == Removal::WithCredential,
                 kept_for_unreadable: removal == Removal::KeptForUnreadable,
+                key,
             })
         })
     }
@@ -315,6 +381,9 @@ pub struct RemoveCredentialOutput {
     /// The Google Account page where the user removes the access by hand, when the revocation
     /// was not confirmed (KC-387).
     pub manual_page: Option<&'static str>,
+    /// How many other connections still have the same service account key saved on this device; for
+    /// a Google sign-in, how many other sign-ins of the account are kept.
+    pub others: u64,
 }
 
 /// `connections.remove_credential` (CON-106, CON-109, SEC-007, SEC-124): a service account key
@@ -331,6 +400,8 @@ enum Target {
         name: String,
         credential: Option<RecordId>,
         users: Vec<RecordId>,
+        /// How many other connections have the same key saved by themselves.
+        copies: u64,
     },
     /// A Google sign-in.
     SignIn {
@@ -377,8 +448,20 @@ async fn sign_in_target(
     })
 }
 
+/// The connections `users`, which go with a credential, with where each leads, as a confirmation
+/// states them: the user was shown those, and no others (CON-109, LOC-041).
+fn going(book: &Book, users: &[RecordId]) -> StatedChange {
+    let leads = |id: &RecordId| {
+        let held = book.get(id)?;
+        Some((id.as_str().to_owned(), LeadsTo::of_record(&held.record)))
+    };
+    let going: Vec<_> = users.iter().filter_map(leads).collect();
+    StatedChange::removed_with_credential(&going)
+}
+
 /// What the credential the parameters name is, and which connections go with it.
 async fn credential_users(
+    context: &Context,
     slot: &mut Slot,
     params: &RemoveCredentialParams,
 ) -> Result<Target, Error> {
@@ -389,7 +472,7 @@ async fn credential_users(
         };
         return sign_in_target(slot, &account, None).await;
     };
-    let held = saved(slot, &id)?;
+    let held = meant(context, slot, &id)?;
     let (store, keeper, book) = slot.connections()?;
     match held.record.method {
         // Every connection that holds the same pasted token goes with it (CON-109).
@@ -400,6 +483,7 @@ async fn credential_users(
                 Holding::Pasted { token: Some(token) } => book.holders_of(token),
                 _ => vec![id.clone()],
             },
+            copies: 0,
         }),
         Method::ServiceAccountKey | Method::GoogleSignIn => {
             let Some(credential) = held.record.credential.clone() else {
@@ -414,10 +498,12 @@ async fn credential_users(
                     if held.record.method == Method::ServiceAccountKey =>
                 {
                     let users = book.users_of(&credential);
+                    let copies = count(keeper.copies(store, &credential).await?);
                     Ok(Target::Kept {
                         name: held.record.name,
                         credential: Some(credential),
                         users,
+                        copies,
                     })
                 }
                 _ => Err(Error::new(Category::InvalidInput, WRONG_KIND)),
@@ -453,6 +539,7 @@ async fn sign_out(
     context: &Context,
     credential: &RecordId,
     users: &[RecordId],
+    others: u64,
 ) -> Result<RemoveCredentialOutput, Error> {
     let net = context.local().net();
     // Refused before anything is revoked, when its connections cannot be removed here.
@@ -504,6 +591,7 @@ async fn sign_out(
         removed,
         revocation: Some(revocation),
         manual_page: (revocation == Revocation::NotConfirmed).then_some(MANUAL_REVOCATION_PAGE),
+        others,
     })
 }
 
@@ -536,20 +624,25 @@ impl Command for RemoveCredential {
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async move {
             let mut slot = open(context).await?;
-            let target = credential_users(&mut slot, params).await?;
+            let target = credential_users(context, &mut slot, params).await?;
             let (Target::Kept { users, .. } | Target::SignIn { users, .. }) = &target;
             if !users.is_empty() {
                 removal_allowed(context, &mut slot).await?;
             }
             let saved = saved_facts(&mut slot, users).await?;
             drop(slot);
-            let count = |items: &[RecordId]| u64::try_from(items.len()).unwrap_or(u64::MAX);
             let mut confirmation = match target {
-                Target::Kept { name, users, .. } => Confirmation {
+                Target::Kept {
+                    name,
+                    users,
+                    copies,
+                    ..
+                } => Confirmation {
                     text: ConfirmText::ConnectionName(name),
                     facts: vec![
                         (text!("credential_destroyed"), true.into()),
-                        (text!("connections"), count(&users).into()),
+                        (text!("connections"), count(users.len()).into()),
+                        (text!("other_copies"), copies.into()),
                     ],
                 },
                 Target::SignIn {
@@ -565,7 +658,7 @@ impl Command for RemoveCredential {
                         facts: vec![
                             (text!("credential_kind"), text!("google_sign_in").into()),
                             (text!("credential_destroyed"), true.into()),
-                            (text!("connections"), count(&users).into()),
+                            (text!("connections"), count(users.len()).into()),
                             (text!("revokes"), revokes.into()),
                             (text!("other_credentials"), other_credentials.into()),
                         ],
@@ -584,18 +677,27 @@ impl Command for RemoveCredential {
     ) -> BoxFuture<'a, Result<RemoveCredentialOutput, Error>> {
         Box::pin(async move {
             let mut slot = open(&context).await?;
-            let target = credential_users(&mut slot, &params).await?;
-            let (credential, users) = match target {
+            let target = credential_users(&context, &mut slot, &params).await?;
+            let (Target::Kept { users, .. } | Target::SignIn { users, .. }) = &target;
+            let (_, _, book) = slot.connections()?;
+            context.still_confirmed(Vec::new(), &[going(book, users)])?;
+            let (credential, users, copies) = match target {
                 Target::SignIn {
-                    credential, users, ..
+                    credential,
+                    users,
+                    other_credentials,
+                    ..
                 } => {
                     // The store is not held while Google is asked to revoke.
                     drop(slot);
-                    return sign_out(&context, &credential, &users).await;
+                    return sign_out(&context, &credential, &users, other_credentials).await;
                 }
                 Target::Kept {
-                    credential, users, ..
-                } => (credential, users),
+                    credential,
+                    users,
+                    copies,
+                    ..
+                } => (credential, users, copies),
             };
             removal_allowed(&context, &mut slot).await?;
             let (store, keeper, book) = slot.connections()?;
@@ -644,6 +746,7 @@ impl Command for RemoveCredential {
                 removed,
                 revocation: None,
                 manual_page: None,
+                others: copies,
             })
         })
     }
@@ -671,6 +774,9 @@ pub struct CredentialUsersOutput {
     pub connections: Vec<String>,
     /// The kind of the credential that would be destroyed.
     pub kind: RemovedKind,
+    /// What becomes of the service account key when the connection named alone no longer uses it, as
+    /// when its credential is replaced (CON-101); `None` for another kind, or an account.
+    pub key: Option<OldKey>,
 }
 
 /// `connections.credential_users` (CON-109, CON-106): which connections go with a credential,
@@ -712,7 +818,11 @@ impl Command for CredentialUsers {
     ) -> BoxFuture<'a, Result<CredentialUsersOutput, Error>> {
         Box::pin(async move {
             let mut slot = open(&context).await?;
-            let target = credential_users(&mut slot, &params).await?;
+            let target = credential_users(&context, &mut slot, &params).await?;
+            let key = match &params.connection {
+                Some(connection) => old_key(&mut slot, &parse_id(connection)?).await?,
+                None => None,
+            };
             drop(slot);
             let (users, kind) = match target {
                 Target::Kept {
@@ -730,6 +840,7 @@ impl Command for CredentialUsers {
             Ok(CredentialUsersOutput {
                 connections: users.iter().map(|id| id.as_str().to_owned()).collect(),
                 kind,
+                key,
             })
         })
     }

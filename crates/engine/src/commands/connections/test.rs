@@ -7,7 +7,7 @@ use firecraft_store::records::Method;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{open, run_test, saved, shown, usable};
+use super::{meant, open, run_test, shown, usable};
 use crate::command::{Command, Context};
 use crate::commands::google::{account_standing, announce_if_changed};
 use crate::connections::view::{ConnectionView, LastTest, NOT_READY, TestReport, parse_id};
@@ -69,7 +69,7 @@ impl Command for Test {
             // The store is not held while the probes run.
             let held = {
                 let mut slot = open(&context).await?;
-                saved(&mut slot, &id)?
+                meant(&context, &mut slot, &id)?
             };
             if !usable(held.holding) {
                 return Err(Error::new(Category::InvalidInput, NOT_READY));

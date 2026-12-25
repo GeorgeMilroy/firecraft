@@ -19,6 +19,7 @@ pub mod home;
 pub mod importing;
 pub mod kept;
 pub mod layout;
+pub mod old_key;
 pub mod overview;
 pub mod palette;
 pub mod persist;

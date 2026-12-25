@@ -11,7 +11,7 @@ mod google;
 mod report;
 
 use firecraft_engine::commands::connections::edit::Principals;
-use firecraft_engine::commands::connections::{AddOutput, CheckCredentialOutput, NotSaved};
+use firecraft_engine::commands::connections::{AddOutput, CheckCredentialOutput, NotSaved, OldKey};
 use firecraft_engine::connections::view::{ConnectionView, MethodName, ServiceName};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
@@ -27,8 +27,8 @@ use firecraft_ui_core::app::front::Front;
 use firecraft_ui_core::app::front::adding::{
     Adding, Clipboard, Field, Outcome, Page, Place, Secret,
 };
-use firecraft_ui_core::app::front::saving::Keeping;
 use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::old_key::{once_replaced, when_replaced};
 use firecraft_ui_core::app::suggest::{Chosen, Suggestions};
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -1193,27 +1193,19 @@ impl AppView {
             ),
             theme,
         ))
-        .children(self.saved_goes(view, theme))
+        .children(self.old_key(adding.old_key(), theme))
         .child(self.long_lived(theme))
         .map(|el| self.key_input(el, adding, inputs, theme, cx))
     }
 
-    /// That replacing the key of `view` deletes the one saved in the browser (SEC-076).
-    pub(in crate::app) fn saved_goes(
+    /// Whether replacing the key `key` deletes it here, or who keeps it (SEC-076, SEC-007).
+    pub(in crate::app) fn old_key(
         &self,
-        view: &ConnectionView,
+        key: Option<&OldKey>,
         theme: &Theme,
     ) -> Option<gpui::Stateful<Div>> {
-        let saved = self.front.keeping(view) == Some(Keeping::Saved);
-        saved.then(|| {
-            text(
-                &tr!(
-                    "The key saved in this browser is deleted when it is replaced. The new one is \
-                     kept for this session only, until you save it on the connection's overview."
-                ),
-                theme,
-            )
-        })
+        let said = when_replaced(key?, self.front.platform)?;
+        Some(text(&said, theme))
     }
 
     /// After a paste, what the clipboard may still hold, and the offer to empty it (CON-012).
@@ -1309,7 +1301,7 @@ impl AppView {
             banner("file", Status::Info, &sentence, Vec::new(), theme)
         });
         match outcome {
-            Outcome::Credential(view, kept) => body
+            Outcome::Credential(view, key) => body
                 .child(banner(
                     "saved",
                     Status::Success,
@@ -1320,15 +1312,11 @@ impl AppView {
                     Vec::new(),
                     theme,
                 ))
-                .when(*kept, |el| {
-                    el.child(text(
-                        &tr!(
-                            "The old key was kept, because a saved connection that cannot be read \
-                             may still use it. Settings → Data lists what cannot be read."
-                        ),
-                        theme,
-                    ))
-                })
+                .children(
+                    key.as_ref()
+                        .and_then(|key| once_replaced(key, self.front.platform))
+                        .map(|said| text(&said, theme)),
+                )
                 .child(facts(
                     &[(
                         tr!("Principal"),

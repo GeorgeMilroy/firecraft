@@ -22,7 +22,7 @@ use firecraft_store::records::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{open, real_project_tag, run_test, saved, shown, usable};
+use super::{meant, open, real_project_tag, run_test, shown, usable};
 use crate::command::{Command, Context};
 use crate::connections::view::{
     ConnectionView, LastTest, NOT_READY, SETTING_INVALID, Shown, Tag, TestReport, setting_refused,
@@ -618,7 +618,7 @@ impl Command for AddProject {
             };
             let from = {
                 let mut slot = open(&context).await?;
-                saved(&mut slot, &from_id)?
+                meant(&context, &mut slot, &from_id)?
             };
             let name = name_of(params.name.take(), &params.project_id)?;
             let mut record = new_record(

@@ -23,13 +23,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
-use crate::commands::connections::{open, saved, shown};
+use crate::commands::connections::{meant, open, saved, shown};
 use crate::connections::Held;
 use crate::connections::resources::{
     ALREADY_ADDED, NOT_ADDED, check_bucket, check_database, check_name, instance_host,
     instance_name,
 };
 use crate::connections::view::{ConnectionView, ResourceKindName, parse_id};
+use crate::firestore::writes::check_place;
 use crate::local::{Held as Guard, Slot};
 use crate::safety::resource_kind_text;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -47,7 +48,16 @@ pub struct ResourceOutput {
 /// The saved record of the connection `id`, for a judgement before the body.
 async fn record_of(context: &Context, id: &RecordId) -> Result<ConnectionRecord, Error> {
     let mut slot = open(context).await?;
-    Ok(saved(&mut slot, id)?.record)
+    Ok(meant(context, &mut slot, id)?.record)
+}
+
+/// The connection `id` for a change of what protects its resources. A mark is named by its database
+/// alone, and another project can have one of the same name: the interface says which project it
+/// asked about, and is refused when it does not (SEC-110, LOC-041).
+fn protected(context: &Context, slot: &mut Slot, id: &RecordId) -> Result<Held, Error> {
+    let held = saved(slot, id)?;
+    check_place(context, &held.record)?;
+    Ok(held)
 }
 
 /// Saves `record`, which was made from `held` under the hold `slot`, gives the safety policy its
@@ -290,7 +300,7 @@ impl Command for AddResource {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             let mut slot = open(&context).await?;
-            let held = saved(&mut slot, &id)?;
+            let held = meant(&context, &mut slot, &id)?;
             let record = held.record.clone();
             let addition = Addition::read(&record, &params)?;
             if addition.already_in(&record) {
@@ -359,7 +369,9 @@ impl Command for RemoveResource {
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
-            let record = record_of(context, &id).await?;
+            let mut slot = open(context).await?;
+            let record = protected(context, &mut slot, &id)?.record;
+            drop(slot);
             let resource = Resource {
                 kind: params.kind.into(),
                 name: params.name.clone(),
@@ -376,7 +388,7 @@ impl Command for RemoveResource {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             let mut slot = open(&context).await?;
-            let held = saved(&mut slot, &id)?;
+            let held = protected(&context, &mut slot, &id)?;
             let mut record = held.record.clone();
             let kind: ResourceKind = params.kind.into();
             check_name(&record, kind, &params.name)?;
@@ -465,7 +477,9 @@ impl Command for SetReadOnlyMark {
                 return Ok(None);
             }
             let id = parse_id(&params.connection)?;
-            let record = record_of(context, &id).await?;
+            let mut slot = open(context).await?;
+            let record = protected(context, &mut slot, &id)?.record;
+            drop(slot);
             let resource = Resource {
                 kind: params.kind.into(),
                 name: params.name.clone(),
@@ -482,7 +496,7 @@ impl Command for SetReadOnlyMark {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             let mut slot = open(&context).await?;
-            let held = saved(&mut slot, &id)?;
+            let held = protected(&context, &mut slot, &id)?;
             let mut record = held.record.clone();
             let kind: ResourceKind = params.kind.into();
             check_name(&record, kind, &params.name)?;

@@ -15,7 +15,7 @@ use super::{ACCOUNT, OTHER_ACCOUNT, Rig, id_of, key_file, rig};
 use crate::commands::connections::CheckCredential;
 use crate::connections::view::Tag;
 use crate::settings::SettingChange;
-use crate::{CONFIRMATION_REQUIRED, Caller, Given, StatedChange, StoreNeed};
+use crate::{CONFIRMATION_REQUIRED, Caller, Given, LeadsTo, StatedChange, StoreNeed};
 
 /// One invocation: the command, its parameters and the confirmation given.
 type Call<'a> = (&'a str, Value, Option<&'a str>);
@@ -29,11 +29,17 @@ impl Rig {
         first: &Call<'_>,
         second: &Call<'_>,
     ) -> (Result<Value, Error>, Result<Value, Error>) {
+        let places = [first, second].map(|(id, params, _)| self.place_of_marks(id, params));
+        let [first_place, second_place] = places;
         let held = block_on(self.engine.local_shared().hold(StoreNeed::Open))
             .unwrap()
             .unwrap();
-        let start = |(id, params, confirm): &Call<'_>| {
+        let start = |(id, params, confirm): &Call<'_>, place: Option<LeadsTo>| {
             let given: Vec<String> = confirm.iter().map(|text| (*text).to_owned()).collect();
+            let given = match place {
+                Some(place) => Given::from(given).prepared_for(place),
+                None => Given::from(given),
+            };
             let invocation = self
                 .engine
                 .by(Caller::Interface)
@@ -41,7 +47,7 @@ impl Rig {
             self.spawner.run_until_stalled();
             invocation
         };
-        let (mut first, mut second) = (start(first), start(second));
+        let (mut first, mut second) = (start(first, first_place), start(second, second_place));
         drop(held);
         self.spawner.run_until_stalled();
         (
@@ -392,4 +398,230 @@ fn an_import_confirmed_for_other_values_than_those_kept_now_changes_nothing() {
         .unwrap();
     assert_eq!(rig.list()[0]["environment"], "development");
     assert_eq!(rig.setting(DAYS), 30);
+}
+
+/// Every command that changes what a connection is, what protects it or what is kept for it, with
+/// the confirmation it asks for: `id` leads to `demo-project`, with the database `orders` added by
+/// hand and marked.
+fn on_connection(id: &str) -> Vec<(&'static str, Value, Option<&'static str>)> {
+    let orders = json!({ "connection": id, "kind": "firestore_database", "name": "orders" });
+    let mut unmark = orders.clone();
+    super::merge(&mut unmark, &json!({ "read_only": false }));
+    let invoices = json!({ "connection": id, "kind": "firestore_database", "name": "invoices" });
+    let query = json!({
+        "firecraft": "query", "formatVersion": 1, "parent": "",
+        "structuredQuery": { "from": [{ "collectionId": "users" }] },
+    });
+    let view = json!({
+        "service": "firestore", "pattern": "users", "name": "Paid",
+        "view": {
+            "view_kind": "table", "columns": "[]", "sort": "[]", "filter": "[\"total\"]",
+            "preview": "{}",
+        },
+        "filter_values": { "connection": id, "database": "orders", "values": "[7]" },
+    });
+    let scoped = |scope: Value| json!({ "name": "All", "query": query, "scope": scope });
+    let key = key_file(OTHER_ACCOUNT, 12);
+    vec![
+        ("connections.read_only_marks.set", unmark, Some("orders")),
+        ("connections.resources.remove", orders, Some("orders")),
+        ("connections.resources.add", invoices, None),
+        (
+            "connections.update",
+            json!({ "connection": id, "environment": "development" }),
+            Some("Shop"),
+        ),
+        (
+            "connections.set_credential",
+            json!({ "connection": id, "key": key }),
+            Some("Shop"),
+        ),
+        (
+            "connections.check_credential",
+            json!({ "connection": id, "key": key }),
+            None,
+        ),
+        ("connections.duplicate", json!({ "connection": id }), None),
+        (
+            "connections.add_project",
+            json!({ "from": id, "project_id": "demo-other", "environment": "staging" }),
+            None,
+        ),
+        (
+            "connections.credential_users",
+            json!({ "connection": id }),
+            None,
+        ),
+        (
+            "firestore.queries.save",
+            scoped(json!({ "databases": [{ "connection": id, "database": "orders" }] })),
+            None,
+        ),
+        (
+            "firestore.queries.save",
+            scoped(json!({ "connection": id })),
+            None,
+        ),
+        ("data_views.save", view, None),
+        (
+            "connections.remove_credential",
+            json!({ "connection": id }),
+            Some("Shop"),
+        ),
+        (
+            "connections.remove",
+            json!({ "connection": id }),
+            Some("Shop"),
+        ),
+    ]
+}
+
+/// What was chosen while the connection led to another project is not done to this one, whatever
+/// text confirms it; what was chosen here is (LOC-041).
+#[test]
+fn what_was_chosen_for_another_project_changes_nothing_of_this_one() {
+    covers!("LOC-041", "SEC-110", "SEC-131", "CON-054", "CON-101");
+    let marked = || {
+        let rig = rig();
+        let id = id_of(&rig.add_key(&json!({ "name": "Shop", "environment": "production" })));
+        let database = json!({ "connection": id, "kind": "firestore_database", "name": "orders" });
+        rig.run("connections.resources.add", &database).unwrap();
+        let mut marks = database;
+        super::merge(&mut marks, &json!({ "read_only": true }));
+        rig.run("connections.read_only_marks.set", &marks).unwrap();
+        (rig, id)
+    };
+    let given = |text: Option<&str>, project: &str| {
+        let texts: Vec<String> = text.iter().map(|text| (*text).to_owned()).collect();
+        Given::from(texts).prepared_for(LeadsTo::real(project))
+    };
+    let (rig, id) = marked();
+    let before = (rig.list(), rig.stored("credentials"));
+    for (command, params, text) in on_connection(&id) {
+        let refused = rig.given(command, &params, given(text, "demo-other"));
+        assert_eq!(
+            super::code(refused),
+            "connections.changed_meanwhile",
+            "{command}"
+        );
+        assert_eq!((rig.list(), rig.stored("credentials")), before, "{command}");
+    }
+    for family in ["saved_queries", "saved_views"] {
+        assert_eq!(rig.stored(family), 0, "{family}");
+    }
+    for (at, (command, ..)) in on_connection(&id).iter().enumerate() {
+        let (rig, id) = marked();
+        let (_, params, text) = on_connection(&id).swap_remove(at);
+        let done = rig.given(command, &params, given(text, "demo-project"));
+        assert!(done.is_ok(), "{command}: {done:?}");
+    }
+}
+
+/// A mark is named by its database alone, so the interface has to say of which project it is.
+#[test]
+fn the_interface_changes_no_mark_without_saying_whose_it_is() {
+    covers!("SEC-110", "LOC-041");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({ "name": "Shop" })));
+    let database = json!({ "connection": id, "kind": "firestore_database", "name": "orders" });
+    rig.run("connections.resources.add", &database).unwrap();
+    let mut marks = database.clone();
+    super::merge(&mut marks, &json!({ "read_only": true }));
+    for (command, params) in [
+        ("connections.read_only_marks.set", marks),
+        ("connections.resources.remove", database),
+    ] {
+        let before = rig.list();
+        let refused = rig.given(command, &params, Given::default());
+        assert_eq!(super::code(refused), "safety.place_unstated", "{command}");
+        assert_eq!(rig.list(), before, "{command}");
+        // The command line names the connection itself, and says nothing more.
+        rig.run_as(Caller::Cli, command, &params, Some("orders"))
+            .unwrap();
+        assert_ne!(rig.list(), before, "{command}");
+    }
+}
+
+/// The connections that go with a credential are those the question named, where they led.
+#[test]
+fn a_credential_is_removed_only_with_the_connections_that_were_named() {
+    covers!("CON-109", "SEC-131", "LOC-041");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({ "name": "Shop" })));
+    let params = json!({ "connection": id });
+    let place = || LeadsTo::real("demo-project");
+    let shown = |going: Vec<(String, LeadsTo)>| {
+        let change = StatedChange::removed_with_credential(&going);
+        Given::of(vec!["Shop".to_owned()], vec![change])
+    };
+    let copy = rig
+        .run(
+            "connections.duplicate",
+            &json!({ "connection": id, "name": "Copy" }),
+        )
+        .unwrap();
+    let copy = copy["id"].as_str().unwrap().to_owned();
+    let command = "connections.remove_credential";
+    for going in [
+        vec![(id.clone(), place())],
+        vec![
+            (id.clone(), place()),
+            (copy.clone(), LeadsTo::real("demo-other")),
+        ],
+    ] {
+        let refused = rig.given(command, &params, shown(going));
+        assert!(is_outdated(&unconfirmed(refused)));
+        assert_eq!(rig.list().len(), 2);
+    }
+    // In whatever order they are named.
+    let both = vec![(copy, place()), (id, place())];
+    rig.given(command, &params, shown(both)).unwrap();
+    assert!(rig.list().is_empty());
+}
+
+/// Before a key goes the engine says whether the same key is still saved here afterwards, and for
+/// how many connections; after it went, the same.
+#[test]
+fn what_becomes_of_a_key_is_said_before_and_after_it_goes() {
+    covers!("SEC-076", "CON-054", "CON-101", "CON-109", "SEC-007");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({ "name": "Shop" })));
+    let of = json!({ "connection": id });
+    let users = || rig.run("connections.credential_users", &of).unwrap()["key"].clone();
+    let key = |destroyed: bool, others: u64, copies: u64| {
+        json!({
+            "on_device": true, "destroyed": destroyed, "other_connections": others,
+            "other_copies": copies, "kept_for_unreadable": false,
+        })
+    };
+    assert_eq!(users(), key(true, 0, 0));
+    let copy = json!({ "connection": id, "name": "Copy" });
+    let copy = rig.run("connections.duplicate", &copy).unwrap()["id"].clone();
+    // The same file, given once more; and the key of another account, which is another one.
+    let twin = id_of(&rig.add_key(&json!({ "name": "Twin" })));
+    rig.add_key(&json!({ "name": "Next", "key": key_file(OTHER_ACCOUNT, 12) }));
+    assert_eq!(users(), key(false, 1, 1));
+
+    let replace = json!({ "connection": id, "key": key_file(OTHER_ACCOUNT, 13) });
+    let checked = rig.run("connections.check_credential", &replace).unwrap();
+    assert_eq!(checked["old_key"], key(false, 1, 1));
+    let replaced = rig
+        .confirmed("connections.set_credential", &replace, "Shop")
+        .unwrap();
+    assert_eq!(replaced["old_key"], key(false, 1, 1));
+    assert_eq!(rig.stored("credentials"), 4);
+
+    let copy = json!({ "connection": copy });
+    let asked = unconfirmed(rig.run("connections.remove", &copy));
+    assert_eq!(asked.fact("other_copies"), Some(1_u64.into()));
+    assert_eq!(asked.fact("credential_destroyed"), Some(true.into()));
+    let asked = unconfirmed(rig.run("connections.remove_credential", &copy));
+    assert_eq!(asked.fact("other_copies"), Some(1_u64.into()));
+    let removed = rig
+        .confirmed("connections.remove_credential", &copy, "Copy")
+        .unwrap();
+    assert_eq!(removed["others"], 1);
+    let twin = json!({ "connection": twin });
+    let removed = rig.confirmed("connections.remove", &twin, "Twin").unwrap();
+    assert_eq!(removed["key"], key(true, 0, 0));
 }

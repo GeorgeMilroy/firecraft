@@ -1019,7 +1019,7 @@ fn the_lock_follows_the_database_that_is_shown() {
     let mark = json!({
         "connection": id, "kind": "firestore_database", "name": "reports", "read_only": true,
     });
-    rig.call::<SetReadOnlyMark>(serde_json::from_value(mark).unwrap())
+    rig.call_elsewhere::<SetReadOnlyMark>(serde_json::from_value(mark).unwrap(), "")
         .unwrap();
     let mut stage = rig.mount(window(1_280.0, 900.0));
     browse(&rig, &mut stage, "Shop, live");

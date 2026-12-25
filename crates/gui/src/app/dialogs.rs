@@ -619,6 +619,16 @@ impl AppView {
                     ),
                     Tone::Danger,
                 ),
+                // Another connection has the same key saved, so it is not said to be destroyed.
+                Some((target, _)) if front.editing.credential.key_stays() => (
+                    tr!("Remove the key of {name}?", name = target.name.as_str()),
+                    tr!(
+                        "The credential with the service account key {principal} is removed, and \
+                         every connection that uses it is removed with its settings:",
+                        principal = connections::principal(target)
+                    ),
+                    Tone::Danger,
+                ),
                 Some((target, _)) => (
                     tr!("Remove the key of {name}?", name = target.name.as_str()),
                     tr!(
@@ -1002,7 +1012,7 @@ impl AppView {
                 (
                     asked.map_or_else(body, |(view, check)| {
                         replace_body(view, check, stacked, body(), theme)
-                            .children(self.saved_goes(view, theme))
+                            .children(self.old_key(check.old_key.as_ref(), theme))
                     }),
                     danger(tr!("Replace the credential")),
                 )
@@ -1126,11 +1136,19 @@ impl AppView {
                                 say(id, Type::MonoSmall, c.text_secondary, theme).into_any_element()
                             }
                         }))
-                        .child(text(&tr!(
-                            one: "{count} connection is removed, and the credential is destroyed. This cannot be undone.",
-                            other: "{count} connections are removed, and the credential is destroyed. This cannot be undone.",
-                            count = users.len(),
-                        )))
+                        .child(text(&if flow.key_stays() {
+                            tr!(
+                                one: "{count} connection is removed with the credential. This cannot be undone.",
+                                other: "{count} connections are removed with the credential. This cannot be undone.",
+                                count = users.len(),
+                            )
+                        } else {
+                            tr!(
+                                one: "{count} connection is removed, and the credential is destroyed. This cannot be undone.",
+                                other: "{count} connections are removed, and the credential is destroyed. This cannot be undone.",
+                                count = users.len(),
+                            )
+                        }))
                         .children(
                             flow.saved
                                 .map(SavedWith::sentences)
@@ -1275,10 +1293,9 @@ impl AppView {
             }
         };
         let names: Vec<&str> = sign_out
-            .target
+            .going
             .iter()
-            .flat_map(|target| &target.connections)
-            .filter_map(|id| self.front.connections.get(id))
+            .filter_map(|(id, _)| self.front.connections.get(id))
             .map(|view| view.name.as_str())
             .collect();
         let google = if statement.revokes {

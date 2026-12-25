@@ -66,7 +66,8 @@ impl StatedChange {
 
     /// Replacing a connection's credential (CON-101): every fact the question shows, as
     /// `connections.check_credential` gives them. That is how the connection signs in now, the
-    /// account and the label of its credential and of the new one, and how the two compare.
+    /// account and the label of its credential and of the new one, how the two compare, and what
+    /// becomes of the key it uses now.
     #[must_use]
     pub fn credential(checked: &CheckCredentialOutput) -> Self {
         let value = |shown| serde_json::to_value(shown).unwrap_or_default();
@@ -74,6 +75,7 @@ impl StatedChange {
             what: "credential".to_owned(),
             before: serde_json::json!({
                 "method": checked.old_method, "principal": value(&checked.old),
+                "key": checked.old_key,
             }),
             after: serde_json::json!({
                 "principal": value(&checked.new), "principals": checked.principals,
@@ -88,6 +90,21 @@ impl StatedChange {
         Self {
             what: "passphrase".to_owned(),
             before: serde_json::json!({ "connections": connections, "unnamed": unnamed }),
+            after: Value::Null,
+        }
+    }
+
+    /// Removing a credential with the connections `going` that use it (CON-109, CON-106): which they
+    /// are, by ID, and where each leads.
+    #[must_use]
+    pub fn removed_with_credential(going: &[(String, LeadsTo)]) -> Self {
+        let connections: serde_json::Map<String, Value> = going
+            .iter()
+            .map(|(id, leads)| (id.clone(), leads.stated()))
+            .collect();
+        Self {
+            what: "connections_removed".to_owned(),
+            before: connections.into(),
             after: Value::Null,
         }
     }
@@ -193,6 +210,15 @@ impl LeadsTo {
             project: id.to_owned(),
             place: Place::Google,
         }
+    }
+
+    /// The same as a value to compare.
+    fn stated(&self) -> Value {
+        let emulator = match &self.place {
+            Place::Google => Value::Null,
+            Place::Emulator(address) => serde_json::json!({ "firestore": address }),
+        };
+        serde_json::json!({ "project": self.project, "emulator": emulator })
     }
 
     /// The project's ID.

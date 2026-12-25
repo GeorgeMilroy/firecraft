@@ -14,6 +14,7 @@ pub mod adding;
 pub mod capturing;
 pub mod data;
 pub mod editing;
+mod elsewhere;
 pub mod firestore;
 pub mod going;
 pub mod home;
@@ -63,6 +64,7 @@ use self::tabs::{Opens, TabQuestion};
 use self::vault::Vault;
 use super::add::methods::Method;
 use super::capability::{Browser, NotCanonical};
+use super::confirming::Standing;
 use super::connections::{self, Connections, Mixed};
 use super::emulators::Emulators;
 use super::following::ended;
@@ -269,6 +271,8 @@ pub struct Front {
     pub editing: Editing,
     /// The read-only marks of databases, and those added by hand.
     pub marking: marking::Marking,
+    /// The saved connections as the open questions about a removal were asked of them.
+    standing: Option<Standing>,
     /// Saving the key of a connection in the browser.
     pub saving: saving::Saving,
     pub emulators: Emulators,
@@ -353,6 +357,7 @@ impl Front {
             home: Home::default(),
             editing: Editing::default(),
             marking: marking::Marking::default(),
+            standing: None,
             saving: saving::Saving::default(),
             emulators: Emulators::default(),
             overview: Overview::default(),
@@ -440,6 +445,7 @@ impl Front {
         self.emulators.follow();
         self.overview.follow(&self.connections);
         self.with_adding(|_, _| {});
+        self.follow_questions();
 
         self.follow_withheld();
         let mut gone = changes.connections.went.clone();
@@ -1028,7 +1034,10 @@ impl Front {
                 self.accounts.list(&self.engine, &account);
             }
             Action::CancelProjectList(account) => self.accounts.cancel_listing(&account),
-            Action::SignOut(account) => self.accounts.ask_sign_out(&self.engine, &account),
+            Action::SignOut(account) => {
+                let listed = self.connections.listed();
+                self.accounts.ask_sign_out(&self.engine, &account, listed);
+            }
             Action::AddFromAccount(account, project) => {
                 self.accounts.ask_add(&account, project.as_deref());
             }
@@ -1333,6 +1342,8 @@ impl Front {
             }
             Action::RemoveConnection(id) => {
                 if let Some(view) = self.connections.get(&id) {
+                    // What the last one said of a key that stays may be over with this one.
+                    self.editing.outcomes.clear();
                     self.home.ask_remove(engine, view);
                 }
             }
@@ -1347,9 +1358,11 @@ impl Front {
                     return;
                 };
                 self.editing.outcomes.clear();
+                self.home.outcomes.clear();
                 match (CredentialRemoval::of(view), &view.credential) {
                     (Some(CredentialRemoval::SignOut), Some(account)) => {
-                        self.accounts.ask_sign_out(engine, account);
+                        let listed = self.connections.listed();
+                        self.accounts.ask_sign_out(engine, account, listed);
                     }
                     (Some(removal), _) => self.editing.credential.ask(engine, view, removal),
                     (None, _) => {}

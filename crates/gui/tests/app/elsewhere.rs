@@ -17,8 +17,21 @@ use crate::rig::{OTHER_PROJECT, Rig};
 use crate::several::peopled;
 use crate::shell::{is_sound, is_walked, windows};
 
-/// Imports the connection `name` over the one there is, as one to the other project.
+/// Imports the connection `name` over the one there is, as one to the other project, and has the
+/// window take it in.
 fn leads_elsewhere(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    turned(rig, name);
+    rig.settle(stage);
+    rig.network.forget_sent();
+}
+
+/// The same as another window does it, which this one has not taken in yet.
+pub fn turned(rig: &Rig, name: &str) {
+    turned_to(rig, name, OTHER_PROJECT);
+}
+
+/// The same with the project `project`.
+pub fn turned_to(rig: &Rig, name: &str, project: &str) {
     let of = rig.connections().into_iter().find(|it| it.name == name);
     let id = of.unwrap().id;
     let file = rig
@@ -29,7 +42,7 @@ fn leads_elsewhere(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     let mut file: Value = serde_json::from_str(&file.contents).unwrap();
     let all = file.get_mut("connections").unwrap().as_array_mut().unwrap();
     all.retain(|it| it["id"] == json!(id));
-    *all.first_mut().unwrap().get_mut("projectId").unwrap() = json!(OTHER_PROJECT);
+    *all.first_mut().unwrap().get_mut("projectId").unwrap() = json!(project);
     let of = ["environment", "credential", "hosts"];
     rig.call::<Import>(ImportParams {
         contents: file.to_string(),
@@ -44,8 +57,6 @@ fn leads_elsewhere(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
         queries: Default::default(),
     })
     .unwrap();
-    rig.settle(stage);
-    rig.network.forget_sent();
 }
 
 const WHY: &str = "is of another project now";

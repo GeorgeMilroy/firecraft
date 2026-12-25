@@ -160,6 +160,22 @@ pub enum Saved {
     OldKeptForUnreadable,
 }
 
+/// What becomes of a service account key when one connection no longer uses it, by its removal or by
+/// the replacement of its credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GivenUp {
+    /// The key is saved on this device for this connection, and not only held for the session.
+    pub on_device: bool,
+    /// It is deleted: no other connection uses it as it is kept.
+    pub destroyed: bool,
+    /// How many other connections use it as it is kept.
+    pub others: usize,
+    /// How many other connections have the same key saved on this device once more.
+    pub copies: usize,
+    /// It would be deleted, but some saved connections cannot be read and one of them may name it.
+    pub kept_for_unreadable: bool,
+}
+
 /// The credential that a save or a removal leaves without a readable user.
 enum Unused {
     /// None: the connection named none, another connection uses it, or it outlives its
@@ -484,6 +500,77 @@ impl Keeper {
             (true, true) => Unused::Goes(old),
             (true, false) => Unused::Kept,
         })
+    }
+
+    /// What becomes of the service account key of the connection `id` when it no longer uses it:
+    /// what [`Keeper::save`] with another credential and [`Keeper::remove`] do with it. `None` when
+    /// it has none, or its credential is of another kind.
+    ///
+    /// # Errors
+    ///
+    /// The store's error.
+    pub async fn given_up(&self, store: &Store, id: &RecordId) -> Result<Option<GivenUp>, Error> {
+        let stored = self.connection(store, id).await?;
+        let Some(key) = stored.and_then(|stored| stored.credential) else {
+            return Ok(None);
+        };
+        let kept = self.credential(store, &key).await?;
+        if !matches!(kept, Some(CredentialRecord::ServiceAccountKey(_))) {
+            return Ok(None);
+        }
+        let on_device = match self.home {
+            CredentialHome::Vault => true,
+            CredentialHome::Session | CredentialHome::Passphrase => {
+                let saved = self.saved_on_device(store, std::slice::from_ref(&key));
+                saved.await?.named.contains(&key)
+            }
+        };
+        let users = self.users(store, |named| *named == key).await?;
+        let copies = self.copies(store, &key).await?;
+        let unused = self.unused(store, key).await?;
+        Ok(Some(GivenUp {
+            on_device,
+            destroyed: matches!(unused, Unused::Goes(_)),
+            others: users.saturating_sub(1),
+            copies,
+            kept_for_unreadable: matches!(unused, Unused::Kept),
+        }))
+    }
+
+    /// How many connections have the service account key that is kept as `id` saved on this device
+    /// under another ID: the same key file was given more than once. A key file that names no key
+    /// cannot be told from another.
+    ///
+    /// # Errors
+    ///
+    /// The store's error.
+    pub async fn copies(&self, store: &Store, id: &RecordId) -> Result<usize, Error> {
+        let Some(CredentialRecord::ServiceAccountKey(key)) = self.credential(store, id).await?
+        else {
+            return Ok(0);
+        };
+        if key.key_id.is_none() {
+            return Ok(0);
+        }
+        let kept = self.credentials(store).await?.into_iter();
+        let same = kept.filter_map(|other| match other {
+            CredentialRecord::ServiceAccountKey(other)
+                if other.key_id == key.key_id && other.client_email == key.client_email =>
+            {
+                other.id.filter(|other| other != id)
+            }
+            _ => None,
+        });
+        let same: Vec<RecordId> = same.collect();
+        self.users(store, |named| same.contains(named)).await
+    }
+
+    /// How many readable connections name a credential that `is` one of those looked for.
+    async fn users(&self, store: &Store, is: impl Fn(&RecordId) -> bool) -> Result<usize, Error> {
+        let listing = store.list::<Connections>().await?;
+        let named = listing.records.iter();
+        let named = named.filter_map(|listed| listed.record.credential.as_ref());
+        Ok(named.filter(|named| is(named)).count())
     }
 
     /// The connection `id`, if it is stored and readable.

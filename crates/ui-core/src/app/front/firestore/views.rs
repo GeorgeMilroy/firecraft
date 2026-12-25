@@ -14,11 +14,14 @@ use firecraft_engine::commands::data_views::{
     SavedViewShown,
 };
 use firecraft_engine::commands::view_state::{Service, VIEW_TOO_LARGE, ViewState};
-use firecraft_engine::{Changes, Invocation, Invoker, STORE_UNAVAILABLE, StoreState};
+use firecraft_engine::{
+    Changes, Given, Invocation, Invoker, LeadsTo, STORE_UNAVAILABLE, StoreState,
+};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
 use super::spot::Spot;
+use crate::app::confirming::overtaken;
 use crate::app::data::{Statement, failure, statement_by};
 use crate::app::following::ended;
 use crate::app::view::{Load, report};
@@ -243,21 +246,37 @@ impl Views {
 
     // ----- saving -------------------------------------------------------------------------------
 
-    fn send(&mut self, engine: &Invoker, deed: ViewDeed, of: Of, params: SaveParams) {
+    /// Sends `params`, prepared from what was read where `place` says.
+    fn send(
+        &mut self,
+        engine: &Invoker,
+        deed: ViewDeed,
+        of: Of,
+        params: SaveParams,
+        place: Option<LeadsTo>,
+    ) {
         if self.is_sending() {
             return;
         }
         self.refused = None;
-        self.sending = Some((deed, of, engine.call::<Save>(params)));
+        let given = Given::default();
+        let given = match place {
+            Some(place) => given.prepared_for(place),
+            None => given,
+        };
+        let running = engine.call_confirming::<Save>(params, given);
+        self.sending = Some((deed, of, running));
     }
 
-    /// Saves `view` under the name in `deed`, with the values of its filter apart.
+    /// Saves `view` under the name in `deed`, with the values of its filter apart: they are of the
+    /// connection's data, which was read where `place` says.
     pub(super) fn save(
         &mut self,
         engine: &Invoker,
         of: Of,
         deed: ViewDeed,
         (view, values): (ViewState, Option<String>),
+        place: Option<LeadsTo>,
     ) {
         let ViewDeed::Save { name, replace, .. } = &deed else {
             return;
@@ -273,7 +292,7 @@ impl Views {
             replace: *replace,
             ..unchanged(&of)
         };
-        self.send(engine, deed, of, params);
+        self.send(engine, deed, of, params, place);
     }
 
     /// Renames a view, or has it be the default or not.
@@ -291,7 +310,7 @@ impl Views {
             },
             _ => return,
         };
-        self.send(engine, deed, of, params);
+        self.send(engine, deed, of, params, None);
     }
 
     /// Says that `deed` cannot be done, and why.
@@ -432,6 +451,7 @@ fn refusal(error: &Error) -> String {
              more than 64 KiB."
         )
     } else {
-        failure(error).message
+        // The connection leads elsewhere: its values are not saved for what took its place.
+        overtaken(error).unwrap_or_else(|| failure(error).message)
     }
 }

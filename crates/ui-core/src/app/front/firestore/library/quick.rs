@@ -1,8 +1,8 @@
 //! Saving a query in one step, under a name made from its collection and the time (FS-213).
 
-use firecraft_engine::Invoker;
 use firecraft_engine::commands::saved_queries::{MAX_NAME_CHARACTERS, NAME_EXISTS};
 use firecraft_engine::connections::view::ConnectionView;
+use firecraft_engine::{Invoker, LeadsTo};
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::Query;
 
@@ -62,6 +62,7 @@ impl Library {
             query: Some(query),
             mark: Some(mark),
             connection: view.id.clone(),
+            leads: Some(LeadsTo::of(view)),
             database: spot.database.clone(),
             number: 0,
             waits: None,

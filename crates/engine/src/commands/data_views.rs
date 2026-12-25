@@ -22,6 +22,7 @@ use super::usage_history::copy_facts;
 use super::view_state::{Service, ViewState, bounded};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::view::{UNKNOWN, parse_id};
+use crate::firestore::writes::connection_changed;
 use crate::local::views::Views;
 use crate::local::{Held, Slot};
 use crate::spec::{CommandMeta, StoreNeed};
@@ -348,6 +349,7 @@ pub struct Save;
 
 /// The filter values as the store keeps them: on a connection that is saved.
 async fn values_to_store(
+    context: &Context,
     slot: &mut Slot,
     values: Option<FilterValues>,
 ) -> Result<Option<StoredValues>, Error> {
@@ -357,13 +359,16 @@ async fn values_to_store(
     bounded(values.values.len())?;
     let connection_id = parse_id(&values.connection)?;
     let store = slot.store()?;
-    if matches!(
-        store
-            .get::<Connections>(&connection_id.record_key())
-            .await?,
-        Found::Missing
-    ) {
-        return Err(Error::new(Category::NotFound, UNKNOWN));
+    match store
+        .get::<Connections>(&connection_id.record_key())
+        .await?
+    {
+        Found::Missing => return Err(Error::new(Category::NotFound, UNKNOWN)),
+        // They were typed for the project it led to then (LOC-041).
+        Found::Present(record) if !context.given().fits(&record) => {
+            return Err(connection_changed());
+        }
+        Found::Present(_) | Found::Unreadable(_) => {}
     }
     Ok(Some(StoredValues {
         connection_id,
@@ -404,7 +409,7 @@ impl Command for Save {
                 ));
             }
             let mut slot: Held<Slot> = context.hold(StoreNeed::Open).await?;
-            let values = values_to_store(&mut slot, params.filter_values).await?;
+            let values = values_to_store(&context, &mut slot, params.filter_values).await?;
             let views = read(&context, &mut slot).await?.views;
             let old = find(&views, params.service, &params.pattern, &name);
             let renamed = new_name.as_ref().is_some_and(|new| *new != name);

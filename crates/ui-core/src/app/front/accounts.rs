@@ -14,13 +14,15 @@ use firecraft_engine::commands::google::{
 };
 use firecraft_engine::commands::projects::{List, ListParams, ProjectView};
 use firecraft_engine::connections::google::{AccountView, DECISION_EXPIRED, NO_DECISION};
-use firecraft_engine::connections::view::Tag;
+use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
 use firecraft_engine::{
-    CONFIRMATION_REQUIRED, Changes, Invocation, Invoker, Options, STORE_UNAVAILABLE, StoreState,
+    CONFIRMATION_REQUIRED, Changes, Given, Invocation, Invoker, LeadsTo, STORE_UNAVAILABLE,
+    StatedChange, StoreState,
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
+use crate::app::confirming::overtaken;
 use crate::app::following::{all_ended, ended};
 use crate::app::google::{Listing, Statement, address, failure, found, project_matches};
 use crate::app::view::{self, ErrorReport, Load};
@@ -50,6 +52,8 @@ impl Adding {
 pub struct SignOut {
     pub target: Option<AccountView>,
     pub statement: Option<Load<Statement>>,
+    /// The connections that go with it, with where each led when the question was asked.
+    pub going: Vec<(String, LeadsTo)>,
     asking: Option<Invocation<RemoveCredentialOutput>>,
     /// The accounts being signed out, each until its own answer.
     running: Vec<(String, Invocation<RemoveCredentialOutput>)>,
@@ -195,7 +199,7 @@ impl Accounts {
         }
         for (address, result) in all_ended(&mut self.sign_out.running) {
             self.stale = true;
-            self.outcomes.push(signed_out(address, result));
+            self.outcomes.extend(signed_out(address, result));
         }
         let mut answers = Vec::new();
         self.answering.retain_mut(|running| {
@@ -422,18 +426,33 @@ impl Accounts {
     }
 
     /// Asks the engine what signing `id` out would do, for the dialog that confirms it
-    /// (CON-109).
-    pub fn ask_sign_out(&mut self, engine: &Invoker, id: &str) {
+    /// (CON-109). `listed` are the saved connections, of which those of the account go too.
+    pub fn ask_sign_out(&mut self, engine: &Invoker, id: &str, listed: &[ConnectionView]) {
         let Some(account) = self.account(id).cloned() else {
             return;
         };
+        self.sign_out.target = Some(account);
+        self.outcomes.clear();
+        self.ask_again(engine, listed);
+    }
+
+    /// Asks once more what the open question says, since what it depends on changed.
+    pub(super) fn ask_again(&mut self, engine: &Invoker, listed: &[ConnectionView]) {
+        let Some(account) = &self.sign_out.target else {
+            return;
+        };
+        let uses = |view: &&ConnectionView| {
+            view.method == MethodName::GoogleSignIn && view.credential.as_ref() == Some(&account.id)
+        };
+        let going = listed.iter().filter(uses);
+        self.sign_out.going = going
+            .map(|view| (view.id.clone(), LeadsTo::of(view)))
+            .collect();
         self.sign_out.asking = Some(engine.call::<RemoveCredential>(RemoveCredentialParams {
             connection: None,
             account: Some(account.id.clone()),
         }));
-        self.sign_out.target = Some(account);
         self.sign_out.statement = Some(Load::Loading);
-        self.outcomes.clear();
     }
 
     /// Signs the account of the open dialog out, once its statement was read.
@@ -441,13 +460,14 @@ impl Accounts {
         if let (Some(target), Some(Load::Ready(statement))) =
             (&self.sign_out.target, &self.sign_out.statement)
         {
-            let options = Options::default().confirmed(statement.confirm_text(target));
-            let running = engine.call_with::<RemoveCredential>(
+            let going = StatedChange::removed_with_credential(&self.sign_out.going);
+            let given = Given::of(vec![statement.confirm_text(target)], vec![going]);
+            let running = engine.call_confirming::<RemoveCredential>(
                 RemoveCredentialParams {
                     connection: None,
                     account: Some(target.id.clone()),
                 },
-                options,
+                given,
             );
             self.sign_out.running.push((address(target), running));
             self.cancel_sign_out();
@@ -478,11 +498,30 @@ impl Accounts {
         self.sign_out.target = None;
         self.sign_out.statement = None;
         self.sign_out.asking = None;
+        self.sign_out.going.clear();
     }
 }
 
-/// How signing `address` out ended.
-fn signed_out(address: String, result: Result<RemoveCredentialOutput, Error>) -> Outcome {
+/// How signing `address` out ended, and that another sign-in of the account is still held.
+fn signed_out(address: String, result: Result<RemoveCredentialOutput, Error>) -> Vec<Outcome> {
+    let others = result.as_ref().map_or(0, |output| output.others);
+    let held = (others > 0).then(|| {
+        let text = tr!(
+            one: "FireCraft still holds {count} other sign-in of {address}, with another client. \
+                  Sign it out by itself.",
+            other: "FireCraft still holds {count} other sign-ins of {address}, with other clients. \
+                    Sign each out by itself.",
+            count = others,
+            address = address.as_str(),
+        );
+        Outcome::Said(Status::Info, text)
+    });
+    std::iter::once(ended_in(address, result))
+        .chain(held)
+        .collect()
+}
+
+fn ended_in(address: String, result: Result<RemoveCredentialOutput, Error>) -> Outcome {
     match result {
         Ok(output) => match output.revocation {
             Some(Revocation::Confirmed) => Outcome::Said(
@@ -505,13 +544,16 @@ fn signed_out(address: String, result: Result<RemoveCredentialOutput, Error>) ->
                 page: output.manual_page.unwrap_or_default().to_owned(),
             },
         },
-        Err(error) => Outcome::Failed(view::stated(
-            &error,
-            tr!(
-                "{address} was not signed out: {failure}.",
-                address = address,
-                failure = failure(&error)
+        Err(error) => Outcome::Failed(match overtaken(&error) {
+            Some(overtaken) => view::stated_alone(&error, overtaken),
+            None => view::stated(
+                &error,
+                tr!(
+                    "{address} was not signed out: {failure}.",
+                    address = address,
+                    failure = failure(&error)
+                ),
             ),
-        )),
+        }),
     }
 }

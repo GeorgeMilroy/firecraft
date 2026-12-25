@@ -6,6 +6,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue};
 use firecraft_ports::PlatformKind;
 
+use super::confirming::overtaken;
 use super::view::{self, ErrorReport};
 use crate::wire;
 
@@ -16,6 +17,8 @@ pub struct Removal {
     pub destroyed: bool,
     /// How many other connections use the credential, which stays.
     pub others: u64,
+    /// The key stays only because a saved connection that cannot be read may use it (LOC-015).
+    pub unreadable: bool,
     /// A pasted token is discarded.
     pub token: bool,
     /// A Google sign-in stays until it is signed out.
@@ -30,6 +33,8 @@ pub struct SavedWith {
     pub undo_lost: u64,
     /// The copy kept before a migration is deleted too.
     pub copy: bool,
+    /// How many other connections have the same key saved by themselves, which stays.
+    pub key_copies: u64,
 }
 
 impl SavedWith {
@@ -39,11 +44,13 @@ impl SavedWith {
         if error.code() != CONFIRMATION_REQUIRED {
             return None;
         }
+        let count = |name: &str| match error.fact(name) {
+            Some(FactValue::Unsigned(count)) => count,
+            _ => 0,
+        };
         Some(Self {
-            undo_lost: match error.fact(wire!("undo_lost")) {
-                Some(FactValue::Unsigned(count)) => count,
-                _ => 0,
-            },
+            undo_lost: count(wire!("undo_lost")),
+            key_copies: count(wire!("other_copies")),
             copy: matches!(
                 error.fact(wire!("deletes_premigration_copy")),
                 Some(FactValue::Flag(true))
@@ -51,9 +58,10 @@ impl SavedWith {
         })
     }
 
-    /// What goes, a sentence each.
+    /// What goes, and which key stays, a sentence each.
     #[must_use]
     pub fn sentences(self) -> Vec<String> {
+        let key = key_stays(self.key_copies);
         let undo = (self.undo_lost > 0).then(|| {
             tr!(
                 one: "{count} change made with FireCraft can no longer be undone.",
@@ -67,8 +75,23 @@ impl SavedWith {
                  upgrade that has not finished can no longer go back to it."
             )
         });
-        undo.into_iter().chain(copy).collect()
+        key.into_iter().chain(undo).chain(copy).collect()
     }
+}
+
+/// That the same key is still saved here for `copies` other connections, if it is: whoever removes
+/// one that leaked is not told that it is gone (SEC-007).
+#[must_use]
+pub fn key_stays(copies: u64) -> Option<String> {
+    (copies > 0).then(|| {
+        tr!(
+            one: "The same key stays saved here for {count} other connection, which was given it \
+                  separately.",
+            other: "The same key stays saved here for {count} other connections, which were given \
+                    it separately.",
+            count = copies,
+        )
+    })
 }
 
 impl Removal {
@@ -86,6 +109,7 @@ impl Removal {
             destroyed: flag(wire!("credential_destroyed")),
             others,
             token: flag(wire!("token_discarded")),
+            unreadable: flag(wire!("kept_for_unreadable")),
             sign_in_stays: flag(wire!("google_sign_in_stays")),
             saved: SavedWith::of(error)?,
         })
@@ -95,6 +119,8 @@ impl Removal {
     pub fn sentence(&self) -> String {
         if self.token {
             tr!("Its pasted token is discarded with it.")
+        } else if self.destroyed && self.saved.key_copies > 0 {
+            tr!("Its credential is removed with it.")
         } else if self.destroyed {
             tr!("Its service account key is destroyed with it: no other connection uses it.")
         } else if self.others > 0 {
@@ -102,6 +128,11 @@ impl Removal {
                 one: "Its credential is kept, because {count} other connection uses it.",
                 other: "Its credential is kept, because {count} other connections use it.",
                 count = self.others,
+            )
+        } else if self.unreadable {
+            tr!(
+                "Its service account key is kept, because a saved connection that cannot be read \
+                 may still use it. Settings → Data lists what cannot be read."
             )
         } else if self.sign_in_stays {
             tr!("The Google sign-in it uses stays until you sign the account out.")
@@ -113,6 +144,9 @@ impl Removal {
 
 /// What a failed action says.
 pub fn failure(error: &Error) -> ErrorReport {
+    if let Some(overtaken) = overtaken(error) {
+        return view::stated_alone(error, overtaken);
+    }
     view::stated(
         error,
         tr!(

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::command::{Command, Context};
-use crate::commands::connections::{network, open, saved, usable};
+use crate::commands::connections::{meant, network, open, usable};
 use crate::commands::google::{account_standing, announce_if_changed};
 use crate::connections::google::{NO_SUCH_ACCOUNT, granted_of, sign_in_of};
 use crate::connections::join::{Joined, Quota};
@@ -266,7 +266,7 @@ impl Command for List {
                     let id = parse_id(connection)?;
                     let held = {
                         let mut slot = open(&context).await?;
-                        saved(&mut slot, &id)?
+                        meant(&context, &mut slot, &id)?
                     };
                     if !usable(held.holding) {
                         return Err(Error::new(Category::InvalidInput, NOT_READY));

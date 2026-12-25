@@ -47,6 +47,7 @@ mod settings;
 mod several;
 mod several_columns;
 mod shell;
+mod standing;
 mod unread;
 mod vault;
 mod viewed;

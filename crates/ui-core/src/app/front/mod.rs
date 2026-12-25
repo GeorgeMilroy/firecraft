@@ -19,6 +19,7 @@ pub mod going;
 pub mod home;
 pub mod ids;
 pub mod leaving;
+pub mod marking;
 pub mod overview;
 pub mod palette;
 pub mod session;
@@ -193,6 +194,8 @@ pub enum Action {
     RenameGroup(String),
     RemoveGroup(String),
     RemoveCredential(String),
+    /// Marks a database read-only, unmarks it, or takes it off the list.
+    OnDatabase(marking::OnDatabase),
     RefreshProjects(String),
     ConfirmAccount(String),
     KeepWaiting(String),
@@ -260,6 +263,8 @@ pub struct Front {
     pub accounts: Accounts,
     pub home: Home,
     pub editing: Editing,
+    /// The read-only marks of databases, and those added by hand.
+    pub marking: marking::Marking,
     pub emulators: Emulators,
     pub overview: Overview,
     pub firestore: Firestore,
@@ -340,6 +345,7 @@ impl Front {
             accounts: Accounts::default(),
             home: Home::default(),
             editing: Editing::default(),
+            marking: marking::Marking::default(),
             emulators: Emulators::default(),
             overview: Overview::default(),
             firestore: Firestore::default(),
@@ -418,6 +424,10 @@ impl Front {
             ids.follow();
         }
         self.editing.follow(self.connections.listed());
+        for removed in self.marking.follow() {
+            self.firestore
+                .forget_added(&removed.connection, &removed.database);
+        }
         self.emulators.follow();
         self.overview.follow(&self.connections);
         self.with_adding(|_, _| {});
@@ -433,6 +443,7 @@ impl Front {
         }
         for id in gone {
             self.firestore.connection_went(&id);
+            self.marking.asked.take_if(|on| on.connection == id);
             let _ = self.workspace.remove_connection(&id);
             if self.active.as_ref() == Some(&id) {
                 self.active = None;
@@ -1267,6 +1278,11 @@ impl Front {
                 if let Some(view) = self.connections.get(&id) {
                     self.editing.outcomes.clear();
                     self.editing.settings.open(view);
+                }
+            }
+            Action::OnDatabase(on) => {
+                if let Some(view) = self.connections.get(&on.connection) {
+                    self.marking.begin(engine, view, on);
                 }
             }
             Action::DuplicateConnection(id) => {

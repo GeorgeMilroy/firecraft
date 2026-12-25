@@ -106,6 +106,11 @@ sign-in or a pasted token, the credential itself still allows writing: anyone wh
 FireCraft can still write. With a Google sign-in, what the account granted belongs to the account,
 and every connection of the account shares it.
 
+A single Firestore database can be marked too: choose **Mark as read-only** in its menu in the list
+of databases, or on its tab. Taking the mark away asks first. A database that you opened by its ID,
+because the project's list did not show it, is taken off the list again in the same menu; the
+database itself is not touched.
+
 A common use: duplicate a Production connection and mark the copy read-only, for looking without
 the risk of changing anything. See [Organising connections](#organising-connections).
 

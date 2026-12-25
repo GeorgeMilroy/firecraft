@@ -4,6 +4,7 @@
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::{Reading, words};
+use firecraft_ui_core::app::front::marking::is_added;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use gpui::prelude::*;
@@ -40,7 +41,14 @@ impl AppView {
             let again = Reading::SaveTyped(spot.clone());
             content = content.child(self.refused_with(report, again, theme, cx));
         }
-        if let Some(listed) = state.listed(spot) {
+        let view = self.front.connections.get(&spot.connection);
+        let none = view
+            .filter(|view| !is_added(view, &spot.database))
+            .and_then(|view| self.no_database(view, theme, cx));
+        let is_there = none.is_none();
+        if let Some(none) = none {
+            content = content.child(none);
+        } else if let Some(listed) = state.listed(spot) {
             let notes = [
                 (
                     "not-refreshed",
@@ -156,6 +164,15 @@ impl AppView {
                 facts(&said, stacked, theme),
                 theme,
             ));
+        }
+        if let Some(view) = view.filter(|_| is_there) {
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(theme.space.s)
+                    .children(self.mark_buttons(view, &spot.database, cx)),
+            );
         }
         let handle = self.pane(tab).map(|pane| pane.scroll.clone());
         vec![bar, middle_scrolled("database", content, handle, theme)]

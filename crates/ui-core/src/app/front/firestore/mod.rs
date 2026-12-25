@@ -1121,6 +1121,15 @@ impl Firestore {
             .list(engine, connection);
     }
 
+    /// The user took a database off the list of `connection`.
+    pub(super) fn forget_added(&mut self, connection: &str, id: &str) {
+        self.typed
+            .retain(|spot| spot.connection != connection || spot.database != id);
+        if let Some(databases) = self.databases.get_mut(connection) {
+            databases.taken_off(id);
+        }
+    }
+
     /// Unfolds Firestore of `view`, and lists its databases the first time (FS-001), unless the
     /// last test did not reach it: then the user asks for that (UX-366).
     fn browse(&mut self, engine: &Reader, view: &ConnectionView) {

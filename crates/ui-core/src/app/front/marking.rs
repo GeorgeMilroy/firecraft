@@ -1,0 +1,163 @@
+//! The read-only mark of a database and the databases added by hand (SEC-110, CON-042, CON-104).
+//!
+//! Marking protects and is done at once. Taking a mark away is a weakening: it is asked about
+//! first, on its own and with a database that is removed from the list.
+
+use firecraft_engine::commands::connections::{
+    RemoveResource, RemoveResourceParams, ResourceOutput, SetReadOnlyMark, SetReadOnlyMarkParams,
+};
+use firecraft_engine::connections::view::{ConnectionView, ResourceKindName, ResourceView};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Invoker, Options};
+use firecraft_i18n::tr;
+use firecraft_model::Error;
+
+use super::home::Outcome;
+use crate::app::following::all_ended;
+use crate::app::view;
+use crate::data_views::value::inert;
+
+/// What is done to a database in the list of its connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkDeed {
+    /// FireCraft refuses every change in it from now on.
+    Mark,
+    Unmark,
+    /// Takes a database added by hand off the list, with its mark.
+    Remove,
+}
+
+/// A deed on one database, by its ID.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OnDatabase {
+    pub connection: String,
+    pub database: String,
+    pub deed: MarkDeed,
+}
+
+/// Without the database's ID (SEC-091).
+impl std::fmt::Debug for OnDatabase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(std::any::type_name::<Self>())
+            .field(&self.deed)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The database `id` among the resources that are marked or were added by hand.
+fn held<'a>(view: &'a ConnectionView, id: &str) -> Option<&'a ResourceView> {
+    let of_firestore = |one: &&ResourceView| one.kind == ResourceKindName::FirestoreDatabase;
+    let mut held = view.resources.iter().filter(of_firestore);
+    held.find(|one| one.name == id)
+}
+
+/// Whether the database `id` itself carries a mark, whatever its connection does.
+#[must_use]
+pub fn is_marked(view: &ConnectionView, id: &str) -> bool {
+    held(view, id).is_some_and(|one| one.read_only)
+}
+
+/// Whether the user added the database `id` by hand.
+#[must_use]
+pub fn is_added(view: &ConnectionView, id: &str) -> bool {
+    held(view, id).is_some_and(|one| one.added_by_hand)
+}
+
+/// See the module documentation.
+#[derive(Default)]
+pub struct Marking {
+    /// The deed that takes a mark away and waits for the answer.
+    pub asked: Option<OnDatabase>,
+    running: Vec<(OnDatabase, Invocation<ResourceOutput>)>,
+    /// How the last ones ended, until the view has said it.
+    pub outcomes: Vec<Outcome>,
+}
+
+impl Marking {
+    /// Does it, or asks first when it takes the mark of the database away.
+    pub fn begin(&mut self, engine: &Invoker, view: &ConnectionView, on: OnDatabase) {
+        if on.deed != MarkDeed::Mark && is_marked(view, &on.database) {
+            self.asked = Some(on);
+        } else {
+            self.send(engine, on, Options::default());
+        }
+    }
+
+    /// Does what was asked about.
+    pub fn confirm(&mut self, engine: &Invoker) {
+        if let Some(on) = self.asked.take() {
+            let options = Options::default().confirmed(on.database.clone());
+            self.send(engine, on, options);
+        }
+    }
+
+    fn send(&mut self, engine: &Invoker, on: OnDatabase, options: Options) {
+        // A press on what is already on its way is the same wish.
+        if self.running.iter().any(|(running, _)| *running == on) {
+            return;
+        }
+        let kind = ResourceKindName::FirestoreDatabase;
+        let (connection, name) = (on.connection.clone(), on.database.clone());
+        let running = if on.deed == MarkDeed::Remove {
+            let params = RemoveResourceParams {
+                connection,
+                kind,
+                name,
+            };
+            engine.call_with::<RemoveResource>(params, options)
+        } else {
+            let params = SetReadOnlyMarkParams {
+                connection,
+                kind,
+                name,
+                read_only: on.deed == MarkDeed::Mark,
+            };
+            engine.call_with::<SetReadOnlyMark>(params, options)
+        };
+        self.running.push((on, running));
+    }
+
+    /// Takes in what has ended, and gives back what was removed from a list.
+    pub fn follow(&mut self) -> Vec<OnDatabase> {
+        let mut removed = Vec::new();
+        for (on, result) in all_ended(&mut self.running) {
+            match result {
+                Ok(_) => {
+                    self.outcomes.push(Outcome::Done(done(&on)));
+                    if on.deed == MarkDeed::Remove {
+                        removed.push(on);
+                    }
+                }
+                // Another window marked it meanwhile: now it takes a mark away, and asks.
+                Err(error) if error.code() == CONFIRMATION_REQUIRED && self.asked.is_none() => {
+                    self.asked = Some(on);
+                }
+                Err(error) => self.outcomes.push(Outcome::Failed(failed(&on, &error))),
+            }
+        }
+        removed
+    }
+}
+
+fn done(on: &OnDatabase) -> String {
+    let database = inert(&on.database).0;
+    match on.deed {
+        MarkDeed::Mark => tr!(
+            "{database} is read-only now: FireCraft refuses changes in it.",
+            database = database
+        ),
+        MarkDeed::Unmark => tr!(
+            "{database} has no read-only mark any more.",
+            database = database
+        ),
+        MarkDeed::Remove => tr!("{database} was taken off the list.", database = database),
+    }
+}
+
+fn failed(on: &OnDatabase, error: &Error) -> view::ErrorReport {
+    let what = match on.deed {
+        MarkDeed::Mark => tr!("The database was not marked read-only."),
+        MarkDeed::Unmark => tr!("The read-only mark was not removed."),
+        MarkDeed::Remove => tr!("The database was not taken off the list."),
+    };
+    view::report(error, &what)
+}

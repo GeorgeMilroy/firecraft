@@ -724,6 +724,10 @@ All notable changes to FireCraft are recorded here. The format follows
   query. On an emulator the query builder says that indexes are not checked there, a refused scan of
   keys in descending order says what to do instead, and the question before a deletion says that an
   undo does not bring back the create time.
+- A single Firestore database can be marked as read-only, in the list of databases and on its tab;
+  taking the mark away asks first. A database added by its ID can be taken off the list again.
+- A project without a Firestore database says so, with the address of the console's page that
+  creates one and a button to list the databases again.
 - A connection's settings have a field for notes.
 - **Settings → Data** sets how long the activity log is kept and its size, how much one change
   keeps for Undo, and the size limit of the saved data. A lower number that deletes something says

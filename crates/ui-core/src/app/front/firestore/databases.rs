@@ -8,7 +8,7 @@ use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 
 use super::running::{Reader, Running};
-use super::words::{Sought, refusal};
+use super::words::{Sought, default_id, refusal};
 use crate::app::view::ErrorReport;
 use crate::wire;
 
@@ -60,6 +60,25 @@ impl Databases {
             last.databases
                 .push(DatabaseView::not_known(id, true, false));
         }
+    }
+
+    /// The user took a database off the list: it stays when the listing names it as well, or when
+    /// it is the one every project may have.
+    pub(super) fn taken_off(&mut self, id: &str) {
+        if let Some(last) = &mut self.last {
+            last.databases
+                .retain(|known| known.id != id || known.listed || id == default_id());
+            let known = last.databases.iter_mut().filter(|known| known.id == id);
+            known.for_each(|known| known.added_by_hand = false);
+        }
+    }
+
+    /// The project was listed and has no database: the address of the console's page for them,
+    /// where there is one (CON-115).
+    #[must_use]
+    pub fn none_there(&self) -> Option<Option<&str>> {
+        let last = self.last.as_ref().filter(|last| last.none_listed)?;
+        Some(last.console_address.as_deref())
     }
 
     #[must_use]

@@ -355,6 +355,7 @@ impl AppView {
             .toasts
             .update(cx, |toasts, cx| toasts.hold_back(sheet, cx));
         self.sync_toasts(cx);
+        self.say_marking(window, cx);
         self.open_asked(window, cx);
         cx.notify();
     }

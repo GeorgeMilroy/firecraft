@@ -11,17 +11,19 @@ use firecraft_ui_core::app::front::firestore::{self, Reading, words};
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, KeyDownEvent, Point, Role, ScrollHandle,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, Point, Role, ScrollHandle,
     Subscription, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use super::super::AppView;
+use super::super::overview::copy_button;
 use super::super::parts::{
     banner, caption, failure, id_of, line, loading, plus, say, words as text,
 };
 use super::super::rows::{self, Rows};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::field::{Breaks, Event, TextField};
+use crate::components::menu::Place;
 use crate::components::popup::{self, Opener, list_height, panel, walk};
 use crate::components::scroll::ScrollArea;
 use crate::icons::{Draw as _, Icon};
@@ -228,6 +230,20 @@ impl AppView {
                 .failed()
                 .map(|(report, _)| failure("not-listed", report, Vec::new(), theme));
             let note = databases.note().filter(|_| !databases.is_loading());
+            let page = databases.none_there().flatten().map(|page| {
+                let copy = copy_button("copy-console", tr!("Copy the address"), page);
+                let text = tr!(
+                    "The Firebase console's page for its databases: {page}",
+                    page = page
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(theme.space.xs)
+                    .child(say(&text, Type::Caption, c.text_secondary, theme))
+                    .child(copy)
+            });
             div()
                 .flex()
                 .flex_col()
@@ -245,6 +261,7 @@ impl AppView {
                     };
                     banner("database-note", status, &note, Vec::new(), theme)
                 }))
+                .children(page)
         });
         let id = open.connection.clone();
         let again = Button::icon_only(
@@ -413,7 +430,7 @@ impl AppView {
         } else {
             Action::Firestore(Reading::Open(spot))
         };
-        rows::row(
+        let row = rows::row(
             id_of("database-row", &database.id),
             &name,
             &open.rows,
@@ -452,7 +469,33 @@ impl AppView {
                 this.close_picker(window, cx);
                 this.perform(action.clone(), window, cx);
             }))
-        })
-        .into_any_element()
+        });
+        let id = database.id.clone();
+        let title = tr!("More for {database}", database = id.as_str());
+        let more = Button::icon_only(
+            id_of("database-more", &database.id),
+            Icon::EllipsisVertical,
+            title.clone(),
+        )
+        .height(Height::Compact)
+        .kind(Kind::Quiet)
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let Some(view) = this.front.shown().cloned() else {
+                return;
+            };
+            let offers = this.mark_offers(&view, &id);
+            // The menu takes the place of the panel, which would lie over it.
+            this.close_picker(window, cx);
+            let at = Place::At(event.position());
+            this.open_menu(title.clone(), offers, at, window, cx);
+        }));
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(theme.space.xs)
+            .child(div().flex_1().min_w_0().child(row))
+            .child(more)
+            .into_any_element()
     }
 }

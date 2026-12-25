@@ -17,6 +17,7 @@ use firecraft_ui_core::app::front::editing::{
 use firecraft_ui_core::app::front::firestore::writing::{Answer, WriteDeed};
 use firecraft_ui_core::app::front::firestore::{Asker, Question, Reading, is_emulator};
 use firecraft_ui_core::app::front::leaving::{Leave, Leaving};
+use firecraft_ui_core::app::front::marking::OnDatabase;
 use firecraft_ui_core::app::front::overview::SwitchStep;
 use firecraft_ui_core::app::front::settings::{Scope, reset_words};
 use firecraft_ui_core::app::front::tabs::TabQuestion;
@@ -108,6 +109,8 @@ pub(super) enum Kind {
     /// The change of the settings that must be confirmed.
     Weaken(String),
     Group(String),
+    /// Taking the read-only mark of a database away.
+    Marking(OnDatabase),
     /// A read above the limit the user set waits for an answer (PRD-015).
     LargeRead(Asker),
     /// Changes of the app's settings that must be confirmed, as they are said (SEC-131). Others
@@ -235,6 +238,9 @@ impl AppView {
                 Naming::Into(view) => view.id.clone(),
                 Naming::Rename(group) => group.clone(),
             }));
+        }
+        if let Some(on) = &front.marking.asked {
+            return Some(Kind::Marking(on.clone()));
         }
         // The question before a large read comes when a page has arrived, whatever is open. It
         // waits for what the user has begun, whose fields would otherwise be lost.
@@ -687,6 +693,10 @@ impl AppView {
             Kind::Writing(number) => self.writing_words(*number),
             Kind::Leaving(_) => self.leaving_words(),
             Kind::Tab(question) => self.tab_words(*question),
+            Kind::Marking(_) => {
+                let (title, text) = self.marking_words();
+                (title, text, Tone::Warning)
+            }
             Kind::Group(_) => match &front.editing.arranging.naming {
                 Some(Naming::Into(view)) => (
                     tr!("Move {name} to a group", name = view.name.as_str()),
@@ -736,6 +746,7 @@ impl AppView {
             Kind::Settings(_) => front.editing.settings.close(),
             Kind::Weaken(_) => front.editing.settings.cancel_confirmation(),
             Kind::Group(_) => front.editing.arranging.naming = None,
+            Kind::Marking(_) => front.marking.asked = None,
             Kind::Change(_) => front.cancel_change(),
             Kind::Reset(..) => front.resetting.asked = None,
             Kind::Clear(_) => front.data.clear = None,
@@ -784,6 +795,7 @@ impl AppView {
                 front.editing.settings.save(&engine, &form);
             }
             (Kind::Weaken(_), _) => front.editing.settings.confirm(&engine),
+            (Kind::Marking(_), _) => front.marking.confirm(&engine),
             (Kind::Change(shown), _) => {
                 front.confirm_change(shown);
             }
@@ -1153,6 +1165,7 @@ impl AppView {
                 )
             }
             Kind::Group(_) => self.group_body(shown, body(), cx),
+            Kind::Marking(_) => self.marking_body(body(), theme),
             Kind::Change(_) => self.change_body(body(), theme, cx),
             Kind::Reset(scope, _) => self.reset_body(*scope, body(), theme),
             Kind::Clear(family) => self.clear_body(*family, body(), theme, cx),

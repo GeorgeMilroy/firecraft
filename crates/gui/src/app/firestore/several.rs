@@ -1516,7 +1516,8 @@ impl AppView {
         let reads = view.filter(|_| is_first).map(|view| {
             let emulator = is_emulator(view);
             let meter = &self.front.firestore.meter;
-            let shown = figures(&meter.of_tab(&tab_name(tab), &base, emulator)).shown;
+            let own = meter.of_tab(&tab_name(tab), &base, emulator);
+            let shown = figures(&own, self.front.firestore.edition(&base)).shown;
             if emulator {
                 tr!("{figures} from this database, not billed", figures = shown)
             } else {
@@ -1696,7 +1697,8 @@ impl AppView {
         let own = self.of_its_databases(several, |meter, spot, emulator| {
             meter.of_tab(&tab_name(tab), spot, emulator)
         });
-        let [billed, local] = own.map(|sum| sum.map(|sum| figures(&sum).shown));
+        let edition = self.edition_of(several);
+        let [billed, local] = own.map(|sum| sum.map(|sum| figures(&sum, edition).shown));
         said.extend(of_each_kind(billed.as_deref(), local.as_deref()));
         let partial = several.is_partial().then(|| {
             Tag::new(

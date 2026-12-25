@@ -4,6 +4,7 @@
 use firecraft_engine::commands::usage::{GetParams, GetSession, ResetParams, ResetSession};
 use firecraft_engine::meter::{Figures, SessionUsage, Tally};
 use firecraft_i18n::tr;
+use firecraft_model::firestore::Edition;
 
 use super::running::{Reader, Running};
 use super::spot::Spot;
@@ -80,12 +81,15 @@ impl Meter {
     }
 }
 
-/// The reads, writes and deletes of `figures`. An estimate carries `~` and is said "about"
-/// (FS-142); a figure that is only a lower bound says so.
+/// The reads, writes and deletes of `figures`, and apart from them the writes that were refused or
+/// whose outcome is not known (FS-141). An estimate carries `~` and is said "about" (FS-142); a
+/// figure that is only a lower bound says so. Every count of an Enterprise database is an estimate:
+/// Google bills that edition in units (FS-140).
 #[must_use]
-pub fn words(figures: &Figures) -> Figure {
+pub fn words(figures: &Figures, edition: Edition) -> Figure {
     type Part = (fn(&Tally) -> u64, fn(u64) -> String);
-    let parts: [Part; 3] = [
+    let units = edition == Edition::Enterprise;
+    let parts: [Part; 5] = [
         (
             |tally| tally.reads,
             |count| tr!(one: "{count} read", other: "{count} reads", count = count),
@@ -98,7 +102,22 @@ pub fn words(figures: &Figures) -> Figure {
             |tally| tally.deletes,
             |count| tr!(one: "{count} delete", other: "{count} deletes", count = count),
         ),
+        (
+            |tally| tally.failed,
+            |count| tr!(one: "{count} failed write", other: "{count} failed writes", count = count),
+        ),
+        (
+            |tally| tally.unknown,
+            |count| {
+                tr!(
+                    one: "{count} write with an unknown outcome",
+                    other: "{count} writes with an unknown outcome",
+                    count = count
+                )
+            },
+        ),
     ];
+    let last = parts.len().saturating_sub(1);
     let (mut shown, mut said) = (Vec::new(), Vec::new());
     for (at, (of, name)) in parts.into_iter().enumerate() {
         let (exact, estimated) = (of(&figures.exact), of(&figures.estimated));
@@ -107,7 +126,8 @@ pub fn words(figures: &Figures) -> Figure {
             continue;
         }
         let whole = name(exact.saturating_add(estimated));
-        if estimated == 0 {
+        // Whether an unknown write counts is itself not known.
+        if estimated == 0 && !units && at != last {
             shown.push(whole.clone());
             said.push(whole);
         } else {
@@ -123,5 +143,75 @@ pub fn words(figures: &Figures) -> Figure {
         }
     } else {
         Figure { shown, said }
+    }
+}
+
+/// Why an Enterprise database's counts are not what Google bills (FS-140, KC-506).
+#[must_use]
+pub fn units_note() -> String {
+    tr!(
+        "Google bills a database of the Enterprise edition in read and write units. FireCraft counts \
+         operations there, not units."
+    )
+}
+
+/// What is not known of a refused write (FS-141).
+#[must_use]
+pub fn failed_note() -> String {
+    tr!("Google does not document whether a write that it refuses is billed.")
+}
+
+/// What there is to say beside `figures`, if anything.
+#[must_use]
+pub fn notes(figures: &Figures, edition: Edition) -> Vec<String> {
+    let units = (edition == Edition::Enterprise).then(units_note);
+    let failed = (figures.exact.failed > 0).then(failed_note);
+    units.into_iter().chain(failed).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_testkit::covers;
+
+    use super::*;
+
+    #[test]
+    fn failed_and_unknown_writes_are_said_apart_from_the_writes() {
+        covers!("FS-141");
+        let mut figures = Figures {
+            exact: Tally {
+                reads: 3,
+                writes: 2,
+                deletes: 1,
+                failed: 1,
+                unknown: 2,
+            },
+            ..Figures::default()
+        };
+        let said = words(&figures, Edition::Standard);
+        assert_eq!(
+            said.shown,
+            "3 reads · 2 writes · 1 delete · 1 failed write · \
+             ~2 writes with an unknown outcome"
+        );
+        assert_eq!(notes(&figures, Edition::Standard), [failed_note()]);
+        figures.exact.failed = 0;
+        assert!(notes(&figures, Edition::Standard).is_empty());
+    }
+
+    #[test]
+    fn an_enterprise_database_is_counted_in_operations_that_are_marked() {
+        covers!("FS-140");
+        let mut figures = Figures::default();
+        figures.exact.reads = 3;
+        figures.exact.writes = 1;
+        let said = words(&figures, Edition::Enterprise);
+        assert_eq!(said.shown, "~3 reads · ~1 write");
+        assert_eq!(said.said, "about 3 reads, about 1 write");
+        assert_eq!(notes(&figures, Edition::Enterprise), [units_note()]);
+        assert_eq!(
+            words(&figures, Edition::Standard).shown,
+            "3 reads · 1 write"
+        );
     }
 }

@@ -4,8 +4,9 @@
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::meter::Figures;
 use firecraft_i18n::tr;
+use firecraft_model::firestore::Edition;
 use firecraft_ui_core::app::connections::Mixed;
-use firecraft_ui_core::app::front::firestore::meter::{Meter, words};
+use firecraft_ui_core::app::front::firestore::meter::{Meter, notes, words};
 use firecraft_ui_core::app::front::firestore::several::Several;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::{Reading, is_emulator, tab_name};
@@ -30,6 +31,12 @@ struct Said {
     shown: String,
     name: String,
     tip: String,
+}
+
+/// `tip` with what there is to say of `figures`.
+fn with_notes(tip: String, figures: &Figures, edition: Edition) -> String {
+    let said: Vec<_> = (std::iter::once(tip).chain(notes(figures, edition))).collect();
+    said.join(" ")
 }
 
 /// The connections that are counted from zero again, each by its ID, and by name when there are
@@ -83,6 +90,18 @@ impl AppView {
         sums
     }
 
+    /// Whether any database that `several` reads is of the Enterprise edition: what is counted for
+    /// all of them is an estimate then.
+    pub(super) fn edition_of(&self, several: &Several) -> Edition {
+        let state = &self.front.firestore;
+        let mut lines = several.lines().iter();
+        if lines.any(|line| state.edition(&line.goal.base()) == Edition::Enterprise) {
+            Edition::Enterprise
+        } else {
+            Edition::Standard
+        }
+    }
+
     /// The count of the databases of the result in front, which are of several connections.
     fn result_words(&self) -> Option<Said> {
         let tab = self.tab_in_front()?;
@@ -91,9 +110,10 @@ impl AppView {
         let own = self.of_its_databases(several, |meter, spot, emulator| {
             meter.of_tab(&tab_name(tab), spot, emulator)
         });
+        let edition = self.edition_of(several);
         let in_words = |sums: &[Option<Figures>; 2], said: bool| {
             let [billed, local] = sums.each_ref().map(|sum| {
-                let figure = words(sum.as_ref()?);
+                let figure = words(sum.as_ref()?, edition);
                 Some(if said { figure.said } else { figure.shown })
             });
             let mut all = of_each_kind(billed.as_deref(), local.as_deref());
@@ -112,6 +132,9 @@ impl AppView {
             all = name.as_str(),
             figures = in_words(&own, true).join(" · ")
         );
+        let mut sum = Figures::default();
+        (of_all.iter().flatten()).for_each(|figures| sum.add(figures));
+        let tip = with_notes(tip, &sum, edition);
         Some(Said {
             shown: in_words(&of_all, false).join(" · "),
             name,
@@ -185,7 +208,9 @@ impl AppView {
             || Spot::database(&view.id, &view.default_database),
             |(_, spot)| spot.clone(),
         );
-        let all = words(&state.meter.of_database(&spot, emulator));
+        let edition = state.edition(&spot);
+        let figures = state.meter.of_database(&spot, emulator);
+        let all = words(&figures, edition);
         let (shown, name) = if emulator {
             (
                 tr!("{figures}, not billed", figures = all.shown.as_str()),
@@ -208,13 +233,15 @@ impl AppView {
         };
         let mut tip = name.clone();
         if let Some((tab, spot)) = &tab {
-            let own = words(&state.meter.of_tab(&tab_name(*tab), spot, emulator));
+            let own = state.meter.of_tab(&tab_name(*tab), spot, emulator);
+            let own = words(&own, edition);
             tip = tr!(
                 "{all}. This tab: {figures}.",
                 all = name.as_str(),
                 figures = own.said
             );
         }
+        let tip = with_notes(tip, &figures, edition);
         Some(Said { shown, name, tip })
     }
 }

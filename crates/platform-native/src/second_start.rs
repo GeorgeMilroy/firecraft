@@ -9,11 +9,17 @@
 //! and neither does one that is ending ([`FirstStart::leave`]). Whoever asks also tries for the lock,
 //! and has the first one's place as soon as that has ended.
 //!
+//! An app that is only slow to open its window cannot answer yet. So the first start marks when it
+//! took its place, by the time at which the lock file was last changed, and one that asks has more
+//! patience shortly after that ([`gives_up`]).
+//!
 //! A start that gives up leaves its question there, since taking it away is the answer: another one
 //! may be waiting for that. A question that is left over is answered by the next window that is
-//! shown, which changes nothing for the user.
+//! shown, which changes nothing for the user. One that cannot be taken away, because another program
+//! holds the file open, is tried again until it can, and the window does not come forward for it
+//! twice.
 //!
-//! The files hold nothing and nothing is read of them. This lock is apart from that of the store
+//! The files hold nothing, and nothing but that one time is read of them. This lock is apart from that of the store
 //! ([`crate::instance`]): the CLI may hold the store, and has no window to show.
 
 use std::fs::{self, File, TryLockError};
@@ -21,11 +27,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use firecraft_model::text;
 use firecraft_ports::Logger;
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
 
 use crate::kv::log_narrowed;
 use crate::paths::{Access, create_private_dir, open_private_file};
@@ -42,6 +48,8 @@ const PAUSE: Duration = Duration::from_millis(50);
 /// How long the second one waits for an answer: an app that hangs gives none. An app that ends has
 /// this time for its last writes, which take two seconds at most.
 const LIMIT: Duration = Duration::from_secs(3);
+/// How long after an app took its place it may still be opening its window. No start waits longer.
+const OPENS: Duration = Duration::from_secs(15);
 
 /// Wakes the interface, so that it calls [`FirstStart::answer`]. Called on a thread that is not the
 /// interface's.
@@ -62,6 +70,8 @@ pub enum Start {
 #[derive(Debug)]
 pub struct FirstStart {
     ask: PathBuf,
+    /// The window was shown for the question that is there, which could not be taken away yet.
+    shown: AtomicBool,
     leaves: AtomicBool,
     #[expect(dead_code, reason = "held for its lock, released on drop")]
     lock: File,
@@ -83,9 +93,12 @@ pub async fn begin(directory: &Path, logger: &Logger) -> io::Result<Start> {
     };
     let mut lock = open(LOCK_FILE, text!("window lock file"))?;
     let ask = directory.join(ASK_FILE);
-    let first = |lock| {
+    let first = |lock: File| {
+        // Without it, whoever asks has the usual patience.
+        let _ = lock.set_modified(SystemTime::now());
         Start::First(Arc::new(FirstStart {
             ask: ask.clone(),
+            shown: AtomicBool::new(false),
             leaves: AtomicBool::new(false),
             lock,
         }))
@@ -94,23 +107,35 @@ pub async fn begin(directory: &Path, logger: &Logger) -> io::Result<Start> {
         Ok(lock) => return Ok(first(lock)),
         Err(held) => held,
     };
-    drop(open(ASK_FILE, text!("window request file"))?);
-    let settled = async {
-        loop {
-            // The place comes first: the question is not answered by one that ended.
-            lock = match taken(lock)? {
-                Ok(lock) => return Ok(first(lock)),
-                Err(held) => held,
-            };
-            if is_gone(&ask) {
-                return Ok(Start::Second);
-            }
-            sleep(PAUSE).await;
+    // The first one may take away the question of another start while this one opens it.
+    let question = || open(ASK_FILE, text!("window request file"));
+    drop(question().or_else(|_| question())?);
+    let asked = Instant::now();
+    loop {
+        // The place comes first: the question is not answered by one that ended.
+        lock = match taken(lock)? {
+            Ok(lock) => return Ok(first(lock)),
+            Err(held) => held,
+        };
+        if is_gone(&ask) {
+            return Ok(Start::Second);
         }
-    };
-    timeout(LIMIT, settled)
-        .await
-        .unwrap_or(Ok(Start::Unanswered))
+        let began = lock.metadata().and_then(|it| it.modified()).ok();
+        // None for a time that is still to come.
+        let runs = began.and_then(|began| SystemTime::now().duration_since(began).ok());
+        if gives_up(asked.elapsed(), runs) {
+            return Ok(Start::Unanswered);
+        }
+        sleep(PAUSE).await;
+    }
+}
+
+/// Whether a start that has `waited` for an answer waits no more. `runs` is how long the app has
+/// had its place, where that is known: one that may still be opening its window is given more time.
+/// That comes from a clock that can be set to anything, so `waited`, which does not, bounds it.
+fn gives_up(waited: Duration, runs: Option<Duration>) -> bool {
+    let may_open = runs.is_some_and(|runs| runs < OPENS);
+    waited >= if may_open { OPENS } else { LIMIT }
 }
 
 /// `file` with its lock, or without it while another start has that.
@@ -134,6 +159,8 @@ impl FirstStart {
         while !self.is_leaving() {
             if self.is_asked() {
                 ring();
+            } else {
+                self.shown.store(false, Ordering::Release);
             }
             sleep(LOOKS).await;
         }
@@ -146,17 +173,15 @@ impl FirstStart {
     }
 
     /// Answers a start that waits, on the interface's thread: calls `show` and, when that says that
-    /// the window is shown, takes the question away.
+    /// the window is shown, takes the question away. A question that stays, as while another program
+    /// holds the file open, is tried again at the next call, which does not call `show` for it.
     pub fn answer(&self, show: impl FnOnce() -> bool) {
-        if !self.is_asked() || !show() {
+        if !self.is_asked() || !(self.shown.load(Ordering::Acquire) || show()) {
             return;
         }
         let stays =
             fs::remove_file(&self.ask).is_err_and(|error| error.kind() != io::ErrorKind::NotFound);
-        if stays {
-            // The window would come to the front again and again.
-            self.leave();
-        }
+        self.shown.store(stays, Ordering::Release);
     }
 
     /// The app is ending: it answers no one any more, and whoever asks has its place once it ended.
@@ -171,14 +196,14 @@ impl FirstStart {
 
 #[cfg(test)]
 mod tests {
-    use super::{ASK_FILE, FirstStart, LOCK_FILE, Start, begin};
+    use super::{ASK_FILE, FirstStart, LIMIT, LOCK_FILE, OPENS, Start, begin, gives_up};
     use crate::SystemClock;
     use firecraft_ports::{Logger, RingBufferSink};
     use firecraft_testkit::{TempDir, covers};
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime};
 
     const HALF: Duration = Duration::from_millis(1_500);
 
@@ -199,6 +224,21 @@ mod tests {
             panic!("no app runs");
         };
         first
+    }
+
+    /// Has the app over `folder` have its place since `began`.
+    fn has_run_since(folder: &Path, began: SystemTime) {
+        let lock = std::fs::File::options()
+            .write(true)
+            .open(folder.join(LOCK_FILE))
+            .unwrap();
+        lock.set_modified(began).unwrap();
+    }
+
+    fn an_hour_ago() -> SystemTime {
+        SystemTime::now()
+            .checked_sub(Duration::from_secs(3600))
+            .unwrap()
     }
 
     #[tokio::test]
@@ -237,6 +277,7 @@ mod tests {
         covers!("ARC-045");
         let folder = TempDir::new("second-start").unwrap();
         let hangs = first(folder.path()).await;
+        has_run_since(folder.path(), an_hour_ago());
         let rung = Arc::new(AtomicUsize::new(0));
         let (counts, fails) = (Arc::clone(&rung), Arc::clone(&hangs));
         let watch = tokio::spawn(Arc::clone(&hangs).watch(Arc::new(move || {
@@ -253,6 +294,7 @@ mod tests {
         covers!("ARC-045");
         let folder = TempDir::new("second-start").unwrap();
         let hangs = first(folder.path()).await;
+        has_run_since(folder.path(), an_hour_ago());
         let later = async {
             tokio::time::sleep(HALF).await;
             start(folder.path()).await
@@ -265,6 +307,120 @@ mod tests {
         hangs.answer(|| true);
         assert!(!folder.path().join(ASK_FILE).exists());
         assert!(!hangs.is_asked());
+    }
+
+    /// An app that has just been started and is slow to open its window is waited for.
+    #[tokio::test]
+    async fn an_app_that_is_still_opening_its_window_is_given_time() {
+        covers!("ARC-045");
+        let folder = TempDir::new("second-start").unwrap();
+        // One that ran long ago leaves its time, which is not that of the next one.
+        drop(first(folder.path()).await);
+        has_run_since(folder.path(), an_hour_ago());
+        let opens = first(folder.path()).await;
+        let window = async {
+            tokio::time::sleep(LIMIT.saturating_add(HALF)).await;
+            opens.answer(|| true);
+        };
+        let (next, ()) = tokio::join!(start(folder.path()), window);
+        assert!(matches!(next, Start::Second), "{next:?}");
+    }
+
+    /// The time in the file may be anything: a clock was set, or another program changed the file.
+    #[tokio::test]
+    async fn a_time_that_cannot_be_right_gives_no_one_more_patience() {
+        covers!("ARC-045");
+        let now = SystemTime::now();
+        let times = [
+            now.checked_add(Duration::from_secs(3600)),
+            now.checked_sub(Duration::from_secs(3600 * 24 * 365 * 9)),
+        ];
+        let [ahead, ago] = times.map(async |began| {
+            let folder = TempDir::new("second-start").unwrap();
+            let hangs = first(folder.path()).await;
+            has_run_since(folder.path(), began.unwrap());
+            let asked = Instant::now();
+            let next = start(folder.path()).await;
+            drop(hangs);
+            (next, asked.elapsed())
+        });
+        for (next, waited) in <[_; 2]>::from(tokio::join!(ahead, ago)) {
+            assert!(matches!(next, Start::Unanswered), "{next:?}");
+            assert!(waited < OPENS, "{waited:?}");
+        }
+    }
+
+    #[test]
+    fn no_start_waits_longer_than_an_app_may_take_to_open_its_window() {
+        covers!("ARC-045");
+        let short = Duration::from_millis(1);
+        let before = |time: Duration| time.saturating_sub(short);
+        for unknown in [None, Some(OPENS), Some(Duration::MAX)] {
+            assert!(!gives_up(before(LIMIT), unknown));
+            assert!(gives_up(LIMIT, unknown), "{unknown:?}");
+        }
+        // Also when the clock stands still.
+        for opening in [Duration::ZERO, before(OPENS)] {
+            assert!(!gives_up(before(OPENS), Some(opening)));
+            assert!(gives_up(OPENS, Some(opening)));
+        }
+    }
+
+    /// `hold` keeps the question from being taken away until what it gives is called. The window
+    /// comes once for it, and a start that asks once it is gone is answered.
+    async fn is_answered_though_held(hold: impl FnOnce(&Path) -> Box<dyn FnOnce()>) {
+        let folder = TempDir::new("second-start").unwrap();
+        let app = first(folder.path()).await;
+        let shown = Arc::new(AtomicUsize::new(0));
+        let release = hold(&folder.path().join(ASK_FILE));
+        let (counts, answers) = (Arc::clone(&shown), Arc::clone(&app));
+        let watch = tokio::spawn(Arc::clone(&app).watch(Arc::new(move || {
+            answers.answer(|| {
+                counts.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+        })));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(app.is_asked(), "it could be taken away");
+        assert_eq!(shown.load(Ordering::SeqCst), 1);
+        release();
+        while app.is_asked() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // The app looks once while there is no question.
+        tokio::time::sleep(HALF).await;
+        assert!(matches!(start(folder.path()).await, Start::Second));
+        assert_eq!(shown.load(Ordering::SeqCst), 2);
+        watch.abort();
+    }
+
+    /// A folder in place of the file is what no system removes as a file.
+    #[tokio::test]
+    async fn a_question_that_cannot_be_taken_away_shows_the_window_once() {
+        covers!("ARC-045");
+        is_answered_though_held(|ask| {
+            std::fs::create_dir(ask).unwrap();
+            let ask = ask.to_path_buf();
+            Box::new(move || std::fs::remove_dir(ask).unwrap())
+        })
+        .await;
+    }
+
+    /// As a scanner or a program that copies files does. The requirement is held by the test above,
+    /// which runs on every system.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_question_that_another_program_holds_open_is_taken_away_later() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// `FILE_SHARE_READ` and `FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
+        const NO_DELETE: u32 = 3;
+        is_answered_though_held(|ask| {
+            let mut options = std::fs::File::options();
+            options.write(true).create(true).truncate(false);
+            let held = options.share_mode(NO_DELETE).open(ask).unwrap();
+            Box::new(move || drop(held))
+        })
+        .await;
     }
 
     /// An app that is ending answers no one, though its interface still runs, and whoever asked

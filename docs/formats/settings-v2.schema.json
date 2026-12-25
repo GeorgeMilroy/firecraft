@@ -605,6 +605,26 @@
             }
           ]
         },
+        "appearance.column_width": {
+          "maximum": 480,
+          "minimum": 64,
+          "type": "integer"
+        },
+        "appearance.data_font": {
+          "enum": [
+            "monospace",
+            "interface"
+          ],
+          "type": "string"
+        },
+        "appearance.data_text_size": {
+          "enum": [
+            12,
+            14,
+            16
+          ],
+          "type": "integer"
+        },
         "appearance.density": {
           "description": "Row and control heights (UX-063).",
           "oneOf": [
@@ -619,6 +639,59 @@
               "type": "string"
             }
           ]
+        },
+        "appearance.digit_grouping": {
+          "enum": [
+            "locale",
+            "none"
+          ],
+          "type": "string"
+        },
+        "appearance.empty_string_label": {
+          "description": "At least one character that is not a space, and no control or format character.",
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "appearance.fixed_column_width": {
+          "type": "boolean"
+        },
+        "appearance.fraction_digits": {
+          "oneOf": [
+            {
+              "const": "as_stored"
+            },
+            {
+              "maximum": 6,
+              "minimum": 0,
+              "type": "integer"
+            }
+          ]
+        },
+        "appearance.geopoint_format": {
+          "enum": [
+            "decimal",
+            "degrees_minutes_seconds"
+          ],
+          "type": "string"
+        },
+        "appearance.grid_lines": {
+          "type": "boolean"
+        },
+        "appearance.id_length": {
+          "oneOf": [
+            {
+              "const": "none"
+            },
+            {
+              "maximum": 40,
+              "minimum": 8,
+              "type": "integer"
+            }
+          ]
+        },
+        "appearance.inline_previews": {
+          "type": "boolean"
         },
         "appearance.motion": {
           "description": "Whether transitions run (UX-125).",
@@ -639,6 +712,9 @@
               "type": "string"
             }
           ]
+        },
+        "appearance.number_grouping": {
+          "type": "boolean"
         },
         "appearance.record_preview": {
           "description": "What a collapsed record shows on its line.",
@@ -694,6 +770,9 @@
           "minimum": 80,
           "type": "integer"
         },
+        "appearance.string_quotes": {
+          "type": "boolean"
+        },
         "appearance.theme": {
           "description": "Light, Dark, or follow the system (UX-060).",
           "oneOf": [
@@ -728,6 +807,20 @@
               "type": "string"
             }
           ]
+        },
+        "appearance.timestamp_format": {
+          "enum": [
+            "iso_8601",
+            "locale",
+            "custom"
+          ],
+          "type": "string"
+        },
+        "appearance.timestamp_pattern": {
+          "description": "At least one character that is not a space, and no control or format character.",
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
         },
         "behavior.emulator_hub_port": {
           "maximum": 65535,

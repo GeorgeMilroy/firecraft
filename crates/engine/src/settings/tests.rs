@@ -774,7 +774,11 @@ fn fits(schema: &Value, value: &Value) -> bool {
         .get("maximum")
         .and_then(Value::as_i64)
         .is_none_or(|maximum| value.as_i64().is_some_and(|value| value <= maximum));
-    typed && listed && constant && one_of && at_least && at_most
+    let characters = |member: &str| schema.get(member).and_then(Value::as_u64);
+    let text = value.as_str().unwrap_or_default().chars().count() as u64;
+    let least = characters("minLength").is_none_or(|least| text >= least);
+    let most = characters("maxLength").is_none_or(|most| text <= most);
+    typed && listed && constant && one_of && at_least && at_most && least && most
 }
 
 /// LOC-045: what the schema states is what the code reads and writes: a file exported with the
@@ -815,8 +819,26 @@ fn the_schema_states_what_the_settings_file_holds() {
         json!("groups"),
         json!("credential"),
         json!("other"),
+        json!("none"),
+        json!("as_stored"),
+        json!("locale"),
+        json!("interface"),
+        json!("custom"),
+        json!(""),
+        json!("x".repeat(40)),
+        json!("x".repeat(41)),
+        json!("x".repeat(64)),
+        json!("x".repeat(65)),
         json!(0),
         json!(1),
+        json!(6),
+        json!(7),
+        json!(8),
+        json!(12),
+        json!(13),
+        json!(40),
+        json!(41),
+        json!(64),
         json!(79),
         json!(80),
         json!(200),
@@ -1050,4 +1072,134 @@ fn the_preview_of_a_document_is_bounded_exported_and_not_printed() {
         assert_eq!(file["settings"][KEY], taken);
         assert!(!format!("{settings:?}").contains("salary"));
     }
+}
+
+/// UX-212, UX-346, UX-201, UX-204, ARC-094: how values are shown, with the defaults and ranges of
+/// their rows. Each travels in a settings file, a store written before they existed opens with
+/// their defaults, and one bad value leaves its own default only.
+#[test]
+fn how_values_are_shown_has_its_defaults_and_ranges_and_travels() {
+    covers!("UX-212", "ARC-094", "LOC-045");
+    let rows = [
+        (
+            "data_font",
+            json!("monospace"),
+            json!("interface"),
+            vec![json!("serif")],
+        ),
+        (
+            "data_text_size",
+            json!(14),
+            json!(16),
+            vec![json!(13), json!("14"), json!(18)],
+        ),
+        ("grid_lines", json!(true), json!(false), vec![json!(1)]),
+        (
+            "fixed_column_width",
+            json!(false),
+            json!(true),
+            vec![json!("on")],
+        ),
+        (
+            "column_width",
+            json!(160),
+            json!(480),
+            vec![json!(63), json!(481), json!(99.5)],
+        ),
+        (
+            "inline_previews",
+            json!(true),
+            json!(false),
+            vec![json!(null)],
+        ),
+        (
+            "timestamp_format",
+            json!("iso_8601"),
+            json!("custom"),
+            vec![json!("unix")],
+        ),
+        (
+            "timestamp_pattern",
+            json!("yyyy-MM-dd HH:mm:ss.SSSSSS"),
+            json!("dd.MM.yyyy 'at' HH:mm"),
+            vec![
+                json!(""),
+                json!("  "),
+                json!("y".repeat(65)),
+                json!("yyyy\u{202e}MM"),
+            ],
+        ),
+        (
+            "number_grouping",
+            json!(false),
+            json!(true),
+            vec![json!("locale")],
+        ),
+        (
+            "fraction_digits",
+            json!("as_stored"),
+            json!(6),
+            vec![json!(7), json!(-1), json!("2")],
+        ),
+        (
+            "geopoint_format",
+            json!("decimal"),
+            json!("degrees_minutes_seconds"),
+            vec![json!("dms")],
+        ),
+        (
+            "id_length",
+            json!("none"),
+            json!(8),
+            vec![json!(7), json!(41), json!(null)],
+        ),
+        ("string_quotes", json!(false), json!(true), vec![json!(0)]),
+        (
+            "empty_string_label",
+            json!("\"\""),
+            json!("(empty)"),
+            vec![json!(""), json!("x".repeat(41)), json!("a\nb")],
+        ),
+        (
+            "digit_grouping",
+            json!("locale"),
+            json!("none"),
+            vec![json!(true)],
+        ),
+    ];
+    assert_eq!(rows.len(), super::display::ROWS.len());
+    let mut changed = Settings::default();
+    for (name, default, other, refused) in &rows {
+        let key = format!("appearance.{name}");
+        assert_eq!(super::find(&key).unwrap().section, Section::Appearance);
+        assert_eq!(&changed.get(&key).unwrap(), default, "{key}");
+        for value in refused {
+            let error = changed.set(&key, value).unwrap_err();
+            assert_eq!(error.code(), INVALID_VALUE, "{key}: {value}");
+            assert_eq!(
+                error.fact("setting").and_then(|fact| fact.as_text()),
+                Some(key.as_str())
+            );
+            assert_eq!(&changed.get(&key).unwrap(), default, "{key}");
+        }
+        changed.set(&key, other).unwrap();
+        assert_eq!(&changed.get(&key).unwrap(), other, "{key}");
+    }
+    // Through a settings file into other settings, and through what the store holds.
+    let read = read_file(&export(&changed, &[])).unwrap();
+    let planned = plan(&Settings::default(), &read.settings.unwrap(), TABLE).unwrap();
+    assert_eq!(planned.after, changed);
+    assert_eq!(planned.changes.len(), rows.len());
+    assert!(planned.changes.iter().all(|change| !change.weakens));
+    let mut stored = changed.to_values();
+    assert_eq!(Settings::from_values(&stored), changed);
+    // As a store was written before these settings existed.
+    stored.retain(|key, _| super::display::key(key).is_none());
+    assert_eq!(Settings::from_values(&stored), Settings::default());
+    let one_bad = map(json!({ "appearance.id_length": 3, "appearance.string_quotes": true }));
+    let settings = Settings::from_values(&one_bad);
+    assert_eq!(settings.display.id_length, None);
+    assert!(settings.display.string_quotes);
+    changed.reset(Some(Section::Appearance));
+    assert_eq!(changed, Settings::default());
 }

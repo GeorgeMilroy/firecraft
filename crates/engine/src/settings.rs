@@ -4,7 +4,9 @@
 //! Only the settings that rows of M0, M1 and M2 name exist: the appearance of UX-060, UX-063,
 //! UX-068 and UX-125, the date and time presentation of ARC-072, emulator discovery of CON-117
 //! and CON-118, how the connection switcher groups connections (CON-108), where toasts appear and
-//! for how long (UX-353), how many attempts a request gets (ARC-052), and from M2 the settings of saved data (LOC-044, in [`DataSettings`]).
+//! for how long (UX-353), how many attempts a request gets (ARC-052), and from M2 the settings of saved data
+//! (LOC-044, in [`DataSettings`]) and how values are shown (UX-212, UX-346, UX-201, UX-204 and
+//! ARC-094, in [`Display`]).
 //! Each is named by a stable key (`appearance.theme`) for `settings.get`,
 //! `settings.set` and the settings file.
 //!
@@ -34,9 +36,11 @@ use crate::connections::transfer::{self, FileConnection, MAX_FILE_CONNECTIONS};
 use crate::params;
 
 mod data;
+pub mod display;
 mod preview;
 pub mod saved_queries;
 pub use data::DataSettings;
+pub use display::Display;
 pub use preview::{MAX_PREVIEW_CHARS, MAX_PREVIEW_FIELDS, RecordPreview};
 
 /// A section of the settings screen (UX-164). Only sections that hold a setting are listed; the
@@ -186,6 +190,9 @@ pub struct Settings {
     pub clock: ClockFormat,
     /// `appearance.record_preview` (UX-209).
     pub record_preview: RecordPreview,
+    /// How the data views show values, and the interface its numbers (UX-212, UX-346, UX-201,
+    /// UX-204, ARC-094).
+    pub display: Display,
     /// `behavior.find_emulators_at_start` (CON-117).
     pub find_emulators_at_start: bool,
     /// `behavior.emulator_hub_port` (CON-118).
@@ -243,6 +250,7 @@ impl Default for Settings {
             time_zone: TimeZone::default(),
             clock: ClockFormat::default(),
             record_preview: RecordPreview::default(),
+            display: Display::default(),
             find_emulators_at_start: true,
             emulator_hub_port: DEFAULT_HUB_PORT,
             emulator_ui_port: DEFAULT_UI_PORT,
@@ -294,6 +302,22 @@ pub const TABLE: &[Setting] = &[
     setting("appearance.time_zone", Section::Appearance),
     setting("appearance.clock", Section::Appearance),
     setting("appearance.record_preview", Section::Appearance),
+    // How values are shown (UX-212, UX-346, UX-201, UX-204, ARC-094).
+    display::ROWS[0],
+    display::ROWS[1],
+    display::ROWS[2],
+    display::ROWS[3],
+    display::ROWS[4],
+    display::ROWS[5],
+    display::ROWS[6],
+    display::ROWS[7],
+    display::ROWS[8],
+    display::ROWS[9],
+    display::ROWS[10],
+    display::ROWS[11],
+    display::ROWS[12],
+    display::ROWS[13],
+    display::ROWS[14],
     setting("behavior.find_emulators_at_start", Section::Behavior),
     setting("behavior.emulator_hub_port", Section::Behavior),
     setting("behavior.emulator_ui_port", Section::Behavior),
@@ -410,7 +434,9 @@ pub(crate) fn key_text(key: &'static str) -> StaticText {
         "behavior.firestore_page_size" => text!("behavior.firestore_page_size"),
         "safety.large_read_items" => text!("safety.large_read_items"),
         "safety.production_confirm_items" => text!("safety.production_confirm_items"),
-        _ => data::key_text(key).unwrap_or(text!("unknown")),
+        _ => data::key_text(key)
+            .or_else(|| display::key_text(key))
+            .unwrap_or(text!("unknown")),
     }
 }
 
@@ -496,7 +522,7 @@ impl Settings {
             "behavior.firestore_page_size" => Value::from(self.firestore_page_size),
             "safety.large_read_items" => Value::from(self.large_read_items),
             "safety.production_confirm_items" => Value::from(self.production_confirm_items),
-            _ => match self.data.get(key) {
+            _ => match self.data.get(key).or_else(|| self.display.get(key)) {
                 Some(value) => value,
                 None => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
             },
@@ -601,7 +627,10 @@ impl Settings {
                 self.production_confirm_items = items;
             }
             _ if data::owns(key) => self.data.set(key, value)?,
-            _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
+            _ => match display::key(key) {
+                Some(key) => self.display.set(key, value)?,
+                None => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
+            },
         }
         Ok(())
     }
@@ -867,6 +896,7 @@ fn value_schema(key: &str) -> Value {
             "maximum": crate::safety::PRODUCTION_CONFIRM_ITEMS.end(),
         }),
         _ if data::owns(key) => data::value_schema(key),
+        _ if display::key(key).is_some() => display::value_schema(key),
         // `behavior.find_emulators_at_start`, and the device-local flag no file holds.
         _ => serde_json::json!({ "type": "boolean" }),
     }

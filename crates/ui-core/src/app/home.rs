@@ -20,6 +20,55 @@ pub struct Removal {
     pub token: bool,
     /// A Google sign-in stays until it is signed out.
     pub sign_in_stays: bool,
+    pub saved: SavedWith,
+}
+
+/// What was saved for connections and goes with them (CON-136, LOC-073).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SavedWith {
+    /// How many changes can no longer be undone.
+    pub undo_lost: u64,
+    /// The copy kept before a migration is deleted too.
+    pub copy: bool,
+}
+
+impl SavedWith {
+    /// The facts of the engine's refusal of a removal sent without its confirmation.
+    #[must_use]
+    pub fn of(error: &Error) -> Option<Self> {
+        if error.code() != CONFIRMATION_REQUIRED {
+            return None;
+        }
+        Some(Self {
+            undo_lost: match error.fact(wire!("undo_lost")) {
+                Some(FactValue::Unsigned(count)) => count,
+                _ => 0,
+            },
+            copy: matches!(
+                error.fact(wire!("deletes_premigration_copy")),
+                Some(FactValue::Flag(true))
+            ),
+        })
+    }
+
+    /// What goes, a sentence each.
+    #[must_use]
+    pub fn sentences(self) -> Vec<String> {
+        let undo = (self.undo_lost > 0).then(|| {
+            tr!(
+                one: "{count} change made with FireCraft can no longer be undone.",
+                other: "{count} changes made with FireCraft can no longer be undone.",
+                count = self.undo_lost,
+            )
+        });
+        let copy = self.copy.then(|| {
+            tr!(
+                "The copy of your saved data kept before its last upgrade is deleted too, so an \
+                 upgrade that has not finished can no longer go back to it."
+            )
+        });
+        undo.into_iter().chain(copy).collect()
+    }
 }
 
 impl Removal {
@@ -38,6 +87,7 @@ impl Removal {
             others,
             token: flag(wire!("token_discarded")),
             sign_in_stays: flag(wire!("google_sign_in_stays")),
+            saved: SavedWith::of(error)?,
         })
     }
 
@@ -89,5 +139,40 @@ pub fn unchangeable(state: &StoreState, platform: PlatformKind) -> Option<String
         _ => Some(tr!(
             "Your saved data cannot be changed now; the notice above says why."
         )),
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a test reports a failed unwrap as its failure"
+)]
+mod tests {
+    use firecraft_engine::CONFIRMATION_REQUIRED;
+    use firecraft_model::{Category, Error, error_code, text};
+    use firecraft_testkit::covers;
+
+    use super::{Removal, SavedWith};
+
+    #[test]
+    fn a_removal_says_that_undo_and_the_copy_of_an_upgrade_go_too() {
+        covers!("CON-136", "LOC-073");
+        let asked = |undo: u64| {
+            Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED)
+                .with_fact(text!("undo_lost"), undo)
+        };
+        let nothing = Removal::of(&asked(0)).unwrap();
+        assert!(nothing.saved.sentences().is_empty());
+        let one = Removal::of(&asked(1)).unwrap().saved.sentences();
+        assert_eq!(
+            one,
+            ["1 change made with FireCraft can no longer be undone."]
+        );
+        let copy = asked(2).with_fact(text!("deletes_premigration_copy"), true);
+        let said = SavedWith::of(&copy).unwrap().sentences();
+        assert_eq!(said.len(), 2);
+        assert!(said[1].contains("is deleted too"), "{}", said[1]);
+        let other = Error::new(Category::Network, error_code!("fake.other"));
+        assert_eq!(SavedWith::of(&other), None);
     }
 }

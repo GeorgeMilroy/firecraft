@@ -1,6 +1,7 @@
 //! A field of several lines for text with a syntax, such as JSON: as high as its text, so that
 //! the area it lies in scrolls, with the caret kept in view. Enter begins a line that is indented
-//! like the one before it. Tab leaves the field as it leaves every other (UX-121).
+//! like the one before it. A field for prose is the same without the syntax. Tab leaves
+//! the field as it leaves every other (UX-121).
 
 use std::ops::Range;
 
@@ -37,6 +38,7 @@ actions!(
 const LIMIT: usize = 1_048_576;
 /// The fewest lines it is high.
 const LEAST: usize = 6;
+const LEAST_OF_PROSE: usize = 3;
 /// What a line in braces is indented by further.
 const STEP: &str = "  ";
 
@@ -63,6 +65,8 @@ pub(super) fn install(cx: &mut App) {
 /// What a field of several lines keeps.
 #[derive(Default)]
 pub(super) struct Code {
+    /// The text is prose: nothing in it is colored, indented or written another way.
+    prose: bool,
     markers: Option<Markers>,
     /// The place in the text that is wrong.
     wrong: Option<usize>,
@@ -153,6 +157,25 @@ impl TextField {
         self.mono().compact()
     }
 
+    /// Makes it a field of several lines of prose.
+    #[must_use]
+    pub fn prose(mut self) -> Self {
+        self.code = Some(Code {
+            prose: true,
+            ..Code::default()
+        });
+        self
+    }
+
+    /// `text` as a field of several lines takes it at the place `at`.
+    pub(super) fn taken_in_lines(&self, at: usize, text: &str) -> String {
+        if self.code.as_ref().is_some_and(|code| code.prose) {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            taken(self.text.get(..at).unwrap_or_default(), text)
+        }
+    }
+
     /// Marks the place `at` in the text as wrong.
     pub fn set_wrong(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
         if let Some(code) = &mut self.code
@@ -228,6 +251,10 @@ impl TextField {
     }
 
     pub(super) fn begin_line(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.code.as_ref().is_some_and(|code| code.prose) {
+            self.edit(self.selected.clone(), "\n", Edit::Whole, window, cx);
+            return;
+        }
         let at = self.selected.start;
         let before = self.text.get(self.line_start(at)..at).unwrap_or_default();
         let indent = before.len().saturating_sub(before.trim_start().len());
@@ -423,7 +450,10 @@ impl Element for Lines {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let count = self.0.read(cx).text.split('\n').count().max(LEAST);
+        let field = self.0.read(cx);
+        let prose = field.code.as_ref().is_some_and(|code| code.prose);
+        let least = if prose { LEAST_OF_PROSE } else { LEAST };
+        let count = field.text.split('\n').count().max(least);
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
         style.size.height = px(f32::from(window.line_height()) * float(count)).into();

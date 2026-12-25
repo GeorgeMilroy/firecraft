@@ -883,7 +883,7 @@ impl TextField {
     /// `text`, which was not refused, as this field takes it at the place `at`.
     fn taken(&self, at: usize, text: &str) -> String {
         if self.code.is_some() {
-            code::taken(self.text.get(..at).unwrap_or_default(), text)
+            self.taken_in_lines(at, text)
         } else if self.breaks == Breaks::AtEnd {
             text.trim_end_matches(ends_line).to_owned()
         } else {

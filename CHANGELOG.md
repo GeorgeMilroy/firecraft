@@ -724,6 +724,7 @@ All notable changes to FireCraft are recorded here. The format follows
   query. On an emulator the query builder says that indexes are not checked there, a refused scan of
   keys in descending order says what to do instead, and the question before a deletion says that an
   undo does not bring back the create time.
+- A connection's settings have a field for notes.
 - **Settings → Data** sets how long the activity log is kept and its size, how much one change
   keeps for Undo, and the size limit of the saved data. A lower number that deletes something says
   what, and asks first.
@@ -810,6 +811,8 @@ All notable changes to FireCraft are recorded here. The format follows
   answer came. A save can be looked up in its editor also when its entry in the log cannot be read.
 - A change without an answer whose documents others wrote over since can be looked up from **Undo
   last change** too, and undone where a document is as the change left it.
+- Removing a connection says how many of its changes can no longer be undone and that the copy kept
+  by an upgrade is deleted. The activity log keeps its entries unless you choose to delete them.
 
 ### Fixed
 

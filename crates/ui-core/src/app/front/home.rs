@@ -4,7 +4,7 @@
 //! Moved from `firecraft-ui`'s `app/home.rs`, without what draws.
 
 use firecraft_engine::commands::connections::{
-    Duplicate, DuplicateParams, Remove, RemoveOutput, RemoveParams,
+    Duplicate, DuplicateParams, RemoveConnection, RemoveConnectionParams, RemoveOutput,
 };
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Invoker, Options};
@@ -28,6 +28,8 @@ pub enum Outcome {
 pub struct Removing {
     pub target: Option<ConnectionView>,
     pub statement: Option<Load<Removal>>,
+    /// The user chose to delete its entries in the activity log too (CON-136).
+    pub delete_activity: bool,
     asking: Option<Invocation<RemoveOutput>>,
     running: Vec<(String, Invocation<RemoveOutput>)>,
 }
@@ -95,9 +97,11 @@ impl Home {
 
     /// Asks the engine what removing `view` would do, for the dialog that confirms it.
     pub fn ask_remove(&mut self, engine: &Invoker, view: &ConnectionView) {
-        self.removing.asking = Some(engine.call::<Remove>(RemoveParams {
+        self.removing.asking = Some(engine.call::<RemoveConnection>(RemoveConnectionParams {
             connection: view.id.clone(),
+            delete_activity: false,
         }));
+        self.removing.delete_activity = false;
         self.removing.target = Some(view.clone());
         self.removing.statement = Some(Load::Loading);
         self.outcomes.clear();
@@ -109,9 +113,10 @@ impl Home {
             (&self.removing.target, &self.removing.statement)
         {
             let options = Options::default().confirmed(target.name.clone());
-            let running = engine.call_with::<Remove>(
-                RemoveParams {
+            let running = engine.call_with::<RemoveConnection>(
+                RemoveConnectionParams {
                     connection: target.id.clone(),
+                    delete_activity: self.removing.delete_activity,
                 },
                 options,
             );

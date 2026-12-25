@@ -22,6 +22,7 @@ use firecraft_ui_core::app::front::settings::{Scope, reset_words};
 use firecraft_ui_core::app::front::tabs::TabQuestion;
 use firecraft_ui_core::app::front::vault::Deed;
 use firecraft_ui_core::app::google::address;
+use firecraft_ui_core::app::home::SavedWith;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::view::Load;
 use firecraft_ui_core::app::{connections, importing, importing::environment_of};
@@ -164,6 +165,7 @@ pub(super) struct Settings {
     database: Entity<TextField>,
     quota_project: Entity<TextField>,
     concurrency: Entity<TextField>,
+    notes: Entity<TextField>,
 }
 
 /// The open dialog.
@@ -973,7 +975,31 @@ impl AppView {
                         }
                         Some(Load::Ready(removal)) => el
                             .child(text(&removal.sentence()))
-                            .child(text(&tr!("This cannot be undone."))),
+                            .child(text(&tr!(
+                                "The queries, names and usage remembered for it, and its open \
+                                 tabs, go too."
+                            )))
+                            .children(removal.saved.sentences().iter().map(|said| text(said)))
+                            .child(text(&tr!("This cannot be undone.")))
+                            .child(
+                                Toggle::checkbox(
+                                    "delete-activity",
+                                    tr!("Delete its entries in the activity log too"),
+                                    removing.delete_activity,
+                                )
+                                .on_change(cx.processor(
+                                    |this: &mut Self, on: bool, _, cx| {
+                                        this.front.home.removing.delete_activity = on;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(say(
+                                &tr!("Otherwise they stay in the log until they expire."),
+                                Type::Caption,
+                                c.text_secondary,
+                                theme,
+                            )),
                     });
                 let wait = (!ready).then(|| tr!("Wait until it says what is removed."));
                 (
@@ -1040,17 +1066,12 @@ impl AppView {
                     .target
                     .as_ref()
                     .map_or(CredentialRemoval::Key, |(_, removal)| *removal);
-                let ready = matches!(flow.users, Some(Load::Ready(_)));
+                let ready = flow.is_told();
                 let content = body().map(|el| match &flow.users {
-                    None | Some(Load::Loading) => el.child(loading(
-                        "statement",
-                        &tr!("Reading what removing it would do"),
-                        theme,
-                    )),
                     Some(Load::Failed(report)) => {
                         el.child(failure("statement", report, Vec::new(), theme))
                     }
-                    Some(Load::Ready(users)) => el
+                    Some(Load::Ready(users)) if ready => el
                         .children(users.iter().map(|user| match user {
                             User::Listed(view) => named(view, theme).into_any_element(),
                             User::Unlisted(id) => {
@@ -1061,7 +1082,19 @@ impl AppView {
                             one: "{count} connection is removed, and the credential is destroyed. This cannot be undone.",
                             other: "{count} connections are removed, and the credential is destroyed. This cannot be undone.",
                             count = users.len(),
-                        ))),
+                        )))
+                        .children(
+                            flow.saved
+                                .map(SavedWith::sentences)
+                                .into_iter()
+                                .flatten()
+                                .map(|said| text(&said)),
+                        ),
+                    _ => el.child(loading(
+                        "statement",
+                        &tr!("Reading what removing it would do"),
+                        theme,
+                    )),
                 });
                 let wait = (!ready).then(|| tr!("Wait until it says what is removed."));
                 (
@@ -1421,6 +1454,15 @@ impl AppView {
             tr!("How many requests it sends at once: 1 to 64."),
             Breaks::AtEnd,
         );
+        let notes = cx.new(|cx| {
+            TextField::new(Field::Notes.label(), Breaks::Kept, window, cx)
+                .text(form.notes.clone())
+                .hint(tr!(
+                    "Free text, for you. An exported settings file holds it too."
+                ))
+                .beside()
+                .prose()
+        });
         let options = std::iter::once(0)
             .chain(COLOURS)
             .map(|colour| select::Choice::new(colour_name(colour)))
@@ -1453,6 +1495,7 @@ impl AppView {
                 database,
                 quota_project,
                 concurrency,
+                notes,
             },
             events,
         )
@@ -1470,6 +1513,7 @@ impl AppView {
             (Field::Database, &settings.database),
             (Field::Quota, &settings.quota_project),
             (Field::Concurrency, &settings.concurrency),
+            (Field::Notes, &settings.notes),
         ] {
             let error = flow
                 .refusal
@@ -1571,6 +1615,7 @@ impl AppView {
             settings.colour.clone().into_any_element(),
             environment.into_any_element(),
             read_only.into_any_element(),
+            settings.notes.clone().into_any_element(),
         ];
         body.gap(theme.space.l)
             .children(refusal)
@@ -1694,6 +1739,7 @@ impl Settings {
             database: text(&self.database),
             quota_project: text(&self.quota_project),
             concurrency: text(&self.concurrency),
+            notes: text(&self.notes),
             ..self.form.clone()
         }
     }

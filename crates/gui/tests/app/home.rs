@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use firecraft_engine::commands::activity::{List as Log, ListParams as LogParams};
 use firecraft_engine::commands::connections::Update;
 use firecraft_engine::commands::google::{
     AddGoogle, AddGoogleParams, Answer as Keep, AnswerParams, AnswerSignIn, SignInOutput,
@@ -13,8 +14,11 @@ use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
+use serde_json::json;
 
-use crate::pictures::furnished;
+use crate::activity::creates;
+use crate::firestore::stocked;
+use crate::pictures::{furnished, pictures};
 use crate::rig::network::Answer;
 use crate::rig::{ADDRESS, OTHER_PROJECT, PROJECT, Rig, Saved, window};
 
@@ -214,6 +218,20 @@ fn a_connection_is_renamed_duplicated_grouped_and_removed() {
     assert_eq!(listed(&mut stage), ["Store"]);
     assert!(stage.tree().all("Dialog").next().is_none());
 
+    // Notes are of several lines, and stay when only something else is changed.
+    offer(&rig, &mut stage, "Store", "Settings");
+    let notes = stage.node("MultilineTextInput", "Notes");
+    stage.click(&notes);
+    stage.enter("Ask Ada");
+    rig.press(&mut stage, "enter");
+    stage.enter("before a release");
+    rig.click(&mut stage, "Button", "Save");
+    let kept = "Ask Ada\nbefore a release";
+    assert_eq!(rig.connections()[0].notes, kept);
+    offer(&rig, &mut stage, "Store", "Settings");
+    assert_eq!(stage.node("MultilineTextInput", "Notes").value, kept);
+    rig.press(&mut stage, "escape");
+
     offer(&rig, &mut stage, "Store", "Move to group…");
     stage.enter("Mine");
     rig.press(&mut stage, "enter");
@@ -232,6 +250,52 @@ fn a_connection_is_renamed_duplicated_grouped_and_removed() {
     rig.click(&mut stage, "MenuItem", "Remove");
     rig.click(&mut stage, "Button", "Remove connection");
     assert_eq!(rig.connections().len(), 1);
+}
+
+#[test]
+fn a_removal_says_what_can_no_longer_be_undone_and_deletes_the_log_only_when_chosen() {
+    covers!("CON-136");
+    let entries = |rig: &Rig| {
+        let params = LogParams::default();
+        rig.call::<Log>(params).unwrap().entries.len()
+    };
+    for deletes in [false, true] {
+        let rig = stocked();
+        creates(&rig, "gita", json!({"age": 20}));
+        creates(&rig, "hugo", json!({"age": 21}));
+        let mut stage = rig.mount(window(1_280.0, 900.0));
+        offer(
+            &rig,
+            &mut stage,
+            "Shop, live",
+            "Remove key and its connections",
+        );
+        assert!(says(
+            &mut stage,
+            "2 changes made with FireCraft can no longer be undone."
+        ));
+        rig.press(&mut stage, "escape");
+        offer(&rig, &mut stage, "Shop, live", "Remove");
+        assert!(says(
+            &mut stage,
+            "2 changes made with FireCraft can no longer be undone."
+        ));
+        let choice = "Delete its entries in the activity log too";
+        if deletes {
+            rig.click(&mut stage, "CheckBox", choice);
+            pictures(&rig, &mut stage, "dialog-remove-undo", true);
+            rig.adapt(&mut stage, window(1_280.0, 900.0));
+            // Another question begins with the safe answer again.
+            rig.press(&mut stage, "escape");
+            offer(&rig, &mut stage, "Shop, live", "Remove");
+            let chosen = stage.node("CheckBox", choice).toggled.clone();
+            assert_ne!(chosen.as_deref(), Some("True"));
+            rig.click(&mut stage, "CheckBox", choice);
+        }
+        assert_eq!(entries(&rig), 2);
+        rig.click(&mut stage, "Button", "Remove connection");
+        assert_eq!(entries(&rig), if deletes { 0 } else { 2 });
+    }
 }
 
 #[test]

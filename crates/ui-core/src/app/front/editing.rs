@@ -23,6 +23,7 @@ use crate::app::asked::asked;
 use crate::app::confirming;
 use crate::app::connections;
 use crate::app::following::{all_ended, ended};
+use crate::app::home::SavedWith;
 use crate::app::view::{self, Load};
 use crate::wire;
 
@@ -850,7 +851,10 @@ impl User {
 pub struct CredentialFlow {
     pub target: Option<(ConnectionView, CredentialRemoval)>,
     pub users: Option<Load<Vec<User>>>,
+    /// What was saved for those connections and goes with them, once it is known.
+    pub saved: Option<SavedWith>,
     asking: Option<Invocation<CredentialUsersOutput>>,
+    asking_saved: Option<Invocation<RemoveCredentialOutput>>,
     running: Vec<(Vec<String>, Invocation<RemoveCredentialOutput>)>,
 }
 
@@ -862,6 +866,13 @@ impl CredentialFlow {
             connection: Some(view.id.clone()),
             account: None,
         }));
+        // Without a confirmation nothing is removed: the engine says what would be.
+        let params = RemoveCredentialParams {
+            connection: Some(view.id.clone()),
+            account: None,
+        };
+        self.asking_saved = Some(engine.call::<RemoveCredential>(params));
+        self.saved = None;
         self.target = Some((view.clone(), removal));
         self.users = Some(Load::Loading);
     }
@@ -870,11 +881,21 @@ impl CredentialFlow {
         self.target = None;
         self.users = None;
         self.asking = None;
+        self.saved = None;
+        self.asking_saved = None;
+    }
+
+    /// Whether everything is said that the removal does.
+    #[must_use]
+    pub const fn is_told(&self) -> bool {
+        matches!(self.users, Some(Load::Ready(_))) && self.saved.is_some()
     }
 
     /// Removes the credential of the open dialog, once its connections were named.
     pub fn remove(&mut self, engine: &Invoker) {
-        if let (Some((target, _)), Some(Load::Ready(users))) = (&self.target, &self.users) {
+        if let (Some((target, _)), Some(Load::Ready(users)), true) =
+            (&self.target, &self.users, self.is_told())
+        {
             let running = engine.call_with::<RemoveCredential>(
                 RemoveCredentialParams {
                     connection: Some(target.id.clone()),
@@ -900,6 +921,19 @@ impl CredentialFlow {
                     &tr!("What removing the credential would do could not be read."),
                 )),
             });
+        }
+        if let Some(asking) = &mut self.asking_saved
+            && let Some(result) = ended(asking)
+        {
+            self.asking_saved = None;
+            self.saved = result.as_ref().err().and_then(SavedWith::of);
+            if let (None, Err(error)) = (self.saved, &result) {
+                self.asking = None;
+                self.users = Some(Load::Failed(view::report(
+                    error,
+                    &tr!("What removing the credential would do could not be read."),
+                )));
+            }
         }
         let told =
             |(names, result): (Vec<String>, Result<RemoveCredentialOutput, Error>)| match result {

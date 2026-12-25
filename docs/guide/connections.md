@@ -276,6 +276,10 @@ The confirmation, **Remove connection**, says what happens to its credential:
 - a Google sign-in stays until you sign the account out;
 - otherwise no credential is removed.
 
+It also says how many changes made with the connection can no longer be undone, and that the copy of
+the saved data kept while it was updated to a new version is deleted. The activity log keeps its
+entries of the connection unless you choose to delete them too.
+
 To remove a credential together with every connection that uses it, open a connection's menu:
 
 - **Remove key and its connections** destroys the service account key on this device;

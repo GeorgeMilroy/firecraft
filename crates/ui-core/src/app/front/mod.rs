@@ -467,6 +467,9 @@ impl Front {
         }
         self.open_saved();
         self.leave_empty_workspace();
+        if changes.activity || changes.retention || changes.erased || !changes.cleared.is_empty() {
+            self.firestore.writing.log_changed();
+        }
         self.firestore.follow(
             &self.engine,
             &self.workspace,

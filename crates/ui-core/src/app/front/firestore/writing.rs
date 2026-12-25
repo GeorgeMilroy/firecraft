@@ -5,6 +5,8 @@
 //! asked about that change: an answer names the question it was given to, so a press on something
 //! that was drawn before never answers another. Nothing is sent again by itself.
 
+mod heard;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -892,6 +894,7 @@ pub struct Writing {
     logged: Vec<Done>,
     lost: Vec<Lost>,
     looks: Vec<Look>,
+    heard: heard::Heard,
     /// No earlier versions are kept, as the settings say.
     pub(in crate::app::front) keeps_none: bool,
     landed: Vec<Landed>,
@@ -2043,14 +2046,11 @@ impl Writing {
             return;
         };
         let next = passing.next.as_ref().filter(|_| !passing.waits());
-        let next = next.map(|next| next.done.clone());
+        let next = next.map(|_| passing.number);
         let last = passing.skipped.first().map(|(last, _)| last.done.clone());
         let last = last.filter(|_| passing.looks_up);
         match (answer, next, last) {
-            (Answer::Yes, Some(next), _) => {
-                self.sheets.pop();
-                self.undo(engine, connections, &next, Vec::new());
-            }
+            (Answer::Yes, Some(number), _) => self.undo_as_named(engine, number),
             (Answer::Check, _, Some(last)) => {
                 self.sheets.pop();
                 // The question named the connection as it is now.
@@ -2713,7 +2713,9 @@ impl Writing {
         self.forget_oldest();
         let undone: Vec<u64> = self.undone_now().map(|done| done.number).collect();
         self.logged.retain(|done| undone.contains(&done.number));
+        self.follow_log(engine);
         self.renew(connections);
+        self.undo_when_heard(engine, connections);
         ended
     }
 

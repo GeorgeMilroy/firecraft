@@ -4,6 +4,9 @@
 
 use std::time::Duration;
 
+use firecraft_engine::commands::activity::{
+    EntryView, List, ListParams, LookUp, LookUpParams, Undo,
+};
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
@@ -582,6 +585,93 @@ fn the_earlier_change_is_undone_only_while_it_is_the_one_that_is_named() {
     rig.click(&mut stage, "Button", "Undo the change");
     assert!(held(&rig, "users/chidi").is_some());
     assert!(held(&rig, "users/berto").is_none());
+}
+
+/// The newest entry of the log, as another part of the program reads it.
+fn newest(rig: &Rig) -> EntryView {
+    let listed = rig.call::<List>(ListParams::default()).unwrap();
+    listed.entries.into_iter().next().unwrap()
+}
+
+/// Has the engine look up the newest change, which nothing in the window asked for.
+fn found_out_elsewhere(rig: &Rig) {
+    let entry = newest(rig);
+    let params = LookUpParams {
+        connection: entry.connection,
+        database: entry.database.unwrap(),
+        entry: entry.entry,
+    };
+    let found = rig.call::<LookUp>(params).unwrap();
+    assert_eq!(found.made, Some(true));
+}
+
+#[test]
+fn an_open_question_asks_anew_when_the_last_change_was_found_out_elsewhere() {
+    covers!(UI: "FS-302", "SEC-052");
+    for before_it_is_seen in [false, true] {
+        let rig = stocked();
+        let mut stage = one_lost(&rig);
+        rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+        undo_last(&rig, &mut stage);
+        let earlier = last(&mut stage, "Button", "Undo the earlier change");
+        rig.read(&mut stage);
+        let commits = rig.network.commits();
+        found_out_elsewhere(&rig);
+        if before_it_is_seen {
+            // The press comes before the window has taken in anything.
+            stage.click(&earlier);
+            rig.settle(&mut stage);
+        } else {
+            rig.settle(&mut stage);
+            assert!(!has(&mut stage, "Button", "Undo the earlier change"));
+            stage.click(&earlier);
+            rig.settle(&mut stage);
+        }
+        assert_eq!(rig.network.commits(), commits, "nothing is undone");
+        assert!(says(&mut stage, "The last change can be undone now"));
+        assert!(says(&mut stage, "Something changed while this was open"));
+        rig.click(&mut stage, "Button", "Undo the change");
+        assert!(held(&rig, "users/chidi").is_some());
+        assert!(held(&rig, "users/berto").is_none());
+    }
+}
+
+#[test]
+fn a_change_that_was_found_out_elsewhere_is_undone_as_the_last_one() {
+    covers!(UI: "FS-302");
+    let rig = stocked();
+    let mut stage = one_lost(&rig);
+    found_out_elsewhere(&rig);
+    rig.settle(&mut stage);
+    undo_last(&rig, &mut stage);
+    assert!(held(&rig, "users/chidi").is_some());
+    assert!(held(&rig, "users/berto").is_none());
+}
+
+#[test]
+fn an_open_question_offers_no_earlier_change_that_was_undone_elsewhere() {
+    covers!(UI: "FS-302", "SEC-052");
+    let rig = stocked();
+    let mut stage = one_lost(&rig);
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    undo_last(&rig, &mut stage);
+    let earlier = last(&mut stage, "Button", "Undo the earlier change");
+    rig.read(&mut stage);
+    let listed = rig.call::<List>(ListParams::default()).unwrap().entries;
+    let first = listed.into_iter().find(|it| it.targets == ["users/berto"]);
+    let first = first.unwrap();
+    let params = serde_json::from_value(json!({
+        "connection": first.connection, "database": first.database, "entry": first.entry,
+    }));
+    rig.call_elsewhere::<Undo>(params.unwrap(), DEFAULT)
+        .unwrap();
+    assert!(held(&rig, "users/berto").is_some());
+    let commits = rig.network.commits();
+    stage.click(&earlier);
+    rig.settle(&mut stage);
+    assert_eq!(rig.network.commits(), commits);
+    assert!(says(&mut stage, "it was undone already"));
+    assert!(!has(&mut stage, "Button", "Undo the earlier change"));
 }
 
 #[test]

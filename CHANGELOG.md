@@ -940,6 +940,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - The count of a query that is shown is taken at the time its documents were read, as long as that
   is less than 55 minutes ago, so that it fits the rows beside it.
 - A touch screen no longer opens its keyboard when a button of the query builder has the focus.
+- **Undo the earlier change** asks anew when it was found out elsewhere meanwhile what became of the
+  last change, instead of undoing the earlier one on what was said before.
 
 ### Security
 

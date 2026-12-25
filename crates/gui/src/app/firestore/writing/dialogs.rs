@@ -787,7 +787,8 @@ impl AppView {
                 Self::differs_layer(differs, (last, passes), inputs, body, &back, view, theme)
             }
             Sheet::Passing(passing) => {
-                Self::passing_layer(passing, inputs, body, &back, view, theme)
+                let asks = self.front.firestore.writing.asks_log(passing.number);
+                Self::passing_layer((passing, asks), inputs, body, &back, view, theme)
             }
             Sheet::Many(many) => match &inputs.many {
                 Some(inputs) => Self::many_layer(many, inputs, body, cancel, theme, cx),
@@ -797,9 +798,10 @@ impl AppView {
         }
     }
 
-    /// The changes that are left as they are, why, and the one that can be undone before them.
+    /// The changes that are left as they are, why, and the one that can be undone before them,
+    /// which `asks` the log first.
     fn passing_layer(
-        passing: &Passing,
+        (passing, asks): (&Passing, bool),
         inputs: &Inputs,
         body: Div,
         back: &impl Fn(String) -> Button,
@@ -885,6 +887,8 @@ impl AppView {
             let undo = Button::new("confirm", label).kind(Look::Danger);
             let undo = if passing.waits() {
                 undo.disabled(tr!("Wait until the last change has ended."))
+            } else if asks {
+                undo.usable(Use::Busy)
             } else {
                 undo.on_click(answers(view, passing.number, Answer::Yes))
             };

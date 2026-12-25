@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::DOCUMENT_NAME;
-use firecraft_model::firestore::{DatabaseName, Value};
+use firecraft_model::firestore::{DatabaseName, Map, Value};
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::firestore::collection::Rows as Loaded;
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
@@ -26,6 +26,7 @@ use firecraft_ui_core::data_views::copy::{
     Copied, columns_csv, id_name, reserved_name, tab_separated, typed_rows,
 };
 use firecraft_ui_core::data_views::glyphs::type_name;
+use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text};
 use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
 use firecraft_ui_core::data_views::rows::{DataRow, More};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
@@ -39,13 +40,14 @@ use gpui::{
 };
 
 use super::super::AppView;
-use super::super::offers::{Deed, Offer};
-use super::super::parts::{empty, environment_tag, say};
-use super::copy::copy_text;
+use super::super::offers::{Deed, Offer, about};
+use super::super::parts::{empty, environment_tag, say, short};
+use super::copy::{copy_made, copy_text};
 use super::meant::Meant;
 use super::meter::of_each_kind;
 use super::panes::{referred, wide};
 use super::path::is_roomy;
+use super::peek::elsewhere;
 use super::show::{Showing, cell_of, id_cell};
 use super::tab::{middle, read, strip};
 use crate::clipboard;
@@ -109,6 +111,11 @@ impl Documents {
         Some((self.target(at)?.2, self.rows.get(at)?))
     }
 
+    /// The fields of the document of the row at `at`.
+    fn fields(&self, at: usize) -> Option<&Map> {
+        Some(&self.row(at)?.1.fields)
+    }
+
     /// Where the document of the row at `at` is.
     fn spot(&self, at: usize) -> Option<Spot> {
         let (target, row) = self.row(at)?;
@@ -168,6 +175,10 @@ impl Rows for Documents {
             }
             ColumnKey::Metadata(_) => Cell::default(),
         }
+    }
+
+    fn refers(&self, at: usize, column: &str) -> bool {
+        matches!(self.value(at, column), Some(Value::Reference(_)))
     }
 
     /// Its ID and its target: the first cell is the same for every document of a target.
@@ -471,6 +482,11 @@ impl AppView {
                 self.open_spot(spot, window, cx);
             }
             Event::Peek { row, column } => self.peek_in_result(tab, *row, column, window, cx),
+            Event::Beside { row, column } => {
+                if let Some(spot) = self.referred_in_result(tab, *row, column) {
+                    self.open_beside(spot, window, cx);
+                }
+            }
             Event::Copy => self.copy_result(tab, false, window, cx),
             Event::Menu {
                 row: Some(row),
@@ -564,9 +580,7 @@ impl AppView {
         let spot = match self.referred_in_result(tab, row, column) {
             Some(Some(spot)) => Some((spot, None)),
             Some(None) => {
-                let said =
-                    tr!("It refers to another project, which this connection does not read.");
-                self.say_briefly(said, window, cx);
+                self.say_briefly(elsewhere(), window, cx);
                 return;
             }
             None => self.shown_result(tab).and_then(|(_, documents)| {
@@ -661,13 +675,7 @@ impl AppView {
         Some(deed.note(note).unless(refused).into())
     }
 
-    fn result_offers(
-        &self,
-        tab: TabId,
-        row: usize,
-        column: &str,
-        cx: &Context<Self>,
-    ) -> Vec<Offer> {
+    fn result_offers(&self, tab: TabId, row: usize, column: &str, cx: &gpui::App) -> Vec<Offer> {
         let Some((table, documents)) = self.shown_result(tab) else {
             return Vec::new();
         };
@@ -676,36 +684,44 @@ impl AppView {
         };
         let line = documents.target(row).map(|(line, ..)| line);
         let refers = self.referred_in_result(tab, row, column);
+        let name = self.name_away(tab, &spot);
         let mut offers: Vec<Offer> = vec![
             Deed::new(
                 tr!("Open in tab"),
                 Some(Icon::ExternalLink),
                 vec![read(Reading::Open(spot.clone()))],
             )
+            .away(tr!(
+                "Open the document {document} in tab",
+                document = name.as_str()
+            ))
             .note(tr!(
                 "This result is read-only. The document can be edited in its own tab."
             ))
             .into(),
+            Deed::new(
+                tr!("Open in a new tab"),
+                Some(Icon::Plus),
+                vec![read(Reading::OpenInNewTab(spot.clone()))],
+            )
+            .away(tr!(
+                "Open the document {document} in a new tab",
+                document = name.as_str()
+            ))
+            .into(),
             self.peek_offer_from(&spot, line, tr!("Peek at the document"))
+                .away(tr!(
+                    "Peek at the document {document}",
+                    document = name.as_str()
+                ))
                 .shortcut(Self::peek_keys().filter(|_| refers.is_none()))
                 .into(),
         ];
         if let Some(Some(spot)) = &refers {
-            offers.push(
-                self.peek_offer(spot, tr!("Peek at what it refers to"))
-                    .shortcut(Self::peek_keys())
-                    .into(),
-            );
-            offers.push(
-                Deed::new(
-                    tr!("Open what it refers to"),
-                    Some(Icon::ExternalLink),
-                    vec![read(Reading::Open(spot.clone()))],
-                )
-                .into(),
-            );
+            offers.extend(self.referred_offers(spot));
         }
-        offers.extend(self.expand_result_offer(tab, row, column));
+        let mut cell: Vec<Offer> = Vec::new();
+        cell.extend(self.expand_result_offer(tab, row, column));
         offers.extend(self.start_in_result_offer(tab, row));
         offers.push(Offer::Line);
         let copies = |label: String, rows: BTreeSet<usize>, column: Option<String>, form: Form| {
@@ -720,7 +736,7 @@ impl AppView {
         let one = BTreeSet::from([row]);
         let absent = documents.value(row, column).is_none();
         let absent = absent.then(|| tr!("The document does not have this field."));
-        offers.push(
+        cell.push(
             copies(
                 tr!("Copy the value"),
                 one.clone(),
@@ -730,7 +746,7 @@ impl AppView {
             .unless(absent.clone())
             .into(),
         );
-        offers.push(
+        cell.push(
             copies(
                 tr!("Copy the value as Typed JSON"),
                 one.clone(),
@@ -741,9 +757,36 @@ impl AppView {
             .unless(absent)
             .into(),
         );
-        offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
-        let path = spot.path().unwrap_or_default().to_owned();
-        offers.push(copy_text(tr!("Copy path"), path));
+        let field = match documents.columns.get(column) {
+            Some((ColumnKey::Field(path), _)) => short(&path.format()),
+            _ if column == TARGET => tr!("Target"),
+            _ => tr!("ID"),
+        };
+        let of = tr!(
+            "{field} of {document}",
+            field = field,
+            document = name.as_str()
+        );
+        offers.extend(about(&of, cell));
+        offers.push(Offer::Line);
+        offers.extend(Self::name_copies(&spot));
+        let whole = [
+            (tr!("Copy the document as Typed JSON"), true),
+            (tr!("Copy as plain JSON, which loses types"), false),
+        ]
+        .map(|(label, typed)| {
+            let documents = documents.clone();
+            copy_made(label, Icon::Braces, move |_| {
+                let (row, this) = (documents.fields(row)?, documents.this(row)?);
+                Some(if typed {
+                    fields_text(row, this)
+                } else {
+                    plain_fields_text(row, this)
+                })
+            })
+            .into()
+        });
+        offers.extend(about(&name, whole.into()));
         offers.push(Offer::Line);
         let table = table.read(cx);
         let selected = table.selected_places();
@@ -816,8 +859,31 @@ impl AppView {
         }
     }
 
+    /// What the menus offer for the row and the column that are pointed at, for the palette.
+    pub(super) fn pointed_in_result(&self, tab: TabId, cx: &gpui::App) -> Vec<Offer> {
+        let Some((table, _)) = self.shown_result(tab) else {
+            return Vec::new();
+        };
+        let table = table.read(cx);
+        let column = table.active_column_id().to_string();
+        let row = table.pointed();
+        let mut offers = row.map_or_else(Vec::new, |row| self.result_offers(tab, row, &column, cx));
+        // One that is selected without being pointed at is peeked at too.
+        let meant = self.meant(tab, None, cx).filter(|_| row.is_none());
+        if let Some(spot) = meant.and_then(|meant| meant.one) {
+            let line = self.line_meant(tab, &spot, cx);
+            let document = self.name_away(tab, &spot);
+            let peek = self.peek_offer_from(&spot, line, tr!("Peek at the document"));
+            let peek = peek.away(tr!("Peek at the document {document}", document = document));
+            offers.push(peek.shortcut(Self::peek_keys()).into());
+        }
+        let header = self.result_header_offers(tab, &column);
+        offers.extend(self.column_offer(tab, &column, header));
+        offers
+    }
+
     /// What can be done with the tab itself.
-    fn result_here(&self, tab: TabId) -> Vec<Offer> {
+    pub(super) fn result_here(&self, tab: TabId) -> Vec<Offer> {
         let laid = self.front.firestore.laid(tab);
         vec![
             Self::chooser_offer(laid.is_none_or(|laid| laid.columns().is_empty())),

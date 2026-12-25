@@ -645,7 +645,7 @@ impl AppView {
     fn tab_detail(&self, tab: &Tab, view: &ConnectionView, mixed: Option<&Mixed<'_>>) -> String {
         let place = &tab.visit().place;
         let kind = match Spot::of(place) {
-            Some(spot) => spot.kind().name(),
+            Some(spot) => self.front.firestore.kind_of(tab.id(), &spot),
             None if place.kind.is_overview() => tr!("Overview"),
             None if place.kind == KindId::QUERY_RESULT => tr!("Query result"),
             None => tr!("Unknown type"),

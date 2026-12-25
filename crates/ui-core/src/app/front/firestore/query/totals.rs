@@ -46,6 +46,8 @@ pub struct Totals {
     refusal: Refusal,
     shown: Option<Calculated>,
     halted: Option<Halted>,
+    /// They are a run of the query, which the history records (FS-055).
+    is_run: bool,
 }
 
 /// Whether there are any, and no value (SEC-091).
@@ -75,6 +77,14 @@ impl Totals {
         self.halted.as_ref()
     }
 
+    /// Totals that ended with `shown`.
+    pub(in crate::app::front::firestore) fn showing(shown: Calculated) -> Self {
+        Self {
+            shown: Some(shown),
+            ..Self::default()
+        }
+    }
+
     /// What was asked last, and what was answered to it.
     pub(in crate::app::front::firestore) fn asked(&self) -> Option<(&Query, &Answers)> {
         self.asked.as_deref().map(|asked| (&asked.0, &asked.1))
@@ -86,7 +96,9 @@ impl Totals {
         spot: &Spot,
         query: Query,
         answers: Answers,
+        is_run: bool,
     ) -> Option<RunRecord> {
+        self.is_run = is_run;
         self.asked = Some(Arc::new((query, answers)));
         self.again(engine, spot)
     }
@@ -108,7 +120,7 @@ impl Totals {
             answers: given(&asked.1),
             place: Default::default(),
             read_time: None,
-            record_history: true,
+            record_history: self.is_run,
         }));
         self.running.as_ref().and_then(Running::history)
     }

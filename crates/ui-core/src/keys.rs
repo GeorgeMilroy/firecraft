@@ -3,19 +3,25 @@
 /// A key a shortcut uses, by what it types on the layout in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
+    A,
     B,
     C,
     F,
     I,
     K,
     M,
+    N,
     P,
     R,
     S,
     T,
+    V,
     W,
     Comma,
     Tab,
+    Enter,
+    Escape,
+    Delete,
     Space,
     Backslash,
     CloseBracket,
@@ -36,7 +42,9 @@ pub enum Key {
     Num8,
     Num9,
     F1,
+    F2,
     F3,
+    F10,
 }
 
 /// The modifiers held with a key.

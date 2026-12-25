@@ -32,6 +32,7 @@ use super::super::panes::Pane;
 use super::super::tab::{read, strip};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item, asks_for_menu};
+use crate::components::kept_focus;
 use crate::components::menu::Place;
 use crate::components::scroll::ScrollArea;
 use crate::icons::Icon;
@@ -319,6 +320,11 @@ impl AppView {
                 .child(ran(Type::Caption).flex_none())
         };
         let held = self.held.rows.at.clone();
+        // The run itself, or a button beside it.
+        let line = kept_focus(&("run-line-focus", entry).into(), false, window, cx);
+        if line.contains_focused(window, cx) {
+            self.held.run.set(Some(entry));
+        }
         let pressed = row(
             ("run", entry).into(),
             &name,
@@ -366,6 +372,7 @@ impl AppView {
         };
         div()
             .id(("run-line", entry))
+            .track_focus(&line)
             .w_full()
             .flex()
             .items_center()
@@ -382,7 +389,7 @@ impl AppView {
     }
 
     /// What can be done with the run `entry` of the database in front.
-    fn run_offers(&self, entry: u64) -> Vec<Offer> {
+    pub(in crate::app) fn run_offers(&self, entry: u64) -> Vec<Offer> {
         let library = &self.front.firestore.library;
         let spot = self.front.firestore_tab().map(|(_, spot)| spot);
         let runs = spot

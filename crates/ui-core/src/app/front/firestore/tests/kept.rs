@@ -1,7 +1,7 @@
 //! What a tab keeps of a collection that it went away from, and how it comes back to it.
 
 #[cfg(test)]
-mod left_and_come_back_to {
+pub(super) mod left_and_come_back_to {
     use firecraft_engine::Caller;
     use firecraft_engine::commands::query_history;
     use firecraft_model::firestore::query::FieldOperator;
@@ -38,7 +38,7 @@ mod left_and_come_back_to {
         }
     }
 
-    fn runs(rig: &Rig) -> usize {
+    pub(in super::super) fn runs(rig: &Rig) -> usize {
         rig.call::<query_history::List>(query_history::ListParams::default())
             .total
     }

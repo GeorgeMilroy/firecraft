@@ -60,8 +60,8 @@ pub enum LibraryDeed {
     SaveChanges(TabId),
     /// Asks before something is deleted.
     Delete(Doomed),
-    /// Writes the saved queries to a file, those of a folder or all of them (FS-058).
-    SaveToFile(Option<String>),
+    /// Writes saved queries to a file (FS-058).
+    SaveToFile(Exported),
     /// Reads those of a file, to bring them in.
     OpenFromFile,
     /// Unfolds or folds a folder in the navigator, or all of them with an empty name.
@@ -85,6 +85,16 @@ impl std::fmt::Debug for LibraryDeed {
             Self::Fold(_) => wire!("fold"),
         })
     }
+}
+
+/// Which saved queries are written to a file.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Exported {
+    All,
+    /// Those in this folder.
+    Folder(String),
+    /// The one with this ID.
+    One(String),
 }
 
 /// What gets a name.

@@ -295,6 +295,36 @@ impl FieldsEditor {
         self.go_to(row, window, cx);
     }
 
+    /// Moves it to the field that the names `path` lead to, unfolded, or to where typing begins
+    /// when it is not among the fields. With `kind`, the types it can have are listed.
+    pub fn begin_at(
+        &mut self,
+        path: &[String],
+        kind: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.drafts.borrow().at(path);
+        let Some((at, _)) = found.filter(|_| self.form == Form::Fields) else {
+            self.begin(window, cx);
+            return;
+        };
+        for above in 1..at.len() {
+            self.folded.remove(at.get(..above).unwrap_or_default());
+        }
+        let row = Row::Value(at);
+        self.go_to(row.clone(), window, cx);
+        let Some(controls) = self.controls.get(&row) else {
+            return;
+        };
+        if kind && let Some(kind) = controls.kind.clone() {
+            // The row stays where it is wanted, and the focus is in the list over it.
+            kind.update(cx, |kind, cx| kind.open(window, cx));
+        } else if let Some(value) = &controls.value {
+            window.focus(&value.focus_handle(cx), cx);
+        }
+    }
+
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let (shape, form, text) = {
             let drafts = self.drafts.borrow();

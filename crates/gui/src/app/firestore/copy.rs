@@ -2,13 +2,16 @@
 //! Everything copied goes through the clipboard's port, and only when the user asks (SEC-033).
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::Value;
+use firecraft_model::firestore::{FieldPath, Value};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
-use firecraft_ui_core::app::front::firestore::many::Among;
+use firecraft_ui_core::app::front::firestore::many::{Among, Doing, Wish};
+use firecraft_ui_core::app::front::firestore::spot::Spot;
+use firecraft_ui_core::app::front::firestore::writing::WriteDeed;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::copy::{
     Copied, columns_csv, columns_json, tab_separated, typed_rows,
@@ -16,13 +19,14 @@ use firecraft_ui_core::data_views::copy::{
 use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text, value_text};
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::shortcuts;
-use gpui::{Context, Focusable as _, Pixels, Point, Window};
+use gpui::{App, Context, Focusable as _, Pixels, Point, Window};
 
 use super::super::AppView;
-use super::super::offers::{Deed, Offer};
+use super::super::offers::{Deed, Does, Offer, about, with_keys};
+use super::super::parts::{short, short_name};
 use super::meant::Meant;
 use super::panes::{Held, Pointed, Surface, Way, copied_name};
-use super::show::{NAME, VALUE, copied};
+use super::show::{NAME, Nodes, VALUE, copied};
 use crate::clipboard;
 use crate::components::menu::Place;
 use crate::components::table::Rows as _;
@@ -35,6 +39,23 @@ pub(super) fn copy_text(label: String, text: String) -> Offer {
         clipboard::write(text.clone(), cx).detach();
     })
     .into()
+}
+
+/// An entry that copies what `text` gives once it is chosen: writing it may take long, and the
+/// palette makes its entries at every key.
+pub(super) fn copy_made(
+    label: String,
+    icon: Icon,
+    text: impl Fn(&AppView) -> Option<String> + 'static,
+) -> Deed {
+    Deed::does(label, Some(icon), move |this, window, cx| {
+        if let Some(text) = text(this) {
+            clipboard::write(text, cx).detach();
+        } else {
+            let said = tr!("It is not shown any more, so nothing was done.");
+            this.say_briefly(said, window, cx);
+        }
+    })
 }
 
 /// The forms rows are copied in.
@@ -276,9 +297,13 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let meant = row.and_then(|row| self.meant(tab, Some(row), cx));
+        let deletes = row.map(|row| self.deletes(tab, way, row, meant.as_ref()));
         let offers = match (way, row) {
-            (Way::Table | Way::Cards, Some(row)) => self.document_offers(tab, way, row, column, cx),
-            (Way::Tree, Some(row)) => self.node_offers(tab, row, cx),
+            (Way::Table | Way::Cards, Some(row)) => {
+                self.document_offers(tab, way, (row, column), meant, cx)
+            }
+            (Way::Tree, Some(row)) => self.node_offers(tab, row, meant),
             (Way::Json, Some(row)) => self.line_offers(tab, row),
             (Way::Table, None) => self.header_offers(tab, column, cx),
             _ => Vec::new(),
@@ -286,6 +311,7 @@ impl AppView {
         if offers.is_empty() {
             return;
         }
+        let offers = with_keys(offers, deletes.as_slice(), self.is_web());
         let name = if row.is_some() {
             tr!("Actions for the row")
         } else {
@@ -294,7 +320,79 @@ impl AppView {
         self.open_menu(name, offers, Place::At(at), window, cx);
     }
 
-    fn header_offers(&self, tab: TabId, column: &str, cx: &Context<Self>) -> Vec<Offer> {
+    /// What the menus offer for what is pointed at in the view that `tab` shows, for the palette:
+    /// the same entries, each with the name of what it is about.
+    pub(in crate::app) fn pointed_offers(&self, tab: TabId, cx: &App) -> Vec<Offer> {
+        if self.is_result(tab) {
+            return self.pointed_in_result(tab, cx);
+        }
+        let meant = self.meant(tab, None, cx);
+        let way = self.current_way(tab);
+        let pane = self.pane(tab);
+        let surface = pane.zip(way).and_then(|(pane, way)| pane.surface(way));
+        let (row, column) = match surface {
+            Some(Surface::Grid(table)) => {
+                let table = table.read(cx);
+                (table.pointed(), table.active_column_id().to_string())
+            }
+            Some(Surface::Cards(cards)) => (cards.read(cx).pointed(), String::new()),
+            None => (None, String::new()),
+        };
+        let deletes = match (way, row) {
+            (Some(way), Some(row)) => self.deletes(tab, way, row, meant.as_ref()),
+            _ => Does::Delete,
+        };
+        let mut offers = match (way, row) {
+            (Some(way @ (Way::Table | Way::Cards)), Some(row)) => {
+                self.document_offers(tab, way, (row, &column), meant.clone(), cx)
+            }
+            (Some(Way::Tree), Some(row)) => self.node_offers(tab, row, meant.clone()),
+            (Some(Way::Json), Some(row)) => self.line_offers(tab, row),
+            _ => Vec::new(),
+        };
+        // A part of a document, and what is selected without being pointed at, lead to it too.
+        if let Some(meant) = meant {
+            if let Some(spot) = &meant.one {
+                let label = tr!("Peek at the document");
+                let away = tr!(
+                    "Peek at the document {document}",
+                    document = self.name_away(tab, spot)
+                );
+                // The text has no cell of its own, so the keys mean the document there.
+                let whole = row.is_none() || way == Some(Way::Json);
+                let keys = Self::peek_keys().filter(|_| whole);
+                offers.push(
+                    self.peek_offer(spot, label)
+                        .away(away)
+                        .shortcut(keys)
+                        .into(),
+                );
+            }
+            offers.extend(self.change_offers(tab, meant));
+        }
+        if way == Some(Way::Table) {
+            let header = self.header_offers(tab, &column, cx);
+            offers.extend(self.column_offer(tab, &column, header));
+        }
+        with_keys(offers, &[deletes], self.is_web())
+    }
+
+    /// The menu of the header `column`, by its name.
+    pub(super) fn column_offer(
+        &self,
+        tab: TabId,
+        column: &str,
+        offers: Vec<Offer>,
+    ) -> Option<Offer> {
+        let laid = self.front.firestore.laid(tab)?;
+        let columns = laid.shown_columns();
+        let name = columns.iter().find(|it| it.name() == column);
+        let name = name.map_or_else(|| column.to_owned(), |it| short(&it.name()));
+        let menu = Deed::new(tr!("Column {name}", name = name), None, Vec::new());
+        (!offers.is_empty()).then(|| menu.inner(offers).into())
+    }
+
+    fn header_offers(&self, tab: TabId, column: &str, cx: &App) -> Vec<Offer> {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
         };
@@ -411,32 +509,39 @@ impl AppView {
     }
 
     /// Has the query that is written start just after the document in `row` (FS-207).
-    fn start_offer(&self, tab: TabId, way: Way, row: usize, meant: &Meant) -> Option<Offer> {
+    fn start_offer(
+        &self,
+        tab: TabId,
+        way: Way,
+        row: usize,
+        meant: Option<&Meant>,
+    ) -> Option<Offer> {
         let collection = self.front.firestore.collection(tab)?;
-        let Some(Held::Documents(documents)) = self.pane(tab)?.held(way) else {
-            return None;
-        };
-        let (_, held) = documents.row(row)?;
+        let (held, _) = self.pane(tab)?.held(way)?.document(row)?;
         let (held, edition) = (held.clone(), self.front.firestore.edition_in(tab));
-        let spot = meant.one.clone();
-        let refused = match &spot {
-            Some(_) if meant.are_several() => Some(tr!("A query starts after one document.")),
-            Some(spot) => collection.starting_after(spot, &held, edition).err(),
-            None => Some(tr!("A query starts after one document.")),
+        let spot = collection.spot_of_row(&held);
+        let refused = if meant.is_some_and(Meant::are_several) {
+            Some(tr!("A query starts after one document."))
+        } else {
+            collection.starting_after(&spot, &held, edition).err()
         };
+        let away = tr!(
+            "Start after this document: {document}",
+            document = self.name_away(tab, &spot)
+        );
         let deed = Deed::does(
             tr!("Start after this document"),
             Some(Icon::ArrowDown),
             move |this, window, cx| {
-                let written = this.front.firestore.collection_mut(tab);
-                if let Some((collection, spot)) = written.zip(spot.as_ref())
-                    && let Ok(query) = collection.starting_after(spot, &held, edition)
+                if let Some(collection) = this.front.firestore.collection_mut(tab)
+                    && let Ok(query) = collection.starting_after(&spot, &held, edition)
                 {
                     collection.write_query(&query);
                 }
                 this.settle(window, cx);
             },
         )
+        .away(away)
         .note(tr!(
             "Writes the start into the query, with the orders it needs. It counts once you run \
              the query."
@@ -444,33 +549,128 @@ impl AppView {
         Some(deed.unless(refused).into())
     }
 
-    fn document_offers(
-        &self,
-        tab: TabId,
-        way: Way,
-        row: usize,
-        column: &str,
-        cx: &Context<Self>,
-    ) -> Vec<Offer> {
-        let (Some(spot), Some(pointed)) =
-            (self.document_at(tab, way, row), self.pointed(tab, way, row))
-        else {
-            return Vec::new();
+    /// What is done to the one field that the names `path` lead to, in the document at `spot`
+    /// (FS-301). An item of an array has no such names.
+    fn field_changes(&self, tab: TabId, spot: &Spot, path: Option<&FieldPath>) -> Vec<Offer> {
+        let locked = self.why_not_written(spot);
+        let busy = self.front.firestore.writing.is_changing(spot);
+        let busy = busy.then(|| tr!("A change of it is under way."));
+        let item = path.is_none().then(|| {
+            tr!("It is in an array. Edit the document to change it, or the array as a whole.")
+        });
+        let names = path
+            .map(|path| path.segments().to_vec())
+            .unwrap_or_default();
+        let kind = {
+            let (spot, names) = (spot.clone(), names);
+            Deed::does(
+                tr!("Change the type…"),
+                Some(Icon::Pencil),
+                move |this, window, cx| {
+                    this.edit_field(tab, spot.clone(), (names.clone(), true), window, cx);
+                },
+            )
         };
-        let mut offers: Vec<Offer> = vec![
+        let wish = |doing: Doing| {
+            let wish = Wish {
+                doing,
+                among: Among::Picked,
+                field: path.map(FieldPath::format).unwrap_or_default(),
+                spots: vec![spot.clone()],
+            };
+            vec![Action::Firestore(Reading::Write(WriteDeed::ChangeMany(
+                tab, wish,
+            )))]
+        };
+        let rename = Deed::new(
+            tr!("Rename the field in this document…"),
+            Some(Icon::Pencil),
+            wish(Doing::Rename),
+        );
+        let remove = Deed::new(
+            tr!("Remove the field from this document…"),
+            Some(Icon::Trash),
+            wish(Doing::Remove),
+        )
+        .doing(Does::RemoveField);
+        [kind, rename, remove.danger()]
+            .map(|deed| {
+                deed.unless(item.clone())
+                    .unless(locked.clone())
+                    .unless(busy.clone())
+                    .into()
+            })
+            .into()
+    }
+
+    /// Editing the value of a field where there is room for it: in the editor of its document.
+    fn value_offer(&self, tab: TabId, spot: &Spot, path: Option<&FieldPath>) -> Offer {
+        let item = path.is_none().then(|| {
+            tr!("It is in an array. Edit the document to change it, or the array as a whole.")
+        });
+        let names = path
+            .map(|path| path.segments().to_vec())
+            .unwrap_or_default();
+        let of = spot.clone();
+        Deed::does(
+            tr!("Edit the value"),
+            Some(Icon::Pencil),
+            move |this, window, cx| {
+                this.edit_field(tab, of.clone(), (names.clone(), false), window, cx);
+            },
+        )
+        .unless(item)
+        .unless(self.why_not_written(spot))
+        .into()
+    }
+
+    /// Opening the document at `spot`, here and in a tab of its own, and peeking at it.
+    fn opening_offers(&self, tab: TabId, spot: &Spot, keys: bool) -> Vec<Offer> {
+        let name = self.name_away(tab, spot);
+        let peek = self.peek_offer(spot, tr!("Peek at the document"));
+        let peek = peek.away(tr!(
+            "Peek at the document {document}",
+            document = name.as_str()
+        ));
+        vec![
             Deed::new(
                 tr!("Open the document"),
                 Some(Icon::FileText),
                 vec![Action::Firestore(Reading::Open(spot.clone()))],
             )
+            .away(tr!(
+                "Open the document {document}",
+                document = name.as_str()
+            ))
             .into(),
             Deed::new(
                 tr!("Open in a new tab"),
                 Some(Icon::Plus),
                 vec![Action::Firestore(Reading::OpenInNewTab(spot.clone()))],
             )
+            .away(tr!(
+                "Open the document {document} in a new tab",
+                document = name
+            ))
             .into(),
-        ];
+            peek.shortcut(Self::peek_keys().filter(|_| keys)).into(),
+        ]
+    }
+
+    fn document_offers(
+        &self,
+        tab: TabId,
+        way: Way,
+        (row, column): (usize, &str),
+        meant: Option<Meant>,
+        cx: &App,
+    ) -> Vec<Offer> {
+        let (Some(spot), Some(pointed)) =
+            (self.document_at(tab, way, row), self.pointed(tab, way, row))
+        else {
+            return Vec::new();
+        };
+        let name = self.name_away(tab, &spot);
         let pane = self.pane(tab);
         let held = pane.and_then(|pane| pane.held(way));
         let value = match held {
@@ -479,8 +679,7 @@ impl AppView {
         };
         // On a reference the key shows what that refers to.
         let refers = matches!(value, Some(Value::Reference(_)));
-        let peek = self.peek_offer(&spot, tr!("Peek at the document"));
-        offers.push(peek.shortcut(Self::peek_keys().filter(|_| !refers)).into());
+        let mut offers = self.opening_offers(tab, &spot, !refers);
         if let Some(Value::Reference(reference)) = &value {
             offers.extend(self.reference_offer(tab, reference));
         }
@@ -498,16 +697,25 @@ impl AppView {
         if missing {
             offers.push(self.create_offer(tab, &spot).into());
         } else {
-            if way == Way::Table {
-                offers.extend(self.cell_offer(tab, row, column));
-            }
-            let meant = self.meant(tab, Some(row), cx);
-            if let Some(meant) = &meant {
-                offers.extend(self.start_offer(tab, way, row, meant));
-            }
-            offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it, false)));
+            offers.extend(self.start_offer(tab, way, row, meant.as_ref()));
+            offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it)));
         }
-        offers.push(Offer::Line);
+        let collection = tr!("Add a collection to {document}…", document = name.as_str());
+        offers.push(self.collection_offer(&spot).away(collection).into());
+        let field = documents.and_then(|documents| match documents.key(column)? {
+            ColumnKey::Field(path) => Some(path.clone()),
+            _ => None,
+        });
+        // The entries of the cell itself, by the name of its column.
+        let mut cell: Vec<Offer> = Vec::new();
+        if let Some(path) = field
+            .as_ref()
+            .filter(|_| value.is_some() && way == Way::Table)
+        {
+            let edit = self.cell_offer(tab, row, column);
+            cell.push(edit.unwrap_or_else(|| self.value_offer(tab, &spot, Some(path))));
+            cell.extend(self.field_changes(tab, &spot, Some(path)));
+        }
         if way == Way::Table {
             let copies = |form: Form| {
                 let (pointed, column) = (pointed.clone(), column.to_owned());
@@ -520,13 +728,13 @@ impl AppView {
             let absent = value
                 .is_none()
                 .then(|| tr!("The document does not have this field."));
-            offers.push(self.expand_offer(tab, row, column));
-            offers.push(
+            cell.push(self.expand_offer(tab, row, column));
+            cell.push(
                 Deed::does(tr!("Copy the value"), Some(Icon::Copy), copies(Form::Tabs))
                     .unless(absent.clone())
                     .into(),
             );
-            offers.push(
+            cell.push(
                 Deed::does(
                     tr!("Copy the value as Typed JSON"),
                     Some(Icon::Braces),
@@ -537,13 +745,20 @@ impl AppView {
                 .into(),
             );
         }
-        offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
-        offers.push(copy_text(
-            tr!("Copy path"),
-            spot.path().unwrap_or_default().to_owned(),
-        ));
+        if !cell.is_empty() {
+            offers.push(Offer::Line);
+            let shown = field.map_or_else(|| tr!("ID"), |path| short(&path.format()));
+            let of = tr!(
+                "{field} of {document}",
+                field = shown,
+                document = name.as_str()
+            );
+            offers.extend(about(&of, cell));
+        }
+        offers.push(Offer::Line);
+        offers.extend(Self::name_copies(&spot));
         if !missing {
-            offers.push(Self::copy_document_offer(pointed.clone()));
+            offers.extend(Self::copy_document_offers(&pointed, &name));
         }
         let selected = match pane.and_then(|pane| pane.surface(way)) {
             Some(Surface::Grid(table)) => table.read(cx).selected_places(),
@@ -594,92 +809,157 @@ impl AppView {
         let Some(spot) = self.reference_spot(tab, reference) else {
             return Vec::new();
         };
-        let peek = self.peek_offer(&spot, tr!("Peek at what it refers to"));
+        self.referred_offers(&spot)
+    }
+
+    /// Following a reference that leads to `spot` (FS-089, FS-204).
+    pub(super) fn referred_offers(&self, spot: &Spot) -> Vec<Offer> {
+        let path = short_name(spot.path().unwrap_or_default());
+        let peek = self.peek_offer(spot, tr!("Peek at what it refers to"));
+        let peek = peek.away(tr!(
+            "Peek at what it refers to: {path}",
+            path = path.as_str()
+        ));
         vec![
             Deed::new(
                 tr!("Open what it refers to"),
                 Some(Icon::ExternalLink),
-                vec![Action::Firestore(Reading::Open(spot))],
+                vec![Action::Firestore(Reading::Open(spot.clone()))],
             )
+            .away(tr!("Open what it refers to: {path}", path = path.as_str()))
+            .into(),
+            Deed::new(
+                tr!("Open what it refers to in a new tab"),
+                Some(Icon::Plus),
+                vec![Action::Firestore(Reading::OpenInNewTab(spot.clone()))],
+            )
+            .away(tr!(
+                "Open what it refers to in a new tab: {path}",
+                path = path
+            ))
             .into(),
             peek.shortcut(Self::peek_keys()).into(),
         ]
     }
 
-    fn copy_document_offer(pointed: Pointed) -> Offer {
-        Deed::does(
-            tr!("Copy the document as Typed JSON"),
-            Some(Icon::Braces),
-            move |this, window, cx| {
+    /// The whole document of the row that is `pointed` at, whose name is `name`.
+    fn copy_document_offers(pointed: &Pointed, name: &str) -> [Offer; 2] {
+        [
+            (tr!("Copy the document as Typed JSON"), true),
+            (tr!("Copy as plain JSON, which loses types"), false),
+        ]
+        .map(|(label, typed)| {
+            let away = tr!("{menu}: {entry}", menu = name, entry = label.as_str());
+            let pointed = pointed.clone();
+            Deed::does(label, Some(Icon::Braces), move |this, window, cx| {
                 if let Some(row) = this.found_again(&pointed, window, cx) {
-                    this.copy_document(pointed.tab, pointed.way, row, cx);
+                    this.copy_document(pointed.tab, pointed.way, row, typed, cx);
                 }
-            },
-        )
-        .into()
+            })
+            .away(away)
+            .into()
+        })
     }
 
-    fn copy_document(&self, tab: TabId, way: Way, row: usize, cx: &mut Context<Self>) {
-        let document = match self.pane(tab).and_then(|pane| pane.held(way)) {
-            Some(Held::Documents(documents)) => documents.row(row).map(|(_, row)| row),
-            Some(Held::Nodes(nodes)) => nodes
-                .document(row)
-                .and_then(|(at, _)| nodes.documents().get(at))
-                .map(|row| &**row),
-            _ => None,
-        };
-        if let Some((row, this)) = document.zip(self.this_of(tab)) {
-            let text = fields_text(&row.fields, &this);
+    fn copy_document(&self, tab: TabId, way: Way, row: usize, typed: bool, cx: &mut Context<Self>) {
+        let held = self.pane(tab).and_then(|pane| pane.held(way));
+        let document = held.and_then(|held| held.document(row));
+        if let Some(((row, _), this)) = document.zip(self.this_of(tab)) {
+            let text = if typed {
+                fields_text(&row.fields, &this)
+            } else {
+                plain_fields_text(&row.fields, &this)
+            };
             clipboard::write(text, cx).detach();
         }
     }
 
-    fn node_offers(&self, tab: TabId, row: usize, cx: &Context<Self>) -> Vec<Offer> {
+    fn node_offers(&self, tab: TabId, row: usize, meant: Option<Meant>) -> Vec<Offer> {
         let Some(Held::Nodes(nodes)) = self.pane(tab).and_then(|pane| pane.held(Way::Tree)) else {
             return Vec::new();
         };
-        let mut offers = Vec::new();
-        if let Some(value) = nodes.value(row) {
-            if let Value::Reference(reference) = value {
-                offers.extend(self.reference_offer(tab, reference));
-                offers.push(Offer::Line);
-            }
-            offers.push(self.expand_offer(tab, row, VALUE));
-            if let Some(this) = self.this_of(tab) {
-                let show = self.showing(&this);
-                offers.push(copy_text(tr!("Copy the value"), copied(Some(value), &show)));
-                offers.push(copy_text(
-                    tr!("Copy the value as Typed JSON"),
-                    value_text(value, &this),
-                ));
-            }
-            offers.push(copy_text(tr!("Copy the name"), nodes.raw_name(row)));
-        } else if let Some(spot) = self.document_at(tab, Way::Tree, row) {
-            offers.push(
-                Deed::new(
-                    tr!("Open the document"),
-                    Some(Icon::FileText),
-                    vec![Action::Firestore(Reading::Open(spot.clone()))],
-                )
-                .into(),
-            );
-            let peek = self.peek_offer(&spot, tr!("Peek at the document"));
-            offers.push(peek.shortcut(Self::peek_keys()).into());
-            offers.push(Offer::Line);
-            let meant = self.meant(tab, Some(row), cx);
-            offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it, false)));
-            offers.push(Offer::Line);
-            offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
-            offers.push(copy_text(
-                tr!("Copy path"),
-                spot.path().unwrap_or_default().to_owned(),
-            ));
-            let pointed = self.pointed(tab, Way::Tree, row);
-            offers.extend(pointed.map(Self::copy_document_offer));
-            if let Some(preview) = self.preview_offer(tab) {
-                offers.extend([Offer::Line, preview]);
-            }
+        // The tab of a document shows its fields alone.
+        let alone = || Some(self.front.firestore.document(tab)?.spot().clone());
+        let spot = self.document_at(tab, Way::Tree, row).or_else(alone);
+        if nodes.value(row).is_some() {
+            return self.value_offers(tab, row, nodes, spot.as_ref());
         }
+        let Some(spot) = spot else {
+            return Vec::new();
+        };
+        let name = self.name_away(tab, &spot);
+        let mut offers = self.opening_offers(tab, &spot, true);
+        offers.push(Offer::Line);
+        let missing = nodes
+            .document(row)
+            .is_some_and(|(at, _)| nodes.is_missing(at));
+        if missing {
+            offers.push(self.create_offer(tab, &spot).into());
+        } else {
+            offers.extend(self.start_offer(tab, Way::Tree, row, meant.as_ref()));
+        }
+        offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it)));
+        let collection = tr!("Add a collection to {document}…", document = name.as_str());
+        offers.push(self.collection_offer(&spot).away(collection).into());
+        offers.push(Offer::Line);
+        offers.extend(Self::name_copies(&spot));
+        let pointed = self.pointed(tab, Way::Tree, row).filter(|_| !missing);
+        let copies = pointed.map(|pointed| Self::copy_document_offers(&pointed, &name));
+        offers.extend(copies.into_iter().flatten());
+        if let Some(preview) = self.preview_offer(tab) {
+            offers.extend([Offer::Line, preview]);
+        }
+        offers
+    }
+
+    /// What the menu of a value in the tree offers, of the document at `spot`.
+    fn value_offers(
+        &self,
+        tab: TabId,
+        row: usize,
+        nodes: &Rc<Nodes>,
+        spot: Option<&Spot>,
+    ) -> Vec<Offer> {
+        let mut offers = Vec::new();
+        if let Some(Value::Reference(reference)) = nodes.value(row) {
+            offers.extend(self.reference_offer(tab, reference));
+            offers.push(Offer::Line);
+        }
+        let path = nodes.path(row).and_then(|path| path.cell()?.2);
+        let mut field = Vec::new();
+        if let Some(spot) = spot {
+            field.push(self.value_offer(tab, spot, path.as_ref()));
+            field.extend(self.field_changes(tab, spot, path.as_ref()));
+            field.push(Offer::Line);
+        }
+        field.push(self.expand_offer(tab, row, VALUE));
+        let copies = |label: String, icon: Icon, typed: bool| {
+            // What the menu was opened over, though more came since.
+            let nodes = nodes.clone();
+            copy_made(label, icon, move |this| {
+                let value = nodes.value(row)?;
+                let this_database = this.this_of(tab)?;
+                Some(if typed {
+                    value_text(value, &this_database)
+                } else {
+                    copied(Some(value), &this.showing(&this_database))
+                })
+            })
+        };
+        field.push(copies(tr!("Copy the value"), Icon::Copy, false).into());
+        let typed = copies(tr!("Copy the value as Typed JSON"), Icon::Braces, true);
+        field.push(typed.shortcut(Some(self.copy_json_keys())).into());
+        field.push(copy_text(tr!("Copy the name"), nodes.raw_name(row)));
+        let shown = path.map_or_else(|| nodes.raw_name(row), |path| path.format());
+        let of = match spot {
+            Some(spot) => tr!(
+                "{field} of {document}",
+                field = short(&shown),
+                document = self.name_away(tab, spot)
+            ),
+            None => short(&shown),
+        };
+        offers.extend(about(&of, field));
         offers
     }
 
@@ -703,7 +983,8 @@ impl AppView {
                 .unless(not_all.clone())
                 .into()
         } else {
-            copy_text(part, lines.part(row))
+            let lines = lines.clone();
+            copy_made(part, Icon::Copy, move |_| Some(lines.part(row))).into()
         };
         let all = Deed::does(tr!("Copy all"), Some(Icon::Copy), copies_all).unless(not_all);
         vec![part, all.into()]
@@ -733,21 +1014,29 @@ impl AppView {
         let Some(document) = self.front.firestore.document(tab) else {
             return Vec::new();
         };
-        let Some(row) = document.row() else {
+        if document.row().is_none() {
             return Vec::new();
-        };
-        let mut offers = self.change_offers(tab, Meant::one(document.spot().clone()), false);
+        }
+        let spot = document.spot().clone();
+        let mut offers = self.change_offers(tab, Meant::one(spot.clone()));
         offers.push(Offer::Line);
-        offers.extend([
-            copy_text(
-                tr!("Copy the document as Typed JSON"),
-                fields_text(&row.fields, document.this()),
-            ),
-            copy_text(
-                tr!("Copy as plain JSON, which loses types"),
-                plain_fields_text(&row.fields, document.this()),
-            ),
-        ]);
+        let copies = [
+            (tr!("Copy the document as Typed JSON"), true),
+            (tr!("Copy as plain JSON, which loses types"), false),
+        ];
+        offers.extend(copies.map(|(label, typed)| {
+            let spot = spot.clone();
+            copy_made(label, Icon::Braces, move |this| {
+                let document = this.front.firestore.document(tab)?;
+                let row = document.row().filter(|_| *document.spot() == spot)?;
+                Some(if typed {
+                    fields_text(&row.fields, document.this())
+                } else {
+                    plain_fields_text(&row.fields, document.this())
+                })
+            })
+            .into()
+        }));
         offers
     }
 }

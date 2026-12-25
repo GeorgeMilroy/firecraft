@@ -130,19 +130,25 @@ pub fn shown(shortcut: Shortcut) -> String {
 fn named(key: Key) -> (&'static str, String) {
     let same = |name: &'static str| (name, name.to_uppercase());
     match key {
+        Key::A => same("a"),
         Key::B => same("b"),
         Key::C => same("c"),
         Key::F => same("f"),
         Key::I => same("i"),
         Key::K => same("k"),
         Key::M => same("m"),
+        Key::N => same("n"),
         Key::P => same("p"),
         Key::R => same("r"),
         Key::S => same("s"),
         Key::T => same("t"),
+        Key::V => same("v"),
         Key::W => same("w"),
         Key::Comma => same(","),
         Key::Tab => ("tab", tr!(context: "key", "Tab")),
+        Key::Enter => ("enter", tr!(context: "key", "Enter")),
+        Key::Escape => ("escape", tr!(context: "key", "Esc")),
+        Key::Delete => ("delete", tr!(context: "key", "Delete")),
         Key::Space => ("space", tr!(context: "key", "Space")),
         Key::Backslash => same("\\"),
         Key::CloseBracket => same("]"),
@@ -163,7 +169,9 @@ fn named(key: Key) -> (&'static str, String) {
         Key::Num8 => same("8"),
         Key::Num9 => same("9"),
         Key::F1 => same("f1"),
+        Key::F2 => same("f2"),
         Key::F3 => same("f3"),
+        Key::F10 => same("f10"),
     }
 }
 

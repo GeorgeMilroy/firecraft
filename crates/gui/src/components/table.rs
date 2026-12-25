@@ -24,6 +24,7 @@ use gpui::{
     StyledText, Window, canvas, container_query, div, point, px,
 };
 
+use super::choice::asks_for_menu;
 use super::scroll::{Axis, Extent, ScrollBar};
 use super::spinner::spinner;
 use super::tooltip::{Tip, attach};
@@ -187,6 +188,10 @@ pub trait Rows {
     /// Whether what `row` holds is shown; none when it holds nothing.
     fn open(&self, _row: usize) -> Option<bool> {
         None
+    }
+    /// Whether the cell of `row` in the column with the id `column` names another document.
+    fn refers(&self, _row: usize, _column: &str) -> bool {
+        false
     }
     /// `rows` are about to be drawn, and most likely in the next frame too.
     fn drawing(&self, _rows: Range<usize>) {}
@@ -364,6 +369,9 @@ pub enum Event {
     /// Shift+Space on this cell, or a press on it with Alt (Option on macOS): show the row, or
     /// what the cell refers to, over the view.
     Peek { row: usize, column: SharedString },
+    /// A press with Ctrl (Command on macOS) on a cell that [refers](Rows::refers) to a document:
+    /// open that in a tab of its own.
+    Beside { row: usize, column: SharedString },
     /// Open or close what this row holds.
     Fold(usize),
     /// Copy the selected rows, or the active cell.
@@ -1358,7 +1366,8 @@ impl Table {
         let shift = event.keystroke.modifiers.shift;
         let id = self.column_id(column);
         let key = event.keystroke.key.as_str();
-        self.pointed |= matches!(key, "space" | "enter" | "f2") || (key == "f10" && shift);
+        let menu = asks_for_menu(event);
+        self.pointed |= matches!(key, "space" | "enter" | "f2") || menu;
         match (key, row) {
             ("a", _) if secondary => {
                 let rows = 0..self.rows.count();
@@ -1373,7 +1382,7 @@ impl Table {
             ("space", Some(row)) if shift => self.select_range(row, cx),
             ("space", Some(row)) => self.toggle(row, cx),
             ("enter" | "f2", Some(row)) => cx.emit(Event::Opened { row, column: id }),
-            ("f10", _) if shift => {
+            _ if menu => {
                 let at = self.below_active();
                 cx.emit(Event::Menu {
                     row,
@@ -1429,6 +1438,17 @@ impl Table {
         if self.peeks && held.alt && event.button == MouseButton::Left {
             // What is selected stays, and so does the cell that the keys act on.
             cx.emit(Event::Peek {
+                row,
+                column: self.column_id(column),
+            });
+            return;
+        }
+        if keys::command(held)
+            && event.button == MouseButton::Left
+            && self.rows.refers(row, &self.column_id(column))
+        {
+            // As with Alt, nothing that is selected changes.
+            cx.emit(Event::Beside {
                 row,
                 column: self.column_id(column),
             });

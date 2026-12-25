@@ -12,6 +12,7 @@ use firecraft_model::Error;
 use firecraft_ports::FilePicker;
 
 use super::super::Firestore;
+use super::super::library::Exported;
 use super::Answer;
 use super::bringing::{QueryPicks, brought};
 use crate::app::data::{
@@ -143,12 +144,8 @@ fn refused(error: &Error, name: &str) -> String {
 }
 
 impl Firestore {
-    /// Asks where to write the saved queries, those of `folder` or all of them.
-    pub(in crate::app::front) fn save_queries(
-        &mut self,
-        reach: &Reach<'_>,
-        folder: Option<String>,
-    ) {
+    /// Asks where to write the saved queries that are named.
+    pub(in crate::app::front) fn save_queries(&mut self, reach: &Reach<'_>, which: Exported) {
         let files = &mut self.filing.queries;
         let Some(picker) = reach.files.cloned().filter(|_| files.saving.is_none()) else {
             return;
@@ -156,8 +153,19 @@ impl Firestore {
         let mailbox = Mailbox::new();
         let (answer, wake) = (mailbox.clone(), Arc::clone(reach.wake));
         let engine = reach.engine.clone();
+        let params = match which {
+            Exported::All => ExportParams::default(),
+            Exported::Folder(folder) => ExportParams {
+                folder: Some(folder),
+                query: None,
+            },
+            Exported::One(id) => ExportParams {
+                folder: None,
+                query: Some(id),
+            },
+        };
         let task = reach.spawner.spawn(Box::pin(async move {
-            let mut export = engine.call::<query_files::Export>(ExportParams { folder });
+            let mut export = engine.call::<query_files::Export>(params);
             answer.put(write(&*picker, &mut export).await);
             wake.notify();
         }));

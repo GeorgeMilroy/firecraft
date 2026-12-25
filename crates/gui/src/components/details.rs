@@ -45,6 +45,8 @@ pub enum Opened {
     Edit,
     /// What the field at this place refers to.
     Field(usize),
+    /// The same, in a tab of its own: a press with Ctrl (Command on macOS).
+    Beside(usize),
     /// The same, to be shown over the view.
     Peek(usize),
 }
@@ -189,9 +191,11 @@ impl Field {
                         .height(Height::Compact)
                         .focus(focus)
                         .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                            let peeks = event.modifiers().alt;
-                            cx.emit(if peeks {
+                            let held = event.modifiers();
+                            cx.emit(if held.alt {
                                 Opened::Peek(at)
+                            } else if keys::command(held) {
+                                Opened::Beside(at)
                             } else {
                                 Opened::Field(at)
                             });

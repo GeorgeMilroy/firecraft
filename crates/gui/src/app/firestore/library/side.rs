@@ -6,19 +6,21 @@ use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::library::{
-    Doomed, Library, LibraryDeed, Naming, has_place, session_words,
+    Doomed, Exported, Library, LibraryDeed, Naming, has_place, session_words,
 };
 use firecraft_ui_core::app::view::Load;
 use gpui::{Context, Window};
 use std::collections::BTreeMap;
 
 use super::super::super::AppView;
-use super::super::super::offers::{Deed, Offer};
+use super::super::super::offers::{Deed, Does, Offer};
 use super::super::navigator::{Fitting, Items, Say, Stands};
 use super::super::tab::read;
 use crate::components::tag::Tone;
 use crate::components::tree::Node;
 use crate::icons::Icon;
+use crate::keys;
+use firecraft_ui_core::shortcuts;
 
 /// What the lines about the section as a whole are about.
 const SECTION: &str = "saved-queries";
@@ -168,12 +170,26 @@ impl AppView {
                 LibraryDeed::Name(Naming::Copy(id.to_owned())),
             )
             .into(),
+            deed(
+                tr!("Export to a file…"),
+                Icon::FileText,
+                LibraryDeed::SaveToFile(Exported::One(id.to_owned())),
+            )
+            .unless(
+                self.front
+                    .files
+                    .is_none()
+                    .then(|| tr!("Files cannot be chosen here.")),
+            )
+            .into(),
             Offer::Line,
             deed(
                 tr!("Delete"),
                 Icon::Trash,
                 LibraryDeed::Delete(Doomed::Saved(id.to_owned())),
             )
+            .doing(Does::Delete)
+            .shortcut(Some(keys::shown(shortcuts::DELETE)))
             .danger()
             .into(),
         ]
@@ -195,6 +211,8 @@ impl AppView {
                 Icon::Trash,
                 LibraryDeed::Delete(Doomed::Folder(path.to_owned())),
             )
+            .doing(Does::Delete)
+            .shortcut(Some(keys::shown(shortcuts::DELETE)))
             .danger()
             .into(),
         ]);

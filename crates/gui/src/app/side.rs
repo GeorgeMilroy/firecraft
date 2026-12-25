@@ -21,11 +21,12 @@ use gpui::{
 
 use super::AppView;
 use super::firestore::navigator::Meaning;
+use super::offers::Offer;
 use super::overview::{outcome_word, service_icon, service_name};
 use super::parts::{region, say, tone};
 use crate::components::button::{Button, Kind};
 use crate::components::scroll::ScrollArea;
-use crate::components::tree::{Node, Section, Tree};
+use crate::components::tree::{Focused, Node, Section, Tree};
 use crate::components::{inner_ring, is_ringed};
 use crate::icons::Icon;
 use crate::keys;
@@ -96,23 +97,33 @@ pub(super) struct Side {
     /// More could be loaded somewhere in the tree.
     more: bool,
     scroll: ScrollHandle,
+    /// The item that has the focus.
+    focused: Focused,
 }
 
 impl AppView {
     /// Gathers what the sidebar shows of the connection the workspace shows.
     pub(super) fn sync_side(&mut self, cx: &mut Context<Self>) {
         let typed = self.filter.read(cx).value().trim().to_lowercase();
-        let scroll = self.side.scroll.clone();
+        let kept = (self.side.scroll.clone(), self.side.focused.clone());
         self.side = match self.front.shown() {
-            Some(view) => self.side_of(view, &typed, scroll),
-            None => Side {
-                scroll,
-                ..Side::default()
-            },
+            Some(view) => self.side_of(view, &typed),
+            None => Side::default(),
         };
+        (self.side.scroll, self.side.focused) = kept;
     }
 
-    fn side_of(&self, view: &ConnectionView, typed: &str, scroll: ScrollHandle) -> Side {
+    /// The item of the sidebar that has the focus.
+    pub(super) fn focused_item(&self) -> Option<gpui::SharedString> {
+        self.side.focused.borrow().clone()
+    }
+
+    /// What the menu of the item `id` offers, and its name, for the palette.
+    pub(super) fn side_offers(&self, id: &gpui::SharedString) -> Option<(String, Vec<Offer>)> {
+        self.item_offers(&self.side.meaning, id)
+    }
+
+    fn side_of(&self, view: &ConnectionView, typed: &str) -> Side {
         let fits = |label: &str| typed.is_empty() || label.to_lowercase().contains(typed);
         let overview = tr!("Overview");
         // The result of several targets is of no single place in the tree.
@@ -152,7 +163,7 @@ impl AppView {
             filtered: !typed.is_empty(),
             more_elsewhere: fitting.more_elsewhere,
             more: fitting.more,
-            scroll,
+            ..Side::default()
         }
     }
 
@@ -345,6 +356,7 @@ impl AppView {
                 side.sections.clone(),
             )
             .scrolled_by(side.scroll.clone())
+            .tells(side.focused.clone())
             .described(if side.more {
                 tr!("More may exist than is loaded here.")
             } else {

@@ -53,7 +53,7 @@ fn history(rig: &Rig, stage: &mut Stage<AppView>) {
 }
 
 /// The names of the runs that are listed.
-fn listed(stage: &mut Stage<AppView>) -> Vec<String> {
+pub fn listed(stage: &mut Stage<AppView>) -> Vec<String> {
     let tree = stage.tree();
     let list = tree.find("Group", "Query history").unwrap();
     let named = tree
@@ -76,7 +76,7 @@ fn kept(rig: &Rig) -> Vec<saved_queries::SavedQueryView> {
 }
 
 /// Saves what is written as `name` in `folder`.
-fn save(rig: &Rig, stage: &mut Stage<AppView>, name: &str, folder: &str) {
+pub fn save(rig: &Rig, stage: &mut Stage<AppView>, name: &str, folder: &str) {
     rig.click(stage, "Button", "Save");
     types(rig, stage, name);
     if !folder.is_empty() {

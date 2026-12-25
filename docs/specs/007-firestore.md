@@ -58,7 +58,7 @@ answer a data request then receives is not documented (KC-472).
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| FS-300 | Firestore MUST give its tabs the types of the table below (UX-306), each with its icon and its name in the tab's accessible description. The description of a Query result whose targets are of several connections says how many they are, as UX-004 does. | M2 | UI |
+| FS-300 | Firestore MUST give its tabs the types of the table below (UX-306), each with its icon and its name in the tab's accessible description. The description of a Query result whose targets are of several connections says how many they are, as UX-004 does. The type of a tab follows the query that its documents are of, or that they are read with again after a restart (UX-024), and not one that is only written: a query with a condition, an order, chosen fields or a bound makes a collection's tab a Query result, and one of a collection group a Collection-group query. | M2 | UI |
 | FS-301 | The context menu of each kind of Firestore item MUST offer the actions of the table below that are due in M2, each also in the command palette (UX-028); those of tabs, panes, path segments and column headers are spec 006's (UX-021, UX-022, UX-314, UX-205). An action that does not apply to the item, such as a write on a read-only connection or database (SEC-050, SEC-110), is shown disabled with the reason (UX-083). | M2 | UI |
 
 | Tab type | What it shows | Opened by |

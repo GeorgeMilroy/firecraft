@@ -90,6 +90,17 @@ mod a_connection_that_leads_elsewhere {
     }
 
     #[test]
+    fn has_no_count_of_the_project_before() {
+        covers!("ARC-052", "FS-010");
+        let mut rig = Rig::with_orders();
+        let orders = rig.root().at("orders");
+        rig.read(Reading::Count(orders.clone()));
+        assert!(rig.front.firestore.count_of(&orders).is_some());
+        rig.becomes(NEW);
+        assert!(rig.front.firestore.count_of(&orders).is_none());
+    }
+
+    #[test]
     fn has_its_rows_dropped_and_no_change_goes_out_for_them() {
         covers!("LOC-041", "UX-365");
         let (mut rig, tab, one) = users();

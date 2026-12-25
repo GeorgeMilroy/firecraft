@@ -460,6 +460,10 @@ impl AppView {
             }
             return;
         }
+        if self.does_with_keys(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let Some(action) = self.asked_with(event) else {
             return;
         };
@@ -503,7 +507,11 @@ impl AppView {
                 return Some(Action::ZoomReset);
             }
         }
-        if pressed(shortcuts::REOPEN_CLOSED_TAB) && !self.front.workspace.closed().is_empty() {
+        // A browser keeps these keys for its own tabs.
+        if !web
+            && pressed(shortcuts::REOPEN_CLOSED_TAB)
+            && !self.front.workspace.closed().is_empty()
+        {
             return Some(Action::ReopenTab(0));
         }
         if pressed(if web {

@@ -18,7 +18,7 @@ use gpui::{
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
-use super::super::parts::{environment_tag, id_of, words};
+use super::super::parts::{environment_tag, id_of, short_name, words};
 use super::copy::copy_text;
 use super::navigator::icon_of;
 use super::tab::read;
@@ -294,7 +294,7 @@ impl AppView {
 
     /// What is offered for the part `spot` of a path (UX-314).
     fn segment_offers(&self, spot: &Spot) -> Vec<Offer> {
-        vec![
+        let mut offers: Vec<Offer> = vec![
             Deed::new(
                 tr!("Open"),
                 Some(icon_of(spot.kind())),
@@ -310,11 +310,31 @@ impl AppView {
             self.peek_offer(spot, tr!("Peek"))
                 .shortcut(Self::peek_keys())
                 .into(),
-            match spot.path() {
-                Some(path) => copy_text(tr!("Copy the path up to here"), path.to_owned()),
-                None => copy_text(tr!("Copy ID"), spot.id().to_owned()),
-            },
-        ]
+            Offer::Line,
+        ];
+        offers.extend(self.named_offers(spot));
+        offers.push(Offer::Line);
+        if let Some(path) = spot.path() {
+            let copy = copy_text(tr!("Copy the path up to here"), path.to_owned());
+            offers.push(copy);
+        }
+        offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
+        offers
+    }
+
+    /// What is offered for each part of the path that `tab` shows but the last, for the palette.
+    pub(in crate::app) fn trail_offers(&self, tab: TabId) -> Vec<Offer> {
+        let mut parts = self.front.spot_of(tab).map(|spot| spot.trail());
+        let mut offers = Vec::new();
+        if let Some(parts) = &mut parts {
+            parts.pop();
+            for part in parts {
+                let path = inert(part.path().unwrap_or_else(|| part.id())).0;
+                let menu = Deed::new(short_name(&path), None, Vec::new());
+                offers.push(menu.inner(self.segment_offers(part)).into());
+            }
+        }
+        offers
     }
 
     /// The part `spot` of a path in the menu of those that are not shown, with the same menu that

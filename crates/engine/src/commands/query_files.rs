@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use super::connections::open;
 use super::saved_queries::{
-    DATABASE_DIFFERS, KeepDatabase, MAX_NAME_CHARACTERS, MAX_QUERIES, TOO_MANY, in_folder,
-    kept_text, meta, put, saved, session_only, settle, some_folder, stored_target,
+    DATABASE_DIFFERS, KeepDatabase, MAX_NAME_CHARACTERS, MAX_QUERIES, NOT_FOUND, TOO_MANY,
+    in_folder, kept_text, meta, put, saved, session_only, settle, some_folder, stored_target,
 };
 use crate::command::{Command, Context};
 use crate::connections::Book;
@@ -43,6 +43,8 @@ use crate::spec::CommandMeta;
 /// The code of an export that would be larger than a settings file may be; the fact `limit` is
 /// that bound in bytes. The queries of one folder may fit.
 pub const EXPORT_TOO_LARGE: ErrorCode = error_code!("queries.file_too_large");
+/// The code of an export that names both a folder and one query.
+pub const EXPORT_REFUSED: ErrorCode = error_code!("queries.export_refused");
 /// The code of a settings file without saved queries.
 pub const NO_SECTION: ErrorCode = error_code!("queries.file_without_queries");
 /// The code of an import that is applied without saying what becomes of the queries whose ID is
@@ -70,6 +72,9 @@ pub struct ExportParams {
     /// Only those in this folder, or in one within it; every one when not given.
     #[serde(default)]
     pub folder: Option<String>,
+    /// Only the one with this ID; not together with a folder.
+    #[serde(default)]
+    pub query: Option<String>,
 }
 
 impl fmt::Debug for ExportParams {
@@ -174,16 +179,26 @@ impl Command for Export {
     ) -> BoxFuture<'a, Result<ExportOutput, Error>> {
         Box::pin(async move {
             let folder = params.folder.as_deref().map(some_folder).transpose()?;
+            let one = params.query.as_deref();
+            if folder.is_some() && one.is_some() {
+                return Err(Error::new(Category::InvalidInput, EXPORT_REFUSED));
+            }
             let mut slot = open(&context).await?;
             let all = saved(&context, &mut slot).await?;
             // Which folder one is in that cannot be read is not known.
-            let unreadable = match &folder {
-                Some(_) => 0,
-                None => usize::try_from(all.unreadable).unwrap_or(usize::MAX),
+            let unreadable = if folder.is_some() || one.is_some() {
+                0
+            } else {
+                usize::try_from(all.unreadable).unwrap_or(usize::MAX)
             };
-            let all = match &folder {
-                Some(folder) => in_folder(all, folder)?,
-                None => all.queries,
+            let all = match (&folder, one) {
+                (Some(folder), _) => in_folder(all, folder)?,
+                (None, Some(id)) => {
+                    let mut queries = all.queries.into_iter();
+                    let found = queries.find(|query| query.id.as_str() == id);
+                    vec![found.ok_or_else(|| Error::new(Category::NotFound, NOT_FOUND))?]
+                }
+                (None, None) => all.queries,
             };
             let (_, _, book) = slot.connections()?;
             let (queries, left_out) = for_file(book, all);

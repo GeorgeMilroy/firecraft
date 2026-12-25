@@ -195,6 +195,9 @@ pub struct Section {
     pub nodes: Vec<Node>,
 }
 
+/// The item of a tree that had the focus when it was drawn last.
+pub type Focused = Rc<std::cell::RefCell<Option<SharedString>>>;
+
 /// See the module documentation.
 #[derive(IntoElement)]
 pub struct Tree {
@@ -203,6 +206,8 @@ pub struct Tree {
     description: Option<SharedString>,
     sections: Rc<[Section]>,
     scroll: Option<ScrollHandle>,
+    /// Where the item with the focus is told.
+    tells: Option<Focused>,
     on_go: Option<Pressed>,
     on_go_beside: Option<Pressed>,
     on_peek: Option<Pressed>,
@@ -223,11 +228,21 @@ impl Tree {
             description: None,
             sections: sections.into(),
             scroll: None,
+            tells: None,
             on_go: None,
             on_go_beside: None,
             on_peek: None,
             on_fold: None,
             on_menu: None,
+        }
+    }
+
+    /// Tells `focused` the item that has the focus, whenever it is drawn.
+    #[must_use]
+    pub fn tells(self, focused: Focused) -> Self {
+        Self {
+            tells: Some(focused),
+            ..self
         }
     }
 
@@ -706,6 +721,10 @@ impl RenderOnce for Tree {
             .map(|section| section.nodes.len())
             .sum();
         let held = kept.update(cx, |kept, cx| kept.hold(&self.sections, window, cx));
+        if let Some(tells) = &self.tells {
+            let node = held.and_then(|at| item(&self.sections, at));
+            tells.replace(node.map(|node| node.id.clone()));
+        }
         let current = held
             .or_else(|| {
                 let mut nodes = self.sections.iter().flat_map(|section| &section.nodes);

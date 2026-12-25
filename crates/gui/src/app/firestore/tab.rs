@@ -299,6 +299,9 @@ impl AppView {
         if let Some(answer) = &halted.said {
             let view = self.front.connections.get(&spot.connection);
             let said = if view.is_some_and(is_emulator) {
+                if let Some(next) = halted.on_emulator() {
+                    report.next_step = next;
+                }
                 tr!("The emulator answered: {answer}", answer = answer)
             } else {
                 tr!("Google answered: {answer}", answer = answer)

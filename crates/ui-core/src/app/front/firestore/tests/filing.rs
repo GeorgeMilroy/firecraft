@@ -17,7 +17,7 @@ mod query_files {
     use super::super::{Action, Reading, Rig, SECRET};
     use crate::app::front::firestore::filing::bringing::{QueryPicks, unresolved_words};
     use crate::app::front::firestore::filing::queries::Importing;
-    use crate::app::front::firestore::library::LibraryDeed;
+    use crate::app::front::firestore::library::{Exported, LibraryDeed};
     use crate::app::front::firestore::query::form::Operator;
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
@@ -247,7 +247,7 @@ mod query_files {
         deed(rig, LibraryDeed::SaveNow(tab));
         let (sink, contents) = FakeFileSink::new();
         picker.choose_save(Some(sink));
-        deed(rig, LibraryDeed::SaveToFile(None));
+        deed(rig, LibraryDeed::SaveToFile(Exported::All));
         String::from_utf8(contents.get().unwrap()).unwrap()
     }
 
@@ -324,6 +324,26 @@ mod query_files {
         rig.read(Reading::Import(true));
         assert_eq!(names(&rig).len(), 121);
         assert!(names(&rig).contains(&"q1 (2)".to_owned()));
+    }
+
+    #[test]
+    fn one_saved_query_goes_to_a_file_alone() {
+        covers!("FS-058");
+        let (mut rig, _, picker) = written();
+        choose(&mut rig, &picker, &many(3));
+        rig.read(Reading::Import(true));
+        let id = String::from("33333333-3333-4333-8333-000000000001");
+        let (sink, contents) = FakeFileSink::new();
+        picker.choose_save(Some(sink));
+        deed(&mut rig, LibraryDeed::SaveToFile(Exported::One(id.clone())));
+        let file = String::from_utf8(contents.get().unwrap()).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+        let queries = file["savedQueries"].as_array().unwrap();
+        assert_eq!(queries.len(), 1);
+        assert_eq!(
+            (&queries[0]["id"], &queries[0]["name"]),
+            (&json!(id), &json!("q1"))
+        );
     }
 
     /// A settings file with the saved queries as another section, chosen in the dialog of
@@ -614,7 +634,7 @@ mod query_files {
         assert_eq!(importing.picks.review.queries[0].name, SECRET);
         let form = format!("{importing:?}") + &format!("{:?}", rig.front.firestore);
         assert!(!form.contains(SECRET), "{form}");
-        let deed = LibraryDeed::SaveToFile(Some(SECRET.to_owned()));
+        let deed = LibraryDeed::SaveToFile(Exported::Folder(SECRET.to_owned()));
         assert!(!format!("{:?}", Reading::Library(deed)).contains(SECRET));
     }
 }

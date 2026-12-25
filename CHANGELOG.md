@@ -706,6 +706,21 @@ All notable changes to FireCraft are recorded here. The format follows
   document, chosen fields, or a template such as `{name} ({$id})`, whose mistakes are said with
   their position as it is typed. It is chosen for a collection path or for the whole app in
   Settings, and saved views keep it.
+- The menus of collections, documents, cells, fields, references, path parts and saved queries hold
+  every action that fits them, and the command palette offers the same ones for what is selected.
+  What cannot be done is there with the reason.
+- **Count the documents** counts a collection from its menu, with the reads it cost. It is no run of
+  the history.
+- **Add a collection** creates one with its first document, below a database or a document.
+- A reference is opened in a new tab with Ctrl and a click, or Cmd on a Mac, and from its menu.
+- Keys for what has the focus: run the query (`Mod+Enter`), create (`Mod+N`, `Alt+N` in a browser),
+  delete after the question (`Delete`), and copy and paste the query of the builder. Menus show the
+  keys, and Settings lists all of them.
+- One saved query is exported from its menu, beside a folder and all of them.
+- The tab of a query says whether it shows a collection, a collection group or the result of a
+  query. On an emulator the query builder says that indexes are not checked there, a refused scan of
+  keys in descending order says what to do instead, and the question before a deletion says that an
+  undo does not bring back the create time.
 
 ### Changed
 

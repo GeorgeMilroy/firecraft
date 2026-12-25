@@ -42,6 +42,8 @@ pub enum Mood {
     NoDatabase,
     /// 400 for a request the service cannot serve, whose message is shown (FS-051).
     Invalid,
+    /// 400, as the emulator refuses to read documents downwards by their ID alone (KC-544).
+    NoKeyScans,
     /// 200, and the stream of a query ends in an error after this many documents (KC-468).
     Breaks(usize),
 }
@@ -190,6 +192,10 @@ fn stores(name: &str, path: &str, fields: &Value) -> bool {
 }
 
 fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
+    let message = match mood {
+        Mood::NoKeyScans => "Firestore does not support descending key scans",
+        _ => "The request was refused.",
+    };
     let (status, name, details) = match mood {
         Mood::Answers | Mood::Breaks(_) => return None,
         Mood::Refuses => (
@@ -208,9 +214,10 @@ fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
         ),
         Mood::NoDatabase => (404, "NOT_FOUND", json!([])),
         Mood::Invalid => (400, "INVALID_ARGUMENT", json!([])),
+        Mood::NoKeyScans => (400, "FAILED_PRECONDITION", json!([])),
     };
     let error = json!({"error": {"code": status, "status": name,
-        "message": "The request was refused.", "details": details}});
+        "message": message, "details": details}});
     Some((status, error.to_string()))
 }
 

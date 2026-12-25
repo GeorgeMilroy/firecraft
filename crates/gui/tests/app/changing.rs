@@ -158,10 +158,14 @@ fn a_document_is_deleted_only_after_its_confirmation_and_comes_back_whole() {
         "Production",
         "Project demo-project, database (default)",
         "users/ada",
-        "You can undo it afterwards.",
     ] {
         assert!(has(&mut stage, "Label", part), "{part}");
     }
+    // What an undo does not bring back is said before.
+    assert!(says(
+        &mut stage,
+        "You can undo it afterwards. That puts the fields back, but not"
+    ));
     assert!(says(
         &mut stage,
         "It has collections below it. They are not deleted"

@@ -62,6 +62,8 @@ pub enum WriteDeed {
     Check(u64),
     /// Creates a document in a collection, or at the path of a document that is not there.
     Create(TabId, Spot),
+    /// Creates one at a place that the tab need not show.
+    CreateNew(TabId, New),
     Duplicate(TabId, Spot),
     /// Asks before the documents are deleted, each in the version that the tab shows.
     Delete(TabId, Vec<Spot>, Among),
@@ -76,6 +78,23 @@ pub enum WriteDeed {
     LookUp(u64),
     /// Answers the question with this number.
     Answer(u64, Answer),
+}
+
+/// Where something new is created, wherever the user named that place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum New {
+    /// A document in this collection, or at this path of one that is not there.
+    Document(Spot),
+    /// A collection in this database or below this document, with its first document (FS-219).
+    Collection(Spot),
+}
+
+impl New {
+    pub(super) const fn spot(&self) -> &Spot {
+        match self {
+            Self::Document(spot) | Self::Collection(spot) => spot,
+        }
+    }
 }
 
 /// An answer to a question.
@@ -670,8 +689,12 @@ pub struct Making {
     pub number: u64,
     pub target: Target,
     tab: TabId,
-    /// The collection it is created in.
+    /// The collection it is created in; what the new collection is below when there is a name for
+    /// one.
     pub at: Spot,
+    /// The name of the collection that begins with this document, as it is typed.
+    pub collection: Option<String>,
+    pub wrong_collection: Option<String>,
     this: DatabaseName,
     pub holds: Holds,
     pub id: String,
@@ -726,7 +749,8 @@ impl Making {
             Holds::Typed(drafts) => drafts.borrow().verdict().changed,
             Holds::CopyOf(_) => false,
         };
-        id || fields || !self.is_open()
+        let named = self.collection.as_ref().is_some_and(|it| !it.is_empty());
+        id || fields || named || !self.is_open()
     }
 
     /// Takes over the ID as it is typed. While the document is being created, or it is not known
@@ -737,6 +761,24 @@ impl Making {
             self.wrong_id = None;
             self.exists = None;
             self.problem = None;
+        }
+    }
+
+    /// The same for the name of the collection.
+    pub fn set_collection(&mut self, name: String) {
+        if self.is_open() && self.collection.as_ref().is_some_and(|it| *it != name) {
+            self.collection = Some(name);
+            self.wrong_collection = None;
+            self.exists = None;
+            self.problem = None;
+        }
+    }
+
+    /// The collection that the document is created in.
+    fn where_created(&self) -> Spot {
+        match &self.collection {
+            Some(name) => self.at.below(name),
+            None => self.at.clone(),
         }
     }
 }
@@ -907,6 +949,32 @@ fn id_words(rule: IdRule) -> String {
         IdRule::Reserved => {
             tr!("An ID cannot begin and end with two underscores; Firestore reserves them.")
         }
+    }
+}
+
+/// Until the ID is chosen the size counts one as long as a generated one.
+const LIKE_A_GENERATED: &str = "--------------------";
+
+/// The fields of a new document in the collection `at`, to be typed; none where there can be none.
+fn typed_in(at: &Spot, id: &str, this: &DatabaseName, edition: Edition) -> Option<Holds> {
+    let id = if id.is_empty() { LIKE_A_GENERATED } else { id };
+    let path = path_of(&at.below(id))?;
+    let drafts = Drafts::of(Map::new(), path, this.clone(), edition);
+    Some(Holds::Typed(Rc::new(RefCell::new(drafts))))
+}
+
+fn collection_words(rule: IdRule) -> String {
+    match rule {
+        IdRule::Empty => tr!("Enter a name for the collection."),
+        IdRule::TooLong => tr!("The name of a collection has at most 1,500 bytes."),
+        IdRule::Slash => tr!("The name of a collection cannot hold a slash."),
+        IdRule::Dot | IdRule::DotDot => {
+            tr!("The name of a collection cannot be one or two dots alone.")
+        }
+        IdRule::Reserved => tr!(
+            "The name of a collection cannot begin and end with two underscores; Firestore \
+             reserves them."
+        ),
     }
 }
 
@@ -1321,6 +1389,8 @@ impl Writing {
                     self.make(engine, connections, tab, &spot, held, false);
                 }
             }
+            // It is made where the edition of its database is known.
+            WriteDeed::CreateNew(..) => {}
             WriteDeed::Duplicate(tab, spot) => match held(tab, &spot) {
                 Some(held) => self.make(engine, connections, tab, &spot, held, true),
                 None => self.say(Status::Warning, not_shown()),
@@ -1508,14 +1578,10 @@ impl Writing {
         let holds = if copy {
             Holds::CopyOf(spot.clone())
         } else {
-            // Until the ID is chosen the size counts one as long as a generated one.
-            const LIKE_A_GENERATED: &str = "--------------------";
-            let id = if id.is_empty() { LIKE_A_GENERATED } else { &id };
-            let Some(path) = path_of(&at.below(id)) else {
+            let Some(typed) = typed_in(&at, &id, &held.this, held.edition) else {
                 return;
             };
-            let drafts = Drafts::of(Map::new(), path, held.this.clone(), held.edition);
-            Holds::Typed(Rc::new(RefCell::new(drafts)))
+            typed
         };
         let ids = id.is_empty().then(|| generate(engine));
         let making = Making {
@@ -1523,6 +1589,8 @@ impl Writing {
             target,
             tab,
             at,
+            collection: None,
+            wrong_collection: None,
             this: held.this,
             holds,
             offered: (!id.is_empty()).then(|| id.clone()),
@@ -1533,6 +1601,64 @@ impl Writing {
             state: Step3::Open,
             sent: None,
             ids,
+            replaces: String::new(),
+            leaving: false,
+        };
+        self.open_sheet(Sheet::Making(Box::new(making)), true);
+    }
+
+    /// Asks for a new document, or for a collection with its first one, at a place that no tab need
+    /// show: what the connection leads to now is what the dialog names.
+    pub(super) fn make_new(
+        &mut self,
+        engine: &Reader,
+        connections: &Connections,
+        tab: TabId,
+        new: &New,
+        edition: Edition,
+    ) {
+        let at = new.spot();
+        let Some(target) = Self::target(connections, &at.connection, &at.database) else {
+            return;
+        };
+        let Some(this) = DatabaseName::new(&target.project, &at.database) else {
+            return;
+        };
+        let above = at.path().and_then(|path| path.rsplit_once('/'));
+        let (at, id, collection) = match (new, at.kind(), above) {
+            (New::Document(_), SpotKind::Collection, _) => (at.clone(), String::new(), None),
+            (New::Document(_), SpotKind::Document, Some((above, id))) => {
+                (at.at(above), id.to_owned(), None)
+            }
+            (New::Collection(_), SpotKind::Database | SpotKind::Document, _) => {
+                (at.clone(), String::new(), Some(String::new()))
+            }
+            _ => return,
+        };
+        let within = match &collection {
+            Some(_) => at.below(LIKE_A_GENERATED),
+            None => at.clone(),
+        };
+        let Some(holds) = typed_in(&within, &id, &this, edition) else {
+            return;
+        };
+        let making = Making {
+            number: self.number(),
+            target,
+            tab,
+            at,
+            collection,
+            wrong_collection: None,
+            this,
+            holds,
+            offered: (!id.is_empty()).then(|| id.clone()),
+            ids: id.is_empty().then(|| generate(engine)),
+            id,
+            wrong_id: None,
+            problem: None,
+            exists: None,
+            state: Step3::Open,
+            sent: None,
             replaces: String::new(),
             leaving: false,
         };
@@ -2417,8 +2543,10 @@ impl Writing {
                 if !making.is_open() || making.leaving {
                     return;
                 }
-                if let Err(rule) = check_id(&making.id) {
-                    making.wrong_id = Some(id_words(rule));
+                let name = making.collection.as_deref().map(check_id);
+                making.wrong_collection = name.and_then(Result::err).map(collection_words);
+                making.wrong_id = check_id(&making.id).err().map(id_words);
+                if making.wrong_collection.is_some() || making.wrong_id.is_some() {
                     return;
                 }
                 if !making.target.holds(connections) {
@@ -2428,7 +2556,8 @@ impl Writing {
                     )));
                     return;
                 }
-                let spot = making.at.below(&making.id);
+                let within = making.where_created();
+                let spot = within.below(&making.id);
                 let Some(path) = path_of(&spot) else {
                     return;
                 };
@@ -2441,7 +2570,7 @@ impl Writing {
                         else {
                             return;
                         };
-                        sending::create(&path, &making.at, &making.this, fields)
+                        sending::create(&path, &within, &making.this, fields)
                     }
                 };
                 making.state = Step3::Sending;
@@ -3657,6 +3786,11 @@ impl Writing {
                 reason = reason_words(reason)
             ),
             (None, What::Back(way)) => way.afterwards(),
+            // JOB-137: what an undo does not restore is said before.
+            (None, What::Delete) => tr!(
+                "You can undo it afterwards. That puts the fields back, but not the time at which a \
+                 document was created."
+            ),
             (None, _) => tr!("You can undo it afterwards."),
         });
         let over = match change.by {

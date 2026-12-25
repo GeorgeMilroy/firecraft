@@ -94,6 +94,21 @@ fn the_saved_queries_go_to_a_file_and_come_back() {
 
     let folder = rig.ok(EXPORT, &json!({"folder": "a"}));
     assert_eq!(folder["queries"], 2);
+    // One alone, by its ID.
+    let named = |name: &str| before.iter().find(|it| it["name"] == name).unwrap();
+    let one = rig.ok(EXPORT, &json!({"query": named("On two")["id"]}));
+    assert_eq!((&one["queries"], &one["left_out"]), (&json!(1), &json!(0)));
+    let read: Value = serde_json::from_str(one["contents"].as_str().unwrap()).unwrap();
+    assert_eq!(read["savedQueries"][0]["name"], "On two");
+    for (params, code) in [
+        (json!({"query": "no such"}), "queries.not_found"),
+        (
+            json!({"query": named("On two")["id"], "folder": "a"}),
+            "queries.export_refused",
+        ),
+    ] {
+        assert_eq!(rig.run(EXPORT, &params).unwrap_err().code().as_str(), code);
+    }
 
     for query in &before {
         let params = json!({"id": query["id"]});

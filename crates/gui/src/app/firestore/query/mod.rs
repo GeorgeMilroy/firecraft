@@ -9,7 +9,6 @@ mod totals;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{Direction, GroupOperator};
-use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, Naming};
 use firecraft_ui_core::app::front::firestore::query::check::{At, Checked, Problem, Severity};
@@ -18,6 +17,7 @@ use firecraft_ui_core::app::front::firestore::query::form::{
 };
 use firecraft_ui_core::app::front::firestore::query::text::Unread;
 use firecraft_ui_core::app::front::firestore::query::{Mode, in_short};
+use firecraft_ui_core::app::front::firestore::{Reading, is_emulator};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::value::inert;
@@ -28,19 +28,22 @@ use gpui::{AnyElement, Context, Role, Window, div, px, relative};
 pub(super) use self::inputs::Inputs;
 use self::inputs::{Text, Which};
 use super::super::AppView;
-use super::super::offers::{Deed, Offer};
+use super::super::offers::{Deed, Does, Offer, with_keys};
 use super::super::parts::{banner, say};
-use super::copy::copy_text;
+use super::copy::copy_made;
 use super::tab::{read, strip};
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
+use crate::components::paste;
 use crate::components::scroll::ScrollArea;
 use crate::components::toggle::Toggle;
 use crate::icons::Icon;
+use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::Theme;
+use firecraft_ui_core::shortcuts;
 
 /// What the parts of one frame are drawn from.
 struct Drawn<'a> {
@@ -164,6 +167,7 @@ impl AppView {
         };
         // A narrow window has no room for it beside the actions.
         let noted = [
+            self.unchecked_note(collection, theme),
             self.origin_note(tab, collection, theme),
             self.changed_note(tab, collection, theme),
         ];
@@ -216,6 +220,7 @@ impl AppView {
         });
         let panel = div()
             .id("query-builder")
+            .track_focus(&pane.builder)
             .semantics(Role::Form, tr!("Query"), States::default())
             .flex_none()
             .w_full()
@@ -230,6 +235,7 @@ impl AppView {
                     .track_focus(&pane.written),
             )
             .children(refused)
+            .children(self.is_web().then(|| self.takes_paste(tab, cx)))
             .child(
                 ScrollArea::new(
                     "query-parts",
@@ -239,6 +245,25 @@ impl AppView {
                 .down_only(),
             );
         Some(panel.into_any_element())
+    }
+
+    /// Takes the text that a browser hands over while the builder has the focus outside a text.
+    fn takes_paste(&self, tab: TabId, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity().downgrade();
+        let takes = view.clone();
+        paste::taker(
+            move |window, cx| {
+                let there = takes.upgrade();
+                there.is_some_and(|it| it.read(cx).tab_with_focused_query(window, cx) == Some(tab))
+            },
+            move |text, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if this.tab_with_focused_query(window, cx) == Some(tab) {
+                        this.paste_query(tab, &text, window, cx);
+                    }
+                });
+            },
+        )
     }
 
     /// What was asked for, in one line over the documents.
@@ -287,6 +312,16 @@ impl AppView {
                 say(&said, Type::Caption, theme.colors.warning, theme).into_any_element()
             },
         )
+    }
+
+    /// That the emulator answers queries which a real database refuses without an index (FS-174,
+    /// KC-523).
+    fn unchecked_note(&self, collection: &Collection, theme: &Theme) -> Option<AnyElement> {
+        let view = self.front.connections.get(&collection.spot().connection)?;
+        is_emulator(view).then(|| {
+            let said = tr!("The emulator does not check which indexes a query needs");
+            say(&said, Type::Caption, theme.colors.text_secondary, theme).into_any_element()
+        })
     }
 
     /// The line of the builder with what is done with the query as a whole.
@@ -354,6 +389,11 @@ impl AppView {
             .children((!compact).then_some(clear))
             .children((!compact).then(|| self.save_button(tab, collection, checked, cx)))
             .children(there)
+            .children(
+                (!compact)
+                    .then(|| self.unchecked_note(collection, theme))
+                    .flatten(),
+            )
             .child(run)
     }
 
@@ -456,26 +496,50 @@ impl AppView {
 
     /// What can be done with the query as a text.
     fn query_offers(&self, tab: TabId) -> Vec<Offer> {
+        let mut offers = self.written_offers(tab);
+        let saved = Deed::new(tr!("Saved queries"), Some(Icon::Folder), Vec::new())
+            .inner(self.queries_file_offers(None));
+        let at = offers
+            .iter()
+            .rposition(|offer| matches!(offer, Offer::Line));
+        offers.insert(at.unwrap_or(offers.len()), saved.into());
+        with_keys(offers, &[Does::Copy, Does::Paste], self.is_web())
+    }
+
+    /// The same without what is not about this query.
+    pub(in crate::app) fn written_offers(&self, tab: TabId) -> Vec<Offer> {
+        if self.front.firestore.collection(tab).is_none() {
+            return Vec::new();
+        }
         let edition = self.front.firestore.edition_in(tab);
         let collection = self.front.firestore.collection(tab);
         let copied = collection.and_then(|collection| collection.builder.copied(edition));
         let copy = match copied {
-            Some(text) => copy_text(tr!("Copy the query as JSON"), text),
+            Some(text) => copy_made(tr!("Copy the query as JSON"), Icon::Copy, move |_| {
+                Some(text.clone())
+            }),
             None => Deed::new(tr!("Copy the query as JSON"), Some(Icon::Copy), Vec::new())
-                .unless(Some(tr!("Finish the parts that are marked first.")))
-                .into(),
+                .unless(Some(tr!("Finish the parts that are marked first."))),
         };
+        let copy = copy.doing(Does::Copy);
+        let web = self.is_web();
         let paste = Deed::does(tr!("Paste a query"), None, move |this, window, cx| {
-            let text = clipboard::read(cx).unwrap_or_default();
-            if let Some(collection) = this.front.firestore.collection_mut(tab) {
-                collection.paste_query(&text);
+            if web {
+                // A page reads the clipboard only when the user pastes with the keys.
+                if let Some(pane) = this.pane(tab) {
+                    window.focus(&pane.written.clone(), cx);
+                }
+                let keys = keys::shown(shortcuts::PASTE);
+                let said = tr!("Press {keys} to paste the query here.", keys = keys);
+                this.say_briefly(said, window, cx);
+                return;
             }
-            this.settle(window, cx);
+            let text = clipboard::read(cx).unwrap_or_default();
+            this.paste_query(tab, &text, window, cx);
         })
-        // A page reads the clipboard only when the user pastes with the keys.
-        .unless(self.is_web().then(|| tr!("Choose JSON and paste it there with the keys.")));
+        .doing(Does::Paste);
         let checked = collection.map(|it| it.builder.checked(edition));
-        let mut offers = vec![copy, paste.into()];
+        let mut offers = vec![copy.into(), paste.into()];
         offers.extend(self.file_offers(tab));
         offers.push(Offer::Line);
         let reason = checked.and_then(|checked| Self::not_saved(&checked));
@@ -504,15 +568,9 @@ impl AppView {
             .unless(reason)
             .into(),
         );
-        offers.push(
-            Deed::new(tr!("Saved queries"), Some(Icon::Folder), Vec::new())
-                .inner(self.queries_file_offers(None))
-                .into(),
-        );
         offers.push(Offer::Line);
         offers.extend(self.targets_offer(tab));
         if self.class_in(tab) == LayoutClass::Compact {
-            offers.push(Offer::Line);
             let clear = Deed::does(tr!("Clear the query"), None, move |this, window, cx| {
                 this.clear_query(tab, window, cx);
             });
@@ -563,6 +621,13 @@ impl AppView {
             .unless((!ready).then(|| tr!("Finish the parts that are marked first.")))
             .into(),
         )
+    }
+
+    fn paste_query(&mut self, tab: TabId, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.paste_query(text);
+        }
+        self.settle(window, cx);
     }
 
     fn clear_query(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {

@@ -15,6 +15,7 @@ use crate::theme::Theme;
 
 impl AppView {
     /// Every shortcut with what it does, in the order they are listed.
+    /// They are those of spec 006, section 10, as far as what they do is there.
     pub(in crate::app) fn shortcuts(&self) -> Vec<(String, String)> {
         let web = self.is_web();
         let mac = keys::is_mac();
@@ -44,13 +45,48 @@ impl AppView {
                 tr!("Show or hide the navigator"),
                 Some(shortcuts::TOGGLE_NAVIGATOR),
             ),
+            (tr!("Go to a path"), Some(shortcuts::GO_TO_PATH)),
             (tr!("Choose a database"), own(shortcuts::DATABASE_PICKER)),
+            (
+                tr!("Open the menu of what has the focus"),
+                Some(shortcuts::CONTEXT_MENU),
+            ),
+            (tr!("Run the query"), Some(shortcuts::RUN)),
             (
                 tr!("Read again what a tab shows"),
                 Some(pick(shortcuts::REFRESH, shortcuts::REFRESH_WEB)),
             ),
+            (tr!("Find in what is loaded"), Some(shortcuts::FIND)),
+            (
+                tr!("Go to the next match"),
+                Some(pick(shortcuts::NEXT_MATCH, shortcuts::NEXT_MATCH_WEB)),
+            ),
+            (
+                tr!("Go to the previous match"),
+                Some(pick(
+                    shortcuts::PREVIOUS_MATCH,
+                    shortcuts::PREVIOUS_MATCH_WEB,
+                )),
+            ),
+            (
+                tr!("Create a document or a collection"),
+                Some(pick(shortcuts::NEW_ITEM, shortcuts::NEW_ITEM_WEB)),
+            ),
+            (tr!("Edit what has the focus"), Some(shortcuts::EDIT)),
+            (tr!("Save what is edited"), Some(shortcuts::SAVE)),
+            (tr!("Cancel or close"), Some(shortcuts::CANCEL)),
+            (tr!("Select every loaded row"), Some(shortcuts::SELECT_ALL)),
+            (
+                tr!("Delete what is selected, after a question"),
+                Some(shortcuts::DELETE),
+            ),
             (tr!("Go back in a tab"), own(back)),
             (tr!("Go forward in a tab"), own(forward)),
+            (
+                tr!("Copy the selection, or the query in its builder"),
+                Some(shortcuts::COPY),
+            ),
+            (tr!("Paste a query in its builder"), Some(shortcuts::PASTE)),
             (
                 tr!("Copy the selection as typed JSON"),
                 Some(pick(shortcuts::COPY_JSON, shortcuts::COPY_JSON_WEB)),
@@ -85,7 +121,7 @@ impl AppView {
             ),
             (
                 tr!("Reopen the tab closed last"),
-                Some(shortcuts::REOPEN_CLOSED_TAB),
+                own(shortcuts::REOPEN_CLOSED_TAB),
             ),
             (tr!("Larger interface"), own(shortcuts::ZOOM_IN)),
             (tr!("Smaller interface"), own(shortcuts::ZOOM_OUT)),

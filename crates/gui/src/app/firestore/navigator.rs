@@ -23,10 +23,9 @@ use firecraft_ui_core::app::workspace::model;
 use gpui::{Context, SharedString, Window};
 
 use super::super::AppView;
-use super::super::offers::{Deed, Offer};
+use super::super::offers::{Deed, Does, Offer, with_keys};
 use super::super::overview::{outcome_word, service_details};
 use super::super::parts::tone;
-use super::copy::copy_text;
 use super::peek::only_items;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::menu::Place;
@@ -480,6 +479,11 @@ impl AppView {
             .open(open);
         if let Some(detail) = detail {
             node = node.detail(detail);
+        } else if let Some((count, taken)) = self.count_words(spot) {
+            node = node.detail(count);
+            if let Some(taken) = taken {
+                node = node.hint(taken);
+            }
         }
         items.push(level, None, node, Some(Stands::Spot(spot.clone())));
         if !open {
@@ -637,21 +641,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (name, offers) = match meaning.get(id) {
-            Some(Stands::Spot(spot)) => (spot.id().to_owned(), self.spot_offers(spot)),
-            Some(Stands::Service) => {
-                let Some(view) = self.front.shown() else {
-                    return;
-                };
-                (tr!("Firestore"), Self::service_offers(view))
-            }
-            Some(Stands::Saved(id)) => {
-                let query = self.front.firestore.library.query(id);
-                let name = query.map(|it| it.name.clone()).unwrap_or_default();
-                (name, self.saved_offers(id))
-            }
-            Some(Stands::Folder(path)) => (path.clone(), self.folder_offers(path)),
-            _ => return,
+        let Some((name, offers)) = self.item_offers(meaning, id) else {
+            return;
         };
         if !offers.is_empty() {
             self.open_menu(
@@ -662,6 +653,25 @@ impl AppView {
                 cx,
             );
         }
+    }
+
+    /// What is offered for the item `id`, and its name.
+    pub(in crate::app) fn item_offers(
+        &self,
+        meaning: &Meaning,
+        id: &SharedString,
+    ) -> Option<(String, Vec<Offer>)> {
+        Some(match meaning.get(id)? {
+            Stands::Spot(spot) => (spot.id().to_owned(), self.spot_offers(spot)),
+            Stands::Service => (tr!("Firestore"), Self::service_offers(self.front.shown()?)),
+            Stands::Saved(id) => {
+                let query = self.front.firestore.library.query(id);
+                let name = query.map(|it| it.name.clone()).unwrap_or_default();
+                (name, self.saved_offers(id))
+            }
+            Stands::Folder(path) => (path.clone(), self.folder_offers(path)),
+            Stands::Does(_) | Stands::Chooses => return None,
+        })
     }
 
     fn service_offers(view: &ConnectionView) -> Vec<Offer> {
@@ -704,16 +714,9 @@ impl AppView {
             let peek = self.peek_offer(spot, tr!("Peek"));
             offers.push(peek.shortcut(Self::peek_keys()).into());
         }
-        if spot.kind() == SpotKind::Collection {
-            offers.push(
-                Deed::new(
-                    tr!("Query the collection group with this ID"),
-                    Some(Icon::Search),
-                    vec![read(Reading::OpenGroup(spot.clone()))],
-                )
-                .into(),
-            );
-        }
+        offers.push(Offer::Line);
+        offers.extend(self.named_offers(spot));
+        offers.push(Offer::Line);
         let listed = self.front.firestore.listed(spot);
         if listed.is_some_and(Listed::is_loading) {
             offers.push(
@@ -734,12 +737,8 @@ impl AppView {
                 .into(),
             );
         }
-        offers.push(Offer::Line);
-        offers.push(copy_text(tr!("Copy ID"), spot.id().to_owned()));
-        if let Some(path) = spot.path() {
-            offers.push(copy_text(tr!("Copy path"), path.to_owned()));
-        }
-        offers
+        offers.extend(Self::name_copies(spot));
+        with_keys(offers, &[Does::New, Does::Delete], self.is_web())
     }
 
     /// **Open Firestore** (UX-366): shows the databases in the sidebar and goes there.

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::Reference;
+use firecraft_model::firestore::{Reference, Value};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
@@ -263,6 +263,8 @@ pub(in crate::app) struct Pane {
     pub(super) query: Option<Inputs>,
     /// The line over the query, where the focus goes when a part is taken out.
     pub(super) written: FocusHandle,
+    /// The builder as a whole.
+    pub(super) builder: FocusHandle,
     /// The same of the local filter.
     pub(super) filter: Option<Inputs>,
     pub(super) filtered: FocusHandle,
@@ -508,6 +510,7 @@ impl AppView {
             prepared: None,
             query: None,
             written: cx.focus_handle(),
+            builder: cx.focus_handle(),
             filter: None,
             filtered: cx.focus_handle(),
             begin: cx.focus_handle().tab_stop(true),
@@ -979,6 +982,14 @@ impl AppView {
                 return;
             }
             Opened::Row => current,
+            Opened::Beside(at) => {
+                let spot = self.pane(tab).and_then(|pane| {
+                    let links = &pane.beside.as_ref()?.links;
+                    Some(referred(&pane.spot, links.get(at)?.as_ref()?))
+                });
+                self.open_beside(spot, window, cx);
+                return;
+            }
             Opened::Field(at) | Opened::Peek(at) => self.pane(tab).and_then(|pane| {
                 let links = &pane.beside.as_ref()?.links;
                 Some(referred(&pane.spot, links.get(at)?.as_ref()?))
@@ -1082,6 +1093,12 @@ impl AppView {
             Event::Fold(row) => self.fold_row(tab, way, *row, window, cx),
             Event::Expand { row, column } => self.expand(tab, *row, column, window, cx),
             Event::Peek { row, column } => self.peek_row(tab, way, (*row, column), window, cx),
+            Event::Beside { row, column } => {
+                if let Some(Value::Reference(reference)) = self.value_there(tab, way, *row, column)
+                {
+                    self.open_beside(self.reference_spot(tab, &reference), window, cx);
+                }
+            }
             Event::Copy => self.copy_shown(tab, false, window, cx),
             Event::Menu { row, column, at } => {
                 self.data_menu(tab, way, *row, column, *at, window, cx);

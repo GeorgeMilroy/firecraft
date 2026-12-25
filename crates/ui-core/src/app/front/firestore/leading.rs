@@ -80,6 +80,7 @@ impl Firestore {
         self.services.remove(id);
         self.open.retain(|spot| !of(spot));
         self.typed.retain(|spot| !of(spot));
+        self.counts.retain(|spot| !of(spot));
         self.saving.retain(|(spot, _)| !of(spot));
         self.unsaved.retain(|spot, _| !of(spot));
         let tabs = workspace.tabs().into_iter();

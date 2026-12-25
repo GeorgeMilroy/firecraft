@@ -4,12 +4,15 @@ use std::rc::Rc;
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::keys::Shortcut;
+use firecraft_ui_core::shortcuts;
 use gpui::{App, ClickEvent, Context, ElementId, SharedString, Window};
 
 use super::{AppView, OpenMenu};
 use crate::components::button::{Button, Height};
 use crate::components::menu::{self, Entry, Item, Menu, Place};
 use crate::icons::Icon;
+use crate::keys;
 use gpui::AppContext as _;
 
 /// What the view does itself, without asking the state.
@@ -30,12 +33,69 @@ pub(super) struct Deed {
     icon: Option<Icon>,
     shortcut: Option<String>,
     danger: bool,
+    /// What it is called where it stands away from what it is about, as in the palette, and what
+    /// it does there when that is something else.
+    away: Option<String>,
+    away_act: Option<Act>,
     /// Why it cannot be chosen now.
     reason: Option<String>,
     note: Option<String>,
     actions: Vec<Action>,
     act: Option<Act>,
     inner: Vec<Offer>,
+    does: Option<Does>,
+}
+
+/// What an entry does where a key asks for it too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Does {
+    New,
+    Delete,
+    RemoveField,
+    /// The query as a text.
+    Copy,
+    Paste,
+}
+
+impl Does {
+    pub(super) const fn shortcut(self, web: bool) -> Shortcut {
+        match self {
+            Self::New if web => shortcuts::NEW_ITEM_WEB,
+            Self::New => shortcuts::NEW_ITEM,
+            Self::Delete | Self::RemoveField => shortcuts::DELETE,
+            Self::Copy => shortcuts::COPY,
+            Self::Paste => shortcuts::PASTE,
+        }
+    }
+}
+
+/// What choosing an entry does.
+type Chosen = (Vec<Action>, Option<Act>);
+
+/// The entry of `offers` that does `does`: what choosing it does, or why it cannot be chosen.
+pub(super) fn meaning(offers: Vec<Offer>, does: Does) -> Option<Result<Chosen, String>> {
+    offers.into_iter().find_map(|offer| match offer {
+        Offer::Do(deed) if deed.does == Some(does) => Some(match deed.reason {
+            Some(reason) => Err(reason),
+            None => Ok((deed.actions, deed.act)),
+        }),
+        _ => None,
+    })
+}
+
+/// `offers` with the keys of each that does one of `all`, where these keys mean them.
+pub(super) fn with_keys(mut offers: Vec<Offer>, all: &[Does], web: bool) -> Vec<Offer> {
+    for does in all {
+        // As [`meaning`] has it: the first.
+        let mut deeds = offers.iter_mut().filter_map(|offer| match offer {
+            Offer::Do(deed) => Some(deed),
+            Offer::Line => None,
+        });
+        if let Some(deed) = deeds.find(|deed| deed.does == Some(*does)) {
+            deed.shortcut = Some(keys::shown(does.shortcut(web)));
+        }
+    }
+    offers
 }
 
 impl Deed {
@@ -46,11 +106,14 @@ impl Deed {
             icon,
             shortcut: None,
             danger: false,
+            away: None,
+            away_act: None,
             reason: None,
             note: None,
             actions,
             act: None,
             inner: Vec::new(),
+            does: None,
         }
     }
 
@@ -82,6 +145,12 @@ impl Deed {
         self
     }
 
+    /// Is what a key asks for, too.
+    pub(super) const fn doing(mut self, does: Does) -> Self {
+        self.does = Some(does);
+        self
+    }
+
     /// Cannot be chosen when there is a reason.
     pub(super) fn unless(mut self, reason: Option<String>) -> Self {
         self.reason = self.reason.or(reason);
@@ -91,6 +160,21 @@ impl Deed {
     /// What choosing it means, said under its label.
     pub(super) fn note(mut self, note: String) -> Self {
         self.note = Some(note);
+        self
+    }
+
+    /// Is called `label` away from what it is about.
+    pub(super) fn away(mut self, label: String) -> Self {
+        self.away = Some(label);
+        self
+    }
+
+    /// Does this there, where its note is not shown.
+    pub(super) fn does_away(
+        mut self,
+        act: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
+    ) -> Self {
+        self.away_act = Some(Rc::new(act));
         self
     }
 
@@ -105,6 +189,28 @@ impl From<Deed> for Offer {
     fn from(deed: Deed) -> Self {
         Self::Do(Box::new(deed))
     }
+}
+
+impl Offer {
+    /// See [`Deed::away`].
+    pub(super) fn away(self, label: String) -> Self {
+        match self {
+            Self::Do(deed) => deed.away(label).into(),
+            Self::Line => Self::Line,
+        }
+    }
+}
+
+/// `offers` as they are called away from `name`, which they are about.
+pub(super) fn about(name: &str, offers: Vec<Offer>) -> Vec<Offer> {
+    let named = offers.into_iter().map(|offer| match offer {
+        Offer::Do(deed) if deed.away.is_none() => {
+            let label = tr!("{menu}: {entry}", menu = name, entry = deed.label.as_str());
+            Offer::from(deed.away(label))
+        }
+        offer => offer,
+    });
+    named.collect()
 }
 
 /// What an entry of a menu is where it stands alone.
@@ -125,16 +231,24 @@ pub(super) fn alone(offers: Vec<Offer>, menu: Option<&str>) -> Vec<Alone> {
         if deed.reason.is_some() {
             continue;
         }
-        let label = match menu {
-            Some(menu) => tr!("{menu}: {entry}", menu = menu, entry = deed.label.as_str()),
-            None => deed.label,
+        let label = match (deed.away, menu) {
+            (Some(away), None) => away,
+            (away, Some(menu)) => {
+                let entry = away.unwrap_or(deed.label);
+                tr!("{menu}: {entry}", menu = menu, entry = entry)
+            }
+            (None, None) => deed.label,
+        };
+        let does = match deed.away_act {
+            Some(act) => (Vec::new(), Some(act)),
+            None => (deed.actions, deed.act),
         };
         if deed.inner.is_empty() {
             all.push(Alone {
                 label,
                 icon: deed.icon,
                 shortcut: deed.shortcut,
-                does: (deed.actions, deed.act),
+                does,
             });
         } else {
             all.extend(alone(deed.inner, Some(&label)));

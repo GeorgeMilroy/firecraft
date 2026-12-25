@@ -62,6 +62,8 @@ pub(in crate::app) struct Inputs {
     project: Option<Entity<TextField>>,
     /// The ID of a new document.
     id: Option<Entity<TextField>>,
+    /// The name of the collection that begins with the document.
+    collection: Option<Entity<TextField>>,
     fields: Option<Entity<FieldsEditor>>,
     diffs: Vec<Entity<Differences>>,
     /// The versions of each field that the user changed in a document that others changed.
@@ -230,6 +232,14 @@ impl AppView {
             Sheet::Differs(differs) => Self::differs_words(differs),
             Sheet::Many(many) => super::many::words(many),
             Sheet::Passing(passing) => Self::passing_words(passing),
+            Sheet::Making(making) if making.collection.is_some() => (
+                tr!("Add a collection"),
+                tr!(
+                    "A collection exists only while it holds a document, so it begins with its \
+                     first one."
+                ),
+                Tone::Neutral,
+            ),
             Sheet::Making(making) => match &making.holds {
                 Holds::Typed(_) => (
                     tr!(
@@ -536,6 +546,33 @@ impl AppView {
                 ));
                 first = Some(field.focus_handle(cx));
                 inputs.id = Some(field);
+                if let Some(name) = &making.collection {
+                    let field = cx.new(|cx| {
+                        TextField::new(tr!("Collection ID"), Breaks::of_path(), window, cx)
+                            .mono()
+                            .text(name.clone())
+                    });
+                    events.push(cx.subscribe_in(
+                        &field,
+                        window,
+                        move |this, field, event, window, cx| match event {
+                            field::Event::Changed => {
+                                let text = field.read(cx).value().to_owned();
+                                let writing = &mut this.front.firestore.writing;
+                                if let Some(making) = writing.making_mut(number) {
+                                    making.set_collection(text);
+                                }
+                                this.settle(window, cx);
+                            }
+                            field::Event::Submitted => {
+                                this.answer_sheet(number, Answer::Yes, window, cx);
+                            }
+                            _ => {}
+                        },
+                    ));
+                    first = Some(field.focus_handle(cx));
+                    inputs.collection = Some(field);
+                }
                 if let Holds::Typed(drafts) = &making.holds {
                     let drafts = drafts.clone();
                     let editor = cx.new(|cx| FieldsEditor::new(drafts, window, cx));
@@ -589,11 +626,20 @@ impl AppView {
                         tr!("It is not known yet whether it was created.")
                     }
                 });
+                let usable = || {
+                    let closed = closed.clone();
+                    closed.map_or(Use::Ready, |reason| Use::Disabled(reason.into()))
+                };
+                if let Some(field) = &inputs.collection {
+                    let (wrong, usable) = (making.wrong_collection.clone(), usable());
+                    field.update(cx, |field, cx| {
+                        field.set_error(wrong.map(Into::into), cx);
+                        field.set_usable(usable, cx);
+                    });
+                }
                 if let Some(field) = &inputs.id {
                     let (id, wrong) = (making.id.clone(), making.wrong_id.clone());
-                    let usable = closed
-                        .clone()
-                        .map_or(Use::Ready, |reason| Use::Disabled(reason.into()));
+                    let usable = usable();
                     field.update(cx, |field, cx| {
                         if field.value() != id {
                             field.set(id, cx);
@@ -1226,7 +1272,13 @@ impl AppView {
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::OpenInNewTab(spot)), cx))
         });
-        let at = value::inert(making.at.path().unwrap_or_default()).0;
+        let at = making.at.path().map(|path| value::inert(path).0);
+        let within = match (at, making.collection.is_some()) {
+            (Some(path), true) => Some(tr!("Below the document {path}", path = path)),
+            (Some(path), false) => Some(tr!("In the collection {path}", path = path)),
+            // The line above names the database.
+            (None, _) => None,
+        };
         let id = div()
             .w_full()
             .flex()
@@ -1284,14 +1336,10 @@ impl AppView {
         let body = body
             .children(leaving)
             .child(Self::goes_to(&making.target, theme))
-            .child(say(
-                &tr!("In the collection {path}", path = at),
-                Type::Small,
-                c.text_secondary,
-                theme,
-            ))
+            .children(within.map(|within| say(&within, Type::Small, c.text_secondary, theme)))
             .children(problem)
             .children(checking)
+            .children(inputs.collection.clone())
             .child(id)
             .children(fields)
             .children(fault);

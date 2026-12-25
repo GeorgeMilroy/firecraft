@@ -8,6 +8,7 @@ use firecraft_model::{Category, Error};
 use super::query::index::Index;
 use super::words::{Sought, refusal};
 use crate::app::view::{ErrorReport, said};
+use crate::wire;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
@@ -15,6 +16,12 @@ pub enum Why {
     Declined,
     Stopped,
     Refused,
+}
+
+/// Whether `said` is what the emulator says of an order that it does not serve (KC-544).
+fn is_of_key_scans(said: &str) -> bool {
+    let words = [wire!("descending"), wire!("key"), wire!("scans")];
+    said.contains(&words.join(" "))
 }
 
 /// See the module documentation.
@@ -113,6 +120,19 @@ impl Halted {
             said: None,
             index: None,
         }
+    }
+
+    /// What to do about a refusal of the emulator that a real database may not give: it reads no
+    /// documents downwards by their ID alone (FS-305, KC-544, KC-565).
+    #[must_use]
+    pub fn on_emulator(&self) -> Option<String> {
+        let said = self.said.as_ref()?;
+        (self.why == Why::Refused && is_of_key_scans(said)).then(|| {
+            tr!(
+                "The emulator does not serve a descending order on the document ID alone. Add an \
+                 order on a field before it, then run the query again."
+            )
+        })
     }
 
     /// `error` refused a query, whose text the user can change.

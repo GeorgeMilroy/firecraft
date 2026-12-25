@@ -243,7 +243,20 @@ impl Listed {
 
     /// The document at `spot` is there now, or not any more: nothing is listed again for it.
     pub(super) fn landed(&mut self, spot: &Spot, there: bool) {
-        if !self.read || self.parent.kind() != SpotKind::Collection {
+        if !self.read {
+            return;
+        }
+        if self.parent.kind() != SpotKind::Collection {
+            // A collection is there as soon as it holds a document. Whether it is gone with one is
+            // not known.
+            let trail = spot.trail();
+            let mut above = trail.iter().rev().skip(1);
+            if let (Some(holds), Some(parent)) = (above.next(), above.next())
+                && there
+                && *parent == self.parent
+            {
+                self.show(holds);
+            }
             return;
         }
         let entries = &mut self.shown.entries;
@@ -258,20 +271,28 @@ impl Listed {
                 entries.remove(at);
             }
             (None, true) if spot.trail().iter().rev().nth(1) == Some(&self.parent) => {
-                let id = spot.id().as_bytes();
-                let after = entries.iter().position(|it| it.spot.id().as_bytes() > id);
-                // It may come with the next page.
-                if after.is_none() && self.shown.next.is_some() {
-                    return;
-                }
-                let entry = Entry {
-                    spot: spot.clone(),
-                    missing: false,
-                };
-                entries.insert(after.unwrap_or(entries.len()), entry);
+                self.show(spot);
             }
             _ => {}
         }
+    }
+
+    /// Lists `spot` at its place among the others, unless it is there or may come with a later page.
+    fn show(&mut self, spot: &Spot) {
+        let entries = &mut self.shown.entries;
+        if entries.iter().any(|entry| entry.spot == *spot) {
+            return;
+        }
+        let id = spot.id().as_bytes();
+        let after = entries.iter().position(|it| it.spot.id().as_bytes() > id);
+        if after.is_none() && self.shown.next.is_some() {
+            return;
+        }
+        let entry = Entry {
+            spot: spot.clone(),
+            missing: false,
+        };
+        entries.insert(after.unwrap_or(entries.len()), entry);
     }
 
     /// Stops the page on its way.

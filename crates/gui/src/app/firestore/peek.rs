@@ -21,9 +21,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FocusHandle, Role, Subscription, Window, div};
 
 use super::super::AppView;
-use super::super::offers::{Deed, Offer};
-use super::super::parts::{empty, facts, failure, loading, say, short, short_name};
-use super::panes::{Held, Surface, Way, referred};
+use super::super::offers::Deed;
+use super::super::parts::{empty, facts, failure, loading, say, short};
+use super::panes::{Held, Way, referred};
 use super::show::{fields_of, times_of};
 use super::tab::read;
 use crate::components::button::{Button, Height, Kind};
@@ -77,7 +77,10 @@ impl AppView {
             line,
             told: known.is_none(),
         };
-        let deed = Deed::new(label, Some(Icon::Eye), vec![read(reading)]);
+        let there = spot.clone();
+        // The palette has no room to say what that costs, so the peek does.
+        let deed = Deed::new(label, Some(Icon::Eye), vec![read(reading)])
+            .does_away(move |this, window, cx| this.peek_from(there.clone(), line, window, cx));
         if spot.kind() != SpotKind::Document {
             return deed.unless(Some(only_items()));
         }
@@ -87,50 +90,27 @@ impl AppView {
         deed.note(tr!("It is not loaded in this tab: showing it is one read."))
     }
 
-    /// What can be peeked at in the view that `tab` shows, for the command palette: the document
-    /// that is meant there, and what the reference that is pointed at refers to. The palette has no
-    /// room to say what that costs, so the peek does.
-    pub(in crate::app) fn peek_offers(&self, tab: TabId, cx: &gpui::App) -> Vec<Offer> {
-        let peeks = |label: String, spot: Spot, line: Option<usize>, keys: bool| {
-            Deed::does(label, Some(Icon::Eye), move |this, window, cx| {
-                this.peek_from(spot.clone(), line, window, cx);
-            })
-            .shortcut(Self::peek_keys().filter(|_| keys))
-        };
-        let reference = self.pointed_reference(tab, cx);
-        let refers = reference.is_some();
-        let referred = reference.and_then(|it| self.reference_spot(tab, &it));
-        let meant = self.meant(tab, None, cx).and_then(|meant| meant.one);
-        let document = meant.map(|spot| {
-            let document = self.name_away(tab, &spot);
-            let label = tr!("Peek at the document {document}", document = document);
-            let line = self.line_meant(tab, &spot, cx);
-            peeks(label, spot, line, !refers).into()
-        });
-        let referred = referred.map(|spot| {
-            let path = short_name(spot.path().unwrap_or_default());
-            let label = tr!("Peek at what it refers to: {path}", path = path);
-            peeks(label, spot, None, true).into()
-        });
-        document.into_iter().chain(referred).collect()
-    }
-
-    /// The reference that is pointed at in the view that `tab` shows.
-    fn pointed_reference(&self, tab: TabId, cx: &gpui::App) -> Option<Reference> {
-        let way = self.current_way(tab)?;
-        let pane = self.pane(tab)?;
-        let Surface::Grid(table) = pane.surface(way)? else {
-            return None;
-        };
-        let table = table.read(cx);
-        let row = table.pointed()?;
-        match self.value_there(tab, way, row, &table.active_column_id())? {
-            Value::Reference(reference) => Some(reference),
-            _ => None,
+    /// Opens what a reference refers to in a tab of its own (FS-204); `spot` is none for another
+    /// project.
+    pub(super) fn open_beside(
+        &mut self,
+        spot: Option<Spot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match spot {
+            Some(spot) => self.perform(read(Reading::OpenInNewTab(spot)), window, cx),
+            None => self.say_briefly(elsewhere(), window, cx),
         }
     }
 
-    fn value_there(&self, tab: TabId, way: Way, row: usize, column: &str) -> Option<Value> {
+    pub(super) fn value_there(
+        &self,
+        tab: TabId,
+        way: Way,
+        row: usize,
+        column: &str,
+    ) -> Option<Value> {
         match self.pane(tab)?.held(way)? {
             Held::Documents(documents) => documents.value(row, column),
             Held::Nodes(nodes) => nodes.value(row).cloned(),
@@ -192,9 +172,7 @@ impl AppView {
         let spot = if let Some(Value::Reference(reference)) = &value {
             let spot = self.reference_spot(tab, reference);
             if spot.is_none() {
-                let said =
-                    tr!("It refers to another project, which this connection does not read.");
-                self.say_briefly(said, window, cx);
+                self.say_briefly(elsewhere(), window, cx);
                 return;
             }
             spot
@@ -303,7 +281,7 @@ impl AppView {
 
     /// A field of the document was asked to lead to what it refers to.
     fn on_peeked(&mut self, event: Opened, window: &mut Window, cx: &mut Context<Self>) {
-        let (Opened::Field(at) | Opened::Peek(at)) = event else {
+        let (Opened::Field(at) | Opened::Beside(at) | Opened::Peek(at)) = event else {
             return;
         };
         let links = self.peek.as_ref().and_then(|open| open.fields.as_ref());
@@ -316,7 +294,11 @@ impl AppView {
             self.peek_at(spot, window, cx);
         } else {
             self.close_peek(window, cx);
-            self.open_spot(Some(spot), window, cx);
+            if matches!(event, Opened::Beside(_)) {
+                self.open_beside(Some(spot), window, cx);
+            } else {
+                self.open_spot(Some(spot), window, cx);
+            }
         }
     }
 
@@ -551,6 +533,10 @@ impl AppView {
 }
 
 /// Why something cannot be peeked at.
+pub(super) fn elsewhere() -> String {
+    tr!("It refers to another project, which this connection does not read.")
+}
+
 pub(super) fn only_items() -> String {
     tr!("Only a document or a saved query can be peeked at. Open this instead.")
 }

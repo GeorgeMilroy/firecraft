@@ -55,6 +55,24 @@ pub const FORWARD_MAC: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::CloseBr
 /// `Mod+R`, `Alt+R`.
 pub const REFRESH: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::R);
 pub const REFRESH_WEB: Shortcut = Shortcut::new(Modifiers::ALT, Key::R);
+/// Runs the query that is written.
+pub const RUN: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::Enter);
+/// Creates something where the focus is; on the web, where the browser keeps `Mod+N`, `Alt+N`.
+pub const NEW_ITEM: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::N);
+pub const NEW_ITEM_WEB: Shortcut = Shortcut::new(Modifiers::ALT, Key::N);
+/// Asks whether to delete what is selected (UX-141).
+pub const DELETE: Shortcut = Shortcut::new(Modifiers::NONE, Key::Delete);
+/// Copies what is selected, or the query that is written while its builder has the focus outside
+/// a text field, where a query can be pasted too (UX-343).
+pub const COPY: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::C);
+pub const PASTE: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::V);
+/// Selects every loaded row.
+pub const SELECT_ALL: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::A);
+/// Opens the menu of what has the focus, as the Menu key does.
+pub const CONTEXT_MENU: Shortcut = Shortcut::new(Modifiers::SHIFT, Key::F10);
+/// Edits what has the focus, and leaves that.
+pub const EDIT: Shortcut = Shortcut::new(Modifiers::NONE, Key::F2);
+pub const CANCEL: Shortcut = Shortcut::new(Modifiers::NONE, Key::Escape);
 /// Shows what a save of the document that is edited changes, and asks (UX-105).
 pub const SAVE: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::S);
 /// Opens the database picker (CON-114); no default on the web.
@@ -66,6 +84,9 @@ pub const GO_TO_PATH: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::P);
 pub const FIND: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::F);
 pub const NEXT_MATCH: Shortcut = Shortcut::new(Modifiers::NONE, Key::F3);
 pub const PREVIOUS_MATCH: Shortcut = Shortcut::new(Modifiers::SHIFT, Key::F3);
+/// The same in the field of Find, which is all that a browser is sure to leave.
+pub const NEXT_MATCH_WEB: Shortcut = Shortcut::new(Modifiers::NONE, Key::Enter);
+pub const PREVIOUS_MATCH_WEB: Shortcut = Shortcut::new(Modifiers::SHIFT, Key::Enter);
 /// Copies what is selected as Typed JSON (UX-105).
 pub const COPY_JSON: Shortcut = Shortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::C);
 pub const COPY_JSON_WEB: Shortcut = Shortcut::new(Modifiers::ALT.plus(Modifiers::SHIFT), Key::C);

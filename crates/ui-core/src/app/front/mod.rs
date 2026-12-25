@@ -1163,8 +1163,8 @@ impl Front {
             };
             match reading {
                 Reading::SaveFile(tab) => self.firestore.save_file(&reach, tab),
-                Reading::Library(LibraryDeed::SaveToFile(folder)) => {
-                    self.firestore.save_queries(&reach, folder);
+                Reading::Library(LibraryDeed::SaveToFile(which)) => {
+                    self.firestore.save_queries(&reach, which);
                 }
                 Reading::Library(LibraryDeed::OpenFromFile) => self.firestore.open_queries(&reach),
                 _ => self.firestore.open_file(&reach, &self.workspace),

@@ -13,6 +13,7 @@ use super::super::parts::{short, short_name};
 use super::panes::{Surface, Way};
 
 /// The documents that a view means. There is always one at least.
+#[derive(Clone)]
 pub(super) struct Meant {
     /// The one that is pointed at, or the only one: it alone is edited and duplicated.
     pub one: Option<Spot>,

@@ -7,9 +7,9 @@ use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Setup, Stage};
 
-use crate::firestore::{cells, collection, ids, menu_of, says, stocked, tabs};
+use crate::firestore::{DEFAULT, browse, cells, collection, ids, menu_of, says, stocked, tabs};
 use crate::pictures::{first, pictures};
-use crate::rig::Rig;
+use crate::rig::{Rig, window};
 use crate::shell::{is_sound, is_walked, windows};
 
 /// Unfolds the builder in the tab of `users`.
@@ -878,4 +878,55 @@ fn a_filter_says_that_a_field_was_not_asked_for() {
     rig.click(&mut stage, "Button", "Filter loaded rows");
     condition(&rig, &mut stage, "age", "==", "x");
     assert!(says(&mut stage, "The query did not ask for age"));
+}
+
+#[test]
+fn the_emulator_says_what_it_does_not_check_and_what_it_does_not_serve() {
+    covers!(UI: "FS-174", "FS-305");
+    let unchecked = "The emulator does not check which indexes a query needs";
+    let advice = "Add an order on a field before it, then run the query again.";
+    let rig = stocked();
+    let mut stage = building(&rig);
+    assert!(!says(&mut stage, unchecked), "a real database does");
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::NoKeyScans);
+    rig.click(&mut stage, "Button", "Run");
+    assert!(says(&mut stage, "Google answered:") && !says(&mut stage, advice));
+
+    let mut stage = rig.mount(first());
+    browse(&rig, &mut stage, "On this machine");
+    rig.click(&mut stage, "TreeItem", DEFAULT);
+    rig.click(&mut stage, "TreeItem", "drafts");
+    rig.click(&mut stage, "Button", "Query");
+    assert!(says(&mut stage, unchecked));
+    rig.adapt(&mut stage, window(360.0, 760.0));
+    assert!(says(&mut stage, unchecked), "in a narrow window too");
+    rig.adapt(&mut stage, first());
+    rig.network
+        .emulated(|firestore| firestore.mood = Mood::NoKeyScans);
+    rig.click(&mut stage, "Button", "Run");
+    assert!(says(&mut stage, "The emulator answered:") && says(&mut stage, advice));
+    pictures(&rig, &mut stage, "query-emulator", true);
+}
+
+#[test]
+fn a_tab_says_that_it_shows_a_query_after_a_restart_too() {
+    covers!(UI: "FS-300");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    let kind = |stage: &mut Stage<AppView>| stage.node("Tab", "users").description;
+    assert!(kind(&mut stage).contains("Collection"));
+    condition(&rig, &mut stage, "age", ">", "30");
+    assert!(
+        kind(&mut stage).contains("Collection"),
+        "it shows what was read"
+    );
+    rig.click(&mut stage, "Button", "Run");
+    let said = kind(&mut stage);
+    assert!(said.contains("Query result"), "{said}");
+    rig.clock.advance(std::time::Duration::from_secs(10));
+    rig.settle(&mut stage);
+    drop(stage);
+    let mut stage = rig.mount_again(first());
+    assert_eq!(kind(&mut stage), said);
 }

@@ -323,7 +323,14 @@ fn a_part_of_the_path_is_peeked_at_where_it_is_a_document() {
             "Open",
             "Open in a new tab",
             "Peek",
-            "Copy the path up to here"
+            "Duplicate the document…",
+            "Add a collection…",
+            "Start after this document",
+            "Delete the document…",
+            "Copy the document as Typed JSON",
+            "Copy as plain JSON, which loses types",
+            "Copy the path up to here",
+            "Copy ID"
         ]
     );
     pictures(&rig, &mut stage, "path-part-menu", false);

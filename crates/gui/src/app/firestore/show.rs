@@ -274,6 +274,10 @@ impl Rows for Documents {
         }
     }
 
+    fn refers(&self, row: usize, column: &str) -> bool {
+        matches!(self.value(row, column), Some(Value::Reference(_)))
+    }
+
     fn key_of(&self, row: usize) -> usize {
         self.order.row_at(row).unwrap_or(usize::MAX)
     }
@@ -787,6 +791,10 @@ impl Rows for Nodes {
             }
             _ => Cell::default(),
         }
+    }
+
+    fn refers(&self, row: usize, column: &str) -> bool {
+        column == VALUE && matches!(self.value(row), Some(Value::Reference(_)))
     }
 
     fn level(&self, row: usize) -> usize {

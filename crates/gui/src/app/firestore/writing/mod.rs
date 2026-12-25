@@ -29,10 +29,11 @@ use gpui::{AnyElement, Context, Entity, Focusable as _, Subscription, Window, di
 
 pub(in crate::app) use self::dialogs::Inputs;
 use super::super::AppView;
-use super::super::offers::{Deed, Offer};
+use super::super::offers::{Deed, Does, Offer};
 use super::super::parts::{banner, failure, id_of, loading, say, short, tone};
 use super::meant::Meant;
 use super::panes::{Surface, Way};
+use super::placed::Waiting;
 use super::tab::{read, strip};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
@@ -70,6 +71,11 @@ pub(in crate::app) struct Editors {
     open: HashMap<u64, Editor>,
     /// The document that the user asked to edit, whose editor gets the focus.
     begun: Option<Spot>,
+    /// The names that lead to the field where typing begins there, and whether its type is chosen
+    /// first.
+    begun_at: Option<(Vec<String>, bool)>,
+    /// A document that is opened for something else.
+    pub(super) waiting: Option<Waiting>,
     /// The edit that was shown last.
     shown: Option<u64>,
     /// The notices of changes that may still be shown.
@@ -105,6 +111,8 @@ impl Editors {
         Self {
             open: HashMap::new(),
             begun: None,
+            begun_at: None,
+            waiting: None,
             shown: None,
             notices: Vec::new(),
             closing: false,
@@ -232,6 +240,24 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.editors.begun_at = None;
+        self.begin_edit(tab, spot, window, cx);
+    }
+
+    /// The same, at the field that the names `path` lead to; with `kind`, its type is chosen first.
+    pub(super) fn edit_field(
+        &mut self,
+        tab: TabId,
+        spot: Spot,
+        (path, kind): (Vec<String>, bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editors.begun_at = Some((path, kind));
+        self.begin_edit(tab, spot, window, cx);
+    }
+
+    fn begin_edit(&mut self, tab: TabId, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.begun = Some(spot.clone());
         if let Some(home) = self.home_of(&spot).filter(|home| *home != tab) {
             // It is edited in another pane, and typing goes on there.
@@ -330,6 +356,7 @@ impl AppView {
     /// editor that opened and away from one that went.
     pub(in crate::app) fn sync_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_opened();
+        self.go_on_waiting(window, cx);
         self.sync_cell(window, cx);
         let writing = &self.front.firestore.writing;
         self.editors
@@ -359,6 +386,7 @@ impl AppView {
         }
         self.focus_editor(shown, window, cx);
         self.say_news(window, cx);
+        self.say_counted(window, cx);
         self.front.mark_unsaved();
         if self.front.quits() && !self.editors.closing {
             self.editors.closing = true;
@@ -400,15 +428,17 @@ impl AppView {
         let ready = begun.and_then(|spot| writing.edit_at(spot).map(|edit| edit.number));
         if ready.is_some() && ready == shown {
             self.editors.begun = None;
+            let at = self.editors.begun_at.take();
             if let Some(editor) = shown.and_then(|number| self.editors.open.get(&number)) {
-                editor
-                    .view
-                    .clone()
-                    .update(cx, |view, cx| view.begin(window, cx));
+                editor.view.clone().update(cx, |view, cx| match at {
+                    Some((path, kind)) => view.begin_at(&path, kind, window, cx),
+                    None => view.begin(window, cx),
+                });
             }
         } else if begun.is_some_and(|spot| ready.is_none() && !self.is_awaited(spot)) {
             // It is not opened for editing after all.
             self.editors.begun = None;
+            self.editors.begun_at = None;
         }
         // What had the focus went with the editor.
         let ended = self
@@ -859,9 +889,9 @@ impl AppView {
 
     // ----- what is offered ----------------------------------------------------------------------
 
-    /// What can be done to the documents that are `meant`. With `named`, the entries say which
-    /// document they are for: they stand away from it, as in the palette.
-    pub(super) fn change_offers(&self, tab: TabId, meant: Meant, named: bool) -> Vec<Offer> {
+    /// What can be done to the documents that are `meant`. Away from it, as in the palette, the
+    /// entries say which document they are for.
+    pub(super) fn change_offers(&self, tab: TabId, meant: Meant) -> Vec<Offer> {
         let several = meant.are_several();
         let Meant { one, all, among } = meant;
         let Some(first) = all.first() else {
@@ -882,33 +912,32 @@ impl AppView {
             .and_then(Collection::why_not_all);
         let mut offers: Vec<Offer> = Vec::new();
         if let Some(spot) = one {
-            let (edit, duplicate) = if named {
-                let document = self.name_away(tab, &spot);
-                (
-                    tr!("Edit the document {document}", document = document.as_str()),
-                    tr!(
-                        "Duplicate the document {document}…",
-                        document = document.as_str()
-                    ),
-                )
-            } else {
-                (tr!("Edit the document"), tr!("Duplicate the document…"))
-            };
+            let document = self.name_away(tab, &spot);
             let edited = spot.clone();
             offers.push(
-                Deed::does(edit, Some(Icon::Pencil), move |this, window, cx| {
-                    this.edit_document(tab, edited.clone(), window, cx);
-                })
+                Deed::does(
+                    tr!("Edit the document"),
+                    Some(Icon::Pencil),
+                    move |this, window, cx| this.edit_document(tab, edited.clone(), window, cx),
+                )
+                .away(tr!(
+                    "Edit the document {document}",
+                    document = document.as_str()
+                ))
                 .unless(locked.clone())
                 .unless(is_busy(std::slice::from_ref(&spot)))
                 .into(),
             );
             offers.push(
                 Deed::new(
-                    duplicate,
+                    tr!("Duplicate the document…"),
                     Some(Icon::Copy),
                     vec![read(Reading::Write(WriteDeed::Duplicate(tab, spot)))],
                 )
+                .away(tr!(
+                    "Duplicate the document {document}…",
+                    document = document
+                ))
                 .unless(locked.clone())
                 .into(),
             );
@@ -923,13 +952,16 @@ impl AppView {
                 other: "Delete {count} documents…",
                 count = count
             )
-        } else if named {
+        } else {
+            tr!("Delete the document…")
+        };
+        let away = if several {
+            delete.clone()
+        } else {
             tr!(
                 "Delete the document {document}…",
                 document = self.name_away(tab, first)
             )
-        } else {
-            tr!("Delete the document…")
         };
         let busy = is_busy(&all);
         offers.push(
@@ -938,6 +970,8 @@ impl AppView {
                 Some(Icon::Trash),
                 vec![read(Reading::Write(WriteDeed::Delete(tab, all, among)))],
             )
+            .doing(Does::Delete)
+            .away(away)
             .danger()
             .unless(locked)
             .unless(busy)
@@ -955,6 +989,7 @@ impl AppView {
             Some(Icon::Plus),
             vec![read(Reading::Write(WriteDeed::Create(tab, spot.clone())))],
         )
+        .doing(Does::New)
         .unless(self.why_not_written(spot))
     }
 
@@ -988,8 +1023,8 @@ impl AppView {
         spots.filter_map(|(_, at)| collection.spot_of(at)).collect()
     }
 
-    /// What the palette offers to do to the documents of the tab in front.
-    pub(in crate::app) fn writing_offers(&self, cx: &gpui::App) -> Vec<Offer> {
+    /// What the palette offers for the documents of the tab in front, besides what its menus do.
+    pub(in crate::app) fn writing_offers(&self) -> Vec<Offer> {
         let mut offers = Vec::new();
         if let Some((tab, spot)) = self.front.firestore_tab() {
             let state = &self.front.firestore;
@@ -1006,9 +1041,6 @@ impl AppView {
                     .shortcut(Some(keys::shown(shortcuts::SAVE)))
                     .into(),
                 );
-            }
-            if let Some(meant) = self.meant(tab, None, cx) {
-                offers.extend(self.change_offers(tab, meant, true));
             }
             let (count, loaded) = self.loaded_spots(tab);
             offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), None));

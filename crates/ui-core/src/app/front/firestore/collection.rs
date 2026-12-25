@@ -23,7 +23,9 @@ use firecraft_model::firestore::query::{
     Answers, DOCUMENT_NAME, Direction, Order, Parameter, Query, is_document_name,
     start_after_document, write_query,
 };
-use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition, FieldPath, Kind};
+use firecraft_model::firestore::{
+    DatabaseName, Document, DocumentPath, Edition, FieldPath, Kind, Map,
+};
 use firecraft_model::json::{Style, write};
 
 pub use self::arranged::Laid;
@@ -31,6 +33,7 @@ pub(super) use self::arranged::{Arranged, Arranges, Ids};
 pub(super) use self::loaded::Tally;
 use self::loaded::{Lens, Loaded};
 pub use self::loaded::{Ordered, Rows};
+use super::counting::counted;
 use super::halted::{Halted, Why};
 use super::library::{Mark, Origin};
 use super::many::Among;
@@ -568,12 +571,17 @@ impl Kept {
         &self.looked
     }
 
-    /// What the query that was run asks, in a few words; none for the whole collection.
-    pub(super) fn in_short(&self) -> Option<String> {
+    /// The query that was run.
+    pub(super) fn query(&self) -> Option<&Query> {
         match &self.by {
             Source::Listing => None,
-            Source::Query(asked) => in_short(&asked.query),
+            Source::Query(asked) => Some(&asked.query),
         }
+    }
+
+    /// What it asks, in a few words; none for the whole collection.
+    pub(super) fn in_short(&self) -> Option<String> {
+        self.query().and_then(in_short)
     }
 }
 
@@ -1031,9 +1039,22 @@ impl Collection {
         if let Some(query) = checked.runnable().filter(|it| !it.aggregations.is_empty()) {
             self.opened.answered = Some(Answered::new(query, answers.clone()));
             let query = query.clone();
-            let record = self.totals.ask(engine, &self.spot, query, answers);
+            let record = self.totals.ask(engine, &self.spot, query, answers, true);
             self.calculates(record);
         }
+    }
+
+    /// Counts the documents of what is shown, or of the whole collection while nothing is (FS-010).
+    /// That is no run of the query.
+    pub(super) fn count_shown(&mut self, engine: &Reader) {
+        let plain = self.plain();
+        let ((Source::Query(asked), _) | (Source::Listing, Source::Query(asked))) =
+            (&self.shown.by, &plain)
+        else {
+            return;
+        };
+        let (query, answers) = (counted(&asked.query), asked.answers.clone());
+        self.totals.ask(engine, &self.spot, query, answers, false);
     }
 
     pub(super) fn calculate_again(&mut self, engine: &Reader) {
@@ -1745,6 +1766,16 @@ impl Collection {
         row: &DataRow,
         edition: Edition,
     ) -> Result<Query, String> {
+        self.starting_after_fields(spot, row.fields.clone(), edition)
+    }
+
+    /// The same, of a document of which these `fields` are known.
+    pub(super) fn starting_after_fields(
+        &self,
+        spot: &Spot,
+        fields: Map,
+        edition: Edition,
+    ) -> Result<Query, String> {
         let checked = self.builder.checked(edition);
         let Some(query) = checked.runnable() else {
             return Err(tr!(
@@ -1756,7 +1787,7 @@ impl Collection {
         };
         let document = Document {
             path,
-            fields: row.fields.clone(),
+            fields,
             create_time: None,
             update_time: None,
         };

@@ -10,6 +10,7 @@ pub mod asking;
 mod check;
 pub mod collection;
 pub mod columns;
+mod counting;
 pub mod databases;
 pub mod document;
 pub mod drafts;
@@ -49,12 +50,13 @@ use firecraft_engine::{Changes, Invoker, LeadsTo, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 use firecraft_model::firestore::query::{Answers, Query, Target};
-use firecraft_model::firestore::{DatabaseName, Edition};
+use firecraft_model::firestore::{DatabaseName, Edition, Map};
 use firecraft_ports::LocalTimeFormat;
 
 use self::asking::{Asking, Then, ids_in, place_of};
 use self::collection::{Answered, Arranges, Collection, Kept, Laid};
 use self::columns::{Arrange, Layouts};
+use self::counting::Counts;
 use self::databases::Databases;
 use self::document::Document;
 use self::edit::Edit;
@@ -64,6 +66,7 @@ use self::logged::{Logged, Looking};
 use self::meter::Meter;
 use self::peek::{Peek, Shows};
 use self::query::local::Together;
+use self::query::totals::Totals;
 use self::remember::Remembered;
 pub use self::running::LargeRead;
 use self::running::{Endings, PageSizes, Reader, Running};
@@ -151,6 +154,11 @@ pub enum Reading {
     CalculateAgain(TabId),
     StopCalculating(TabId),
     HideTotals(TabId),
+    /// Counts the documents of what a tab shows (FS-010).
+    CountShown(TabId),
+    /// Counts those of a collection that the navigator names, or stops that.
+    Count(Spot),
+    StopCounting(Spot),
     /// Asks on which targets the query that is written in a tab runs (FS-211).
     ChooseTargets(TabId),
     /// Runs it on the targets that were chosen, or does not.
@@ -160,6 +168,9 @@ pub enum Reading {
     /// Writes the query of a tab with several targets for the target with this number alone, to
     /// start after its document at this place, in a tab of its own; sends nothing (FS-207).
     StartAfter(TabId, usize, Spot),
+    /// Writes, in a new tab of its collection, the query over all its documents that starts after
+    /// the one that the navigator names (FS-207). Nothing is read.
+    StartAfterNamed(Spot),
     /// Goes on with what the open question for values was asked for, or does not.
     Settle(bool),
     /// Shows the runs of its database in a tab, or the query that is written.
@@ -261,6 +272,8 @@ pub struct Firestore {
     /// The places unfolded there.
     open: HashSet<Spot>,
     listed: HashMap<Spot, Listed>,
+    /// The collections that were counted there.
+    counts: Counts,
     tabs: HashMap<TabId, Content>,
     /// The results of queries on several targets, those of the closed tabs among them.
     results: HashMap<TabId, Several>,
@@ -389,6 +402,17 @@ impl Firestore {
         self.listed.get(spot)
     }
 
+    /// The count of the documents of a collection that the navigator names (FS-010).
+    #[must_use]
+    pub fn count_of(&self, spot: &Spot) -> Option<&Totals> {
+        self.counts.get(spot)
+    }
+
+    /// The counts that ended since this was last asked, to be said.
+    pub fn take_counted(&mut self) -> Vec<(Spot, Totals)> {
+        self.counts.take_ended()
+    }
+
     #[must_use]
     pub fn collection(&self, tab: TabId) -> Option<&Collection> {
         match self.tabs.get(&tab)? {
@@ -416,6 +440,22 @@ impl Firestore {
         match self.tabs.get_mut(&tab)? {
             Content::Document(document) => Some(document),
             Content::Collection(_) => None,
+        }
+    }
+
+    /// The type of `tab`, which stands at `spot`, in words (FS-300): what its documents are of, or
+    /// are once they are read again after a restart.
+    #[must_use]
+    pub fn kind_of(&self, tab: TabId, spot: &Spot) -> String {
+        let query = match self.tabs.get(&tab).filter(|content| content.spot() == spot) {
+            Some(Content::Collection(collection)) => collection.query(),
+            Some(Content::Document(_)) => None,
+            None => (self.kept.get(&(tab, spot.clone()))).and_then(collection::Kept::query),
+        };
+        match query {
+            Some(query) if query.target.all_descendants => tr!("Collection-group query"),
+            Some(query) if query::in_short(query).is_some() => tr!("Query result"),
+            _ => spot.kind().name(),
         }
     }
 
@@ -508,6 +548,7 @@ impl Firestore {
         self.services.retain(|id| connected.contains(id.as_str()));
         self.open.retain(kept);
         self.listed.retain(|spot, _| kept(spot));
+        self.counts.retain(kept);
         self.typed.retain(kept);
         self.unsaved.retain(|spot, _| kept(spot));
         let left: Vec<TabId> = self
@@ -728,6 +769,7 @@ impl Firestore {
         for databases in self.databases.values_mut() {
             ended |= databases.follow(now).is_some();
         }
+        ended |= self.counts.follow();
         let mut answered = Vec::new();
         for (spot, listed) in &mut self.listed {
             if let Some(read) = listed.follow(&in_tab(&reader, listed.asked_by)) {
@@ -1411,6 +1453,19 @@ impl Firestore {
                     collection.totals_mut().hide();
                 }
             }
+            Reading::CountShown(tab) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.count_shown(&of_tab(tab));
+                }
+            }
+            Reading::Count(spot) => {
+                if let Some(this) = project(&spot.connection)
+                    .and_then(|project| DatabaseName::new(&project, &spot.database))
+                {
+                    self.counts.ask(engine, spot, this);
+                }
+            }
+            Reading::StopCounting(spot) => self.counts.stop(&spot),
             Reading::RunThere(tab) => {
                 let edition = self.edition_in(tab);
                 let checked = self
@@ -1429,6 +1484,28 @@ impl Firestore {
                         self.begin(engine, Then::Run(tab));
                     }
                     return tab.is_some();
+                }
+            }
+            Reading::StartAfterNamed(document) => {
+                let above = document.path().and_then(|path| path.rsplit_once('/'));
+                let there = above.map(|(above, _)| document.at(above));
+                if let Some(there) = there
+                    && document.kind() == SpotKind::Document
+                    && let Some(project) = project(&document.connection)
+                    && let Some(this) = DatabaseName::new(&project, &document.database)
+                {
+                    let edition = self.edition(&there);
+                    let collection = Collection::new(there.clone(), this);
+                    match collection.starting_after_fields(&document, Map::new(), edition) {
+                        Ok(query) => {
+                            let into =
+                                self.write_in(workspace, None, there, &query, None, None, &project);
+                            return into.is_some();
+                        }
+                        Err(why) => {
+                            self.refuses(Some(why));
+                        }
+                    }
                 }
             }
             Reading::OpenGroup(spot) => {
@@ -1500,6 +1577,11 @@ impl Firestore {
                     return false;
                 }
                 let mut writing = std::mem::take(&mut self.writing);
+                if let WriteDeed::CreateNew(tab, new) = deed {
+                    writing.make_new(engine, connections, tab, &new, self.edition(new.spot()));
+                    self.writing = writing;
+                    return false;
+                }
                 writing.perform(deed, engine, connections, all, |tab, spot| {
                     self.held(tab, spot)
                 });
@@ -2144,6 +2226,7 @@ mod tests {
     mod logged;
     mod many;
     mod peeking;
+    mod placed;
     mod queries;
     mod session;
     mod several;

@@ -23,6 +23,7 @@ pub mod form;
 mod inview;
 pub mod menu;
 pub mod palette;
+pub(crate) mod paste;
 pub mod paths;
 pub(crate) mod popup;
 mod reveal;

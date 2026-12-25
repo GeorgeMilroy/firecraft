@@ -36,19 +36,25 @@ const fn modifiers(modifiers: Modifiers) -> egui::Modifiers {
 
 const fn key(key: Key) -> egui::Key {
     match key {
+        Key::A => egui::Key::A,
         Key::B => egui::Key::B,
         Key::C => egui::Key::C,
         Key::F => egui::Key::F,
         Key::I => egui::Key::I,
         Key::K => egui::Key::K,
         Key::M => egui::Key::M,
+        Key::N => egui::Key::N,
         Key::P => egui::Key::P,
         Key::R => egui::Key::R,
         Key::S => egui::Key::S,
         Key::T => egui::Key::T,
+        Key::V => egui::Key::V,
         Key::W => egui::Key::W,
         Key::Comma => egui::Key::Comma,
         Key::Tab => egui::Key::Tab,
+        Key::Enter => egui::Key::Enter,
+        Key::Escape => egui::Key::Escape,
+        Key::Delete => egui::Key::Delete,
         Key::Space => egui::Key::Space,
         Key::Backslash => egui::Key::Backslash,
         Key::CloseBracket => egui::Key::CloseBracket,
@@ -69,7 +75,9 @@ const fn key(key: Key) -> egui::Key {
         Key::Num8 => egui::Key::Num8,
         Key::Num9 => egui::Key::Num9,
         Key::F1 => egui::Key::F1,
+        Key::F2 => egui::Key::F2,
         Key::F3 => egui::Key::F3,
+        Key::F10 => egui::Key::F10,
     }
 }
 

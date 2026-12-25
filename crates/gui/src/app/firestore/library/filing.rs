@@ -10,7 +10,7 @@ use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::filing::bringing::{QueryPicks, unresolved_words};
 use firecraft_ui_core::app::front::firestore::filing::queries::Importing;
-use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, session_words};
+use firecraft_ui_core::app::front::firestore::library::{Exported, LibraryDeed, session_words};
 use firecraft_ui_core::app::importing::choice_words;
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::status::Status;
@@ -62,7 +62,8 @@ impl AppView {
             Some(_) => tr!("Export the folder to a file…"),
             None => tr!("Export the saved queries to a file…"),
         };
-        let to = LibraryDeed::SaveToFile(folder.map(str::to_owned));
+        let which = folder.map_or(Exported::All, |folder| Exported::Folder(folder.to_owned()));
+        let to = LibraryDeed::SaveToFile(which);
         let to = Deed::new(
             label,
             Some(Icon::FileText),

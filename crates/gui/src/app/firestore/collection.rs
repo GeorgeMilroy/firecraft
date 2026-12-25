@@ -18,8 +18,8 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Window, div, px};
 
 use super::super::AppView;
-use super::super::offers::{Deed, Offer};
-use super::super::parts::{banner, empty, say};
+use super::super::offers::{Deed, Does, Offer, with_keys};
+use super::super::parts::{banner, empty, say, short};
 use super::panes::{Surface, Way};
 use super::path::is_roomy;
 use super::tab::{middle, read, strip};
@@ -533,7 +533,10 @@ impl AppView {
     }
 
     /// What can be done with what `tab` shows.
-    pub(super) fn here_offers(&self, tab: TabId) -> Vec<Offer> {
+    pub(in crate::app) fn here_offers(&self, tab: TabId) -> Vec<Offer> {
+        if self.is_result(tab) {
+            return self.result_here(tab);
+        }
         let mut offers = Vec::new();
         if let Some(collection) = self.front.firestore.collection(tab) {
             let shows = collection.shows_missing();
@@ -554,6 +557,7 @@ impl AppView {
             }
             offers.extend(self.preview_offer(tab));
             offers.push(self.views_offer(tab));
+            offers.extend(self.count_shown_offer(tab).map(Offer::from));
             if !collection.is_group() {
                 offers.push(
                     Deed::does(
@@ -585,6 +589,10 @@ impl AppView {
             offers.push(Offer::Line);
         }
         if let Some(spot) = self.front.spot_of(tab) {
+            // The database, or the document, which a collection can be below though it is not there.
+            if spot.kind() != SpotKind::Collection {
+                offers.push(self.collection_offer(&spot).into());
+            }
             if spot.kind() != SpotKind::Database {
                 offers.push(self.clear_offer(tab).into());
             }
@@ -602,14 +610,12 @@ impl AppView {
                     Some(Icon::Plus),
                     vec![read(Reading::OpenInNewTab(spot.clone()))],
                 )
+                .away(tr!("Open {name} in a new tab", name = short(spot.id())))
                 .into(),
             );
-            offers.push(super::copy::copy_text(tr!("Copy ID"), spot.id().to_owned()));
-            if let Some(path) = spot.path() {
-                offers.push(super::copy::copy_text(tr!("Copy path"), path.to_owned()));
-            }
+            offers.extend(Self::name_copies(&spot));
         }
-        offers
+        with_keys(offers, &[Does::New], self.is_web())
     }
 
     /// Asking how many documents `tab` reads at once (FS-009).

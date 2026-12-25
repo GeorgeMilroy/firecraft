@@ -20,13 +20,14 @@ use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::{dates, shortcuts, wire};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable as _, Point, Subscription, Window,
-    anchored, deferred, div,
+    AnyElement, Context, Entity, FocusHandle, Focusable as _, Point, SharedString, Subscription,
+    Window, anchored, deferred, div,
 };
 
 use super::AppView;
 use super::firestore::navigator::{icon_of, icon_of_place};
-use super::offers::{Act, Deed, Offer, alone};
+use super::offers::{Act, Deed, Offer, about, alone};
+use super::parts::short;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::palette::{self, Event, Palette, Scope};
 use crate::components::popup::{self, Opener, walk};
@@ -43,7 +44,17 @@ pub(super) struct Open {
     /// The panel as a whole, inside of which the focus stays.
     place: FocusHandle,
     opener: Opener,
+    /// What had the focus before.
+    came_from: Option<CameFrom>,
     _events: Subscription,
+}
+
+/// Something in a list with a menu of its own, which had the focus when the palette opened.
+enum CameFrom {
+    /// An item of the navigator.
+    Item(SharedString),
+    /// A run in the history of a tab.
+    Run(u64),
 }
 
 /// Collects the entries. Each has an identity of its own that stays the same.
@@ -65,7 +76,12 @@ impl Collected {
 
     /// The entries of a menu, which are about `detail`.
     fn offers(&mut self, group: Group, kind: &str, detail: &str, offers: Vec<Offer>) {
+        // Two menus may offer the same: it stands here once.
+        let mut titles = HashSet::new();
         for one in alone(offers, None) {
+            if !titles.insert(one.label.clone()) {
+                continue;
+            }
             self.add(Entry {
                 id: format!("{kind}/{}", one.label),
                 group,
@@ -196,13 +212,36 @@ impl AppView {
         // Opening it is under Go to.
         offers.extend(self.connection_offers(&view.id).into_iter().skip(1));
         all.offers(Group::Commands, wire!("connection"), &view.name, offers);
+        self.offer_come_from(all);
         if let Some(tab) = front.workspace.focused_tab().map(|tab| tab.id()) {
-            let mut offers = self.writing_offers(cx);
-            offers.extend(self.peek_offers(tab, cx));
+            let mut offers = self.writing_offers();
+            offers.extend(self.pointed_offers(tab, cx));
             offers.extend(self.reading_offers());
+            if front.firestore_tab().is_some() || self.is_result(tab) {
+                offers.extend(self.here_offers(tab));
+                offers.extend(self.written_offers(tab));
+                offers.extend(self.trail_offers(tab));
+            }
             offers.extend(self.tab_offers(tab));
             let title = front.tab_title(tab);
             all.offers(Group::Commands, wire!("tab"), &title, offers);
+        }
+    }
+
+    /// What the menu of the item offers that had the focus when the palette opened.
+    fn offer_come_from(&self, all: &mut Collected) {
+        let from = self
+            .palette
+            .as_ref()
+            .and_then(|open| open.came_from.as_ref());
+        let of = match from {
+            Some(CameFrom::Item(id)) => self.side_offers(id),
+            Some(CameFrom::Run(entry)) => Some((tr!("Run"), self.run_offers(*entry))),
+            None => None,
+        };
+        if let Some((name, offers)) = of {
+            let name = short(&name);
+            all.offers(Group::Commands, wire!("item"), &name, about(&name, offers));
         }
     }
 
@@ -515,16 +554,27 @@ impl AppView {
             return;
         }
         self.front.open_palette();
+        let came_from = if self.handles.side.contains_focused(window, cx) {
+            self.focused_item().map(CameFrom::Item)
+        } else {
+            self.held.run.get().map(CameFrom::Run)
+        };
         let scopes = Group::ALL
             .map(|group| Scope {
                 label: group.title().into(),
                 mark: group.mark(),
             })
             .to_vec();
-        let found = components(self.front.palette.found(self.palette_entries(cx), "", None));
         let opener = Opener::remember(window, cx);
-        let palette =
-            cx.new(|cx| Palette::new(tr!("Search or run a command"), scopes, found, window, cx));
+        let palette = cx.new(|cx| {
+            Palette::new(
+                tr!("Search or run a command"),
+                scopes,
+                Vec::new(),
+                window,
+                cx,
+            )
+        });
         let events =
             cx.subscribe_in(
                 &palette,
@@ -546,8 +596,10 @@ impl AppView {
             palette,
             place: cx.focus_handle(),
             opener,
+            came_from,
             _events: events,
         });
+        self.sync_palette(cx);
         cx.notify();
     }
 

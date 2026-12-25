@@ -15,6 +15,7 @@ use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, Naming};
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::value::inert;
 use gpui::prelude::*;
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use gpui::{Context, Entity, Subscription, Window};
@@ -32,6 +33,8 @@ pub(in crate::app) struct Held {
     pub(in crate::app) toasts: Entity<Toasts>,
     /// The runs as they are drawn.
     rows: Rows,
+    /// The run whose row had the focus when it was drawn last.
+    pub(in crate::app) run: Cell<Option<u64>>,
     /// A query is being opened, and the focus goes to it.
     opens: bool,
     /// A query was sent to several targets, and the focus goes to its result.
@@ -54,6 +57,7 @@ impl Held {
             }
         });
         Self {
+            run: Cell::new(None),
             toasts,
             chips: HashMap::new(),
             named: None,
@@ -66,6 +70,7 @@ impl Held {
 
     pub(in crate::app) fn clear_rows(&self) {
         self.rows.clear();
+        self.run.set(None);
     }
 }
 

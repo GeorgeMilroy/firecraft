@@ -931,6 +931,14 @@ All notable changes to FireCraft are recorded here. The format follows
 - A question about a read-only mark, or about removing, replacing, saving or signing out, that is
   open when its connection becomes another project's closes or is asked anew, and nothing is changed
   there. Before, a mark on a database of the same name in the other project could be taken away.
+- While a Google account is being signed out, no project of it can be added and it cannot be signed
+  in again. A connection that the question did not name is no longer removed with the account: it
+  stays, needs a sign-in, and is told of.
+- A service account key whose file names no key ID is compared with the other saved keys, or said to
+  stay perhaps where that is not possible, instead of being said to be deleted.
+- The question about removing a connection says what becomes of its key, and is asked again when that
+  is no longer so. The interface before the new one no longer says that a key is destroyed on this
+  device while another connection keeps it.
 - A message hidden behind a dialog no longer ends unseen: its time runs only while it is shown.
 - **Undo the earlier change** undoes nothing when the activity log cannot be read just then, and
   says why.

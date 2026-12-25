@@ -47,13 +47,14 @@ use firecraft_engine::commands::connections::edit::Principals;
 use firecraft_engine::commands::connections::{
     AddAccessToken, AddAccessTokenParams, AddOutput, AddProject, AddProjectParams,
     AddServiceAccount, AddServiceAccountParams, CheckCredential, CheckCredentialOutput,
-    CheckCredentialParams, NotSaved, Notice, SetCredential, SetCredentialParams,
+    CheckCredentialParams, NotSaved, Notice, OldKey, SetCredential, SetCredentialParams,
 };
 use firecraft_engine::connections::view::{ConnectionView, MethodName};
 use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, StatedChange, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::PlatformKind;
+use firecraft_ui_core::app::old_key::{becomes_of, once_replaced};
 
 use super::clipboard::{Emptying, Words};
 use super::kept::ended;
@@ -188,9 +189,8 @@ impl Pending {
 /// What the engine answered at the end.
 enum Outcome {
     Added(Box<AddOutput>),
-    /// The connection, and whether its old key was kept because a saved connection that cannot
-    /// be read may still use it (SEC-007, LOC-015).
-    Credential(Box<ConnectionView>, bool),
+    /// The connection, and what became of the key it used before (SEC-007, SEC-076).
+    Credential(Box<ConnectionView>, Option<OldKey>),
 }
 
 /// The confirmation CON-101 asks for when the principals differ or one is not known.
@@ -692,7 +692,7 @@ impl Add {
                         self.kept = None;
                         self.outcome = Some(Outcome::Credential(
                             Box::new(output.connection),
-                            output.kept_for_unreadable,
+                            output.old_key,
                         ));
                         self.focus_done = true;
                         self.stage = Stage::Result;
@@ -1302,7 +1302,7 @@ impl Add {
         let links = screens.links();
         self.clipboard_offer(ui, screens);
         match &self.outcome {
-            Some(Outcome::Credential(connection, kept)) => {
+            Some(Outcome::Credential(connection, old)) => {
                 feedback::banner(
                     ui,
                     Status::Success,
@@ -1312,14 +1312,9 @@ impl Add {
                     ),
                     None,
                 );
-                if *kept {
-                    sentence(
-                        ui,
-                        &tr!(
-                            "The old key was kept, because a saved connection that cannot be \
-                             read may still use it. Settings → Data lists what cannot be read."
-                        ),
-                    );
+                let old = old.as_ref();
+                if let Some(old) = old.and_then(|key| once_replaced(key, screens.platform)) {
+                    sentence(ui, &old);
                 }
                 fact(
                     ui,
@@ -1629,6 +1624,11 @@ impl Add {
                 fact(ui, &tr!("Now"), &old);
                 if let Some(new) = &new {
                     fact(ui, &tr!("New key"), new);
+                }
+                // The confirmation is judged on it, so it is said here (SEC-076).
+                let key = confirm.check.old_key.as_ref();
+                if let Some(old) = key.and_then(|key| becomes_of(key, screens.platform)) {
+                    sentence(ui, &old);
                 }
             },
             |ui, first| {

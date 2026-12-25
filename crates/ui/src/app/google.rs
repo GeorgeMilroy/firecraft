@@ -27,6 +27,7 @@ use firecraft_engine::{
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
+use firecraft_ui_core::app::front::accounts::left_behind;
 
 use super::action::Action;
 use super::add::{self, Add, Begin, Start};
@@ -115,6 +116,8 @@ pub(crate) struct Accounts {
     adding: Adding,
     sign_out: SignOut,
     outcome: Option<Outcome>,
+    /// That connections of a signed-out account stay, beside how its sign-out ended.
+    left: Option<String>,
     /// The connection a project added from an account became, to open at the next frame.
     added: Option<String>,
 }
@@ -227,6 +230,8 @@ impl Accounts {
             let address = address.clone();
             self.sign_out.running = None;
             self.stale = true;
+            let left = result.as_ref().map_or(0, |output| output.left.len());
+            self.left = (left > 0).then(|| left_behind(left));
             self.outcome = Some(match result {
                 Ok(output) => match output.revocation {
                     Some(Revocation::Confirmed) => Outcome::Said(
@@ -332,6 +337,7 @@ impl Accounts {
     /// Lists the projects of the account `id` (UX-363, CON-024), replacing an earlier listing.
     fn list(&mut self, engine: &Invoker, id: &str) {
         self.outcome = None;
+        self.left = None;
         let running = engine.call::<List>(ListParams {
             connection: None,
             account: Some(id.to_owned()),
@@ -491,6 +497,10 @@ pub(crate) fn section(
 
 /// What signing out ended in, above the list.
 pub(crate) fn outcome(ui: &mut Ui, screens: &mut Screens) {
+    if let Some(left) = &screens.accounts.left {
+        let _ = feedback::banner(ui, Status::Warning, left, None);
+        ui.add_space(space::S);
+    }
     match screens.accounts.outcome.clone() {
         None => {}
         Some(Outcome::Said(status, text)) => {
@@ -1008,6 +1018,7 @@ fn open_sign_out(screens: &mut Screens, account: &AccountView, opener: Option<eg
     );
     sign_out.overlay.open_for(opener);
     screens.accounts.outcome = None;
+    screens.accounts.left = None;
 }
 
 /// Opens the sign-out of the account `id`, as its entry on Home does: from a connection of the

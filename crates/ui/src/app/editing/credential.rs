@@ -16,6 +16,7 @@ use firecraft_engine::commands::connections::{
 use firecraft_engine::connections::view::{ConnectionView, MethodName};
 use firecraft_engine::{Invocation, Options};
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::home::{key_stays, removed_with};
 
 use super::super::connections;
 use super::super::kept::ended;
@@ -62,9 +63,7 @@ impl Removal {
     /// What removing the credential does, in a sentence, where the action is offered.
     pub(crate) fn explained(self) -> String {
         match self {
-            Self::Key => tr!(
-                "Removing the key destroys it on this device, with every connection that uses it."
-            ),
+            Self::Key => tr!("Removing the key also removes every connection that uses it."),
             Self::Token => {
                 tr!("Removing the token discards it, with every connection that holds it.")
             }
@@ -90,6 +89,15 @@ impl Removal {
 #[derive(Clone, Debug)]
 struct Statement {
     users: Vec<User>,
+    /// How many other connections have the same key saved by themselves, or may have it.
+    copies: (u64, u64),
+}
+
+impl Statement {
+    /// That the same key stays saved here, or may (SEC-007).
+    fn stays(&self) -> Option<String> {
+        key_stays(self.copies.0, self.copies.1)
+    }
 }
 
 /// One connection that goes with the credential.
@@ -122,7 +130,11 @@ impl Statement {
                 .filter(|id| !listed.iter().any(|view| view.id == **id))
                 .map(|id| User::Unlisted(id.clone())),
         );
-        Self { users }
+        let key = output.key.as_ref();
+        Self {
+            users,
+            copies: key.map_or((0, 0), |key| (key.other_copies, key.perhaps_copies)),
+        }
     }
 }
 
@@ -155,12 +167,7 @@ impl Flow {
         let names = names.join(", ");
         self.running = None;
         Some(match result {
-            Ok(output) => Outcome::Done(tr!(
-                one: "The credential was destroyed, with {count} connection: {names}.",
-                other: "The credential was destroyed, with {count} connections: {names}.",
-                count = output.removed.len(),
-                names = names,
-            )),
+            Ok(output) => Outcome::Done(removed_with(&output, names)),
             Err(error) => Outcome::Failed(view::stated(
                 &error,
                 tr!(
@@ -245,6 +252,10 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
         return;
     };
     let statement = flow.statement.clone();
+    let stays = match &statement {
+        Some(Load::Ready(statement)) => statement.stays(),
+        _ => None,
+    };
     let title = match removal {
         Removal::Token => tr!("Remove the token of {name}?", name = target.name.as_str()),
         _ => tr!("Remove the key of {name}?", name = target.name.as_str()),
@@ -261,6 +272,15 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
                     &tr!(
                         "The pasted token is discarded, and every connection that holds it is \
                          removed from this device with its settings:"
+                    ),
+                ),
+                // Another connection has the same key saved, so it is not said to be destroyed.
+                _ if stays.is_some() => text(
+                    ui,
+                    &tr!(
+                        "The credential with the service account key {principal} is removed, and \
+                         every connection that uses it is removed with its settings:",
+                        principal = connections::principal(&target)
                     ),
                 ),
                 _ => text(
@@ -285,14 +305,24 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
                         user(ui, one);
                     }
                     ui.add_space(space::S);
-                    text(
-                        ui,
-                        &tr!(
+                    let count = statement.users.len();
+                    let what = if stays.is_some() {
+                        tr!(
+                            one: "{count} connection is removed with the credential. This cannot be undone.",
+                            other: "{count} connections are removed with the credential. This cannot be undone.",
+                            count = count,
+                        )
+                    } else {
+                        tr!(
                             one: "{count} connection is removed, and the credential is destroyed. This cannot be undone.",
                             other: "{count} connections are removed, and the credential is destroyed. This cannot be undone.",
-                            count = statement.users.len(),
-                        ),
-                    );
+                            count = count,
+                        )
+                    };
+                    text(ui, &what);
+                    if let Some(stays) = &stays {
+                        text(ui, stays);
+                    }
                 }
             }
         },

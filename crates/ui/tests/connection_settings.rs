@@ -1374,3 +1374,44 @@ fn a_question_about_a_connection_closes_when_the_connection_changes() {
         assert_eq!(home.view(&alpha).environment, Tag::Development);
     }
 }
+
+/// The same key was given for another connection too: nothing says that it is destroyed while it is
+/// still saved here (SEC-007).
+#[test]
+fn a_key_that_another_connection_keeps_is_not_said_to_be_destroyed() {
+    covers!(UI: "CON-109", "CON-054");
+    let home = HomeRig::new();
+    home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.add_key("Beta", ACCOUNT, 3, Tag::Development);
+    home.add_key("Gamma", ACCOUNT, 3, Tag::Development);
+    let mut harness = home.mount(WIDE, HIGH);
+    choose(
+        &home,
+        &mut harness,
+        "Alpha",
+        "Remove key and its connections",
+    );
+    let stays = |count: &str| format!("The same key stays saved here for {count} other connection");
+    assert!(says(&harness, &stays("2")) && !says(&harness, "destroy"));
+    harness
+        .get_by_role_and_label(Role::Button, "Remove key and its connections")
+        .click();
+    run(&home, &mut harness);
+    assert!(says(
+        &harness,
+        "The credential was removed, with 1 connection: Alpha."
+    ));
+    assert!(says(&harness, &stays("2")) && !says(&harness, "destroy"));
+
+    choose(&home, &mut harness, "Beta", "Remove");
+    assert!(says(&harness, "Its credential is removed with it."));
+    assert!(says(&harness, &stays("1")) && !says(&harness, "destroy"));
+    activate(&home, &mut harness, Role::Button, "Remove connection");
+    assert!(says(
+        &harness,
+        "Beta was removed. Its service account key is still saved here"
+    ));
+
+    choose(&home, &mut harness, "Gamma", "Remove");
+    assert!(says(&harness, "no other connection uses it"));
+}

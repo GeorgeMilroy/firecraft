@@ -894,10 +894,16 @@ fn a_key_of_another_service_account_asks_first_with_cancel_focused() {
     activate(&mut harness, Role::Button, "Cancel");
     adding.settle(&mut harness);
 
-    // Confirmed: the engine gets the confirmation it named.
+    // Confirmed: the engine gets the confirmation it named. What becomes of the old key is said
+    // before and after (SEC-076).
+    click(&mut harness, "Home");
+    harness.run_ok();
+    let _ = add_with_key(&adding, &mut harness, ACCOUNT, 3);
     replace(&mut harness);
+    let stays = "The old key stays saved on this device, because 1 other connection uses it.";
+    assert!(says(&harness, stays));
     press(&adding, &mut harness, "Replace the credential");
-    assert!(says(&harness, "uses the new credential"));
+    assert!(says(&harness, "uses the new credential") && says(&harness, stays));
     assert_eq!(
         adding.connections()[0].principal.as_ref().unwrap().shown,
         OTHER_ACCOUNT

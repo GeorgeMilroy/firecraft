@@ -47,6 +47,7 @@ use crate::tokens::{self, radius, space, stroke};
 use crate::{ident, wire};
 
 pub(crate) use firecraft_ui_core::app::home::*;
+use firecraft_ui_core::app::old_key::once_removed;
 
 /// The colors Home draws (UX-064).
 pub const INKS: &[Ink] = &[TITLE, GROUP, NAME, DETAIL, MARK, DIALOG_TEXT, DIALOG_DATA];
@@ -143,7 +144,11 @@ impl Home {
                 Ok(output) if output.kept_for_unreadable => {
                     Outcome::Done(super::editing::kept_for_unreadable(&name))
                 }
-                Ok(_) => Outcome::Done(tr!("{name} was removed.", name = name)),
+                Ok(output) => {
+                    let key = output.key.as_ref();
+                    let stays = key.and_then(|key| once_removed(&name, key));
+                    Outcome::Done(stays.unwrap_or_else(|| tr!("{name} was removed.", name = name)))
+                }
                 Err(error) => Outcome::Failed(failure(&error)),
             });
         }
@@ -859,6 +864,10 @@ fn remove_dialog(ctx: &egui::Context, screens: &mut Screens) {
                 }
                 Some(Load::Ready(removal)) => {
                     dialog_text(ui, &removal.sentence());
+                    let saved = removal.saved;
+                    if let Some(stays) = key_stays(saved.key_copies, saved.key_perhaps) {
+                        dialog_text(ui, &stays);
+                    }
                     dialog_text(ui, &tr!("This cannot be undone."));
                 }
             }

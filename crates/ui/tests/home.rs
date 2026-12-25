@@ -435,7 +435,11 @@ fn removing_states_the_connection_and_its_credential_and_cancel_has_the_focus() 
     ask_to_remove(&home, &mut harness, "Alpha twin");
     click(&mut harness, "Remove connection");
     run(&home, &mut harness);
-    assert!(shows(&harness, "Alpha twin was removed."));
+    assert!(shows(
+        &harness,
+        "Alpha twin was removed. Its service account key is still saved here, because 1 other \
+         connection uses it."
+    ));
     assert_eq!(entries(&harness), ["Alpha"]);
     // The shared key stays with Alpha.
     let left = home.view(&alpha);

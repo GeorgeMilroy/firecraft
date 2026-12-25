@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::{Bound, RangeInclusive};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use firecraft_model::secret::erase;
@@ -449,6 +450,8 @@ pub struct Store {
     upgrade_due: bool,
     /// Where the phases are told while the store is being opened; nothing once it is open.
     phases: Phases,
+    /// Whether the fence refused a change of this instance ([`Store::is_lost`]).
+    lost: AtomicBool,
 }
 
 impl fmt::Debug for Store {
@@ -614,7 +617,22 @@ impl Store {
             format: STORE_FORMAT,
             upgrade_due: false,
             phases: phases.clone(),
+            lost: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the epoch this instance holds was found to be no longer the store's (ARC-045):
+    /// some change of it failed with [`errors::STORE_LOST`], and every later one will. An
+    /// instance that still holds the lock opens the store again.
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
+    }
+
+    /// The error of a change that the fence refused, which this instance remembers.
+    fn found_lost(&self) -> Error {
+        self.lost.store(true, Ordering::SeqCst);
+        errors::error(Category::Conflict, STORE_LOST)
     }
 
     /// The first batch of a new store (LOC-064): the format and a count of one step, which
@@ -1170,7 +1188,7 @@ impl Store {
     /// not hold.
     fn fenced_copy_error(&self, error: Error) -> Error {
         if self.fencing == Fencing::Epoch && error.code() == PRECONDITION_FAILED {
-            errors::error(Category::Conflict, STORE_LOST)
+            self.found_lost()
         } else {
             error
         }
@@ -1403,9 +1421,7 @@ impl Store {
             .get(RECORDS, OwnRecord::Epoch.key(self.meta).as_bytes())
             .await;
         match stored {
-            Ok(stored) if stored != self.epoch_sealed => {
-                errors::error(Category::Conflict, STORE_LOST)
-            }
+            Ok(stored) if stored != self.epoch_sealed => self.found_lost(),
             _ => error,
         }
     }
@@ -2120,9 +2136,7 @@ impl Store {
         };
         self.phases.begin(text!("store opening: writing a batch"));
         match self.ports.kv.write(batch).await {
-            Err(error) if fenced && error.code() == PRECONDITION_FAILED => {
-                Err(errors::error(Category::Conflict, STORE_LOST))
-            }
+            Err(error) if fenced && error.code() == PRECONDITION_FAILED => Err(self.found_lost()),
             other => other,
         }
     }

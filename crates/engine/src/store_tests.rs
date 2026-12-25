@@ -1151,6 +1151,9 @@ impl Family for NewerConnections {
     type Record = Value;
 }
 
+/// What a test lets happen in the middle of an opening.
+type Happening = Box<dyn FnOnce() + Send>;
+
 /// A browser tab over a [`Source`]: it can take the lock from another tab, and another tab can
 /// take it while this one lists the whole store.
 #[derive(Clone)]
@@ -1160,9 +1163,20 @@ struct Tab {
     taking: Arc<AtomicBool>,
     /// At which of the coming listings of the whole store another tab takes the lock; 0: none.
     taken_at: Arc<AtomicUsize>,
+    /// Whether another tab takes the lock as this one next reads its connections.
+    taken_at_connections: Arc<AtomicBool>,
+    /// Whether the next guard of this tab never learns that its lock was taken.
+    unaware: Arc<AtomicBool>,
+    /// What happens at that listing instead, when it is set.
+    meanwhile: Arc<Mutex<Option<Happening>>>,
     /// The guard of the tab that took it.
     other: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
 }
+
+/// A guard that is told nothing.
+struct Unaware;
+
+impl InstanceGuard for Unaware {}
 
 impl Tab {
     fn new(source: &Source) -> Self {
@@ -1170,6 +1184,9 @@ impl Tab {
             source: source.clone(),
             taking: Arc::new(AtomicBool::new(false)),
             taken_at: Arc::new(AtomicUsize::new(0)),
+            taken_at_connections: Arc::new(AtomicBool::new(false)),
+            unaware: Arc::new(AtomicBool::new(false)),
+            meanwhile: Arc::new(Mutex::new(None)),
             other: Arc::new(Mutex::new(None)),
         }
     }
@@ -1196,7 +1213,9 @@ impl Tab {
 
 impl StoreSource for Tab {
     fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
-        if self.taking.load(Ordering::SeqCst) {
+        if self.unaware.swap(false, Ordering::SeqCst) {
+            Box::pin(async { Ok(Some(Box::new(Unaware) as Box<dyn InstanceGuard>)) })
+        } else if self.taking.load(Ordering::SeqCst) {
             let guard = self.source.lock.take_over();
             Box::pin(async move { Ok(Some(guard)) })
         } else {
@@ -1226,11 +1245,22 @@ impl KvStore for Tab {
         limit: usize,
     ) -> BoxFuture<'_, Result<Vec<KvEntry>, Error>> {
         let whole = range == KeyRange::all();
+        let connections = matches!(
+            &range.start,
+            std::ops::Bound::Included(start) if start.starts_with(b"connections/")
+        );
+        if connections && self.taken_at_connections.swap(false, Ordering::SeqCst) {
+            self.is_taken();
+        }
         let page = self.source.kv.scan(table, range, limit);
         if whole && self.taken_at.load(Ordering::SeqCst) > 0 {
             let before = self.taken_at.fetch_sub(1, Ordering::SeqCst);
             if before == 1 {
-                self.is_taken();
+                let meanwhile = self.meanwhile.lock().unwrap().take();
+                match meanwhile {
+                    Some(happens) => happens(),
+                    None => self.is_taken(),
+                }
             }
         }
         page
@@ -1308,6 +1338,122 @@ fn opening_never_takes_a_lost_lock_for_a_held_one() {
     tab.is_free();
     let ready = block_on(rig.engine.open_store());
     assert_eq!(ready, Some(StoreState::Ready { created: false }));
+}
+
+/// A tab that loses the lock while it is opening takes the epoch from nobody: where it can still
+/// tell, it does not open the store, and where it raised the epoch already, the tab that holds the
+/// lock opens the store anew at its next use. Neither goes on to disturb the other (ARC-045).
+#[test]
+fn a_tab_robbed_while_it_opens_leaves_the_store_to_the_tab_that_holds_it() {
+    covers!("ARC-045");
+    let set = |rig: &Rig, theme: &str| {
+        let theme = json!({"key": "appearance.theme", "value": theme});
+        rig.run("settings.set", &theme)
+    };
+    // The first tab lists the store once itself, then the store does as it opens, before it reads
+    // the epoch.
+    for (taken_at, refused) in [(1, false), (2, true)] {
+        let source = new_source();
+        seed(&source, 1, &[other_credential()]);
+        let (first_tab, second_tab) = (Tab::new(&source), Tab::new(&source));
+        second_tab.taking.store(true, Ordering::SeqCst);
+        let (first, second) = (first_tab.rig(), second_tab.rig());
+        let opened = Arc::new(Mutex::new(None));
+        let (engine, seen) = (second.engine.clone(), Arc::clone(&opened));
+        *first_tab.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            *seen.lock().unwrap() = block_on(engine.open_store());
+        }));
+        first_tab.taken_at.store(taken_at, Ordering::SeqCst);
+        let state = block_on(first.engine.open_store());
+        assert_eq!(state, Some(StoreState::HeldElsewhere), "at {taken_at}");
+        assert_eq!(first.engine.store_state(), StoreState::HeldElsewhere);
+        let ready = StoreState::Ready { created: false };
+        assert_eq!(*opened.lock().unwrap(), Some(ready.clone()));
+
+        // From here the second tab asks for the lock as any tab does.
+        second_tab.taking.store(false, Ordering::SeqCst);
+        let written = set(&second, "dark");
+        if refused {
+            let error = written.unwrap_err();
+            assert_eq!(error.code(), firecraft_store::errors::STORE_LOST);
+            assert_eq!(block_on(second.engine.open_store()), Some(ready.clone()));
+        } else {
+            written.unwrap();
+        }
+        // The first tab, used again and again, asks for the lock and gets it not.
+        for theme in ["light", "dark", "light"] {
+            let error = set(&first, theme).unwrap_err();
+            assert_eq!(text_fact(&error, "state"), Some("held_elsewhere"));
+            let state = block_on(first.engine.open_store());
+            assert_eq!(state, Some(StoreState::HeldElsewhere));
+            set(&second, theme).unwrap();
+        }
+        assert_eq!(second.engine.store_state(), ready);
+    }
+}
+
+/// A tab robbed at the very end of its opening does not say that it is ready (ARC-045).
+#[test]
+fn a_tab_robbed_as_it_reads_its_connections_is_not_ready() {
+    covers!("ARC-045");
+    let source = new_source();
+    seed(&source, 1, &[other_credential()]);
+    let tab = Tab::new(&source);
+    let rig = tab.rig();
+    tab.taken_at_connections.store(true, Ordering::SeqCst);
+    let state = block_on(rig.engine.open_store());
+    assert!(tab.other.lock().unwrap().is_some(), "the lock was taken");
+    assert_eq!(state, Some(StoreState::HeldElsewhere));
+}
+
+/// A command that needs the store opens it anew too, without the interface asking for it; and a
+/// tab whose epoch another tab holds, and which does not know that it lost the lock, does not take
+/// the epoch back but learns that the lock is not its own (ARC-045).
+#[test]
+fn a_refused_change_closes_the_store_and_the_lock_is_asked_for_anew() {
+    covers!("ARC-045");
+    let source = new_source();
+    let tab = Tab::new(&source);
+    let rig = tab.rig();
+    block_on(rig.engine.open_store()).unwrap();
+    let raise = || {
+        let ports = firecraft_store::Ports {
+            kv: Arc::new(source.kv.clone()),
+            keys: Arc::new(source.keys.clone()),
+            random: Arc::new(FakeRandom::with_seed(23)),
+            clock: Arc::new(FakeClock::default()),
+        };
+        block_on(Store::open(ports, &FAMILIES, Fencing::Epoch))
+            .unwrap()
+            .unwrap()
+    };
+    let dark = json!({"key": "appearance.theme", "value": "dark"});
+    for _ in 0..3 {
+        drop(raise());
+        let lost = rig.run("settings.set", &dark).unwrap_err();
+        assert_eq!(lost.code(), firecraft_store::errors::STORE_LOST);
+        rig.run("settings.set", &dark).unwrap();
+    }
+    assert!(source.lock.is_held());
+
+    // Another tab took the lock and the epoch, and this one has not been told.
+    drop(rig);
+    let tab = Tab::new(&source);
+    tab.unaware.store(true, Ordering::SeqCst);
+    let rig = tab.rig();
+    block_on(rig.engine.open_store()).unwrap();
+    tab.is_taken();
+    let mut holder = raise();
+    let lost = rig.run("settings.set", &dark).unwrap_err();
+    assert_eq!(lost.code(), firecraft_store::errors::STORE_LOST);
+    let refused = rig.run("settings.set", &dark).unwrap_err();
+    assert_eq!(text_fact(&refused, "state"), Some("held_elsewhere"));
+    assert_eq!(rig.engine.store_state(), StoreState::HeldElsewhere);
+    let written = block_on(holder.put::<crate::settings::SettingsFamily>(
+        RecordKey::Natural(Vec::new()),
+        settings_record(&[("appearance.theme", json!("light"))]),
+    ));
+    written.unwrap().unwrap();
 }
 
 /// No epoch fences an erasure, so a tab that lost the store is refused it before it deletes a

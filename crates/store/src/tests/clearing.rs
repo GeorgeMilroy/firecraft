@@ -112,7 +112,9 @@ fn a_tab_that_lost_the_store_clears_nothing() {
     let mut first = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
     let mut second = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
     let before = rig.entries();
+    assert!(!first.is_lost(), "nothing was refused yet");
     assert_eq!(run(first.clear::<Notes>()).unwrap_err().code(), STORE_LOST);
+    assert!(first.is_lost() && !second.is_lost());
     assert_eq!(rig.entries(), before);
     // The tab that holds the store clears the family, in one fenced batch.
     let committed = rig.kv.committed();

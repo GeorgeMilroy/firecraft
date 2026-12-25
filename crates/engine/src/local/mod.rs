@@ -20,7 +20,6 @@ pub(crate) mod views;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
-use std::task::{Context, Waker};
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
 use firecraft_ports::{
@@ -29,7 +28,7 @@ use firecraft_ports::{
 };
 use firecraft_store::errors::{
     FORMAT_NEWER, FORMAT_UNREADABLE, KEY_NOT_FOUND, KEY_UNAVAILABLE, KEY_WRONG, META_DAMAGED,
-    TWO_META_GENERATIONS,
+    STORE_LOST, TWO_META_GENERATIONS,
 };
 use firecraft_store::keeping::{CredentialHome, Keeper, families_for};
 use firecraft_store::layout::RECORDS;
@@ -44,6 +43,10 @@ pub(crate) use lock::{AsyncLock, Held};
 /// The code of the error of a command that needs the store while it is not open; the fact
 /// `state` names the store's state, and `cause` the code of what kept it closed, when known.
 pub const STORE_UNAVAILABLE: ErrorCode = error_code!("store.unavailable");
+
+/// How often a lock that this instance has just let go is asked for before another instance is
+/// taken to hold it: a browser lets one go some turns after it was told to.
+const ASKS_ANEW: usize = 20;
 
 /// Where the store's adapters come from. Each is made only when first needed, so that a program
 /// that never needs the store touches neither the data folder nor the keychain (LOC-017).
@@ -225,6 +228,8 @@ pub(crate) struct Slot {
     /// The instance lock, held from the first time the store or its ports were needed until the
     /// program ends or another instance takes it (ARC-045).
     guard: Option<Box<dyn InstanceGuard>>,
+    /// Whether the lock was just let go, to be asked for anew.
+    asks_anew: bool,
     kv: Option<Arc<dyn KvStore>>,
     keys: Option<Arc<dyn KeyProtector>>,
     /// Whether this tab was locked by a passphrase since it was loaded and not unlocked since: if
@@ -241,13 +246,7 @@ impl Slot {
     /// Whether another instance took the lock this one held (ARC-045). It is asked of the guard
     /// now: what it was before says nothing.
     pub(crate) fn lock_lost(&self) -> bool {
-        self.guard.as_ref().is_some_and(|guard| {
-            guard
-                .lost()
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_ready()
-        })
+        self.guard.as_ref().is_some_and(|guard| guard.is_lost())
     }
 
     /// The opened store, or the error that says why there is none.
@@ -501,6 +500,7 @@ impl Local {
     pub(crate) async fn open(&self) -> StoreState {
         let mut slot = self.slot.lock().await;
         self.follow_lock(&mut slot);
+        self.follow_fence(&mut slot);
         if slot.state.is_open() || slot.state == StoreState::Absent {
             return slot.state.clone();
         }
@@ -519,6 +519,9 @@ impl Local {
     pub(crate) async fn hold(&self, need: StoreNeed) -> Result<Held<Slot>, Error> {
         let mut slot = self.slot.lock().await;
         self.follow_lock(&mut slot);
+        if need != StoreNeed::None {
+            self.follow_fence(&mut slot);
+        }
         match need {
             StoreNeed::None => {}
             StoreNeed::Open => {
@@ -560,7 +563,20 @@ impl Local {
     async fn take_ports(&self, slot: &mut Slot, ports: &StorePorts) -> Result<bool, Error> {
         if slot.guard.is_none() {
             self.phase(text!("engine store: taking the instance lock"));
-            match ports.source.lock().await? {
+            let attempts = if std::mem::take(&mut slot.asks_anew) {
+                ASKS_ANEW
+            } else {
+                1
+            };
+            let mut granted = ports.source.lock().await?;
+            for _ in 1..attempts {
+                if granted.is_some() {
+                    break;
+                }
+                self.net.spawner.yield_now().await;
+                granted = ports.source.lock().await?;
+            }
+            match granted {
                 Some(guard) => {
                     self.watch(&*guard);
                     slot.guard = Some(guard);
@@ -597,9 +613,16 @@ impl Local {
     }
 
     /// Lets go of the store once another instance took its lock (ARC-045): what was opened and
-    /// the adapters are dropped, the store is held elsewhere, and the next opening asks for the
-    /// lock as the first did. Every use of the store asks this first. On desktop the lock is
-    /// exclusive for the life of the process, so its guard never says that it was lost.
+    /// the adapters are dropped, the store is
+    /// held elsewhere, and the next opening asks for the lock as the first did.
+    ///
+    /// [`Local::hold`], [`Local::open`] and the unlocking of the vault ask this first. What takes
+    /// the slot by itself does not: the renewal of a Google sign-in (`connections/google.rs`), the
+    /// last uses (`connections/uses.rs`), the writers of `local/background.rs` and retention. The
+    /// epoch refuses their writes, and the task of [`Local::watch`] lets the store go for them.
+    ///
+    /// On desktop the lock is exclusive for the life of the process, so its guard never says that
+    /// it was lost.
     pub(crate) fn follow_lock(&self, slot: &mut Slot) {
         if !slot.lock_lost() {
             return;
@@ -616,14 +639,43 @@ impl Local {
         }
     }
 
+    /// Closes the store when the epoch refused a change although the lock is not known to be lost
+    /// (ARC-045): a tab that lost the lock while it was opening raised the epoch after this one.
+    /// The use of the store that follows opens it anew.
+    ///
+    /// The lock is let go and asked for again rather than trusted: of two tabs that both believe
+    /// they hold it, only the one that does gets it, so they cannot take the epoch from each
+    /// other in turns.
+    pub(crate) fn follow_fence(&self, slot: &mut Slot) {
+        if slot.store.as_ref().is_some_and(Store::is_lost) {
+            self.close(slot);
+            Self::let_go_of_lock(slot);
+        }
+    }
+
+    fn let_go_of_lock(slot: &mut Slot) {
+        slot.guard = None;
+        slot.asks_anew = true;
+    }
+
     async fn open_held(&self, slot: &mut Slot) -> StoreState {
         let Some(ports) = self.ports().cloned() else {
             return slot.state.clone();
         };
         self.set_state(slot, StoreState::Opening);
         let state = match self.try_open(slot, &ports).await {
+            // The lock was taken from this instance while it was opening.
+            _ if slot.lock_lost() && self.vault_shown() != Some(VaultState::Locked) => {
+                self.follow_lock(slot);
+                return slot.state.clone();
+            }
             Ok(state) => state,
-            Err(error) => classify(error),
+            Err(error) => {
+                if error.code() == STORE_LOST {
+                    Self::let_go_of_lock(slot);
+                }
+                classify(error)
+            }
         };
         self.set_state(slot, state.clone());
         // Retention runs once the store is open for writing: now, then daily (LOC-032).
@@ -652,6 +704,10 @@ impl Local {
             clock: Arc::clone(&ports.clock),
         };
         let families = families_for(ports.credentials);
+        // Opening takes the epoch: without the lock that would be the new holder's.
+        if slot.lock_lost() {
+            return Ok(StoreState::HeldElsewhere);
+        }
         let mut store = match &self.net.logger {
             Some(logger) => Store::open_logged(store_ports, families, ports.fencing, logger).await,
             None => Store::open(store_ports, families, ports.fencing).await,
@@ -660,6 +716,9 @@ impl Local {
         // as well as the app (LOC-021, LOC-070, LOC-072). A migration that stops leaves its
         // family at its old version, not used, with the reason kept in the store's state of
         // the family, which `data.summary` gives the interface; the others are used as usual.
+        if slot.lock_lost() {
+            return Ok(StoreState::HeldElsewhere);
+        }
         if store.write_refusal().is_none() {
             self.phase(text!("engine store: migrating"));
             if let Err(error) = migrations::migrate(&mut store).await

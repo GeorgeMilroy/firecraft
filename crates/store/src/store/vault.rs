@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use firecraft_model::{Category, Error, SecretBytes};
+use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::keys::{NONCE_LEN, TAG_LEN};
 use firecraft_ports::kv::PRECONDITION_FAILED;
 use firecraft_ports::vault::{self, NotClean};
@@ -23,7 +23,7 @@ use firecraft_ports::{
 
 use super::{Opened, PAGE, RecordKey, Store, family_key, own_records};
 use crate::activity::{Activity, UndoSnapshots};
-use crate::errors::{self, STORE_LOST};
+use crate::errors;
 use crate::family::{CREDENTIALS, Family, FamilySpec, Lookup};
 use crate::layout::{
     COUNT_BOUND, META_FAMILY, META_SCHEMA, OwnRecord, Pointer, RECORDS, associated_data, envelope,
@@ -99,7 +99,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`STORE_LOST`] when another tab took the store over; or an error of a port.
+    /// [`errors::STORE_LOST`] when another tab took the store over; or an error of a port.
     pub async fn sweep_signing_keys(&mut self) -> Result<(), Error> {
         let keys = Arc::clone(&self.ports.keys);
         let Some(vault) = keys.vault() else {
@@ -188,7 +188,7 @@ impl Store {
         })
     }
 
-    /// Fails with [`STORE_LOST`] when the store's own records are no longer those of the meta
+    /// Fails with [`errors::STORE_LOST`] when the store's own records are no longer those of the meta
     /// generation this instance holds: another tab set the passphrase or replaced the meta key,
     /// and what is missing here may be there under keys this tab does not hold (SEC-130,
     /// ARC-045). Asked only where nothing was found, so that a store under other keys never
@@ -200,7 +200,7 @@ impl Store {
         let key = OwnRecord::Epoch.key(self.meta);
         match self.ports.kv.get(RECORDS, key.as_bytes()).await? {
             Some(_) => Ok(()),
-            None => Err(errors::error(Category::Conflict, STORE_LOST)),
+            None => Err(self.found_lost()),
         }
     }
 
@@ -211,7 +211,7 @@ impl Store {
     /// # Errors
     ///
     /// [`vault::NOT_SET`] without a passphrase; [`vault::WRONG`] and the other refusals of
-    /// SEC-078; [`STORE_LOST`]; or an error of a port. Nothing was changed then.
+    /// SEC-078; [`errors::STORE_LOST`]; or an error of a port. Nothing was changed then.
     pub async fn save_signing_key(
         &self,
         credential_id: &str,
@@ -260,9 +260,7 @@ impl Store {
                 .require(fence.table, fence.key, fence.expected);
         }
         match whole.write_whole(batch).await {
-            Err(error) if error.code() == PRECONDITION_FAILED => {
-                Err(errors::error(Category::Conflict, STORE_LOST))
-            }
+            Err(error) if error.code() == PRECONDITION_FAILED => Err(self.found_lost()),
             other => other,
         }
     }
@@ -293,7 +291,7 @@ impl Store {
     /// [`vault::UNSUPPORTED`] on desktop; the refusal of [`Store::write_refusal`];
     /// [`vault::ALREADY_SET`]; [`vault::PREMIGRATION_COPY`] while the copy exists;
     /// [`vault::STORE_NOT_CLEAN`] with its reason; [`vault::STORE_TOO_LARGE`]; the refusals of
-    /// SEC-078; [`STORE_LOST`] when another tab took the store over; or an error of a port. The
+    /// SEC-078; [`errors::STORE_LOST`] when another tab took the store over; or an error of a port. The
     /// store is exactly as it was then.
     pub async fn set_passphrase(&mut self, passphrase: SecretBytes) -> Result<(), Error> {
         let keys = Arc::clone(&self.ports.keys);
@@ -420,7 +418,7 @@ impl Store {
     /// # Errors
     ///
     /// [`vault::UNSUPPORTED`] on desktop; the refusal of [`Store::write_refusal`];
-    /// [`vault::NOT_SET`]; [`vault::WRONG`]; the refusals of SEC-078; [`STORE_LOST`]; or an error
+    /// [`vault::NOT_SET`]; [`vault::WRONG`]; the refusals of SEC-078; [`errors::STORE_LOST`]; or an error
     /// of a port. Nothing was changed then.
     pub async fn change_passphrase(
         &mut self,

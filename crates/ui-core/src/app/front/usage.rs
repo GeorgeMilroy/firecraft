@@ -3,7 +3,7 @@
 //! Google.
 
 use firecraft_engine::commands::usage_history::{
-    ConnectionHistory, Get, GetOutput, GetParams, NOT_IN_PERIOD, Period, Source, Totals,
+    ConnectionHistory, DayTotals, Get, GetOutput, GetParams, NOT_IN_PERIOD, Period, Source, Totals,
 };
 use firecraft_engine::meter::{Figures, Tally};
 use firecraft_engine::{Changes, Invocation, Invoker};
@@ -224,7 +224,7 @@ impl Usage {
             return Vec::new();
         };
         if self.asked.by == By::Day {
-            return days(output, units(output, firestore));
+            return days(output, firestore);
         }
         let mut rows = Vec::new();
         for of in &output.connections {
@@ -360,10 +360,22 @@ impl Row {
     }
 }
 
-/// The days of the period. A day on which emulators were asked as well has a line for each.
-fn days(output: &GetOutput, edition: Edition) -> Vec<Row> {
+/// The days of the period, or the one that was chosen, so that the lines are what the total below
+/// them is of. A day on which emulators were asked as well has a line for each. One database of the
+/// Enterprise edition makes the counts of its own days estimates, and of no other.
+fn days(output: &GetOutput, firestore: &Firestore) -> Vec<Row> {
     let mut rows = Vec::new();
-    for day in &output.days {
+    let chosen = |day: &&DayTotals| output.day.as_ref().is_none_or(|it| *it == day.day);
+    for day in output.days.iter().filter(chosen) {
+        let units = day.databases.iter().any(|it| {
+            let spot = Spot::database(&it.connection, &it.resource);
+            firestore.edition(&spot) == Edition::Enterprise
+        });
+        let edition = if units {
+            Edition::Enterprise
+        } else {
+            Edition::Standard
+        };
         let row = |emulator: bool, totals: Totals| Row {
             day: day.day.clone(),
             emulator,

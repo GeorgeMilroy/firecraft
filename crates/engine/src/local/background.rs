@@ -174,8 +174,15 @@ impl Background {
 
     /// The day `YYYY-MM-DD` of `at` in the time zone of the usage history.
     pub(crate) fn day_of(&self, at: UtcTime) -> String {
-        let time_zone = self.usage().time_zone;
-        date_at(at.millis_since_epoch(), self.offset_at(at, time_zone))
+        self.days_before(at, 0)
+    }
+
+    /// The day that is `back` dates before the one of `at`. It counts dates, not times of 24
+    /// hours: a day on which the clocks change has 23 or 25.
+    pub(crate) fn days_before(&self, at: UtcTime, back: u32) -> String {
+        let offset = self.offset_at(at, self.time_zone());
+        let earlier = i64::from(back).saturating_mul(DAY_MS);
+        date_at(at.millis_since_epoch().saturating_sub(earlier), offset)
     }
 
     /// The time zone the usage history counts its days in, as the settings last read said.

@@ -97,6 +97,13 @@ fn a_day_is_opened_by_its_paths_and_every_day_comes_back() {
     rig.settle(&mut stage);
     assert!(has(&mut stage, "GridCell", "users"));
     assert!(!has(&mut stage, "GridCell", "teams"));
+    // By days, the day that was chosen is the only line, as the total is of that day alone.
+    rig.click(&mut stage, "RadioButton", "Days");
+    let shown = cells(&mut stage);
+    let shown: Vec<_> = shown.iter().filter(|it| it.starts_with("20")).collect();
+    assert_eq!(shown, [&old]);
+    assert!(says(&mut stage, "8 reads."));
+    rig.click(&mut stage, "RadioButton", "Paths");
     choose(&rig, &mut stage, "Day", "Every day");
     assert!(has(&mut stage, "GridCell", "teams"));
 }
@@ -107,6 +114,11 @@ fn an_enterprise_database_is_marked_and_nothing_is_called_google_s() {
     let (rig, mut stage) = counted();
     open(&rig, &mut stage);
     assert!(says(&mut stage, "They are not Google's figures"));
+    // The day on which only the other database was read is exact, whatever today's counts are.
+    let days = cells(&mut stage);
+    let of = |said: &str| days.iter().filter(|it| *it == said).count();
+    assert_eq!((of("8"), of("about 8")), (1, 0), "{days:?}");
+    assert!(days.iter().any(|it| it.starts_with("about ")), "{days:?}");
     rig.click(&mut stage, "RadioButton", "Databases");
     assert!(has(&mut stage, "GridCell", "about 1"), "the reports");
     assert!(says(&mut stage, "in read and write units"));

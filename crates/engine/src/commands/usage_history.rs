@@ -19,9 +19,6 @@ use crate::local::StoreState;
 use crate::local::background::add_count;
 use crate::spec::{CommandMeta, StoreNeed};
 
-/// A day in milliseconds.
-const DAY_MS: i64 = 86_400_000;
-
 /// How many distinct paths a day keeps for each connection, service and resource (PRD-052).
 pub use crate::local::background::MAX_DAY_PATHS as PATHS_A_DAY;
 
@@ -213,6 +210,18 @@ pub struct DayTotals {
     pub billed: Totals,
     /// The counts of emulator connections, never added to the others (FS-144).
     pub emulator: Totals,
+    /// The databases of real projects that `billed` is of: which edition they are of decides how
+    /// their counts are to be read (FS-140).
+    pub databases: Vec<DayDatabase>,
+}
+
+/// A database of a real project that something was counted for on a day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DayDatabase {
+    /// The connection.
+    pub connection: String,
+    /// The database.
+    pub resource: String,
 }
 
 /// What `usage.history.get` returns.
@@ -307,23 +316,18 @@ impl Command for Get {
             let unwritten = background.unwritten(connection.as_ref().map(|id| id.as_str()));
             drop(slot);
             let session_only = !held || background.session_only();
-            let today_millis = now.millis_since_epoch();
-            let day_back = |back: u32| {
-                let at = today_millis.saturating_sub(i64::from(back).saturating_mul(DAY_MS));
-                background.day_of(firecraft_model::UtcTime::from_millis_since_epoch(at))
-            };
+            let day_back = |back: u32| background.days_before(now, back);
             let (from_back, to_back) = params.period.days_back();
             let from = day_back(from_back);
             let to = day_back(to_back);
-            let mut in_period: Vec<DayTotals> = (to_back..=from_back)
+            let in_period: Vec<DayTotals> = (to_back..=from_back)
                 .map(|back| DayTotals {
                     day: day_back(back),
                     billed: Totals::default(),
                     emulator: Totals::default(),
+                    databases: Vec::new(),
                 })
                 .collect();
-            // Where the clocks change, two steps of 24 hours can end on the same day.
-            in_period.dedup_by(|a, b| a.day == b.day);
             if let Some(day) = &params.day
                 && !in_period.iter().any(|it| it.day == *day)
             {
@@ -392,6 +396,13 @@ fn count_days<'a>(days: &mut [DayTotals], counted: impl Iterator<Item = &'a Usag
                 &mut sum.billed
             };
             of.add(&Totals::of(count));
+        }
+        if day.counts.iter().any(|count| !count.emulator) {
+            // Each is there once: the days were merged by connection, service and database.
+            sum.databases.push(DayDatabase {
+                connection: day.connection_id.as_str().to_owned(),
+                resource: day.resource.clone(),
+            });
         }
     }
 }

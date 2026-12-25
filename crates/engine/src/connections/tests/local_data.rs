@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use firecraft_model::{Category, Error, UtcTime};
 use firecraft_ports::fakes::{FakeKvStore, block_on};
-use firecraft_ports::{BoxFuture, LocalTimeFormat};
+use firecraft_ports::{BoxFuture, Clock as _, LocalTimeFormat};
 use firecraft_store::queries::KnownName;
 use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId};
 use firecraft_store::usage::{Apart, Source, UsageCount, UsageDay};
@@ -37,6 +37,19 @@ struct Zone(i32);
 impl LocalTimeFormat for Zone {
     fn offset_minutes(&self, _at: UtcTime) -> Option<i32> {
         Some(self.0)
+    }
+
+    fn clock_hours(&self) -> Option<firecraft_ports::ClockHours> {
+        None
+    }
+}
+
+/// A system whose clocks change once, from the first number of minutes east of UTC to the second.
+struct Changing(UtcTime, [i32; 2]);
+
+impl LocalTimeFormat for Changing {
+    fn offset_minutes(&self, at: UtcTime) -> Option<i32> {
+        Some(self.1[usize::from(at >= self.0)])
     }
 
     fn clock_hours(&self) -> Option<firecraft_ports::ClockHours> {
@@ -328,6 +341,13 @@ fn a_period_gives_each_of_its_days_and_breaks_one_of_them_down() {
     let reads: Vec<_> = (days.iter().map(|day| &day["billed"]["reads"])).collect();
     assert_eq!(reads, [5, 0, 3, 0, 0, 0, 0]);
     assert_eq!(days[0]["emulator"]["reads"], 9);
+    // The emulator's database is none of those that Google bills.
+    let database = json!([{ "connection": id, "resource": "(default)" }]);
+    assert_eq!(
+        [&days[0]["databases"], &days[2]["databases"]],
+        [&database; 2]
+    );
+    assert_eq!(days[1]["databases"], json!([]));
     assert_eq!(week["billed"]["reads"], 8);
 
     let one = json!({ "period": "last_7_days", "day": days[2]["day"] });
@@ -345,6 +365,60 @@ fn a_period_gives_each_of_its_days_and_breaks_one_of_them_down() {
         let asked = json!({ "period": "last_7_days", "day": day });
         let refused = rig.run("usage.history.get", &asked).unwrap_err();
         assert_eq!(refused.code().as_str(), "usage.day_not_in_period", "{day}");
+    }
+}
+
+/// On the 20th the clocks go forward or back at two in the morning, so that it has 23 or 25 hours.
+/// It is one day of the period all the same, at every hour of the days after it, and the days
+/// together are the total.
+#[test]
+fn a_day_on_which_the_clocks_change_is_one_day_of_the_period() {
+    covers!("PRD-051", "ARC-072");
+    for offsets in [[0, 60], [60, 0]] {
+        let rig = rig();
+        // The clock begins at 2025-12-19T00:00:00Z.
+        let change = rig.clock.now_utc().millis_since_epoch() + 26 * 3_600_000;
+        let zone = Changing(UtcTime::from_millis_since_epoch(change), offsets);
+        rig.engine.set_time_format(Arc::new(zone));
+        let id = rig.token();
+        rig.wait(Duration::from_secs(12 * 3600));
+        rig.read(&id, false, "users", 1);
+        rig.wait(Duration::from_secs(24 * 3600));
+        rig.read(&id, false, "users", 20);
+        // To the first minutes of the 21st.
+        let now = rig.clock.now_utc().millis_since_epoch() + i64::from(offsets[1]) * 60_000;
+        let midnight = 86_400_000 - now.rem_euclid(86_400_000);
+        rig.wait(Duration::from_millis(u64::try_from(midnight).unwrap()));
+        rig.wait(MINUTE);
+        rig.read(&id, false, "users", 300);
+        for hour in 0..24 {
+            let week = rig.history("last_7_days");
+            let days = week["days"].as_array().unwrap();
+            let named: Vec<_> = days
+                .iter()
+                .map(|day| day["day"].as_str().unwrap())
+                .collect();
+            let [today, changed, before, ..] = named[..] else {
+                panic!("{named:?}");
+            };
+            assert_eq!(
+                [today, changed, before],
+                ["2025-12-21", "2025-12-20", "2025-12-19"],
+                "{offsets:?}, hour {hour}"
+            );
+            assert_eq!(days.len(), 7);
+            let reads = days
+                .iter()
+                .map(|day| day["billed"]["reads"].as_u64().unwrap());
+            assert_eq!(reads.clone().take(3).collect::<Vec<_>>(), [300, 20, 1]);
+            assert_eq!(week["billed"]["reads"], reads.sum::<u64>());
+            let yesterday = rig.history("yesterday");
+            assert_eq!(yesterday["from"], "2025-12-20", "{offsets:?}, hour {hour}");
+            assert_eq!(reads_of(&yesterday, &id), 20);
+            if hour < 23 {
+                rig.wait(Duration::from_secs(3600));
+            }
+        }
     }
 }
 

@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use firecraft_engine::commands::activity::LookUpOutput;
 use firecraft_engine::commands::firestore::{GetDocument, GetOutput, GetParams};
-use firecraft_engine::commands::firestore_writes::{FieldChange, UpdateManyParams};
+use firecraft_engine::commands::firestore_writes::{FieldChange, UpdateManyParams, ValuesFrom};
 use firecraft_engine::commands::utilities::{Generate, GenerateOutput, GenerateParams, Kind as Id};
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::firestore::undo;
@@ -34,6 +34,7 @@ use super::edit::{Edit, Meanwhile, Planned, State};
 use super::is_emulator;
 use super::logged::{Found, Logged};
 use super::many::{Among, Doing, Many, Opened, Wish, too_many};
+use super::pasting::Pasted;
 use super::rows;
 use super::running::{Reader, Running, Step};
 use super::sending::{self, Call, Flight, Made};
@@ -71,6 +72,8 @@ pub enum WriteDeed {
     Delete(TabId, Vec<Spot>, Among),
     /// Shows what changing a field does to each of several documents, and asks.
     ChangeMany(TabId, Wish),
+    /// Shows what pasted values do to the documents they fall on, and asks.
+    Paste(TabId, Pasted),
     Undo(Done),
     /// Undoes the newest change of this session, which may be an undo. When that cannot be
     /// undone, it says why, and undoes no earlier one in its place. It names the change that was
@@ -272,6 +275,11 @@ impl Done {
             Did::Changed(Doing::Remove) => tr!(
                 one: "removing a field from {count} document",
                 other: "removing a field from {count} documents",
+                count = count
+            ),
+            Did::Changed(Doing::Paste) => tr!(
+                one: "pasting into {count} document",
+                other: "pasting into {count} documents",
                 count = count
             ),
             Did::Undone => tr!("undoing a change"),
@@ -1404,7 +1412,16 @@ impl Writing {
                 self.delete(engine, connections, tab, &spots, (all, held));
             }
             WriteDeed::ChangeMany(tab, wish) => {
-                self.change_many(connections, tab, &wish, (all, held));
+                self.change_many(connections, tab, (&wish, None), (all, held));
+            }
+            WriteDeed::Paste(tab, pasted) => {
+                let wish = Wish {
+                    doing: Doing::Paste,
+                    among: Among::Picked,
+                    field: String::new(),
+                    spots: pasted.spots.clone(),
+                };
+                self.change_many(connections, tab, (&wish, Some(pasted)), (None, held));
             }
             WriteDeed::Undo(done) => self.undo(engine, connections, &done, Vec::new()),
             WriteDeed::UndoLast(done) => self.undo_last(engine, connections, &done),
@@ -1739,7 +1756,7 @@ impl Writing {
         &mut self,
         connections: &Connections,
         tab: TabId,
-        wish: &Wish,
+        (wish, pasted): (&Wish, Option<Pasted>),
         (all, held): (Option<Everything>, impl Fn(TabId, &Spot) -> Option<Held>),
     ) {
         let Some(first) = wish.spots.first() else {
@@ -1776,6 +1793,7 @@ impl Writing {
             base: Spot::database(&first.connection, &first.database),
             lasts: self.keeps_none.then(|| reason_words(wire!("capture_off"))),
             all,
+            pasted,
         };
         let many = Many::new(opened, wish, &known, documents);
         self.open_sheet(Sheet::Many(Box::new(many)), true);
@@ -1852,10 +1870,14 @@ impl Writing {
         let Some(many) = self.many_mut(number) else {
             return;
         };
-        let Some((paths, step)) = many.send(revision) else {
+        if many.doing == Doing::Paste && many.plan.changed.len() == 1 {
+            self.paste_into_one(engine, connections, number, revision);
+            return;
+        }
+        let Some((paths, steps)) = many.send(revision) else {
             return;
         };
-        let Some(call) = sending::update_many(many, &step) else {
+        let Some(call) = sending::update_many(many, &steps) else {
             many.not_made(Some(said(tr!(
                 "Nothing was changed: the value could not be written down to be sent."
             ))));
@@ -1875,6 +1897,71 @@ impl Writing {
             step: 0,
         };
         self.send(engine, change, Given::default());
+    }
+
+    /// Pastes into the only document that is changed by it: that is an edit of it, and becomes one
+    /// that holds what was pasted (UX-206). The user was shown just what it sends.
+    fn paste_into_one(
+        &mut self,
+        engine: &Reader,
+        connections: &Connections,
+        number: u64,
+        revision: u64,
+    ) {
+        let edit = self.number();
+        let Some(many) = self.many_mut(number) else {
+            return;
+        };
+        let Some((_, steps)) = many.send(revision) else {
+            return;
+        };
+        let after = many.after(&steps);
+        let (Some(after), Some(path)) = (
+            after.first(),
+            after
+                .first()
+                .and_then(|it| DocumentPath::from_text(&it.path)),
+        ) else {
+            many.not_made(None);
+            return;
+        };
+        let spot = many.base.at(&after.path);
+        let edit = Edit::new(
+            edit,
+            many.target.clone(),
+            (spot.clone(), path),
+            (many.tab, many.home.clone()),
+            after.on.clone(),
+            many.this.clone(),
+            many.edition,
+        )
+        .pasted(&after.fields);
+        if !edit.can_be_saved() {
+            let verdict = edit.verdict();
+            let why = verdict.fault.as_ref().map(|fault| fault.said.clone());
+            let why = why.map_or_else(
+                || tr!("The document holds what was pasted already."),
+                |why| {
+                    tr!(
+                        "The document cannot be saved with what was pasted. {reason}",
+                        reason = why
+                    )
+                },
+            );
+            many.not_made(Some(said(why)));
+            return;
+        }
+        let seen = Seen {
+            diff: true,
+            lasts: many.lasts.is_some(),
+        };
+        let number = edit.number;
+        // An editor in which nothing was typed holds nothing that is lost.
+        self.opening.retain(|opening| opening.spot != spot);
+        self.edits.retain(|edit| *edit.spot() != spot);
+        self.sheets.pop();
+        self.edits.push(edit);
+        self.save(engine, connections, number, seen);
     }
 
     fn many_of(&mut self, number: u64) -> Option<&mut Many> {
@@ -2619,8 +2706,16 @@ impl Writing {
     fn give_back(&mut self, by: For, problem: Option<ErrorReport>) {
         match by {
             For::Edit(number, _) => {
-                if let Some(edit) = self.edit_mut(number) {
-                    edit.not_saved(problem);
+                let Some(edit) = self.edit_mut(number) else {
+                    return;
+                };
+                // Its editor need not be open, since nothing was typed there.
+                let away = problem.clone().filter(|_| edit.is_pasted());
+                edit.not_saved(problem);
+                if let Some(report) = away {
+                    let kept = tr!("What was pasted is kept in the editor of the document.");
+                    let text = format!("{} {} {kept}", report.message, report.next_step);
+                    self.say(Status::Danger, text);
                 }
             }
             For::Making(number) => {
@@ -3736,6 +3831,12 @@ impl Writing {
         let mut lines = Vec::new();
         if let Call::UpdateMany(params, _) = &change.call {
             lines.extend(params.change.as_ref().map(field_words));
+            if doing_of(params) == Doing::Paste {
+                lines.push(tr!(
+                    "The pasted values are written as they were shown, also where there are \
+                     others now."
+                ));
+            }
         }
         match error.fact(wire!("subcollections_stay")) {
             Some(FactValue::Flag(true)) => lines.push(tr!(
@@ -3826,6 +3927,7 @@ impl Writing {
 
 fn doing_of(params: &UpdateManyParams) -> Doing {
     match params.change {
+        _ if params.values_from == ValuesFrom::Pasted => Doing::Paste,
         Some(FieldChange::Rename { .. }) => Doing::Rename,
         Some(FieldChange::Remove { .. }) => Doing::Remove,
         Some(FieldChange::Add { .. }) | None => Doing::Add,

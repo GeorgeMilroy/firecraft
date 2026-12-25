@@ -315,7 +315,9 @@ impl AppView {
         if offers.is_empty() {
             return;
         }
-        let offers = with_keys(offers, deletes.as_slice(), self.is_web());
+        let mut keys = deletes.map_or_else(Vec::new, |does| vec![does]);
+        keys.push(Does::Paste);
+        let offers = with_keys(offers, &keys, self.is_web());
         let name = if row.is_some() {
             tr!("Actions for the row")
         } else {
@@ -862,6 +864,9 @@ impl AppView {
                 .unless(absent)
                 .into(),
             );
+            let begins = self.begins_over(tab, (row, column), cx);
+            let paste = begins.map(|begins| self.paste_offer(tab, Some(begins)));
+            cell.extend(paste.map(Offer::from));
         }
         if !cell.is_empty() {
             offers.push(Offer::Line);

@@ -23,6 +23,7 @@ pub mod listed;
 pub mod logged;
 pub mod many;
 pub mod meter;
+pub mod pasting;
 pub mod peek;
 pub mod query;
 pub mod remember;
@@ -2258,6 +2259,7 @@ mod tests {
     mod many;
     mod marked;
     mod metadata;
+    mod pasting;
     mod peeking;
     mod placed;
     mod queries;

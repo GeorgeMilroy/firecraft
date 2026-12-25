@@ -26,7 +26,7 @@ mod a_field {
 
     impl Rig {
         /// Three people, of whom one has no age, and the tab of their collection.
-        fn with_people() -> (Self, TabId) {
+        pub(in super::super) fn with_people() -> (Self, TabId) {
             let mut rig = Self::new();
             rig.put(
                 "users/ada",
@@ -61,14 +61,14 @@ mod a_field {
             self.write(deed);
         }
 
-        fn many(&mut self) -> &mut Many {
+        pub(in super::super) fn many(&mut self) -> &mut Many {
             let number = self.sheet().expect("nothing is asked").number();
             let many = self.front.firestore.writing.many_mut(number);
             many.expect("another question is open")
         }
 
         /// Presses the main button as it is drawn now.
-        fn presses(&mut self) {
+        pub(in super::super) fn presses(&mut self) {
             let revision = self.many().revision;
             self.answer_sheet(Answer::Change(revision));
         }
@@ -173,11 +173,12 @@ mod a_field {
                     many.draft().kind()
                 );
                 assert!(many.plan.fault.is_none(), "{what}");
-                let step = many.plan.step.clone().unwrap();
+                let steps = many.plan.steps.clone().unwrap();
+                let step = &steps.of(0)[0];
                 let fields: Map = many.documents[0].version.fields.clone();
                 let judged = step.judge(&fields);
                 let after = step.after(&fields);
-                let Some(Call::UpdateMany(params, _)) = update_many(many, &step) else {
+                let Some(Call::UpdateMany(params, _)) = update_many(many, &steps) else {
                     panic!("{what}: it cannot be sent");
                 };
                 rig.answer_sheet(Answer::No);

@@ -90,7 +90,10 @@ impl AppView {
                 tr!("Copy the selection, or the query in its builder"),
                 Some(shortcuts::COPY),
             ),
-            (tr!("Paste a query in its builder"), Some(shortcuts::PASTE)),
+            (
+                tr!("Paste into the cells of a table, or a query in its builder"),
+                Some(shortcuts::PASTE),
+            ),
             (
                 tr!("Copy the selection as typed JSON"),
                 Some(pick(shortcuts::COPY_JSON, shortcuts::COPY_JSON_WEB)),

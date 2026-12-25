@@ -4,13 +4,17 @@
 //! view of the tab counts for nothing until that view is shown again.
 
 use firecraft_ui_core::app::front::firestore::many::Among;
+use firecraft_ui_core::app::front::firestore::pasting::Below;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::tokens::data::PASTE_CELLS;
 use gpui::App;
 
 use super::super::AppView;
 use super::super::parts::{short, short_name};
-use super::panes::{Surface, Way};
+use super::panes::{Held, Pointed, Surface, Way};
+use crate::components::table::Rows;
 
 /// The documents that a view means. There is always one at least.
 #[derive(Clone)]
@@ -35,6 +39,14 @@ impl Meant {
     pub(super) fn are_several(&self) -> bool {
         self.all.len() > 1
     }
+}
+
+/// The cell from which a menu pastes, as the row was when the menu was opened.
+#[derive(Clone)]
+pub(super) struct Begins {
+    pub pointed: Pointed,
+    pub row: usize,
+    pub column: String,
 }
 
 impl AppView {
@@ -96,6 +108,51 @@ impl AppView {
             }),
         };
         Some(Meant { one, all, among })
+    }
+
+    /// The cell of the table in `tab` from which a paste begins: the first of the block that is
+    /// taken, or the one that the user points at.
+    pub(super) fn begins_at(&self, tab: TabId, cx: &App) -> Option<(usize, String)> {
+        if let Some((_, cells)) = self.block_in(tab, cx) {
+            return Some((cells.rows.first().copied()?, cells.columns.first()?.clone()));
+        }
+        let Surface::Grid(table) = self.pane(tab)?.surface(Way::Table)? else {
+            return None;
+        };
+        let table = table.read(cx);
+        Some((table.pointed()?, table.active_column_id().to_string()))
+    }
+
+    /// The documents that a paste from the cell `begins` can fall on, and its columns: just what
+    /// the table shows from there on, in its order (UX-206).
+    pub(super) fn pasted_over(
+        &self,
+        tab: TabId,
+        (row, column): &(usize, String),
+        cx: &App,
+    ) -> Option<Below> {
+        let collection = self.front.firestore.collection(tab)?;
+        let pane = self.pane(tab)?;
+        let (Surface::Grid(table), Held::Documents(held)) =
+            (pane.surface(Way::Table)?, pane.held(Way::Table)?)
+        else {
+            return None;
+        };
+        let columns = table.read(cx).columns();
+        let first = columns.iter().position(|it| it.name() == column)?;
+        let columns = columns.get(first..)?.iter();
+        let documents = (*row..).map_while(|place| {
+            let (at, shown) = held.row(place)?;
+            let there = !held.is_missing(at) && !shown.is_deleted();
+            Some((collection.spot_of_row(shown), there))
+        });
+        Some(Below {
+            documents: documents.take(PASTE_CELLS).collect(),
+            rows: Rows::count(held.as_ref()).saturating_sub(*row),
+            columns: columns
+                .map(|it| held.key(it.name()).and_then(ColumnKey::field).cloned())
+                .collect(),
+        })
     }
 
     /// The name of the document at `spot` where an entry stands away from it: with its path where

@@ -643,6 +643,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - Screen readers are told how many documents were loaded and whether more may exist, and when a
   count or the totals are there. The table and the tree say the same of themselves, with the number
   the server counted.
+- Text from a spreadsheet or another table is pasted into the cells of a table with `Mod+V`, from
+  the menu of a cell or the command palette. A preview shows what changes in each document and which
+  values do not fit, before anything is sent, and one Undo takes it all back.
 - **Columns** also lists what is known about a document besides its fields: when it was created,
   last changed and read, its full path and its estimated size. They are hidden until they are
   chosen, and are sorted, searched and copied as the other columns are, in results of several

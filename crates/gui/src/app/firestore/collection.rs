@@ -284,6 +284,7 @@ impl AppView {
                 Surface::Grid(table) => table.clone().into_any_element(),
                 Surface::Cards(cards) => cards.clone().into_any_element(),
             });
+        let taker = (self.is_web() && way == Way::Table).then(|| self.takes_cells(tab, cx));
         let edit = self.edit_in(tab);
         let details = (way == Way::Table && collection.looks.details)
             .then(|| match (edit, pane.and_then(|pane| pane.details())) {
@@ -323,6 +324,7 @@ impl AppView {
                     .w_full()
                     .flex()
                     .child(div().flex_1().min_w_0().h_full().children(surface))
+                    .children(taker)
                     .children(details.map(|details| {
                         div()
                             .flex_none()

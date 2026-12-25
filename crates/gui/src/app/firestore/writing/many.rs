@@ -1,10 +1,11 @@
-//! Adding, renaming or removing a field in several documents (FS-218): the dialog that shows what
+//! Adding, renaming or removing a field in several documents (FS-218), and pasting into the cells
+//! of the table (UX-206): the dialog that shows what
 //! becomes of each of them before anything is sent, and where it is offered.
 
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::FieldPath;
+use firecraft_model::firestore::{FieldPath, Kind};
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::many::{
@@ -13,6 +14,8 @@ use firecraft_ui_core::app::front::firestore::many::{
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::writing::{Answer, WriteDeed};
 use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::glyphs::{KINDS, type_name};
+use firecraft_ui_core::data_views::paste::Unparsed;
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -26,13 +29,14 @@ use super::super::super::offers::{Deed, Offer};
 use super::super::super::parts::{banner, failure, loading, say};
 use super::super::query::inputs::source;
 use super::super::tab::read;
-use super::dialogs::{answers, listed};
+use super::dialogs::{NAMED, answers, listed};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::diff::Differences;
 use crate::components::editor::{self, Allowed, EVERY, ValueEditor};
 use crate::components::field::{self, Breaks, TextField};
 use crate::components::paths::Paths;
+use crate::components::select::{self, Chosen, Select};
 use crate::components::suggest::{self, SuggestField};
 use crate::components::tag::Tone;
 use crate::components::toggle::Toggle;
@@ -43,9 +47,13 @@ use crate::theme::Theme;
 
 /// The controls of the dialog.
 pub(super) struct Inputs {
-    field: Entity<SuggestField>,
+    field: Option<Entity<SuggestField>>,
     to: Option<Entity<TextField>>,
     value: Option<Entity<ValueEditor>>,
+    /// The type of what is pasted where no field is yet.
+    absent: Option<Entity<Select>>,
+    /// The pasted values that cannot be written, where they are many.
+    refused: Option<Entity<Paths>>,
     /// What is changed in each of the documents that are shown.
     diffs: Vec<Entity<Differences>>,
     /// The documents that keep the change from being made, by the reason, where they are many, and
@@ -72,6 +80,12 @@ fn allowed(many: &Many) -> Allowed {
     }
 }
 
+/// The types that a pasted text may be read as where no field is yet: a value that is not edited
+/// here is none (FS-094).
+fn pasted_kinds() -> impl Iterator<Item = Kind> {
+    KINDS.into_iter().filter(|kind| *kind != Kind::Vector)
+}
+
 fn skip_words(why: Skip, count: usize) -> String {
     match why {
         Skip::Has => tr!(
@@ -87,6 +101,11 @@ fn skip_words(why: Skip, count: usize) -> String {
         Skip::Lacks => tr!(
             one: "{count} does not have the field",
             other: "{count} do not have the field",
+            count = count
+        ),
+        Skip::Pasted => tr!(
+            one: "{count} holds what was pasted already",
+            other: "{count} hold what was pasted already",
             count = count
         ),
         Skip::Taken => tr!(
@@ -120,6 +139,13 @@ fn block_words(why: Block, count: usize) -> String {
                     collection, look at them, then begin again.",
             count = count
         ),
+        Block::Overlaps => tr!(
+            one: "In {count} document a map and a field inside of it would both be pasted. Hide \
+                  one of the two columns, then paste again.",
+            other: "In {count} documents a map and a field inside of it would both be pasted. \
+                    Hide one of the two columns, then paste again.",
+            count = count
+        ),
         Block::Gone => tr!(
             one: "{count} document is not there any more. Refresh the collection, then begin \
                   again.",
@@ -148,6 +174,11 @@ pub(super) fn button_words(doing: Doing, count: usize) -> String {
             other: "Remove it from {count} documents",
             count = count
         ),
+        Doing::Paste => tr!(
+            one: "Paste into {count} document",
+            other: "Paste into {count} documents",
+            count = count
+        ),
     }
 }
 
@@ -169,6 +200,11 @@ pub(super) fn question_words(doing: Doing, count: usize) -> String {
             other: "Remove a field from {count} documents?",
             count = count
         ),
+        Doing::Paste => tr!(
+            one: "Paste into {count} document?",
+            other: "Paste into {count} documents?",
+            count = count
+        ),
     }
 }
 
@@ -178,9 +214,15 @@ pub(super) fn words(many: &Many) -> (String, String, Tone) {
         Doing::Add => tr!("Add a field"),
         Doing::Rename => tr!("Rename a field"),
         Doing::Remove => tr!("Remove a field"),
+        Doing::Paste => tr!("Paste into the table"),
     };
     let count = many.count();
     let about = match many.among {
+        _ if many.doing == Doing::Paste => tr!(
+            one: "It falls on {count} document. Nothing is sent before you agree below.",
+            other: "It falls on {count} documents. Nothing is sent before you agree below.",
+            count = count
+        ),
         Among::Picked | Among::AllSelected => tr!(
             one: "In the {count} selected document. Nothing is sent before you agree below.",
             other: "In the {count} selected documents. Nothing is sent before you agree below.",
@@ -193,10 +235,10 @@ pub(super) fn words(many: &Many) -> (String, String, Tone) {
             count = count
         ),
     };
-    let tone = if many.doing == Doing::Add {
-        Tone::Neutral
-    } else {
-        Tone::Warning
+    let tone = match many.doing {
+        Doing::Add => Tone::Neutral,
+        Doing::Paste if !many.destroys() => Tone::Neutral,
+        Doing::Rename | Doing::Remove | Doing::Paste => Tone::Warning,
     };
     (title, about, tone)
 }
@@ -223,6 +265,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Inputs, Option<FocusHandle>, Vec<Subscription>) {
+        if many.doing == Doing::Paste {
+            return Self::pasted_inputs(many, window, cx);
+        }
         let number = many.number;
         let mut events = Vec::new();
         let known = self.front.firestore.collection(many.tab());
@@ -277,15 +322,49 @@ impl AppView {
             to.or_else(|| value.as_ref().map(|value| value.focus_handle(cx)))
         };
         let inputs = Inputs {
-            field,
+            field: Some(field),
             to,
             value,
+            absent: None,
+            refused: None,
             diffs: Vec::new(),
             blocked: Vec::new(),
             skipped: Vec::new(),
             of: 0,
         };
         (inputs, first, events)
+    }
+
+    /// The only choice there is about what is pasted, which has no answer before the user gives it.
+    fn pasted_inputs(
+        many: &Many,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Inputs, Option<FocusHandle>, Vec<Subscription>) {
+        let number = many.number;
+        let absent = cx.new(|cx| {
+            let choices = pasted_kinds().map(|kind| select::Choice::new(type_name(kind)));
+            let name = tr!("Type of the values for fields that are not there yet");
+            Select::new(name, choices.collect(), None, cx).placeholder(tr!("Choose a type"))
+        });
+        let chosen = cx.subscribe_in(&absent, window, move |this, _, at: &Chosen, window, cx| {
+            if let Some(kind) = pasted_kinds().nth(at.0) {
+                this.change_many(number, |many| many.set_absent(kind), window, cx);
+            }
+        });
+        let first = many.plan.needs_type.then(|| absent.focus_handle(cx));
+        let inputs = Inputs {
+            field: None,
+            to: None,
+            value: None,
+            absent: Some(absent),
+            refused: None,
+            diffs: Vec::new(),
+            blocked: Vec::new(),
+            skipped: Vec::new(),
+            of: 0,
+        };
+        (inputs, first, vec![chosen])
     }
 
     /// Shows what is wrong at its field and what becomes of the documents.
@@ -307,12 +386,17 @@ impl AppView {
                 Use::Ready
             }
         };
-        let error = wrong(Part::Field, many.field());
-        let field = inputs.field.read(cx).field().clone();
-        field.update(cx, |field, cx| {
-            field.set_error(error, cx);
-            field.set_usable(usable(), cx);
-        });
+        if let Some(field) = &inputs.field {
+            let error = wrong(Part::Field, many.field());
+            let field = field.read(cx).field().clone();
+            field.update(cx, |field, cx| {
+                field.set_error(error, cx);
+                field.set_usable(usable(), cx);
+            });
+        }
+        if let Some(absent) = &inputs.absent {
+            absent.update(cx, |absent, cx| absent.set_usable(usable(), window, cx));
+        }
         if let Some(to) = &inputs.to {
             let error = wrong(Part::To, many.to());
             to.update(cx, |to, cx| {
@@ -335,6 +419,10 @@ impl AppView {
             inputs.blocked = blocked
                 .map(|(_, all)| listed(&many.paths(all), cx))
                 .collect();
+            inputs.refused = (plan.refused.len() > NAMED).then(|| {
+                let all: Vec<String> = plan.refused.iter().map(Unparsed::said).collect();
+                cx.new(|cx| Paths::new(tr!("Values that cannot be written"), &all, cx))
+            });
             let skipped = plan.skipped.iter();
             inputs.skipped = skipped
                 .map(|(_, all)| listed(&many.paths(all), cx))
@@ -380,6 +468,8 @@ impl AppView {
         let fault = many.plan.fault.as_ref();
         // The editor of a value says itself why a text is no value of its type.
         let value_fault = fault.filter(|(part, _)| *part == Part::Value);
+        let absent = inputs.absent.clone();
+        let absent = absent.filter(|_| many.plan.needs_type);
         let value_fault =
             value_fault.map(|(_, said)| say(said, Type::Caption, c.danger, theme).w_full());
         let problem = many
@@ -397,15 +487,20 @@ impl AppView {
         let body = body
             .child(Self::goes_to(&many.target, theme))
             .children(problem)
-            .child(inputs.field.clone())
+            .children(inputs.field.clone())
             .children(inputs.to.clone())
             .children(inputs.value.clone())
+            .children(absent)
             .children(value_fault)
             .children(overwrite)
             .children(lasts)
             .children(Self::reading_whole(many, view, theme));
         let judged = fault.is_none() && many.to_read() == 0;
-        let body = body.children(Self::blocked(many, inputs, theme));
+        let body = body
+            .children(Self::cannot_be_pasted(many, inputs, theme))
+            .children(Self::blocked(many, inputs, theme))
+            .children(Self::not_pasted(many, theme));
+        let judged = judged && many.plan.refused.is_empty();
         let sends = judged && many.plan.blocked.is_empty() && !many.plan.changed.is_empty();
         let undo = (sends && many.lasts.is_none()).then(|| {
             line(tr!(
@@ -426,6 +521,7 @@ impl AppView {
                 Doing::Add => tr!("Add the field"),
                 Doing::Rename => tr!("Rename the field"),
                 Doing::Remove => tr!("Remove the field"),
+                Doing::Paste => tr!("Paste"),
             }
         } else {
             button_words(many.doing, many.plan.changed.len())
@@ -497,6 +593,59 @@ impl AppView {
             Some(Some(list)) => Self::named_paths(&[], Some(list), theme),
             _ => Self::named_paths(&many.paths(all), None, theme),
         }
+    }
+
+    /// The pasted values that cannot be written where they fall, which keep all of them from being
+    /// written (UX-206).
+    fn cannot_be_pasted(many: &Many, inputs: &Inputs, theme: &Theme) -> Option<Div> {
+        let refused = &many.plan.refused;
+        let count = refused.len();
+        (count > 0).then(|| {
+            let said = tr!(
+                one: "{count} value cannot be written where it falls. Nothing is pasted while \
+                      there is one.",
+                other: "{count} values cannot be written where they fall. Nothing is pasted while \
+                        there are any.",
+                count = count
+            );
+            let named = if inputs.refused.is_some() {
+                Vec::new()
+            } else {
+                refused.iter().map(Unparsed::said).collect()
+            };
+            gpui::div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(theme.space.xs)
+                .child(banner("refused", Status::Danger, &said, Vec::new(), theme))
+                .child(Self::named_paths(&named, inputs.refused.as_ref(), theme))
+        })
+    }
+
+    /// What of a paste is written nowhere.
+    fn not_pasted(many: &Many, theme: &Theme) -> Vec<gpui::Stateful<Div>> {
+        let left_out = many.left_out();
+        let left_out = (left_out > 0).then(|| {
+            tr!(
+                one: "{count} text falls on a column that takes no value, such as the ID. It is \
+                      left out.",
+                other: "{count} texts fall on columns that take no value, such as the ID. They are \
+                        left out.",
+                count = left_out
+            )
+        });
+        let empty = many.plan.empty;
+        let empty = (empty > 0).then(|| {
+            tr!(
+                one: "{count} empty text falls on a field that is not there. It writes nothing.",
+                other: "{count} empty texts fall on fields that are not there. They write nothing.",
+                count = empty
+            )
+        });
+        let said = left_out.into_iter().chain(empty);
+        said.map(|said| say(&said, Type::Small, theme.colors.text, theme).w_full())
+            .collect()
     }
 
     /// The documents that keep the change from being made.

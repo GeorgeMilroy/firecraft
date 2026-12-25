@@ -5,7 +5,8 @@
 //! (`table.paste_unparsed`). A cell that holds a value FireCraft does not edit (FS-094: a vector,
 //! or a map with a reserved name) takes no pasted value, whatever the text: it is listed with
 //! the cells that did not parse, with that reason, and nothing is applied. Showing the
-//! difference, confirming and writing are the caller's.
+//! difference, confirming and writing are the caller's. How long the text is, is looked at before
+//! anything else is, and splitting it ends where it holds more cells than a paste may fill.
 //!
 //! The text is split as a spreadsheet writes it: a field that begins with a double quote and
 //! holds a tab, a line break or a doubled quote inside its quotes is one cell, however many
@@ -25,15 +26,19 @@
 //! part whose plain JSON did not change ([`decode_over`]). Plain JSON pasted over another value
 //! brings the strings and numbers it wrote, as the difference then shows.
 
+use firecraft_i18n::tr;
 use firecraft_model::error::{Category, Error};
-use firecraft_model::firestore::{DatabaseName, FieldPath, GeoPoint, Kind, Value};
+use firecraft_model::firestore::{DatabaseName, FieldPath, GeoPoint, Kind, Map, Value};
 use firecraft_model::json::{self, Limits};
+use firecraft_model::outside::ELLIPSIS;
 use firecraft_model::typed_json::{decode_over, read_value, text as editor};
 
 use super::copy;
+use super::glyphs::type_name;
 use super::layout::{ColumnKey, value_at};
 use super::rows::{CellPlace, DataRow, cell_place};
-use crate::tokens::data::{PASTE_CELLS, PASTE_JSON_DEPTH};
+use super::value::inert;
+use crate::tokens::data::{PASTE_BYTES, PASTE_CELLS, PASTE_JSON_DEPTH, SHOWN_CHARACTERS};
 
 /// How deep one pasted cell's JSON may be. Its size is the clipboard's, already in memory: a
 /// limit here would make a long text read as something else than a short one.
@@ -93,15 +98,41 @@ fn first_cell(text: &str) -> (String, usize) {
 /// spreadsheet writes it is one cell, its tabs and line breaks inside (UX-206).
 #[must_use]
 pub fn split_tab_separated(text: &str) -> Vec<Vec<String>> {
+    split_at_most(text, usize::MAX)
+}
+
+/// The same for a text that nobody bounded, as the clipboard holds it: nothing is copied of one
+/// that is too long, and no more cells are split off than show that they are too many (UX-206).
+///
+/// # Errors
+///
+/// [`PasteError::TooLong`] and [`PasteError::TooLarge`]: the paste is refused whole.
+pub fn split_bounded(text: &str) -> Result<Vec<Vec<String>>, PasteError> {
+    if text.len() > PASTE_BYTES {
+        return Err(PasteError::TooLong(text.len()));
+    }
+    let lines = split_at_most(text, PASTE_CELLS.saturating_add(1));
+    check_size(&lines)?;
+    Ok(lines)
+}
+
+/// The lines of `text`, up to the one in which the cell number `most` is.
+fn split_at_most(text: &str, most: usize) -> Vec<Vec<String>> {
     let text = text.strip_suffix('\n').unwrap_or(text);
     let text = text.strip_suffix('\r').unwrap_or(text);
     let mut lines = Vec::new();
     let mut line = Vec::new();
     let mut rest = text;
+    let mut split = 0_usize;
     loop {
         let (cell, used) = first_cell(rest);
         rest = rest.get(used..).unwrap_or_default();
         line.push(cell);
+        split = split.saturating_add(1);
+        if split >= most {
+            lines.push(line);
+            return lines;
+        }
         let rest_after_return = rest.strip_prefix('\r').unwrap_or(rest);
         if let Some(after) = rest_after_return.strip_prefix('\n') {
             lines.push(std::mem::take(&mut line));
@@ -136,6 +167,27 @@ pub struct PasteTarget {
     pub before: Option<Value>,
     /// Whether a value may be written there ([`cell_place`]).
     pub place: CellPlace,
+}
+
+impl PasteTarget {
+    /// The cell of `column` in the row at `row`, which has the identifier `id` and the `fields`.
+    #[must_use]
+    pub fn at(row: usize, id: &str, column: &FieldPath, fields: &Map) -> Self {
+        Self {
+            row,
+            row_id: id.to_owned(),
+            column: column.clone(),
+            before: value_at(fields, column).cloned(),
+            place: cell_place(fields, column),
+        }
+    }
+
+    /// Whether a type has to be chosen for `text` to be written here: no value is here, and one
+    /// may be.
+    #[must_use]
+    pub fn needs_type(&self, text: &str) -> bool {
+        self.before.is_none() && self.place == CellPlace::Open && !text.is_empty()
+    }
 }
 
 /// Where in the rows, and the kind of value it replaces; never the row's identifier, the field's
@@ -205,6 +257,42 @@ impl std::fmt::Debug for Unparsed {
     }
 }
 
+impl Unparsed {
+    /// Which cell it is, and why, with as much of the text as is shown of any.
+    #[must_use]
+    pub fn said(&self) -> String {
+        let row = inert(&self.target.row_id).0;
+        let field = inert(&self.target.column.format()).0;
+        match self.reason {
+            Refusal::NotOfType => {
+                let start = self.text.char_indices().nth(SHOWN_CHARACTERS);
+                let start = start.and_then(|(at, _)| self.text.get(..at));
+                let mut pasted = inert(start.unwrap_or(&self.text)).0;
+                if start.is_some() {
+                    pasted.push(ELLIPSIS);
+                }
+                tr!(
+                    "Row {row}, field {field}: {value} is not of type {kind}",
+                    row = row,
+                    field = field,
+                    value = pasted,
+                    kind = type_name(self.kind)
+                )
+            }
+            Refusal::NotEdited => tr!(
+                "Row {row}, field {field}: holds a value FireCraft does not edit (a vector, or a map with a reserved name), which takes no pasted value",
+                row = row,
+                field = field
+            ),
+            Refusal::NotAMap => tr!(
+                "Row {row}, field {field}: the row holds a value that is not a map around this field, and a paste does not replace it",
+                row = row,
+                field = field
+            ),
+        }
+    }
+}
+
 /// The size of a pasted block and of what it lands in, in rows and columns (UX-206).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockSize {
@@ -217,7 +305,9 @@ pub struct BlockSize {
 /// Why a paste is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PasteError {
-    /// More than 1,000 cells: how many.
+    /// The text is longer than a paste may be: how many bytes it has.
+    TooLong(usize),
+    /// More than 1,000 cells: how many, as far as they were split.
     TooLarge(usize),
     /// Cells that did not parse, every one of them.
     Unparsed(Vec<Unparsed>),
@@ -232,13 +322,51 @@ pub enum PasteError {
 }
 
 impl PasteError {
+    /// Why nothing was pasted, in words that name no value and no field. The cells of
+    /// [`Self::Unparsed`] say themselves what is wrong with each ([`Unparsed::said`]).
+    #[must_use]
+    pub fn said(&self) -> String {
+        match self {
+            Self::TooLong(_) => tr!(
+                "The text is longer than the {limit} MiB a paste may bring. Nothing was pasted.",
+                limit = (PASTE_BYTES / (1_024 * 1_024)).to_string()
+            ),
+            Self::TooLarge(_) => tr!(
+                "The paste holds more than the {limit} cells a paste may fill. Nothing was pasted.",
+                limit = PASTE_CELLS.to_string()
+            ),
+            Self::DoesNotFit { block, room } => tr!(
+                "The pasted block is {rows} rows by {columns} columns, but from the focused cell there are {room_rows} rows and {room_columns} columns. Nothing was pasted.",
+                rows = block.rows.to_string(),
+                columns = block.columns.to_string(),
+                room_rows = room.rows.to_string(),
+                room_columns = room.columns.to_string()
+            ),
+            Self::Unparsed(refused) => {
+                if refused.iter().all(|cell| cell.reason == Refusal::NotOfType) {
+                    tr!(
+                        one: "{count} pasted value does not parse as the type of its cell. Nothing was pasted.",
+                        other: "{count} pasted values do not parse as the types of their cells. Nothing was pasted.",
+                        count = refused.len()
+                    )
+                } else {
+                    tr!(
+                        one: "{count} pasted value cannot be applied: it does not parse as its cell's type, or its cell holds a value FireCraft does not edit. Nothing was pasted.",
+                        other: "{count} pasted values cannot be applied: they do not parse as their cells' types, or their cells hold values FireCraft does not edit. Nothing was pasted.",
+                        count = refused.len()
+                    )
+                }
+            }
+        }
+    }
+
     /// `InvalidInput`: `table.paste_too_large`, `table.paste_unparsed` or
     /// `table.paste_does_not_fit`. None names a value or a field (SEC-091); the view says the
     /// counts and sizes itself.
     #[must_use]
     pub fn to_error(&self) -> Error {
         match self {
-            Self::TooLarge(_) => Error::new(
+            Self::TooLong(_) | Self::TooLarge(_) => Error::new(
                 Category::InvalidInput,
                 firecraft_model::error_code!("table.paste_too_large"),
             ),
@@ -291,9 +419,8 @@ impl LaidOut {
     /// no value and may take one (UX-206).
     #[must_use]
     pub fn needs_type(&self) -> bool {
-        self.cells.iter().any(|(text, target)| {
-            target.before.is_none() && target.place == CellPlace::Open && !text.is_empty()
-        })
+        let mut cells = self.cells.iter();
+        cells.any(|(text, target)| target.needs_type(text))
     }
 }
 
@@ -328,16 +455,7 @@ pub fn lay_out(
                 left_out = left_out.saturating_add(1);
                 continue;
             };
-            cells.push((
-                text,
-                PasteTarget {
-                    row: *row,
-                    row_id: data.id.clone(),
-                    column: path.clone(),
-                    before: value_at(&data.fields, path).cloned(),
-                    place: cell_place(&data.fields, path),
-                },
-            ));
+            cells.push((text, PasteTarget::at(*row, &data.id, path, &data.fields)));
         }
     }
     Ok(LaidOut { cells, left_out })
@@ -460,6 +578,21 @@ pub fn parse_cells(
     absent_kind: Kind,
     this: &DatabaseName,
 ) -> Result<Vec<PastedCell>, PasteError> {
+    let (parsed, refused) = judge_cells(cells, absent_kind, this);
+    if refused.is_empty() {
+        Ok(parsed)
+    } else {
+        Err(PasteError::Unparsed(refused))
+    }
+}
+
+/// The same, with the cells that parse beside those that do not.
+#[must_use]
+pub fn judge_cells(
+    cells: Vec<(String, PasteTarget)>,
+    absent_kind: Kind,
+    this: &DatabaseName,
+) -> (Vec<PastedCell>, Vec<Unparsed>) {
     let mut parsed = Vec::with_capacity(cells.len());
     let mut refused = Vec::new();
     for (text, target) in cells {
@@ -477,11 +610,7 @@ pub fn parse_cells(
             }),
         }
     }
-    if refused.is_empty() {
-        Ok(parsed)
-    } else {
-        Err(PasteError::Unparsed(refused))
-    }
+    (parsed, refused)
 }
 
 /// The value `text` puts in the cell `target`, or why it is refused.

@@ -22,6 +22,7 @@ mod meant;
 mod meter;
 pub(super) mod navigator;
 pub(super) mod panes;
+mod pasting;
 pub(super) mod path;
 pub(super) mod peek;
 pub(super) mod picker;

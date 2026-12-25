@@ -51,7 +51,7 @@ use crate::text::Type;
 use crate::theme::Theme;
 
 /// How many documents a question names one below the other. More are in a list that scrolls.
-const NAMED: usize = 10;
+pub(super) const NAMED: usize = 10;
 /// How many changes are named that are passed over for an earlier one.
 const PASSED: usize = 20;
 
@@ -1051,7 +1051,7 @@ impl AppView {
                 What::Delete
                     | What::Overwrite
                     | What::Back(_)
-                    | What::Field(Doing::Rename | Doing::Remove)
+                    | What::Field(Doing::Rename | Doing::Remove | Doing::Paste)
             );
         let confirm =
             Button::new("confirm", label).kind(if grave { Look::Danger } else { Look::Primary });

@@ -29,6 +29,9 @@ pub const COLUMNS_SEARCHED: usize = 8;
 pub const LAYOUT_JSON_DEPTH: usize = 2;
 /// The most cells one paste may fill (UX-206).
 pub const PASTE_CELLS: usize = 1_000;
+/// The longest text one paste may bring (UX-206): what one commit writes at most on Standard, 8 MiB
+/// (JOB-261).
+pub const PASTE_BYTES: usize = 8 * 1_024 * 1_024;
 /// How many leading bytes a bytes value shows in hexadecimal (FS-024).
 pub const HEX_PREVIEW_BYTES: usize = 16;
 /// How many leading values a vector shows (FS-025).

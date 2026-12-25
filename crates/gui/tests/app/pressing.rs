@@ -20,7 +20,7 @@ use crate::rig::{Rig, window};
 const AGE: &str = r#"{"from": [{"collectionId": "users"}], "limit": 5}"#;
 
 /// The same connections and documents in a browser.
-fn in_a_browser() -> Rig {
+pub fn in_a_browser() -> Rig {
     let rig = stocked();
     let web = Rig::over(PlatformKind::Web, Some(&rig.saved));
     web.network.firestore(shop);

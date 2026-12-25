@@ -8,7 +8,8 @@ use firecraft_engine::commands::activity::{RestoreAnyway, Undo, UndoOutput, Undo
 use firecraft_engine::commands::firestore_writes::{
     ChangedDocument, CreateDocument, CreateParams, DeleteDocument, DeleteOutput, DeleteParams,
     DeleteSelected, DeleteSelectedParams, DuplicateDocument, DuplicateOutput, DuplicateParams,
-    NamedDocument, UpdateDocument, UpdateMany, UpdateManyParams, UpdateParams, ValuesFrom,
+    FieldChange, NamedDocument, UpdateDocument, UpdateMany, UpdateManyParams, UpdateParams,
+    ValuesFrom,
 };
 use firecraft_engine::firestore::writes::WriteOutput;
 use firecraft_engine::{Given, LeadsTo};
@@ -16,7 +17,7 @@ use firecraft_model::firestore::{DatabaseName, DocumentPath, FieldPath, Map, Tim
 use firecraft_model::json::{Style, write};
 use firecraft_model::typed_json::encode_fields;
 
-use super::many::{After, Many, Step as FieldStep};
+use super::many::{After, Many, One, Steps};
 use super::running::{Reader, Running, Step};
 use super::spot::Spot;
 use super::versions::{Both, Version, only};
@@ -48,6 +49,8 @@ pub(super) struct Loaded<'a> {
     pub path: &'a DocumentPath,
     pub this: &'a DatabaseName,
     pub version: &'a Version,
+    /// Where the values of the change come from.
+    pub from: ValuesFrom,
 }
 
 impl Loaded<'_> {
@@ -72,7 +75,7 @@ impl Loaded<'_> {
             loaded: Some(self.version.text(self.path, self.this).into()),
             fields: as_text(fields, self.this).into(),
             update_mask,
-            values_from: ValuesFrom::Typed,
+            values_from: self.from,
         };
         Call::Update(params, after, self.version.created)
     }
@@ -113,24 +116,43 @@ pub(super) fn delete(
     })
 }
 
-/// Makes `step` in the documents of `many`, each in the version that was shown. Those that it
-/// leaves as they are go with it, so that the log counts them.
-pub(super) fn update_many(many: &Many, step: &FieldStep) -> Option<Call> {
-    let documents = many.documents.iter().map(|one| ChangedDocument {
+/// Makes `steps` in the documents of `many`, each in the version that was shown. Those that one
+/// change for all leaves as they are go with it, so that the log counts them; a paste names no
+/// change for them.
+pub(super) fn update_many(many: &Many, steps: &Steps) -> Option<Call> {
+    let named = |one: &One, changes: Option<Vec<FieldChange>>| ChangedDocument {
         path: one.path.format(),
         update_time: one.version.updated.format_rfc3339(),
         loaded: Some(one.version.text(&one.path, &many.this).into()),
         change: None,
-        changes: None,
-    });
+        changes,
+    };
+    let (documents, change, values_from) = match steps {
+        Steps::Every(step) => {
+            let documents = many.documents.iter().map(|one| named(one, None));
+            let change = Some(step.change(&many.this)?);
+            (documents.collect(), change, ValuesFrom::Typed)
+        }
+        Steps::Each(_) => {
+            let changed = many.plan.changed.iter().map(|at| {
+                let changes = steps.of(*at).iter().map(|step| step.change(&many.this));
+                Some(named(
+                    many.documents.get(*at)?,
+                    Some(changes.collect::<Option<_>>()?),
+                ))
+            });
+            let documents = changed.collect::<Option<Vec<_>>>()?;
+            (documents, None, ValuesFrom::Pasted)
+        }
+    };
     let params = UpdateManyParams {
         connection: many.base.connection.clone(),
         database: many.base.database.clone(),
-        documents: documents.collect(),
-        change: Some(step.change(&many.this)?),
-        values_from: ValuesFrom::Typed,
+        documents,
+        change,
+        values_from,
     };
-    Some(Call::UpdateMany(params, many.after(step)))
+    Some(Call::UpdateMany(params, many.after(steps)))
 }
 
 pub(super) fn create(path: &DocumentPath, at: &Spot, this: &DatabaseName, fields: Map) -> Call {

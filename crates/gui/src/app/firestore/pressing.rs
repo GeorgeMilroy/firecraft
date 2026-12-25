@@ -63,7 +63,15 @@ impl AppView {
         } else if keys::is(shortcuts::COPY, event) || keys::is(shortcuts::PASTE, event) {
             let copies = keys::is(shortcuts::COPY, event);
             let Some(tab) = self.tab_with_focused_query(window, cx) else {
-                return false;
+                let table = self.tab_with_focused_table(window, cx);
+                let Some(tab) = table.filter(|_| !copies) else {
+                    return false;
+                };
+                if self.is_web() && self.why_not_pasted(tab).is_none() {
+                    return false;
+                }
+                let paste = vec![self.paste_offer(tab, None).into()];
+                return self.carries_out(paste, Does::Paste, event, window, cx);
             };
             // A browser hands the text over with an event of its own, which follows this one.
             if !copies && self.is_web() {

@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use firecraft_engine::LeadsTo;
+use firecraft_engine::commands::firestore_writes::ValuesFrom;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Map, Timestamp};
 use firecraft_model::typed_json::HashRule;
@@ -141,6 +142,8 @@ pub struct Edit {
     pub(super) home: Spot,
     pub(super) opened: Version,
     drafts: Shared,
+    /// Where its values come from: a paste stays one, whatever is typed beside it (UX-206).
+    from: ValuesFrom,
     pub(super) state: State,
     attempt: Option<Attempt>,
     /// Why the last save was refused.
@@ -180,11 +183,24 @@ impl Edit {
             home,
             opened,
             drafts: Rc::new(RefCell::new(drafts)),
+            from: ValuesFrom::Typed,
             state: State::Open,
             attempt: None,
             problem: None,
             elsewhere: None,
         }
+    }
+
+    /// The same document with `fields` in it, which were pasted and not typed.
+    pub(super) fn pasted(mut self, fields: &Map) -> Self {
+        self.drafts.borrow_mut().take(fields);
+        self.from = ValuesFrom::Pasted;
+        self
+    }
+
+    /// Whether what it holds was pasted.
+    pub(super) fn is_pasted(&self) -> bool {
+        self.from == ValuesFrom::Pasted
     }
 
     /// Notes whether its connection, which leads to `now`, still leads to where it was opened.
@@ -473,6 +489,7 @@ impl Edit {
             path: &self.path,
             this,
             version,
+            from: self.from,
         }
     }
 }

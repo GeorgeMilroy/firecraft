@@ -25,7 +25,7 @@ use super::copy::{self, Copied};
 use super::find::{self, FindState};
 use super::glyphs::{DataIcon, KINDS, type_name};
 use super::layout::{ColumnKey, ColumnLayout, Discovery, nested_names, value_at};
-use super::paste::{self, PasteError, PasteTarget, Refusal, Unparsed};
+use super::paste::{self, PasteError, PasteTarget, Unparsed};
 use super::settings::{DataFace as _, DisplaySettings};
 use super::value::{self, ShowContext, Shown};
 use super::{
@@ -1767,13 +1767,10 @@ fn paste(
         return;
     }
     let columns: Vec<ColumnKey> = cols.iter().map(|col| col.key.clone()).collect();
-    let laid = match paste::lay_out(
-        paste::split_tab_separated(text),
-        state.selection.focus.unwrap_or((0, 0)),
-        &state.order,
-        &columns,
-        input.rows,
-    ) {
+    let focus = state.selection.focus.unwrap_or((0, 0));
+    let laid = paste::split_bounded(text)
+        .and_then(|lines| paste::lay_out(lines, focus, &state.order, &columns, input.rows));
+    let laid = match laid {
         Ok(laid) => laid,
         Err(error) => {
             state.error = Some(refused_paste(&error));
@@ -1821,74 +1818,11 @@ fn finish_paste(
 
 /// The words of a refused paste, and the cells it lists (UX-206).
 fn refused_paste(error: &PasteError) -> (String, Vec<String>) {
-    match error {
-        PasteError::TooLarge(cells) => (
-            tr!(
-                "The paste holds {cells} cells, more than the {limit} a paste may fill. Nothing was pasted.",
-                cells = cells.to_string(),
-                limit = limits::PASTE_CELLS.to_string()
-            ),
-            Vec::new(),
-        ),
-        PasteError::DoesNotFit { block, room } => (
-            tr!(
-                "The pasted block is {rows} rows by {columns} columns, but from the focused cell there are {room_rows} rows and {room_columns} columns. Nothing was pasted.",
-                rows = block.rows.to_string(),
-                columns = block.columns.to_string(),
-                room_rows = room.rows.to_string(),
-                room_columns = room.columns.to_string()
-            ),
-            Vec::new(),
-        ),
-        PasteError::Unparsed(refused) => {
-            let heading = if refused.iter().all(|cell| cell.reason == Refusal::NotOfType) {
-                tr!(
-                    one: "{count} pasted value does not parse as the type of its cell. Nothing was pasted.",
-                    other: "{count} pasted values do not parse as the types of their cells. Nothing was pasted.",
-                    count = refused.len()
-                )
-            } else {
-                tr!(
-                    one: "{count} pasted value cannot be applied: it does not parse as its cell's type, or its cell holds a value FireCraft does not edit. Nothing was pasted.",
-                    other: "{count} pasted values cannot be applied: they do not parse as their cells' types, or their cells hold values FireCraft does not edit. Nothing was pasted.",
-                    count = refused.len()
-                )
-            };
-            (heading, refused.iter().map(refused_cell).collect())
-        }
-    }
-}
-
-/// One refused cell of a paste, with its reason.
-fn refused_cell(cell: &Unparsed) -> String {
-    let row = value::inert(&cell.target.row_id).0;
-    let field = value::inert(&cell.target.column.format()).0;
-    match cell.reason {
-        Refusal::NotOfType => {
-            let mut pasted = value::inert(&cell.text).0;
-            if let Some((at, _)) = pasted.char_indices().nth(limits::SHOWN_CHARACTERS) {
-                pasted.truncate(at);
-                pasted.push(firecraft_model::outside::ELLIPSIS);
-            }
-            tr!(
-                "Row {row}, field {field}: {value} is not of type {kind}",
-                row = row,
-                field = field,
-                value = pasted,
-                kind = type_name(cell.kind)
-            )
-        }
-        Refusal::NotEdited => tr!(
-            "Row {row}, field {field}: holds a value FireCraft does not edit (a vector, or a map with a reserved name), which takes no pasted value",
-            row = row,
-            field = field
-        ),
-        Refusal::NotAMap => tr!(
-            "Row {row}, field {field}: the row holds a value that is not a map around this field, and a paste does not replace it",
-            row = row,
-            field = field
-        ),
-    }
+    let cells = match error {
+        PasteError::Unparsed(refused) => refused.iter().map(Unparsed::said).collect(),
+        _ => Vec::new(),
+    };
+    (error.said(), cells)
 }
 
 /// The open menu, if any: a header's, a cell's, the sort choice or the column chooser.

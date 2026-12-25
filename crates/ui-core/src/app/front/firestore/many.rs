@@ -1,5 +1,6 @@
-//! Adding, renaming or removing one field in several documents at once (FS-218, JOB-261): what the
-//! user typed, and what becomes of each document by it, before anything is sent.
+//! Adding, renaming or removing one field in several documents at once (FS-218, JOB-261), and
+//! pasting into them (UX-206): what the user typed, and what becomes of each document by it, before
+//! anything is sent.
 //!
 //! The documents are taken when the dialog is opened, each in the version that its tab showed, and
 //! what is sent names just these. Whatever is typed is judged anew for each of them, under another
@@ -18,6 +19,7 @@ use firecraft_model::firestore::{
 use firecraft_model::json::{Style, write};
 use firecraft_model::typed_json::encode;
 
+use super::pasting::Pasted;
 use super::running::{Reader, Running};
 use super::spot::Spot;
 use super::versions::{Version, set_at, value_at};
@@ -28,6 +30,7 @@ use crate::app::workspace::model::TabId;
 use crate::data_views::diff::{RecordDiff, diff_fields};
 use crate::data_views::editors::{Draft, blank};
 use crate::data_views::json::rule_text;
+use crate::data_views::paste::Unparsed;
 use crate::data_views::rows::path_error;
 use crate::tokens::data::{COMPARED_DOCUMENTS, READ_AGAIN_AT_A_TIME};
 use crate::wire;
@@ -39,6 +42,8 @@ pub enum Doing {
     Add,
     Rename,
     Remove,
+    /// Writes values that were pasted, others in each document (UX-206).
+    Paste,
 }
 
 /// How the documents that something is done with were chosen. It is known when they are, and what
@@ -105,6 +110,8 @@ pub enum Skip {
     Lacks,
     /// It has a field of the new name.
     Taken,
+    /// It holds all that is pasted into it.
+    Pasted,
 }
 
 /// Why nothing is sent while a document is among those to change.
@@ -117,6 +124,8 @@ pub enum Block {
     /// It is another version than the one that the tab shows.
     Changed,
     Gone,
+    /// A map and a field inside of it would both be pasted.
+    Overlaps,
 }
 
 /// Something that is typed.
@@ -221,6 +230,15 @@ impl Step {
         after
     }
 
+    /// The names that lead to the field that it is about.
+    pub(super) fn written(&self) -> &[String] {
+        match self {
+            Self::Add { field, .. } | Self::Rename { field, .. } | Self::Remove { field } => {
+                field.segments()
+            }
+        }
+    }
+
     /// The same as the engine takes it.
     pub(super) fn change(&self, this: &DatabaseName) -> Option<FieldChange> {
         Some(match self {
@@ -248,6 +266,35 @@ impl Step {
     }
 }
 
+/// What is done to the documents.
+#[derive(Clone)]
+pub(super) enum Steps {
+    /// The same in all of them.
+    Every(Step),
+    /// Something else in each, by its place: several fields may be written.
+    Each(Rc<Vec<Vec<Step>>>),
+}
+
+impl Steps {
+    /// Those of the document at the place `at`.
+    pub(super) fn of(&self, at: usize) -> &[Step] {
+        match self {
+            Self::Every(step) => std::slice::from_ref(step),
+            Self::Each(all) => all.get(at).map(Vec::as_slice).unwrap_or_default(),
+        }
+    }
+
+    /// The fields that the document at the place `at` has after them, which had `before`.
+    fn after(&self, at: usize, before: &Map) -> Map {
+        match self.of(at) {
+            [] => before.clone(),
+            [first, others @ ..] => others
+                .iter()
+                .fold(first.after(before), |fields, step| step.after(&fields)),
+        }
+    }
+}
+
 /// What becomes of the documents, by their places among them.
 #[derive(Default)]
 pub struct Plan {
@@ -257,7 +304,13 @@ pub struct Plan {
     pub changed: Vec<usize>,
     pub skipped: Vec<(Skip, Vec<usize>)>,
     pub blocked: Vec<(Block, Vec<usize>)>,
-    pub(super) step: Option<Step>,
+    /// The cells whose text cannot be pasted there.
+    pub refused: Vec<Unparsed>,
+    /// How many empty texts are over fields that are not there: they write nothing.
+    pub empty: usize,
+    /// Whether the user has to say which type the values get where no field is yet.
+    pub needs_type: bool,
+    pub(super) steps: Option<Steps>,
 }
 
 /// Adds the document at `at` to those for which `why` holds.
@@ -305,6 +358,11 @@ pub struct Many {
     to: String,
     draft: Draft,
     overwrite: bool,
+    pasted: Option<Pasted>,
+    /// The type of what is pasted where no field is yet. Nobody chooses it but the user.
+    absent: Option<Kind>,
+    /// What the tab showed.
+    pub(super) home: Spot,
     /// How many of the documents that are changed are shown, from the first.
     pub shown: usize,
     /// It is another one whenever [`Many::plan`] is.
@@ -324,6 +382,8 @@ pub(super) struct Opened {
     pub base: Spot,
     pub lasts: Option<String>,
     pub all: Option<Everything>,
+    /// What is pasted, when that is what is done.
+    pub pasted: Option<Pasted>,
 }
 
 impl Many {
@@ -354,6 +414,9 @@ impl Many {
             to: String::new(),
             draft: blank(Kind::String, &held.this).unwrap_or(Draft::Null),
             overwrite: false,
+            pasted: opened.pasted,
+            absent: None,
+            home: held.home.clone(),
             shown: COMPARED_DOCUMENTS,
             revision: 0,
             plan: Plan::default(),
@@ -390,6 +453,18 @@ impl Many {
     #[must_use]
     pub const fn overwrites(&self) -> bool {
         self.overwrite
+    }
+
+    /// The type of what is pasted where no field is yet, once it was chosen.
+    #[must_use]
+    pub const fn absent(&self) -> Option<Kind> {
+        self.absent
+    }
+
+    /// How many texts of a paste fall on columns that take no value.
+    #[must_use]
+    pub fn left_out(&self) -> usize {
+        self.pasted.as_ref().map_or(0, |pasted| pasted.left_out)
     }
 
     /// The tab whose documents they are.
@@ -436,14 +511,30 @@ impl Many {
     #[must_use]
     pub fn diff(&self, at: usize) -> Option<RecordDiff> {
         let before = &self.documents.get(at)?.version.fields;
-        let after = self.plan.step.as_ref()?.after(before);
+        let after = self.plan.steps.as_ref()?.after(at, before);
         Some(diff_fields(Some(before), Some(&after)))
     }
 
     /// Whether a value that is there may be replaced or removed.
     #[must_use]
     pub fn destroys(&self) -> bool {
-        self.doing != Doing::Add || self.overwrite
+        match (self.doing, &self.plan.steps) {
+            (Doing::Add, _) => self.overwrite,
+            (Doing::Paste, Some(steps)) => {
+                let mut changed = self.plan.changed.iter().flat_map(|at| steps.of(*at));
+                changed.any(|step| {
+                    matches!(
+                        step,
+                        Step::Add {
+                            overwrite: true,
+                            ..
+                        }
+                    )
+                })
+            }
+            (Doing::Paste, None) => false,
+            (Doing::Rename | Doing::Remove, _) => true,
+        }
     }
 
     /// Why nothing can be sent now.
@@ -457,6 +548,10 @@ impl Many {
             Some(tr!("Read the documents whole first."))
         } else if let Some((_, fault)) = &self.plan.fault {
             Some(fault.clone())
+        } else if !self.plan.refused.is_empty() {
+            Some(tr!(
+                "Nothing is pasted while one of the values cannot be written where it falls."
+            ))
         } else if !self.plan.blocked.is_empty() {
             Some(tr!(
                 "Nothing is sent while one of the documents cannot be changed."
@@ -500,6 +595,11 @@ impl Many {
         self.change(|it| std::mem::replace(&mut it.overwrite, overwrite) != overwrite);
     }
 
+    /// Chooses the type of what is pasted where no field is yet, once for all of it (UX-206).
+    pub fn set_absent(&mut self, kind: Kind) {
+        self.change(|it| it.absent.replace(kind) != Some(kind));
+    }
+
     pub(super) fn show_more(&mut self) {
         self.shown = self.shown.saturating_add(COMPARED_DOCUMENTS);
     }
@@ -519,6 +619,7 @@ impl Many {
         };
         let field = path(Part::Field, &self.field)?;
         let (step, part, written) = match self.doing {
+            Doing::Paste => return Err((Part::Field, tr!("Nothing was pasted."))),
             Doing::Remove => return Ok(Step::Remove { field }),
             Doing::Rename => {
                 let to = path(Part::To, &self.to)?;
@@ -577,6 +678,11 @@ impl Many {
                 note(&mut plan.blocked, stale, at);
             }
         }
+        if let Some(pasted) = self.pasted.clone() {
+            self.judge_pasted(&pasted, &mut plan);
+            self.plan = plan;
+            return;
+        }
         match self.typed() {
             Err(fault) => plan.fault = Some(fault),
             Ok(step) => {
@@ -590,10 +696,48 @@ impl Many {
                         Judged::Blocked(why) => note(&mut plan.blocked, why, at),
                     }
                 }
-                plan.step = Some(step);
+                plan.steps = Some(Steps::Every(step));
             }
         }
         self.plan = plan;
+    }
+
+    /// The same for what is pasted.
+    fn judge_pasted(&self, pasted: &Pasted, plan: &mut Plan) {
+        // What was not read is not taken to be missing (FS-045).
+        if self.to_read() > 0 {
+            return;
+        }
+        let mut each = Vec::with_capacity(self.documents.len());
+        for (at, one) in self.documents.iter().enumerate() {
+            if one.stale.is_some() {
+                each.push(Vec::new());
+                continue;
+            }
+            let path = one.path.format();
+            let of = pasted.judge((at, &path), &one.version.fields, self.absent, &self.this);
+            plan.empty = plan.empty.saturating_add(of.empty);
+            plan.needs_type |= of.needs_type;
+            if of.overlaps {
+                note(&mut plan.blocked, Block::Overlaps, at);
+            } else if of.steps.is_empty() && of.refused.is_empty() {
+                note(&mut plan.skipped, Skip::Pasted, at);
+            } else if !of.steps.is_empty() {
+                plan.changed.push(at);
+            }
+            plan.refused.extend(of.refused);
+            each.push(of.steps);
+        }
+        if plan.needs_type && self.absent.is_none() {
+            // What becomes of them is not known yet.
+            plan.changed.clear();
+            plan.skipped.clear();
+            plan.fault = Some((
+                Part::Value,
+                tr!("Choose the type of the values for fields that are not there yet."),
+            ));
+        }
+        plan.steps = Some(Steps::Each(Rc::new(each)));
     }
 
     // ----- reading and sending ------------------------------------------------------------------
@@ -685,14 +829,14 @@ impl Many {
     }
 
     /// What is sent, once: the documents and the change as they are shown under `revision`.
-    pub(super) fn send(&mut self, revision: u64) -> Option<(Vec<String>, Step)> {
+    pub(super) fn send(&mut self, revision: u64) -> Option<(Vec<String>, Steps)> {
         if revision != self.revision || self.why_not().is_some() {
             return None;
         }
-        let step = self.plan.step.clone()?;
+        let steps = self.plan.steps.clone()?;
         self.stage = Stage::Sending;
         self.problem = None;
-        Some((self.paths(&self.plan.changed), step))
+        Some((self.paths(&self.plan.changed), steps))
     }
 
     /// It was not sent, or not made: what is typed can be changed again.
@@ -702,14 +846,14 @@ impl Many {
     }
 
     /// The documents that are changed, as they are after it.
-    pub(super) fn after(&self, step: &Step) -> Rc<Vec<After>> {
+    pub(super) fn after(&self, steps: &Steps) -> Rc<Vec<After>> {
         let changed = self.plan.changed.iter();
         let after = changed.filter_map(|at| {
             let one = self.documents.get(*at)?;
             Some(After {
                 path: one.path.format(),
                 on: one.version.clone(),
-                fields: step.after(&one.version.fields),
+                fields: steps.after(*at, &one.version.fields),
             })
         });
         Rc::new(after.collect())

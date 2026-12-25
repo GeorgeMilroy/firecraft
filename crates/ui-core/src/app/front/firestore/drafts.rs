@@ -118,9 +118,14 @@ impl Drafts {
         edition: Edition,
     ) -> Rc<Verdict> {
         let mut drafts = Self::of(base, path, this, edition);
-        drafts.entries = entries(fields, &drafts.this);
-        drafts.judge();
+        drafts.take(fields);
         drafts.verdict
+    }
+
+    /// Holds `fields`, as if they had been typed.
+    pub(super) fn take(&mut self, fields: &Map) {
+        self.entries = entries(fields, &self.this);
+        self.judge();
     }
 
     #[must_use]

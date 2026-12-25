@@ -26,6 +26,7 @@ use firecraft_ui_core::data_views::copy::{self, Copied};
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::data_views::paste::{self, BlockSize, PasteError, PastedCell, Refusal};
 use firecraft_ui_core::data_views::rows::{CellPlace, DataRow, cell_place, owned_value};
+use firecraft_ui_core::tokens::data::{PASTE_BYTES, PASTE_CELLS};
 
 fn this() -> DatabaseName {
     DatabaseName::new("demo-project", "(default)").unwrap()
@@ -456,5 +457,27 @@ proptest! {
         let neutral = copy::neutralize_formula(&text);
         prop_assert!(!neutral.starts_with(['=', '+', '-', '@', '\t', '\r']));
         prop_assert!(neutral.ends_with(&text));
+    }
+}
+
+#[test]
+fn a_text_that_nobody_bounded_is_split_only_as_far_as_it_is_taken() {
+    covers!("UX-206");
+    let longest = "x".repeat(PASTE_BYTES);
+    assert_eq!(paste::split_bounded(&longest).unwrap().len(), 1);
+    assert_eq!(
+        paste::split_bounded(&format!("{longest}x")),
+        Err(PasteError::TooLong(PASTE_BYTES + 1))
+    );
+    let lines = |count: usize| "1\t2\n".repeat(count);
+    assert_eq!(
+        paste::split_bounded(&lines(PASTE_CELLS / 2)).unwrap().len(),
+        PASTE_CELLS / 2
+    );
+    // It says that there are more, not how many: the rest was not looked at.
+    let refused = paste::split_bounded(&lines(PASTE_CELLS)).unwrap_err();
+    assert_eq!(refused, PasteError::TooLarge(PASTE_CELLS + 1));
+    for error in [refused, PasteError::TooLong(1)] {
+        assert_eq!(error.to_error().code().as_str(), "table.paste_too_large");
     }
 }

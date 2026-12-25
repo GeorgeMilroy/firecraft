@@ -203,6 +203,63 @@ fn each_row_names_its_target_and_opens_the_document_of_that_target() {
     }
 }
 
+/// The lists of a narrow window and of what was closed name it no less than its tab does.
+#[test]
+fn a_result_of_two_connections_is_listed_as_that() {
+    covers!(UI: "UX-004", "UX-021", "UX-308");
+    let rig = peopled();
+    let mut stage = result(&rig);
+    let named = "users, several targets · 2 connections, Production among them";
+    stage.resize(360.0, 800.0);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "All tabs");
+    let tree = stage.tree();
+    assert!(tree.find("MenuItem", named).is_some());
+    let of_one = "users · Shop, live · Production";
+    assert!(tree.find("MenuItem", of_one).is_some());
+    rig.press(&mut stage, "escape");
+    rig.press(&mut stage, "secondary-w");
+    rig.click(&mut stage, "Button", "Menu");
+    rig.click(&mut stage, "MenuItem", "Recently closed");
+    assert!(stage.tree().find("MenuItem", named).is_some());
+}
+
+/// Beside another pane its bar says how much care it asks for, as that of a collection does.
+#[test]
+fn a_result_names_its_environment_beside_other_panes() {
+    covers!(UI: "UX-022", "UX-004");
+    let rig = peopled();
+    let mut stage = result(&rig);
+    let tags = |stage: &mut Stage<AppView>, name: &str| {
+        let tree = stage.tree();
+        let bars: Vec<&Node> = tree
+            .all("Toolbar")
+            .filter(|it| it.name == "Query and targets")
+            .collect();
+        let tags = tree.nodes.iter().filter(|it| it.name == name);
+        let tags = tags.filter(|tag| bars.iter().any(|bar| tree.is_inside(tag, bar)));
+        (bars.len(), tags.count())
+    };
+    assert_eq!(tags(&mut stage, "Production"), (1, 0));
+    stage.resize(1_920.0, 1_000.0);
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "secondary-\\");
+    assert_eq!(tags(&mut stage, "Production"), (2, 2));
+
+    // One that reads the emulator alone says that.
+    let rig = peopled();
+    let mut stage = building(&rig);
+    older(&rig, &mut stage);
+    asks_where(&rig, &mut stage);
+    rig.click(&mut stage, "CheckBox", LIVE);
+    rig.click(&mut stage, "CheckBox", LOCAL);
+    confirm(&rig, &mut stage);
+    stage.resize(1_920.0, 1_000.0);
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "secondary-\\");
+    assert_eq!(tags(&mut stage, "Local"), (2, 2));
+}
+
 /// A tab of two connections is neither the one nor the other: it names how many there are, and has
 /// the look of the one that asks for most care.
 #[test]

@@ -835,6 +835,20 @@ impl AppView {
         }
     }
 
+    /// `title` of a tab in a list, with its connection and the tag of that, or how many connections
+    /// its result is of. `tab` finds the result also after it was closed.
+    fn listed_title(&self, tab: TabId, connection: &str, title: String) -> String {
+        let mixed = self.front.mixed(tab).map(|mixed| mixed.name());
+        let place = mixed.or_else(|| {
+            let view = self.front.connections.get(connection);
+            view.map(connections::short_name)
+        });
+        match place {
+            Some(place) => tr!("{title} · {place}", title = title, place = place),
+            None => title,
+        }
+    }
+
     /// Every tab of the strip with where it is (UX-021).
     fn all_tabs(&self, pane: Option<PaneId>) -> Vec<Offer> {
         self.tabs_on(pane)
@@ -842,14 +856,7 @@ impl AppView {
             .map(|tab| {
                 let view = self.front.connections.get(&tab.visit().place.connection);
                 let title = self.front.tab_title(tab.id());
-                let label = match view {
-                    Some(view) => tr!(
-                        "{title} · {place}",
-                        title = title,
-                        place = connections::short_name(view)
-                    ),
-                    None => title,
-                };
+                let label = self.listed_title(tab.id(), &tab.visit().place.connection, title);
                 let icon = view.map(|view| self.tab_icon(tab, view));
                 Deed::new(label, icon, vec![Action::ShowTab(tab.id())]).into()
             })
@@ -1010,14 +1017,8 @@ impl AppView {
             .map(|(place, closed)| {
                 let at = &closed.visit.place;
                 let view = self.front.connections.get(&at.connection);
-                let label = match view {
-                    Some(view) => tr!(
-                        "{title} · {place}",
-                        title = closed.shown_title.as_str(),
-                        place = connections::short_name(view)
-                    ),
-                    None => closed.shown_title.clone(),
-                };
+                let title = closed.shown_title.clone();
+                let label = self.listed_title(closed.tab, &at.connection, title);
                 let icon = navigator::icon_of_place(at)
                     .or_else(|| view.map(|view| connections::environment(view).icon()));
                 let keys = (place == 0 && !self.is_web())

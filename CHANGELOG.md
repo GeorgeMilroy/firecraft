@@ -868,6 +868,8 @@ All notable changes to FireCraft are recorded here. The format follows
   stays in the tab to be copied or discarded, and cannot be saved to the new place.
 - A result of several targets reads as many pages again as it had loaded, also after a refresh that
   broke off; it no longer grows by a page each time.
+- The lists **All tabs** and **Recently closed** name a result of several connections with all of
+  them and their most careful environment, and its bar shows that environment beside other panes.
 
 ### Security
 

@@ -40,7 +40,7 @@ use gpui::{
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
-use super::super::parts::{empty, say};
+use super::super::parts::{empty, environment_tag, say};
 use super::copy::copy_text;
 use super::meant::Meant;
 use super::meter::of_each_kind;
@@ -904,6 +904,21 @@ impl AppView {
             other: "Query on {count} targets",
             count = several.lines().len()
         );
+        // Beside other panes, each says itself where its documents are (UX-022).
+        let environment = self.is_split().then(|| {
+            let mixed = self.front.mixed(tab).map(|mixed| mixed.environment());
+            mixed.or_else(|| {
+                let mut lines = several.lines().iter();
+                let of = |line: &Line| self.front.connections.get(&line.goal.connection);
+                lines.find_map(of).map(connections::environment)
+            })
+        });
+        let environment = environment.flatten().map(|environment| {
+            div()
+                .flex_none()
+                .child(environment_tag(environment))
+                .into_any_element()
+        });
         let folded = pane.is_some_and(|pane| pane.folded);
         let targets = loaded.then(|| {
             Button::new("targets", tr!("Targets"))
@@ -939,6 +954,7 @@ impl AppView {
             .bg(c.surface)
             .border_b(theme.hairline)
             .border_color(c.border)
+            .children(environment)
             .child(refresh)
             .child(
                 div()

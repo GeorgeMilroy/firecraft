@@ -11,6 +11,8 @@ use crate::tokens::data::{AUTOMATIC_COUNT_PAUSE, AUTOMATIC_COUNTS, AUTOMATIC_COU
 impl Rig {
     fn count_by_itself(&mut self, on: bool) {
         let engine = self.engine.by(Caller::Interface);
+        let view = self.front.connections.get(&self.connection).unwrap();
+        let given = vec![view.name.clone()];
         let mut running = engine.call_confirming::<Update>(
             UpdateParams {
                 connection: self.connection.clone(),
@@ -25,7 +27,7 @@ impl Rig {
                 automatic_counts: Some(on),
                 principal_label: None,
             },
-            vec![String::from("Here")],
+            given,
         );
         self.spawner.run_until_stalled();
         let _ = block_on(running.outcome()).unwrap().unwrap();

@@ -94,11 +94,12 @@ pub fn said(waiting: &Waiting, emulator: bool) -> String {
         _ => tr!("The network or Google's service failed."),
     };
     // Never less than the wait is.
-    let seconds = waiting.left.as_millis().div_ceil(1000);
+    let begun = u64::from(waiting.left.subsec_nanos() > 0);
+    let seconds = waiting.left.as_secs().saturating_add(begun);
     let next = tr!(
         one: "Attempt {next} of {all} follows within {count} second.",
         other: "Attempt {next} of {all} follows within {count} seconds.",
-        count = u64::try_from(seconds).unwrap_or(u64::MAX).max(1),
+        count = seconds.max(1),
         next = waiting.attempt,
         all = waiting.attempts
     );

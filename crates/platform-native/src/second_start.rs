@@ -11,7 +11,8 @@
 //!
 //! An app that is only slow to open its window cannot answer yet. So the first start marks when it
 //! took its place, by the time at which the lock file was last changed, and one that asks has more
-//! patience shortly after that ([`gives_up`]).
+//! patience shortly after that ([`gives_up`]). One that could leave its question only late has a
+//! moment more for the answer.
 //!
 //! A start that gives up leaves its question there, since taking it away is the answer: another one
 //! may be waiting for that. A question that is left over is answered by the next window that is
@@ -49,8 +50,15 @@ const PAUSE: Duration = Duration::from_millis(50);
 /// How long the second one waits for an answer: an app that hangs gives none. An app that ends has
 /// this time for its last writes, which take two seconds at most.
 const LIMIT: Duration = Duration::from_secs(3);
-/// How long after an app took its place it may still be opening its window. No start waits longer.
+/// How long after an app took its place it may still be opening its window.
 const OPENS: Duration = Duration::from_secs(15);
+/// How long the second one waits at least once its question is there: the first looks for it only
+/// now and then, and shows its window before it takes it away. No start waits longer than [`OPENS`]
+/// and this.
+const ANSWERS: Duration = Duration::from_secs(1);
+/// How often the second one tries again to ask, a [`PAUSE`] apart, where it was refused access: a
+/// file that is being taken away refuses it for some milliseconds, one that may not be used always.
+const REFUSALS: u8 = 5;
 
 /// Wakes the interface, so that it calls [`FirstStart::answer`]. Called on a thread that is not the
 /// interface's.
@@ -113,22 +121,27 @@ pub async fn begin(directory: &Path, logger: &Logger) -> io::Result<Start> {
         Err(held) => held,
     };
     let asked = Instant::now();
-    let mut asks = false;
+    // When the question was left, and how often that was refused before.
+    let mut left: Option<Instant> = None;
+    let mut refusals = 0_u8;
     loop {
         // The place comes first: the question is not answered by one that ended.
         lock = match taken(lock)? {
             Ok(lock) => return Ok(first(lock)),
             Err(held) => held,
         };
-        if !asks {
+        if left.is_none() {
             match open(ASK_FILE, text!("window request file")) {
                 Ok(question) => {
                     // The window may have been shown for this question before. Without the time, it
                     // is not shown again.
                     let _ = question.set_modified(SystemTime::now());
-                    asks = true;
+                    left = Some(Instant::now());
                 }
                 Err(error) if passes(&error) => {}
+                Err(error) if refusals < REFUSALS && is_refused(&error) && !ask.is_dir() => {
+                    refusals = refusals.saturating_add(1);
+                }
                 Err(error) => return Err(error),
             }
         } else if is_gone(&ask) {
@@ -137,19 +150,20 @@ pub async fn begin(directory: &Path, logger: &Logger) -> io::Result<Start> {
         let began = lock.metadata().and_then(|it| it.modified()).ok();
         // None for a time that is still to come.
         let runs = began.and_then(|began| SystemTime::now().duration_since(began).ok());
-        if gives_up(asked.elapsed(), runs) {
+        if gives_up(asked.elapsed(), left.map(|left| left.elapsed()), runs) {
             return Ok(Start::Unanswered);
         }
         sleep(PAUSE).await;
     }
 }
 
-/// Whether a start that has `waited` for an answer waits no more. `runs` is how long the app has
+/// Whether a start that has `waited` in all waits no more. `there` is how long its question has been
+/// there, if it could leave it: that is given [`ANSWERS`] at least. `runs` is how long the app has
 /// had its place, where that is known: one that may still be opening its window is given more time.
 /// That comes from a clock that can be set to anything, so `waited`, which does not, bounds it.
-fn gives_up(waited: Duration, runs: Option<Duration>) -> bool {
+fn gives_up(waited: Duration, there: Option<Duration>, runs: Option<Duration>) -> bool {
     let may_open = runs.is_some_and(|runs| runs < OPENS);
-    waited >= if may_open { OPENS } else { LIMIT }
+    waited >= if may_open { OPENS } else { LIMIT } && there.is_none_or(|there| there >= ANSWERS)
 }
 
 /// Whether the question may be asked a moment after this `error`: another program keeps the file to
@@ -163,6 +177,14 @@ fn passes(error: &io::Error) -> bool {
     } else {
         error.kind() == io::ErrorKind::NotFound
     }
+}
+
+/// Whether `error` is that access was refused on Windows, as it also is to a file that the first
+/// start is just taking away.
+fn is_refused(error: &io::Error) -> bool {
+    /// `ERROR_ACCESS_DENIED` of the Windows API.
+    const ACCESS_DENIED: i32 = 5;
+    cfg!(windows) && error.raw_os_error() == Some(ACCESS_DENIED)
 }
 
 /// `file` with its lock, or without it while another start has that.
@@ -247,7 +269,7 @@ impl FirstStart {
 
 #[cfg(test)]
 mod tests {
-    use super::{ASK_FILE, FirstStart, LIMIT, LOCK_FILE, OPENS, Start, begin, gives_up};
+    use super::{ANSWERS, ASK_FILE, FirstStart, LIMIT, LOCK_FILE, OPENS, Start, begin, gives_up};
     use crate::SystemClock;
     use firecraft_ports::{Logger, RingBufferSink};
     use firecraft_testkit::{TempDir, covers};
@@ -407,13 +429,30 @@ mod tests {
         let short = Duration::from_millis(1);
         let before = |time: Duration| time.saturating_sub(short);
         for unknown in [None, Some(OPENS), Some(Duration::MAX)] {
-            assert!(!gives_up(before(LIMIT), unknown));
-            assert!(gives_up(LIMIT, unknown), "{unknown:?}");
+            assert!(!gives_up(before(LIMIT), Some(before(LIMIT)), unknown));
+            assert!(gives_up(LIMIT, Some(LIMIT), unknown), "{unknown:?}");
         }
         // Also when the clock stands still.
         for opening in [Duration::ZERO, before(OPENS)] {
-            assert!(!gives_up(before(OPENS), Some(opening)));
-            assert!(gives_up(OPENS, Some(opening)));
+            assert!(!gives_up(before(OPENS), Some(before(OPENS)), Some(opening)));
+            assert!(gives_up(OPENS, Some(OPENS), Some(opening)));
+        }
+    }
+
+    #[test]
+    fn a_question_that_was_left_late_is_given_time_for_its_answer() {
+        covers!("ARC-045");
+        let nearly = ANSWERS.saturating_sub(Duration::from_millis(1));
+        for (limit, runs) in [(LIMIT, OPENS), (OPENS, Duration::ZERO)] {
+            for there in [Duration::ZERO, nearly] {
+                let waited = limit.saturating_add(there);
+                assert!(!gives_up(waited, Some(there), Some(runs)), "{waited:?}");
+            }
+            // The question is left before the limit, so this is the longest wait there is.
+            let longest = limit.saturating_add(ANSWERS);
+            assert!(gives_up(longest, Some(ANSWERS), Some(runs)));
+            // One that never got to ask waits for no answer.
+            assert!(gives_up(limit, None, Some(runs)));
         }
     }
 
@@ -510,9 +549,11 @@ mod tests {
         let folder = TempDir::new("second-start").unwrap();
         let _app = first(folder.path()).await;
         std::fs::create_dir(folder.path().join(ASK_FILE)).unwrap();
-        let asked = Instant::now();
-        assert!(begin(folder.path(), &logger().0).await.is_err());
-        assert!(asked.elapsed() < HALF);
+        // Without one pause.
+        let logger = logger().0;
+        let asks = begin(folder.path(), &logger);
+        let ended = tokio::time::timeout(Duration::ZERO, asks).await;
+        assert!(ended.expect("it tried again").is_err());
     }
 
     /// As a program that reads the file and lets no other write to it.
@@ -539,6 +580,57 @@ mod tests {
         };
         let both = async { tokio::join!(start(folder.path()), interface) };
         let (next, ()) = tokio::time::timeout(LIMIT, both).await.unwrap();
+        assert!(matches!(next, Start::Second), "{next:?}");
+    }
+
+    /// The other program lets go of the file shortly before the limit, and the app answers after it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_question_that_could_be_left_only_late_is_answered() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let folder = TempDir::new("second-start").unwrap();
+        let app = first(folder.path()).await;
+        has_run_since(folder.path(), an_hour_ago());
+        let ask = folder.path().join(ASK_FILE);
+        let mut options = std::fs::File::options();
+        options.write(true).create(true).truncate(false);
+        let held = options.share_mode(0).open(ask).unwrap();
+        let interface = async {
+            tokio::time::sleep(LIMIT.saturating_sub(Duration::from_millis(300))).await;
+            drop(held);
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            app.answer(|| true);
+        };
+        let (next, ()) = tokio::join!(start(folder.path()), interface);
+        assert!(matches!(next, Start::Second), "{next:?}");
+    }
+
+    /// Windows refuses access to a file that is being taken away for some milliseconds. A file that
+    /// may only be read is refused the same way for as long as the test wants.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_question_that_is_refused_is_asked_again_a_few_times_only() {
+        let folder = TempDir::new("second-start").unwrap();
+        let app = first(folder.path()).await;
+        let ask = folder.path().join(ASK_FILE);
+        std::fs::write(&ask, "").unwrap();
+        let usual = std::fs::metadata(&ask).unwrap().permissions();
+        let mut refused = usual.clone();
+        refused.set_readonly(true);
+
+        std::fs::set_permissions(&ask, refused.clone()).unwrap();
+        let asked = Instant::now();
+        let error = begin(folder.path(), &logger().0).await.unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(5));
+        assert!(asked.elapsed() < HALF, "{:?}", asked.elapsed());
+
+        let interface = async {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            std::fs::set_permissions(&ask, usual).unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            app.answer(|| true);
+        };
+        let (next, ()) = tokio::join!(start(folder.path()), interface);
         assert!(matches!(next, Start::Second), "{next:?}");
     }
 

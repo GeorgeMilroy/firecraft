@@ -47,7 +47,7 @@ mod a_named_place {
 
     fn counted(rig: &Rig, spot: &Spot) -> Option<String> {
         let shown = rig.front.firestore.count_of(spot)?.shown()?;
-        Some(shown.results.first()?.1.clone())
+        shown.count_shown()
     }
 
     #[test]
@@ -93,7 +93,7 @@ mod a_named_place {
         let tab = rig.open("orders");
         let totals = |rig: &mut Rig| {
             let shown = rig.collection(tab).totals().shown().unwrap();
-            shown.results[0].1.clone()
+            shown.count_shown().unwrap()
         };
         rig.read(Reading::CountShown(tab));
         assert_eq!(totals(&mut rig), "20");

@@ -5,7 +5,9 @@ mod written {
     use firecraft_model::firestore::query::{
         Direction, FieldOperator, GroupOperator, Query, UnaryOperator, read_query, write_query,
     };
-    use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, Edition, Kind, Map};
+    use firecraft_model::firestore::{
+        DatabaseName, Document, DocumentPath, Edition, Kind, Map, Value,
+    };
     use firecraft_model::json::Style;
     use firecraft_model::typed_json::write_document;
     use firecraft_testkit::covers;
@@ -21,12 +23,15 @@ mod written {
     };
     use crate::app::front::firestore::query::index::{part_of, refusal_in};
     use crate::app::front::firestore::query::local::LocalFilter;
+    use crate::app::front::firestore::query::totals::Total;
     use crate::app::front::firestore::query::{Builder, Mode, in_short};
     use crate::app::front::firestore::spot::Spot;
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
     use crate::data_views::rows::More;
-    use crate::dates::SystemTime;
+    use crate::data_views::settings::{DisplaySettings, FractionDigits};
+    use crate::data_views::value::ShowContext;
+    use crate::dates::{SystemTime, number};
 
     const EQUAL: Operator = Operator::Compares(FieldOperator::Equal);
     const IN: Operator = Operator::Compares(FieldOperator::In);
@@ -1088,17 +1093,58 @@ mod written {
         assert!(rig.collection(tab).totals().shown().is_none());
         rig.read(Reading::Calculate(tab));
         let shown = rig.collection(tab).totals().shown().cloned().unwrap();
-        let results: Vec<_> = shown
-            .results
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect();
+        let this = rig.collection(tab).this().clone();
+        let as_shown = |settings: &DisplaySettings| -> Vec<(String, String, bool)> {
+            let show = ShowContext {
+                settings,
+                this: &this,
+                system: None,
+            };
+            let results = shown.results.iter();
+            let results = results.map(|(name, total)| (name.clone(), total.shown(&show)));
+            results
+                .map(|(name, (text, about))| (name, text, about.is_some()))
+                .collect()
+        };
+        let of = |name: &str, text: &str, marked| (name.to_owned(), text.to_owned(), marked);
         assert_eq!(
-            results,
+            as_shown(&DisplaySettings::default()),
             [
-                ("Count", "10"),
-                ("Sum of total", "900"),
-                ("Average of total", "90.0")
+                of("Count", "10", false),
+                of("Sum of total", "900", false),
+                of("Average of total", "90.0", false),
+            ]
+        );
+        // They are values of the data, and are shown as the views show those.
+        let mut large = shown.clone();
+        large.results = vec![
+            ("Count".to_owned(), Total::Count(1_234)),
+            ("Sum".to_owned(), Total::Value(Value::Integer(12_345))),
+            ("Average".to_owned(), Total::Value(Value::Double(1_234.567))),
+            ("Average".to_owned(), Total::None),
+        ];
+        let settings = DisplaySettings {
+            number_grouping: true,
+            fraction_digits: FractionDigits::Fixed(1),
+            ..DisplaySettings::default()
+        };
+        let show = ShowContext {
+            settings: &settings,
+            this: &this,
+            system: None,
+        };
+        let results = large.results.iter().map(|(_, total)| total.shown(&show));
+        let texts: Vec<_> = results
+            .map(|(text, about)| (text, about.is_some()))
+            .collect();
+        let of = |text: &str, marked| (text.to_owned(), marked);
+        assert_eq!(
+            texts,
+            [
+                of(&number(1_234), false),
+                of("12,345", false),
+                of("1,234.6", true),
+                of("none: no value is a number", false),
             ]
         );
         assert_eq!(shown.of.as_deref(), Some("1 condition"));
@@ -1181,7 +1227,7 @@ mod written {
         rig.mood(Mood::Answers);
         rig.read(Reading::CalculateAgain(tab));
         let shown = rig.collection(tab).totals().shown().cloned().unwrap();
-        assert_eq!(shown.results, [("Count".to_owned(), "20".to_owned())]);
+        assert_eq!(shown.count_shown().as_deref(), Some("20"));
     }
 
     #[test]

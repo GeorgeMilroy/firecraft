@@ -1674,7 +1674,13 @@ impl AppView {
             let more = (line.unread() > 0).then(with_unread);
             // The foot says once that they are there, and not each target of twenty.
             let more = more.into_iter().collect();
-            self.calculated(totals.shown()?, more, States::default(), theme)
+            self.calculated(
+                totals.shown()?,
+                line.this()?,
+                more,
+                States::default(),
+                theme,
+            )
         };
         let name = tr!("Totals of {target}", target = self.target_words(line));
         Some(

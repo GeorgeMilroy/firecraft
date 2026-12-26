@@ -20,25 +20,66 @@ use crate::app::front::firestore::halted::Halted;
 use crate::app::front::firestore::running::{Reader, Running, Step};
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::words::Sought;
-use crate::data_views::value::inert;
+use crate::data_views::value::{ShowContext, inert, show};
 use crate::dates::number;
 use crate::wire;
 
 /// The query whose totals were asked for, and its answers.
 type Asked = Arc<(Query, Answers)>;
 
+/// The answer of one function.
+#[derive(Clone, PartialEq)]
+pub enum Total {
+    /// How many documents there are: a number of the interface.
+    Count(i64),
+    /// A sum or an average, which is a value of the data, as the server gave it: a double is told
+    /// from an integer (KC-462).
+    Value(Value),
+    /// There is no number to calculate it of.
+    None,
+    Unread,
+}
+
+impl Total {
+    /// The answer as it is shown: a value of the data as the views show it (UX-212).
+    #[must_use]
+    pub fn shown(&self, cx: &ShowContext<'_>) -> (String, Option<String>) {
+        match self {
+            Self::Count(count) => (number(count), None),
+            Self::Value(value) => {
+                let shown = show(Some(value), cx);
+                let about = shown.tooltip();
+                (shown.text, about)
+            }
+            Self::None => (tr!("none: no value is a number"), None),
+            Self::Unread => (String::new(), None),
+        }
+    }
+}
+
 /// What the server calculated.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub struct Calculated {
     /// What of, in short; the whole collection when there is none.
     pub of: Option<String>,
     /// Each function with its field, and its value.
-    pub results: Vec<(String, String)>,
+    pub results: Vec<(String, Total)>,
     /// They cover only the documents that hold each of these fields.
     pub covers: Vec<String>,
     /// The number of all its documents, when that was counted without a limit.
     pub count: Option<String>,
     pub read_time: Option<String>,
+}
+
+impl Calculated {
+    /// The count that was asked for alone, as it is shown.
+    #[must_use]
+    pub fn count_shown(&self) -> Option<String> {
+        match self.results.first()? {
+            (_, Total::Count(count)) => Some(number(count)),
+            _ => None,
+        }
+    }
 }
 
 /// See the module documentation.
@@ -223,13 +264,16 @@ impl Totals {
         let counts = |view: &&AggregateView| view.function == FunctionName::Count;
         let whole = output.results.iter().enumerate();
         let mut whole = whole.filter(|(at, view)| counts(view) && up_to(*at).is_none());
-        let count = whole.next().map(|(_, view)| value(view, this));
+        let count = whole.next().and_then(|(_, view)| match total(view, this) {
+            Total::Count(count) => Some(count.to_string()),
+            _ => None,
+        });
         let results = output.results.iter();
         self.shown = Some(Calculated {
             of: self.asked.as_ref().and_then(|asked| in_short(&asked.0)),
             results: results
                 .enumerate()
-                .map(|(at, view)| (label(view, up_to(at)), value(view, this)))
+                .map(|(at, view)| (label(view, up_to(at)), total(view, this)))
                 .collect(),
             covers: {
                 let fields = output.covers_documents_with.iter();
@@ -253,22 +297,13 @@ fn label(view: &AggregateView, up_to: Option<i64>) -> String {
     }
 }
 
-/// The value as the server gave it: a double is told from an integer (KC-462).
-fn value(view: &AggregateView, this: &DatabaseName) -> String {
+fn total(view: &AggregateView, this: &DatabaseName) -> Total {
     let json = part_of(&view.value.to_string());
     let value = json.and_then(|json| decode(&json, this).ok());
     match value {
-        Some(Value::Null) => tr!("none: no value is a number"),
-        Some(Value::Integer(number)) => number.to_string(),
-        Some(Value::Double(number)) => {
-            let text = firecraft_model::typed_json::text::format_double(number);
-            let whole = |byte: u8| byte.is_ascii_digit() || byte == b'-';
-            if text.bytes().all(whole) {
-                format!("{text}.0")
-            } else {
-                text
-            }
-        }
-        _ => String::new(),
+        Some(Value::Null) => Total::None,
+        Some(Value::Integer(count)) if view.function == FunctionName::Count => Total::Count(count),
+        Some(value) => Total::Value(value),
+        None => Total::Unread,
     }
 }

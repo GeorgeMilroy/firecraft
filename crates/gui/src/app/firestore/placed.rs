@@ -254,10 +254,10 @@ impl AppView {
             return Some((tr!("Not counted"), Some(why.trim_end().to_owned())));
         }
         let shown = count.shown()?;
-        let (_, number) = shown.results.first()?;
+        let number = shown.count_shown()?;
         let taken = shown.read_time.as_ref();
         let taken = taken.map(|time| tr!("Counted as of {time}", time = self.read_at(time)));
-        Some((number.clone(), taken))
+        Some((number, taken))
     }
 
     /// Says what was counted, and why something was not.
@@ -278,9 +278,8 @@ impl AppView {
                 }
                 (Status::Warning, said)
             } else {
-                let Some((shown, (_, number))) = count
-                    .shown()
-                    .and_then(|shown| Some((shown, shown.results.first()?)))
+                let shown = count.shown();
+                let Some((shown, number)) = shown.and_then(|it| Some((it, it.count_shown()?)))
                 else {
                     continue;
                 };

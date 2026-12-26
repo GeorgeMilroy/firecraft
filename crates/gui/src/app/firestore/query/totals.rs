@@ -2,6 +2,7 @@
 //! when the user asks, and shown over the documents.
 
 use firecraft_i18n::tr;
+use firecraft_model::firestore::DatabaseName;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::query::check::At;
@@ -16,7 +17,8 @@ use super::super::super::parts::{loading, polite, say, words};
 use super::super::tab::{read, strip};
 use super::Drawn;
 use crate::components::button::{Button, Height, Kind};
-use crate::icons::Icon;
+use crate::components::tooltip::{Tip, attach};
+use crate::icons::{DataIcon, Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::Theme;
@@ -196,7 +198,7 @@ impl AppView {
             line()
                 .flex_nowrap()
                 .items_start()
-                .child(self.calculated(shown, more, polite(), theme))
+                .child(self.calculated(shown, collection.this(), more, polite(), theme))
                 .child(hide)
                 .into_any_element(),
         )
@@ -207,23 +209,41 @@ impl AppView {
     pub(in crate::app::firestore) fn calculated(
         &self,
         shown: &Calculated,
+        this: &DatabaseName,
         more: Vec<String>,
         states: States,
         theme: &Theme,
     ) -> AnyElement {
         let c = theme.colors;
-        let all = shown.results.iter();
-        let all: Vec<String> = all.map(|(name, value)| format!("{name} {value}")).collect();
-        let results = shown.results.iter().enumerate().map(|(at, (name, value))| {
-            div()
-                .id(("result", at))
-                .min_w_0()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(theme.space.xs)
-                .child(words(name, Type::Caption, c.text_secondary, theme))
-                .child(words(value, Type::Mono, c.text, theme))
+        let show = self.showing(this);
+        let results: Vec<_> = (shown.results.iter())
+            .map(|(name, total)| (name, total.shown(&show.context())))
+            .collect();
+        let all: Vec<String> = (results.iter())
+            .map(|(name, (value, about))| {
+                let about = about.as_deref().map(|about| about.replace('\n', " "));
+                match about {
+                    Some(about) => format!("{name} {value} ({about})"),
+                    None => format!("{name} {value}"),
+                }
+            })
+            .collect();
+        let results = (results.into_iter().enumerate()).map(|(at, (name, (value, about)))| {
+            let mark = about.is_some();
+            attach(
+                div().id(("result", at)).relative(),
+                about.map(Tip::new),
+                false,
+                theme,
+            )
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.space.xs)
+            .child(words(name, Type::Caption, c.text_secondary, theme))
+            .child(words(&value, Type::Data, c.text, theme))
+            .children(mark.then(|| DataIcon::Approximate.draw(theme.icon_xs, c.warning)))
         });
         let of = match &shown.of {
             Some(query) => tr!("Of the query: {summary}", summary = query),

@@ -151,10 +151,14 @@ mod totals_of_a_result {
 
     use super::super::super::Reading;
     use super::super::Rig;
+    use crate::app::front::firestore::query::totals::Total;
 
     fn counts(rig: &Rig) -> Vec<Option<String>> {
         let lines = rig.result().lines().iter();
-        let shown = lines.map(|line| Some(line.totals().shown()?.results[0].1.clone()));
+        let shown = lines.map(|line| match line.totals().shown()?.results[0].1 {
+            Total::Count(count) => Some(count.to_string()),
+            _ => None,
+        });
         shown.collect()
     }
 

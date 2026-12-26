@@ -281,7 +281,23 @@ fn written(document: Document, this: &DatabaseName, now: UtcTime, max: usize) ->
     (text, fits)
 }
 
+fn waits_words() -> String {
+    tr!("Another file is being chosen, in the window of your system. Finish that first.")
+}
+
 impl Firestore {
+    /// Why no document can be saved to a file now: the picker is open for another one.
+    #[must_use]
+    pub fn why_not_saved_to_file(&self) -> Option<String> {
+        self.files.saving.is_some().then(waits_words)
+    }
+
+    /// Why no file can be loaded into an editor now.
+    #[must_use]
+    pub fn why_no_file_loaded(&self) -> Option<String> {
+        self.files.loading.is_some().then(waits_words)
+    }
+
     pub(in super::super) fn file_document(
         &mut self,
         reach: &Reach<'_>,
@@ -357,7 +373,11 @@ impl Firestore {
         this: &DatabaseName,
         now: UtcTime,
     ) {
-        let Some(picker) = reach.files.cloned().filter(|_| self.files.saving.is_none()) else {
+        if let Some(why) = self.why_not_saved_to_file() {
+            self.writing.say(Status::Warning, why);
+            return;
+        }
+        let Some(picker) = reach.files.cloned() else {
             return;
         };
         let max = max_file_bytes(self.edition(spot));
@@ -390,15 +410,11 @@ impl Firestore {
         let Some(edit) = self.writing.edit(number) else {
             return;
         };
-        if let Some(why) = why_not_loaded(edit) {
+        if let Some(why) = why_not_loaded(edit).or_else(|| self.why_no_file_loaded()) {
             self.writing.say(Status::Warning, why);
             return;
         }
-        let Some(picker) = reach
-            .files
-            .cloned()
-            .filter(|_| self.files.loading.is_none())
-        else {
+        let Some(picker) = reach.files.cloned() else {
             return;
         };
         let (max, this) = (

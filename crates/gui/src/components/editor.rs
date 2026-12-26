@@ -151,6 +151,15 @@ fn written(bytes: &[u8], form: BytesForm) -> String {
     }
 }
 
+/// Whether two drafts are the same, or write the same bytes in two ways.
+fn is_same(before: &Draft, now: &Draft) -> bool {
+    let bytes = |draft: &Draft| match draft {
+        Draft::Bytes { text, form } => bytes_of(text, *form),
+        _ => None,
+    };
+    before == now || bytes(before).is_some_and(|before| bytes(now) == Some(before))
+}
+
 /// Whether bytes written as `text` are too long for a field of one line. They are not typed over
 /// then, and can be replaced.
 fn is_long(text: &str) -> bool {
@@ -612,18 +621,28 @@ impl ValueEditor {
         cx.notify();
     }
 
-    /// Asks for a file, and puts its bytes in place of those that are here.
+    /// Asks for a file, and puts its bytes in place of those that are here: not in place of what
+    /// was typed while the file was being chosen.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let limit = self.allowed.edition.max_value_bytes();
         let most = usize::try_from(limit).unwrap_or(usize::MAX);
         let Some(chosen) = files::read(most, cx) else {
             return;
         };
+        let before = self.draft.clone();
         self.loading = Some(cx.spawn_in(window, async move |this, cx| {
             let chosen = chosen.await;
             // The value may be gone with what showed it.
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading = None;
+                if matches!(chosen, Ok(Some(_))) && !is_same(&before, &this.draft) {
+                    this.refused = Some(tr!(
+                        "The bytes were changed while the file was being chosen, so it was not \
+                         loaded. Choose Load from a file again to replace them."
+                    ));
+                    cx.notify();
+                    return;
+                }
                 this.loaded(chosen, window, cx);
             });
         }));

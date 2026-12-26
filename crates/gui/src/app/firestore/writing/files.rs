@@ -52,6 +52,7 @@ impl AppView {
             document = self.name_away(tab, spot)
         ))
         .unless(self.why_no_files())
+        .unless(self.front.firestore.why_not_saved_to_file())
     }
 
     /// What the editor `number` offers with files.
@@ -69,7 +70,8 @@ impl AppView {
             "Save what is typed in {document} to a file…",
             document = document.as_str()
         ))
-        .unless(self.why_no_files());
+        .unless(self.why_no_files())
+        .unless(self.front.firestore.why_not_saved_to_file());
         let from = Deed::new(
             tr!("Load the document from a file…"),
             None,
@@ -80,7 +82,8 @@ impl AppView {
             document = document
         ))
         .unless(self.why_no_files())
-        .unless(why_not_loaded(edit));
+        .unless(why_not_loaded(edit))
+        .unless(self.front.firestore.why_no_file_loaded());
         vec![to.into(), from.into()]
     }
 

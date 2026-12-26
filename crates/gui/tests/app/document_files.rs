@@ -262,3 +262,57 @@ fn bytes_are_loaded_from_a_file_up_to_the_size_that_a_value_may_have() {
     assert_eq!(stage.node("TextInput", "Value").value, "");
     assert_eq!(rig.network.commits(), 0);
 }
+
+#[test]
+fn a_second_file_waits_until_the_first_was_chosen_and_says_so() {
+    covers!(UI: "FS-221");
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    let waits = "Another file is being chosen";
+    rig.picker.hold();
+    for (offer, other) in [
+        (LOAD, "Save what is typed to a file…"),
+        ("Save what is typed to a file…", LOAD),
+    ] {
+        rig.click(&mut stage, "Button", FILES);
+        rig.click(&mut stage, "MenuItem", offer);
+        rig.click(&mut stage, "Button", FILES);
+        let there = stage.node("MenuItem", offer);
+        assert!(
+            there.disabled && there.description.contains(waits),
+            "{there:?}"
+        );
+        // One is saved while another is looked for: they are two windows.
+        let other = stage.node("MenuItem", other);
+        assert_eq!(other.disabled, offer != LOAD, "{other:?}");
+        rig.press(&mut stage, "escape");
+    }
+    rig.picker.release();
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", FILES);
+    assert!(!stage.node("MenuItem", LOAD).disabled);
+}
+
+#[test]
+fn bytes_that_were_typed_while_a_file_was_chosen_are_kept() {
+    covers!(UI: "FS-081", "UX-365");
+    let rig = stocked();
+    let mut stage = bytes(&rig);
+    let source = || FakeFileSource::new("photo.bin", vec![1, 2, 3, 0xff]);
+    rig.picker.hold();
+    rig.picker.choose_files(vec![source()]);
+    rig.click(&mut stage, "Button", "Load from a file…");
+    types(&rig, &mut stage, "photo", "Value", "AAAA");
+    rig.picker.release();
+    rig.settle(&mut stage);
+    assert_eq!(stage.node("TextInput", "Value").value, "AAAA");
+    assert_says(
+        &mut stage,
+        "The bytes were changed while the file was being chosen",
+    );
+    // Asked for again, it takes their place.
+    rig.picker.choose_files(vec![source()]);
+    rig.click(&mut stage, "Button", "Load from a file…");
+    assert_eq!(stage.node("TextInput", "Value").value, "AQID/w==");
+    assert!(!says(&mut stage, "The bytes were changed"));
+}

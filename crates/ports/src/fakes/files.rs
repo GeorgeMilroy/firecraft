@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 
 use firecraft_model::{Category, Error, error_code};
 
@@ -138,6 +139,9 @@ struct PickerState {
     /// Files that a drop on the window may name, by path: each is served once.
     dropped: BTreeMap<PathBuf, FakeFileSource>,
     dropped_requests: Vec<PathBuf>,
+    /// The dialogs stay open: whoever waits for an answer is woken once they are closed.
+    held: bool,
+    waiting: Vec<Waker>,
 }
 
 /// A [`FilePicker`] that answers with the choices the test queued. With nothing queued, it acts
@@ -166,6 +170,34 @@ impl FakeFilePicker {
     #[must_use]
     pub const fn faults(&self) -> &Faults {
         &self.faults
+    }
+
+    /// Every dialog stays open from now on, as while the user looks for a file.
+    pub fn hold(&self) {
+        lock(&self.state).held = true;
+    }
+
+    /// The user answers the dialogs that are open.
+    pub fn release(&self) {
+        let waiting = {
+            let mut state = lock(&self.state);
+            state.held = false;
+            std::mem::take(&mut state.waiting)
+        };
+        waiting.into_iter().for_each(Waker::wake);
+    }
+
+    /// Waits while the dialogs stay open.
+    fn closed(&self) -> impl Future<Output = ()> + Send + use<> {
+        let state = self.state.clone();
+        std::future::poll_fn(move |context| {
+            let mut state = lock(&state);
+            if state.held {
+                state.waiting.push(context.waker().clone());
+                return Poll::Pending;
+            }
+            Poll::Ready(())
+        })
     }
 
     /// The user's answer to the next open dialog.
@@ -234,7 +266,11 @@ impl FilePicker for FakeFilePicker {
                 }
             }
         };
-        Box::pin(async move { result })
+        let closed = self.closed();
+        Box::pin(async move {
+            closed.await;
+            result
+        })
     }
 
     fn pick_save(
@@ -254,7 +290,11 @@ impl FilePicker for FakeFilePicker {
                     .map(|sink| Box::new(sink) as Box<dyn FileSink>))
             }
         };
-        Box::pin(async move { result })
+        let closed = self.closed();
+        Box::pin(async move {
+            closed.await;
+            result
+        })
     }
 
     /// Serves the file placed at `path`, once; a path where none was placed is not found, as
@@ -285,6 +325,7 @@ mod tests {
     use crate::fakes::block_on;
     use crate::files::{FilePicker, FileSink, FileSource};
     use firecraft_testkit::covers;
+    use std::task::{Context, Waker};
 
     #[test]
     fn sources_stream_in_bounded_chunks() {
@@ -297,6 +338,19 @@ mod tests {
             chunks.push(chunk);
         }
         assert_eq!(chunks, [b"abc".to_vec(), b"def".to_vec(), b"g".to_vec()]);
+    }
+
+    #[test]
+    fn a_dialog_that_stays_open_answers_once_it_is_closed() {
+        covers!("ARC-020");
+        let picker = FakeFilePicker::new();
+        picker.choose_files(vec![FakeFileSource::new("data.json", Vec::new())]);
+        picker.hold();
+        let mut chosen = picker.pick_open(Vec::new(), false);
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(chosen.as_mut().poll(&mut context).is_pending());
+        picker.release();
+        assert_eq!(block_on(chosen).unwrap().unwrap().len(), 1);
     }
 
     #[test]

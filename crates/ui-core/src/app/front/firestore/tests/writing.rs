@@ -937,7 +937,7 @@ mod a_change {
             let commits = rig.commits();
             rig.news();
             rig.write(WriteDeed::Review(edit));
-            rig.write(WriteDeed::Undo(done));
+            rig.write(WriteDeed::Undo(done.clone()));
             let news = rig.news();
             assert_eq!(news.len(), 2);
             for said in &news {
@@ -949,6 +949,16 @@ mod a_change {
             let kept = rig.front.firestore.writing.edit(edit).unwrap();
             assert!(kept.is_unsaved());
             assert!(rig.unsaved(tab), "its tab was closed");
+            // Nor does what is offered in the place of an undo, which names it.
+            rig.write(WriteDeed::UndoLast(done));
+            let Some(Sheet::Passing(passing)) = rig.sheet() else {
+                panic!("nothing is said");
+            };
+            let [(named, said)] = passing.skipped.as_slice() else {
+                panic!("{} changes", passing.skipped.len());
+            };
+            assert_eq!(named.target.as_ref().unwrap().name, "Here");
+            assert!(named.unread && said.contains(why), "{said}");
         }
     }
 

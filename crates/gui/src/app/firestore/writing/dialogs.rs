@@ -815,7 +815,11 @@ impl AppView {
             let list = lists.next().and_then(Option::as_ref);
             let place = named.target.as_ref().map_or_else(
                 || {
-                    let gone = tr!("A connection that is not saved any more");
+                    let gone = if named.unread {
+                        tr!("A connection that cannot be read, or was removed")
+                    } else {
+                        tr!("A connection that is not saved any more")
+                    };
                     div().child(say(&gone, Type::Small, c.text, theme))
                 },
                 |target| Self::goes_to(target, theme),

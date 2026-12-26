@@ -661,8 +661,10 @@ impl Differs {
 #[derive(PartialEq, Eq)]
 pub struct Named {
     pub done: Done,
-    /// Where it went, as its connection is now; none when that is not saved any more.
+    /// Where it went, as its connection is now or was last known; none when nothing is known of it.
     pub target: Option<Target>,
+    /// Its connection only cannot be read now, or was removed (LOC-015).
+    pub unread: bool,
 }
 
 /// The last change cannot be undone. What is left as it is, and which earlier one can be undone.
@@ -2112,8 +2114,9 @@ impl Writing {
     fn passing(&self, connections: &Connections, fixed: Option<(u64, String)>) -> Passing {
         let named = |done: &Done| Named {
             target: connections
-                .get(&done.connection)
+                .known(&done.connection)
                 .map(|view| Target::of(view, &done.database)),
+            unread: connections.unread(&done.connection).is_some(),
             done: done.clone(),
         };
         let mut skipped = Vec::new();

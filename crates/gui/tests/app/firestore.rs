@@ -594,7 +594,7 @@ fn what_is_empty_says_so() {
 
 #[test]
 fn a_table_grows_by_pages_and_says_how_far_it_is() {
-    covers!(UI: "FS-009");
+    covers!(UI: "FS-009", "FS-044");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "orders");
@@ -607,6 +607,18 @@ fn a_table_grows_by_pages_and_says_how_far_it_is() {
     rig.click(&mut stage, "Button", "Load more");
     assert!(says(&mut stage, "130 documents, all loaded"));
     assert!(stage.tree().find("Button", "Load more").is_none());
+    // Back a page at a time, as far as the first, without a request.
+    let sent = rig.network.sent().len();
+    for left in ["100", "50"] {
+        rig.click(&mut stage, "Button", "Previous");
+        let said = format!("{left} documents loaded, more may exist");
+        assert!(says(&mut stage, &said), "{said}");
+    }
+    assert!(stage.tree().find("Button", "Previous").is_none());
+    assert_eq!((ids(&mut stage), rig.network.sent().len()), (top, sent));
+    rig.click(&mut stage, "Button", "Load more");
+    assert!(says(&mut stage, "100 documents loaded, more may exist"));
+    assert_eq!(rig.network.sent().iter().skip(sent).count(), 1);
     // A document that arrives later is not read by drawing.
     let before = rig.network.sent().len();
     rig.settle(&mut stage);

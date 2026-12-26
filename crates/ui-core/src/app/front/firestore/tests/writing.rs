@@ -1192,6 +1192,29 @@ mod a_change {
     }
 
     #[test]
+    fn a_document_that_was_created_stays_with_its_page_when_a_later_one_goes() {
+        covers!("FS-044", "FS-205");
+        let mut rig = Rig::with_users(120);
+        let tab = rig.open("users");
+        rig.read(Reading::MoreInTab(tab));
+        // One among the first page, and one between it and the second.
+        for id in ["u0010-new", "u0049-new"] {
+            rig.write(WriteDeed::Create(tab, rig.root().at("users")));
+            rig.making().unwrap().set_id(String::from(id));
+            rig.answer_sheet(Answer::Yes);
+        }
+        assert_eq!(rig.rows(tab).len(), 102);
+        rig.read(Reading::PreviousInTab(tab));
+        let ids = rig.rows(tab);
+        assert_eq!((ids.len(), ids[11].as_str()), (51, "u0010-new"));
+        assert_eq!(ids[50], "u0049");
+        // The one between them is read with the page after it.
+        rig.read(Reading::MoreInTab(tab));
+        let ids = rig.rows(tab);
+        assert_eq!((ids.len(), ids[51].as_str()), (101, "u0049-new"));
+    }
+
+    #[test]
     fn has_no_create_time_after_it_was_created_until_it_is_read() {
         covers!("FS-205", "FS-203");
         let mut rig = Rig::with_users(1);

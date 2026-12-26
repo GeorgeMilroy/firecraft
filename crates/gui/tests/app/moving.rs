@@ -269,10 +269,11 @@ fn the_active_cell_and_the_start_of_a_range_stay_with_their_document() {
         .collect();
     assert_eq!(rows, ["0049", "0048"]);
     // Another order takes them along too.
-    select(&rig, &mut stage, "0097");
+    select(&rig, &mut stage, "0090");
     menu_of(&rig, &mut stage, "ColumnHeader", "number");
     rig.click(&mut stage, "MenuItem", "Back to the order as read");
-    let first = ids(&mut stage)[0].clone();
+    // The first in view may be so in part only.
+    let first = ids(&mut stage)[1].clone();
     let shift = Modifiers {
         shift: true,
         ..Modifiers::none()
@@ -282,7 +283,7 @@ fn the_active_cell_and_the_start_of_a_range_stay_with_their_document() {
     let rows = copied(&rig, &mut stage, "secondary-c");
     let last = rows.lines().last().unwrap();
     assert!(
-        rows.starts_with(&first) && last.starts_with("0097"),
+        rows.starts_with(&first) && last.starts_with("0090"),
         "{rows}"
     );
 }

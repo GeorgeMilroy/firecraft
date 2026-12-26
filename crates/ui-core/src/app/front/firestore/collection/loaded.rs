@@ -530,6 +530,17 @@ pub(super) struct Lens<'a> {
     pub this: &'a DatabaseName,
 }
 
+/// What was known where a page ended, for the way back to it (FS-044).
+struct PageEnd {
+    whole: usize,
+    loaded: u64,
+    next: Option<String>,
+    more: More,
+    read_time: Option<String>,
+    spans_two_times: bool,
+    unread: u64,
+}
+
 /// Documents that were read together, from a first page on.
 #[derive(Default)]
 pub(super) struct Loaded {
@@ -542,6 +553,8 @@ pub(super) struct Loaded {
     /// How many rows are of pages that were read whole.
     pub whole: usize,
     pub pages: usize,
+    /// Where each page but the last ended.
+    ends: Vec<PageEnd>,
     pub loaded: u64,
     pub next: Option<String>,
     pub more: More,
@@ -712,12 +725,59 @@ impl Loaded {
         self.tally.watch(watched, rows)
     }
 
+    /// The page on its way is whole. To be called before what its answer says is taken over.
     pub(super) fn end_page(&mut self) {
+        if self.pages > 0 {
+            self.ends.push(PageEnd {
+                whole: self.whole,
+                loaded: self.loaded,
+                next: self.next.clone(),
+                more: self.more,
+                read_time: self.read_time.clone(),
+                spans_two_times: self.spans_two_times,
+                unread: self.unread,
+            });
+        }
         self.whole = self.rows.len();
         if self.pages == 0 {
             self.first = self.whole;
         }
         self.pages = self.pages.saturating_add(1);
+    }
+
+    /// Whether there are pages before the last one, or the part of one, that is there.
+    pub(super) fn has_previous(&self) -> bool {
+        !self.ends.is_empty() || (self.pages > 0 && self.is_partly_read())
+    }
+
+    /// Goes back to the end of the page before the last whole one. The rows after it are the
+    /// caller's to take out.
+    pub(super) fn back_a_page(&mut self) {
+        let Some(end) = self.ends.pop() else {
+            return;
+        };
+        self.whole = end.whole;
+        self.pages = self.pages.saturating_sub(1);
+        self.loaded = end.loaded;
+        self.next = end.next;
+        self.more = end.more;
+        self.read_time = end.read_time;
+        self.spans_two_times = end.spans_two_times;
+        self.unread = end.unread;
+    }
+
+    /// A row came to `new`, among those of the pages that were read whole.
+    pub(super) fn made_room(&mut self, new: usize) {
+        self.whole = self.whole.saturating_add(1);
+        if new < self.first {
+            self.first = self.first.saturating_add(1);
+        }
+        for end in &mut self.ends {
+            // One between two pages is of the later, which is read again after the earlier.
+            if new < end.whole {
+                end.whole = end.whole.saturating_add(1);
+            }
+        }
     }
 
     /// Whether a part of a page is there whose end is not.

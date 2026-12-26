@@ -538,6 +538,17 @@ impl AppView {
                 button.on_click(self.on(read(Reading::MoreInTab(tab)), cx))
             }
         });
+        let previous = collection.has_previous().then(|| {
+            let button = Button::new("previous-page", tr!("Previous"))
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .tip(tr!("Takes the last page out of the view. Nothing is read."));
+            if loading {
+                button.usable(Use::Disabled(tr!("A page is being read.").into()))
+            } else {
+                button.on_click(self.on(read(Reading::PreviousInTab(tab)), cx))
+            }
+        });
         let stop = loading.then(|| {
             Button::new("stop", tr!("Stop"))
                 .kind(Kind::Quiet)
@@ -571,6 +582,7 @@ impl AppView {
             // It is about what is loaded, unlike the query over the documents.
             .child(Self::filter_button(tab, collection.filter(), cx))
             .children(stop)
+            .children(previous)
             .children(more)
             .into_any_element()
     }

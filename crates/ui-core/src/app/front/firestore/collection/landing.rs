@@ -172,10 +172,7 @@ impl Collection {
         // What follows the last whole page is read again, and this is not.
         let new = new.min(self.shown.whole);
         rows.insert(new, Arc::new(row));
-        self.shown.whole = self.shown.whole.saturating_add(1);
-        if new < self.shown.first {
-            self.shown.first = self.shown.first.saturating_add(1);
-        }
+        self.shown.made_room(new);
         self.renumber(|at| with(at, new));
     }
 

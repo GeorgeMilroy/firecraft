@@ -290,6 +290,45 @@ mod counted {
     }
 
     #[test]
+    fn the_last_page_is_taken_out_from_memory_with_what_was_said_of_it() {
+        covers!("FS-044", "SEC-061");
+        let mut rig = with_unread(120, &[3, 55]);
+        let tab = rig.open("users");
+        assert!(!rig.collection(tab).has_previous());
+        let said = |rig: &mut Rig| {
+            let collection = rig.collection(tab);
+            let shown = (collection.count(), collection.unread());
+            (shown, collection.is_whole(), rig.ids(tab))
+        };
+        let mut pages = vec![said(&mut rig)];
+        for _ in 0..2 {
+            rig.read(Reading::MoreInTab(tab));
+            pages.push(said(&mut rig));
+        }
+        assert_eq!(
+            pages[2].0,
+            ("118 of 120 documents shown, all loaded".to_owned(), 2)
+        );
+        rig.collection(tab).select([0, 97, 110], Some(110));
+        rig.forget();
+        rig.read(Reading::PreviousInTab(tab));
+        assert_eq!(said(&mut rig), pages[1]);
+        let collection = rig.collection(tab);
+        assert_eq!(collection.selected().iter().collect::<Vec<_>>(), [&0, &97]);
+        assert!(collection.current().is_none());
+        rig.read(Reading::PreviousInTab(tab));
+        assert_eq!(said(&mut rig), pages[0]);
+        assert!(!rig.collection(tab).has_previous());
+        rig.read(Reading::PreviousInTab(tab));
+        assert_eq!(said(&mut rig), pages[0]);
+        assert_eq!(rig.sent(), 0);
+
+        // The page is read again, and nothing else.
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!((rig.sent(), said(&mut rig)), (1, pages[1].clone()));
+    }
+
+    #[test]
     fn a_page_that_arrived_is_taken_in_before_an_answer_is_judged() {
         covers!("SEC-061");
         let (mut rig, tab) = all_of_the_first_page();

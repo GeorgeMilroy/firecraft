@@ -54,7 +54,7 @@ use crate::data_views::list::List;
 use crate::data_views::listed_json::ListedJson;
 use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, Marks, More, ReadAt, SortKey};
 use crate::data_views::settings::DisplaySettings;
-use crate::data_views::tree_nodes::NodePath;
+use crate::data_views::tree_nodes::{NodePath, Step as TreeStep};
 use crate::dates::SystemTime;
 use crate::tokens::data::{LET_GO_AT_ONCE, TAKEN_AT_ONCE, TAKEN_BYTES};
 use crate::wire;
@@ -1189,6 +1189,31 @@ impl Collection {
         }
     }
 
+    /// Whether [`Collection::previous`] leads to a page.
+    #[must_use]
+    pub fn has_previous(&self) -> bool {
+        self.shown.has_previous()
+    }
+
+    /// Takes the last page out of the view, or what arrived of one that was not read to its end,
+    /// and returns to the pages before it, from memory (FS-044).
+    pub(super) fn previous(&mut self) {
+        if self.running.is_some() || !self.has_previous() {
+            return;
+        }
+        if self.shown.is_partly_read() {
+            self.shown.unread_coming = 0;
+        } else {
+            self.shown.back_a_page();
+        }
+        // What was said of the page, or asked before it, goes with it.
+        self.aim = Aim::More;
+        self.halted = None;
+        self.refusal = Refusal::default();
+        self.asks = None;
+        self.keep_whole_pages();
+    }
+
     /// Asks once more for what a read that was refused, stopped or not agreed to was for.
     pub(super) fn again(&mut self, engine: &Reader) {
         match self.aim.clone() {
@@ -1345,16 +1370,27 @@ impl Collection {
 
     /// Takes the rows of a page that was not read to its end out again: it is read anew.
     fn drop_partial_page(&mut self) {
-        let whole = self.shown.whole;
         if self.shown.is_partly_read() {
             self.shown.unread_coming = 0;
-            self.shown.rows.truncate(whole);
-            let missing = self.shown.missing.partition_point(|at| *at < whole);
-            self.shown.missing.truncate(missing);
-            self.retain_selected(|at| at < whole);
-            self.current = self.current.filter(|at| *at < whole);
-            self.show();
+            self.keep_whole_pages();
         }
+    }
+
+    /// Takes out the rows after the last whole page, and what named one of them.
+    fn keep_whole_pages(&mut self) {
+        let whole = self.shown.whole;
+        self.shown.rows.truncate(whole);
+        let missing = self.shown.missing.partition_point(|at| *at < whole);
+        self.shown.missing.truncate(missing);
+        self.retain_selected(|at| at < whole);
+        self.current = self.current.filter(|at| *at < whole);
+        let gone = |step: &TreeStep| matches!(step, TreeStep::Row(at) if *at >= whole);
+        let stays = |path: &NodePath| !path.0.first().is_some_and(gone);
+        self.looks.open.retain(stays);
+        self.looks.json.prepared = Prepared::default();
+        self.looks.json.matches.clear();
+        self.written = None;
+        self.show();
     }
 
     /// Takes in what arrived. Whether a page was read, once, when one ended.

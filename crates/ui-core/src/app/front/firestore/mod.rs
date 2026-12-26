@@ -140,6 +140,8 @@ pub enum Reading {
     Clear(TabId),
     Refresh(TabId),
     MoreInTab(TabId),
+    /// Takes the last page out of the view, without a request (FS-044).
+    PreviousInTab(TabId),
     /// Asks once more for a read that was refused, stopped or not agreed to.
     Again(TabId),
     Stop(TabId),
@@ -1450,6 +1452,11 @@ impl Firestore {
             Reading::MoreInTab(tab) => {
                 if let Some(collection) = self.collection_mut(tab) {
                     collection.more(&of_tab(tab));
+                }
+            }
+            Reading::PreviousInTab(tab) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.previous();
                 }
             }
             Reading::Again(tab) => match self.tabs.get_mut(&tab) {

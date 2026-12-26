@@ -84,6 +84,7 @@ impl Connections {
             self.reading = None;
             match result {
                 Ok(output) => {
+                    self.note_listed(&output.connections);
                     self.replace(Some(Load::Ready(Listed {
                         connections: output.connections,
                         unreadable: output.unreadable,
@@ -115,6 +116,16 @@ impl Connections {
         self.removed.retain(|id| !appeared.contains(id));
         self.removed.extend(went.iter().cloned());
         self.lost.retain(|view| !self.removed.contains(&view.id));
+    }
+
+    /// Those that are `listed` are there, though one of them was removed and saved again at once. A
+    /// listing that was asked for before the last change does not tell.
+    fn note_listed(&mut self, listed: &[ConnectionView]) {
+        if !self.stale {
+            for view in listed {
+                self.removed.remove(&view.id);
+            }
+        }
     }
 
     /// Takes in `load`. What was listed before and is not now is remembered, until a listing
@@ -211,6 +222,12 @@ impl Connections {
             Some(Load::Loading) => tr!("Your saved connections are still being read."),
             None => tr!("The saved data is not open."),
         })
+    }
+
+    /// The next listing gave `listed`. For tests alone.
+    #[cfg(test)]
+    pub fn give(&mut self, listed: Listed) {
+        self.replace(Some(Load::Ready(listed)));
     }
 
     /// From now on the list cannot be read, or with `whole` false each connection of it. For
@@ -1309,6 +1326,28 @@ mod tests {
         listed.note_removed(&ids("c1"), &none);
         listed.replace(ready(&[one], 1));
         listed.replace(ready(&[], 1));
+        assert!(listed.unread("c1").is_some() && listed.known("c1").is_some());
+    }
+
+    #[test]
+    fn one_that_was_removed_and_saved_again_at_once_is_there() {
+        firecraft_testkit::covers!("LOC-015");
+        let one = of("Alpha", MethodName::Emulator, None, None);
+        let went = std::collections::BTreeSet::from(["c1".to_owned()]);
+        let mut listed = super::Connections::default();
+        listed.note_removed(&went, &went);
+        // A listing from before that tells nothing, and the one after it does.
+        listed.stale = true;
+        listed.note_listed(std::slice::from_ref(&one));
+        assert!(listed.is_removed("c1"));
+        listed.stale = false;
+        listed.note_listed(std::slice::from_ref(&one));
+        listed.give(super::Listed {
+            connections: vec![one],
+            ..super::Listed::default()
+        });
+        listed.lose_one("c1");
+        assert!(!listed.is_removed("c1"));
         assert!(listed.unread("c1").is_some() && listed.known("c1").is_some());
     }
 }

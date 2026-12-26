@@ -228,7 +228,7 @@ impl Usage {
         }
         let mut rows = Vec::new();
         for of in &output.connections {
-            let name = connection_name(of, connections);
+            let name = connection_name(&of.connection, connections);
             for resource in &of.resources {
                 let row = Row {
                     connection: name.clone(),
@@ -405,10 +405,10 @@ fn units(output: &GetOutput, firestore: &Firestore) -> Edition {
     }
 }
 
-fn connection_name(of: &ConnectionHistory, connections: &Connections) -> String {
-    connections.known(&of.connection).map_or_else(
+fn connection_name(id: &str, connections: &Connections) -> String {
+    connections.known(id).map_or_else(
         || {
-            if connections.unread(&of.connection).is_some() {
+            if connections.unread(id).is_some() {
                 tr!("A connection that cannot be read, or was removed")
             } else {
                 tr!("A connection that was removed")
@@ -570,6 +570,7 @@ mod tests {
     use firecraft_testkit::covers;
 
     use super::*;
+    use crate::app::connections::Listed;
 
     #[test]
     fn a_count_that_is_not_exact_is_marked_and_said() {
@@ -610,6 +611,21 @@ mod tests {
             assert!(said.iter().any(|(_, text)| text.contains("last minute")));
         }
         assert!(whose_words().contains("not Google's"));
+    }
+
+    #[test]
+    fn a_connection_that_only_cannot_be_read_is_not_said_to_be_removed() {
+        covers!("LOC-015");
+        let name = |connections: &Connections| connection_name("c1", connections);
+        let mut connections = Connections::default();
+        connections.give(Listed::default());
+        assert_eq!(name(&connections), "A connection that was removed");
+        connections.give(Listed {
+            unreadable: 1,
+            ..Listed::default()
+        });
+        let unread = "A connection that cannot be read, or was removed";
+        assert_eq!(name(&connections), unread);
     }
 
     #[test]

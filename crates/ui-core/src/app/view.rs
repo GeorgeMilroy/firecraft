@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 
+use firecraft_engine::connections::view::UNKNOWN;
 use firecraft_engine::firestore::writes::OUTCOME_UNKNOWN;
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, ErrorCode};
@@ -85,6 +86,13 @@ pub fn report(error: &Error, what: &str) -> ErrorReport {
     let (category, next_step) = if error.code() == OUTCOME_UNKNOWN {
         let look = tr!("Look at what is there now before you try again.");
         (tr!("Outcome not known"), look)
+    } else if error.code() == UNKNOWN {
+        // Starting again changes nothing about it (LOC-015).
+        let look = tr!(
+            "The connection cannot be read, or it is not saved any more. Home lists those that are \
+             there."
+        );
+        (category_name(error.category()), look)
     } else {
         (category_name(error.category()), next_step(error.category()))
     };
@@ -212,7 +220,7 @@ pub fn file_name(raw: &str) -> String {
 mod tests {
     use firecraft_model::{Category, Error, error_code};
 
-    use super::{OUTCOME_UNKNOWN, cancelled, proxy_hint, report};
+    use super::{OUTCOME_UNKNOWN, UNKNOWN, cancelled, proxy_hint, report};
 
     /// Whatever kept the answer away, a change that may have been made is not headed as a refusal,
     /// and nobody is told to send it again.
@@ -225,6 +233,23 @@ mod tests {
             assert!(shown.next_step.starts_with("Look at what is there"));
             assert_eq!(shown.source, Some((category, OUTCOME_UNKNOWN)));
         }
+    }
+
+    /// Starting again does not bring back a connection that cannot be read.
+    #[test]
+    fn a_connection_that_is_not_there_is_looked_for_and_not_restarted_for() {
+        firecraft_testkit::covers!("ARC-050", "LOC-015");
+        let shown = report(
+            &Error::new(Category::NotFound, UNKNOWN),
+            "It was not removed.",
+        );
+        assert!(
+            shown
+                .next_step
+                .contains("cannot be read, or it is not saved")
+        );
+        assert!(!shown.next_step.contains("Restart"));
+        assert_eq!(shown.detail, "connections.unknown");
     }
 
     #[test]

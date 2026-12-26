@@ -815,8 +815,37 @@ impl AppView {
         self.settle(window, cx);
     }
 
+    /// Why the question of the dialog cannot be answered with yes now: the connection that it is
+    /// about is not there (LOC-015). What was typed and read stays until it is again.
+    fn why_not_answered(&self, kind: &Kind) -> Option<String> {
+        let front = &self.front;
+        let id = match kind {
+            Kind::Remove(id) | Kind::Credential(id) | Kind::Settings(id) | Kind::Weaken(id) => id,
+            Kind::Marking(on) => &on.connection,
+            Kind::Switch(_) => &front.overview.switch.as_ref()?.connection,
+            Kind::Group(_) => match front.editing.arranging.naming.as_ref()? {
+                Naming::Into(view) => &view.id,
+                Naming::Rename(_) => return None,
+            },
+            _ => return None,
+        };
+        let why = front.connections.view(id).err()?;
+        Some(if front.connections.unread(id).is_some() {
+            tr!(
+                "{why} This can be done once it can be read again.",
+                why = why
+            )
+        } else {
+            why
+        })
+    }
+
     /// Does what the main button of the dialog says.
     fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.dialog.as_ref();
+        if shown.is_some_and(|shown| self.why_not_answered(&shown.kind).is_some()) {
+            return;
+        }
         if matches!(&self.dialog, Some(shown) if shown.kind == Kind::Add) {
             self.confirm_adding(window, cx);
             return;
@@ -946,6 +975,17 @@ impl AppView {
             return Some(layer.width(theme.widths.form).into_any_element());
         }
         let (content, confirm) = self.dialog_body(shown, theme, cx);
+        let away = self.why_not_answered(&shown.kind);
+        let confirm = guarded(confirm, away.as_deref());
+        let content = content.children(away.as_deref().map(|why| {
+            div().id("away").w_full().child(banner(
+                "not-answered",
+                Status::Warning,
+                why,
+                Vec::new(),
+                theme,
+            ))
+        }));
         let kind = shown.kind.clone();
         let cancel = Button::new("cancel", tr!("Cancel"))
             .focus(shown.cancel.clone())

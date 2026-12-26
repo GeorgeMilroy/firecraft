@@ -55,7 +55,7 @@ pub struct Overview {
 /// A switch of a Google Cloud CLI connection's account (CON-021).
 pub struct Switch {
     /// The connection, and its name as the overview showed it.
-    connection: String,
+    pub connection: String,
     pub name: String,
     /// Where it led when it was asked about.
     leads: LeadsTo,

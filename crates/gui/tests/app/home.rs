@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::activity::creates;
 use crate::firestore::stocked;
-use crate::pictures::{furnished, pictures};
+use crate::pictures::{first, furnished, pictures};
 use crate::querying::last;
 use crate::rig::network::Answer;
 use crate::rig::{ADDRESS, OTHER_PROJECT, PROJECT, Rig, Saved, window};
@@ -251,6 +251,42 @@ fn a_connection_is_renamed_duplicated_grouped_and_removed() {
     rig.click(&mut stage, "MenuItem", "Remove");
     rig.click(&mut stage, "Button", "Remove connection");
     assert_eq!(rig.connections().len(), 1);
+}
+
+/// A question that is open when its connection can no longer be read stays, says why it cannot be
+/// answered with yes, and can be once the connection is there again.
+#[test]
+fn a_question_about_a_connection_that_cannot_be_read_waits_and_says_why() {
+    covers!(UI: "UX-083");
+    let rig = furnished();
+    for (deed, button) in [
+        ("Remove", "Remove connection"),
+        ("Settings", "Save"),
+        ("Move to group…", "Move"),
+    ] {
+        let mut stage = rig.mount(first());
+        offer(&rig, &mut stage, "Shop, live", deed);
+        assert!(!stage.node("Button", button).disabled, "{deed}");
+        stage.change(|view, _, cx| view.lose_connection("Shop, live", cx));
+        rig.looks(&mut stage);
+        rig.settle(&mut stage);
+        let why = "The connection cannot be read, or it is not saved any more";
+        let shown = stage.node("Button", button);
+        assert!(shown.disabled && shown.description.contains(why), "{shown}");
+        assert!(says(&mut stage, "once it can be read again"), "{deed}");
+        if deed != "Remove" {
+            // The key of the main button does nothing either: the dialog stays.
+            rig.press(&mut stage, "enter");
+            assert!(stage.node("Button", button).disabled, "{deed}");
+        }
+        stage.change(|view, _, cx| view.close_connections(cx));
+        rig.looks(&mut stage);
+        rig.settle(&mut stage);
+        assert!(!stage.node("Button", button).disabled, "{deed}");
+        assert!(!says(&mut stage, "once it can be read again"), "{deed}");
+        stage.press("escape");
+    }
+    assert!(rig.connections().iter().any(|it| it.name == "Shop, live"));
 }
 
 #[test]

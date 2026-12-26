@@ -20,6 +20,7 @@ mod a_connection_that_cannot_be_read {
     use crate::app::front::firestore::library::{LibraryDeed, no_place};
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::words::{Sought, refusal};
+    use crate::app::view::Load;
     use crate::data_views::rows::More;
 
     const DEFAULT: &str = "(default)";
@@ -85,6 +86,8 @@ mod a_connection_that_cannot_be_read {
             assert_eq!((rig.sent(), rig.rows_of()), (1, rows.clone()), "{lost}");
             let lines = rig.result().lines();
             assert!(lines.iter().all(|line| line.is_read()));
+            assert!(lines[lost].is_before() && !lines[1 - lost].is_before());
+            assert_eq!(rig.result().counted(), (1, 1), "{lost}");
             assert!(lines.iter().all(|line| line.halted.is_none()));
             // A new run asks no more of it than a refresh.
             rig.front.connections.lose_one(&ids[lost]);
@@ -192,12 +195,15 @@ mod a_connection_that_cannot_be_read {
         covers!("LOC-015", "FS-012");
         // It is not asked, and is there again before the others have answered.
         let (mut rig, result, second) = on_two(3);
+        let Some(Load::Ready(all)) = rig.front.connections.load().cloned() else {
+            panic!("the list is not read");
+        };
         rig.front.connections.lose_one(&second);
         rig.ask(Reading::Refresh(result));
-        found_again(&mut rig);
+        rig.front.connections.give(all);
+        rig.settle();
         assert_eq!(rig.rows_of().len(), 6);
-        let sent = rig.network.sent.lock().unwrap().clone();
-        assert!(!sent.iter().any(|path| path.contains("second-project")));
+        assert_eq!(rig.sent(), 1);
         let line = &rig.result().lines()[1];
         assert!(line.away().is_none() && line.is_read() && line.halted.is_none());
         rig.forget();
@@ -219,7 +225,66 @@ mod a_connection_that_cannot_be_read {
         assert_eq!(rig.sent(), 1);
         let line = &rig.result().lines()[1];
         assert!(line.away().is_none() && !line.gone);
-        assert_eq!(rig.rows_of().len(), 6);
+        assert_eq!((line.loaded(), rig.rows_of().len()), (3, 6));
+        // It is not said to be read, and why it was not is said beside its documents.
+        assert!(line.is_before() && !line.has_next());
+        assert_eq!(rig.result().counted(), (1, 1));
+        let refused = &line.halted.as_ref().unwrap().report;
+        assert!(refused.message.contains("not read again"));
+        assert!(
+            refused
+                .next_step
+                .contains("cannot be read, or it is not saved")
+        );
+        // Trying again asks for it alone, and what is shown stays.
+        rig.forget();
+        rig.read(Reading::ReadTarget(result, 1));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (0, 6));
+        let lines = rig.result().lines();
+        assert!(lines[0].halted.is_none() && !lines[0].is_before());
+        assert!(lines[1].halted.is_some() && lines[1].is_before());
+    }
+
+    #[test]
+    fn has_its_target_read_alone_once_it_is_back() {
+        covers!("LOC-015", "FS-012", "PRD-015");
+        let (mut rig, result, second) = on_two(3);
+        rig.read(Reading::Clear(result));
+        rig.front.connections.lose_one(&second);
+        rig.settle();
+        rig.forget();
+        rig.read(Reading::Load(result));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (1, 3));
+        assert_eq!(rig.result().counted(), (1, 1));
+        assert!(!rig.result().can_read_alone(1));
+        refuses(&mut rig, Reading::ReadTarget(result, 1), PART);
+
+        found_again(&mut rig);
+        let can = |rig: &Rig| [0, 1].map(|at| rig.result().can_read_alone(at));
+        assert_eq!(can(&rig), [false, true]);
+        // The limit is that of a read of it alone, and what is answered is about it alone.
+        rig.set("safety.large_read_items", 5);
+        rig.settle();
+        rig.forget();
+        rig.read(Reading::ReadTarget(result, 1));
+        let question = rig.front.firestore.question(Some(result)).unwrap();
+        assert_eq!((question.targets, &question.spot.connection), (1, &second));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (0, 3));
+        rig.read(Reading::Answer(question.asker, true));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (1, 6));
+        assert_eq!(rig.result().counted(), (2, 0));
+        assert_eq!(can(&rig), [false, false]);
+        // One that was read before the others is read again alone, too.
+        rig.set("safety.large_read_items", 1000);
+        rig.settle();
+        rig.front.connections.lose_one(&second);
+        rig.read(Reading::Refresh(result));
+        found_again(&mut rig);
+        assert_eq!(can(&rig), [false, true]);
+        rig.forget();
+        rig.read(Reading::ReadTarget(result, 1));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (1, 6));
+        assert_eq!(rig.result().counted(), (2, 0));
     }
 
     #[test]
@@ -362,6 +427,7 @@ mod a_connection_that_cannot_be_read {
                 Reading::Load(tab),
                 Reading::Calculate(tab),
                 Reading::CountShown(tab),
+                Reading::ChooseTargets(tab),
                 Reading::ShowMissing(tab, true),
                 Reading::Count(users.clone()),
                 Reading::Open(users.at("teams")),

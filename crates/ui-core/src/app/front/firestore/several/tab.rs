@@ -11,6 +11,7 @@ use super::choosing::Choosing;
 use super::{QUERY_RESULT, Several};
 use crate::app::connections::Connections;
 use crate::app::front::firestore::asking::{Asking, Then, ids_in, place_of};
+use crate::app::front::firestore::away::nothing_done;
 use crate::app::front::firestore::collection::{Answered, Collection};
 use crate::app::front::firestore::remember::Scrolled;
 use crate::app::front::firestore::running::Reader;
@@ -142,6 +143,12 @@ impl Firestore {
                 self.results.get_mut(tab)?.more(&engine.in_tab(*tab), *at);
                 return Some(false);
             }
+            Reading::ReadTarget(tab, at) => {
+                let reader = engine.in_tab(*tab);
+                let result = self.results.get_mut(tab)?;
+                result.read_alone(&reader, connections, *at);
+                return Some(false);
+            }
             Reading::StartAfter(tab, line, document) => {
                 return Some(self.start_after(*tab, *line, document, workspace, connections));
             }
@@ -240,8 +247,9 @@ impl Firestore {
         let Some(there) = there else {
             return false;
         };
-        let Some(view) = connections.get(&there.connection) else {
-            return false;
+        let view = match connections.view(&there.connection) {
+            Ok(view) => view,
+            Err(why) => return self.refuses(Some(nothing_done(&why))),
         };
         let written = self.write_in(
             workspace,
@@ -295,8 +303,14 @@ impl Firestore {
             return;
         }
         let edition = self.edition(&at);
-        let project = connections.get(&at.connection);
-        let this = project.and_then(|it| DatabaseName::new(&it.project_id, &at.database));
+        let project = match connections.view(&at.connection) {
+            Ok(view) => &view.project_id,
+            Err(why) => {
+                self.refuses(Some(nothing_done(&why)));
+                return;
+            }
+        };
+        let this = DatabaseName::new(project, &at.database);
         if let Some(this) = this {
             self.questions = self.questions.wrapping_add(1);
             let number = self.questions;

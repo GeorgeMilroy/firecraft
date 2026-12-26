@@ -59,7 +59,9 @@ impl Firestore {
                 let mut chosen = self.choosing.as_ref()?.databases.chosen();
                 return chosen.find_map(|pick| connections.view(&pick.connection).err());
             }
-            Reading::MoreOf(tab, line) | Reading::StartAfter(tab, line, _) => {
+            Reading::MoreOf(tab, line)
+            | Reading::ReadTarget(tab, line)
+            | Reading::StartAfter(tab, line, _) => {
                 &self.results.get(tab)?.lines().get(*line)?.goal.connection
             }
             Reading::Answer(Asker::Tab(tab), true) => {
@@ -81,6 +83,7 @@ impl Firestore {
             | Reading::Calculate(tab)
             | Reading::CalculateAgain(tab)
             | Reading::CountShown(tab)
+            | Reading::ChooseTargets(tab)
             | Reading::Library(LibraryDeed::SaveNow(tab)) => {
                 return self.why_tab_away(*tab, workspace, connections);
             }

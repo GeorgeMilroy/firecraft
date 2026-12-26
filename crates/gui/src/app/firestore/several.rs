@@ -1550,7 +1550,8 @@ impl AppView {
         });
         let spoken: Vec<String> = [
             Some(name.clone()),
-            Some(state.clone()),
+            // Its last sentence ends where the next part begins.
+            Some(state.trim_end_matches('.').to_owned()),
             unread.clone(),
             reads.clone(),
         ]
@@ -1561,7 +1562,11 @@ impl AppView {
         let icon = view.map_or(Icon::CircleAlert, |view| {
             connections::environment(view).icon()
         });
-        let again = Reading::MoreOf(tab, at);
+        let again = if line.is_before() {
+            Reading::ReadTarget(tab, at)
+        } else {
+            Reading::MoreOf(tab, at)
+        };
         let more = line.has_next() && line.halted.is_none() && !several.is_running();
         let more = more.then(|| {
             Button::new(
@@ -1570,15 +1575,15 @@ impl AppView {
             )
             .shown(tr!("Load more"))
             .height(Height::Compact)
-            .on_click(self.on(read(again.clone()), cx))
+            .on_click(self.on(read(Reading::MoreOf(tab, at)), cx))
         });
-        // What was agreed to was read before it was its turn.
-        let not_read = line.not_read && !line.is_loading() && line.halted.is_none();
-        let not_read = (not_read && line.away().is_none()).then(|| {
+        // What was agreed to was read before it was its turn, or its connection was away then.
+        let not_read = several.can_read_alone(at) && line.halted.is_none();
+        let not_read = not_read.then(|| {
             Button::new(("read-target", at), tr!("Read {name}", name = &name))
                 .shown(tr!("Read it"))
                 .height(Height::Compact)
-                .on_click(self.on(read(again.clone()), cx))
+                .on_click(self.on(read(Reading::ReadTarget(tab, at)), cx))
         });
         let halted = line.halted.as_ref().filter(|_| !line.gone);
         let halted = halted.map(|halted| {
@@ -1804,6 +1809,7 @@ fn read_state(line: &Line) -> String {
         return tr!("Not read");
     }
     match line.more() {
+        _ if line.is_before() => tr!("{loaded}, not read again with the others", loaded = loaded),
         More::None => tr!("{loaded}, all there are", loaded = loaded),
         _ => tr!("{loaded}, more may exist", loaded = loaded),
     }

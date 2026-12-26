@@ -316,7 +316,7 @@ fn a_result_of_two_connections_is_named_as_that_and_looks_like_production() {
 fn a_result_keeps_the_rows_of_a_connection_that_cannot_be_read() {
     covers!(UI: "UX-004", "UX-005", "FS-300");
     let why = "The connection cannot be read, or it is not saved any more";
-    for (name, line) in [("On this machine", LOCAL), ("Shop, live", LIVE)] {
+    for (name, target) in [("On this machine", LOCAL), ("Shop, live", LIVE)] {
         let rig = peopled();
         let mut stage = result(&rig);
         let rows = ids(&mut stage);
@@ -336,7 +336,7 @@ fn a_result_keeps_the_rows_of_a_connection_that_cannot_be_read() {
         let access = "Production · one of them cannot be read";
         assert!(tree.find("Label", access).is_some());
         let mut lines = tree.all("ListItem");
-        let line = lines.find(|it| it.name.starts_with(line)).unwrap();
+        let line = lines.find(|it| it.name.starts_with(target)).unwrap();
         assert!(line.name.contains("documents loaded"), "{line}");
         assert!(line.name.contains(why), "{line}");
         assert!(!line.name.contains("so nothing is read"), "{line}");
@@ -355,6 +355,32 @@ fn a_result_keeps_the_rows_of_a_connection_that_cannot_be_read() {
         rig.click(&mut stage, "Button", "Refresh");
         assert_eq!(queries(&rig), 1, "{name}");
         assert_eq!(ids(&mut stage), rows, "{name}");
+        assert!(says(&mut stage, "1 of 2 targets read"));
+        let tree = stage.tree();
+        let mut lines = tree.all("ListItem");
+        let spoken = &lines.find(|it| it.name.starts_with(target)).unwrap().name;
+        let from_before = "documents loaded, not read again with the others";
+        assert!(spoken.contains(from_before), "{spoken}");
+        assert!(!spoken.contains(".,"), "{spoken}");
+        // Once its connection is back it is read alone.
+        let again = |stage: &mut Stage<AppView>| {
+            let tree = stage.tree();
+            let named = format!("Read {target}");
+            let mut buttons = tree.all("Button");
+            buttons.find(|it| it.name.starts_with(&named)).cloned()
+        };
+        assert!(again(&mut stage).is_none());
+        stage.change(|view, _, cx| view.close_connections(cx));
+        rig.looks(&mut stage);
+        rig.settle(&mut stage);
+        rig.network.forget_sent();
+        let button = again(&mut stage).expect("it can be read alone");
+        stage.click(&button);
+        rig.settle(&mut stage);
+        assert_eq!(queries(&rig), 1, "{name}");
+        assert_eq!(ids(&mut stage), rows, "{name}");
+        assert!(says(&mut stage, "2 of 2 targets read"));
+        assert!(again(&mut stage).is_none());
     }
 }
 

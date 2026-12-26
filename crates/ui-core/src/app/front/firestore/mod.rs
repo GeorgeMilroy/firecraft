@@ -170,6 +170,8 @@ pub enum Reading {
     RunOnTargets(bool),
     /// Reads on in one target of such a tab, or tries it again.
     MoreOf(TabId, usize),
+    /// Reads the target with this number alone, which was not read when the others were.
+    ReadTarget(TabId, usize),
     /// Writes the query of a tab with several targets for the target with this number alone, to
     /// start after its document at this place, in a tab of its own; sends nothing (FS-207).
     StartAfter(TabId, usize, Spot),
@@ -517,11 +519,11 @@ impl Firestore {
         let of_tab = focused.and_then(|tab| {
             if let Some(several) = self.several(tab) {
                 let (read, at) = several.asks()?;
-                let line = several.lines().get(at.unwrap_or(0))?;
+                let line = several.lines().get(at.or(several.alone()).unwrap_or(0))?;
                 return Some(Question {
                     asker: Asker::Tab(tab),
                     spot: line.goal.spot(),
-                    targets: at.map_or(several.lines().len(), |_| 1),
+                    targets: at.map_or(several.asked_now(), |_| 1),
                     read,
                 });
             }
@@ -1347,6 +1349,7 @@ impl Firestore {
             Reading::ChooseTargets(_)
             | Reading::RunOnTargets(_)
             | Reading::MoreOf(..)
+            | Reading::ReadTarget(..)
             | Reading::StartAfter(..) => {}
             Reading::Browse(id) => {
                 if let Some(view) = connections.get(&id) {

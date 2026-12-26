@@ -116,9 +116,10 @@ pub struct Line {
     /// Why its connection, which was not removed, is not there now (LOC-015): what was read of it
     /// stays, and nothing is asked of it.
     away: Option<String>,
-    /// It was not asked, or in vain, since its connection cannot be read: what was read of it before
-    /// stays.
-    kept: bool,
+    /// What was read of it before stays, whatever this body has of it, and why.
+    kept: Option<Kept>,
+    /// What there is of it was read before the last time that all targets were asked.
+    before: bool,
     /// What is on its way for it is not taken: its documents went while it was read.
     skips: bool,
     /// The places among its documents of those that the local filter lets through, and how many of
@@ -128,6 +129,15 @@ pub struct Line {
     /// How many of those that it lets through were deleted since (FS-205).
     gone_passing: usize,
     totals: Totals,
+}
+
+/// Why what was read of a target before is kept when others were asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// Another one was read alone.
+    Left,
+    /// Its connection could not be read.
+    Away,
 }
 
 impl Line {
@@ -159,7 +169,8 @@ impl Line {
             gone: false,
             removed: false,
             away: None,
-            kept: false,
+            kept: None,
+            before: false,
             skips: false,
             passes: None,
             gone_passing: 0,
@@ -213,6 +224,13 @@ impl Line {
     #[must_use]
     pub const fn is_read(&self) -> bool {
         self.read
+    }
+
+    /// Whether what there is of it is from before the last time that the targets were asked, which
+    /// it was not, or in vain, since its connection could not be read.
+    #[must_use]
+    pub const fn is_before(&self) -> bool {
+        self.before
     }
 
     /// Whether something of it is on its way.
@@ -325,6 +343,11 @@ impl Line {
             self.halted = Some(Halted::stopped(self.missing()));
         }
     }
+}
+
+/// That a target was not read when the others were.
+fn not_again() -> String {
+    tr!("This target was not read again: what is shown is from before.")
 }
 
 /// `halted` with what the server said, and the index that is needed.
@@ -470,8 +493,8 @@ impl Body {
         self.recount();
     }
 
-    /// Takes over from `before`, the same targets, those that were not read again since their
-    /// connections cannot be read.
+    /// Takes over from `before`, the same targets, those that were not read again: their connections
+    /// cannot be read, or another one was read alone.
     fn keep_away(&mut self, before: &mut Self) {
         let mut keeps = false;
         // The rows of `before` stay where they are, whatever is taken of its lines.
@@ -483,12 +506,22 @@ impl Body {
             };
             let (first, count) = (from, old.shown);
             from = from.saturating_add(count);
-            if !line.kept && (line.away.is_none() || line.read) {
+            if line.kept.is_none() && (line.away.is_none() || line.read) {
                 continue;
             }
             let taken = std::mem::replace(old, Line::new(old.goal.clone()));
             let come = std::mem::replace(line, taken);
             line.ran |= come.ran;
+            if come.kept != Some(Kept::Left) {
+                line.before = line.read;
+                // Why it was not read is said beside what stays.
+                if let Some(mut halted) = come.halted {
+                    if line.read {
+                        halted.report.message = not_again();
+                    }
+                    line.halted = Some(halted);
+                }
+            }
             // What came of it before it broke off is a part of what was there.
             for _ in 0..come.shown {
                 let _ = self.rows.remove(start);
@@ -555,6 +588,8 @@ pub struct Several {
     recounts: bool,
     asks: Option<LargeRead>,
     confirmed: Option<LargeRead>,
+    /// The only target that was asked last, when not all of them were.
+    alone: Option<usize>,
     /// Why nothing was run, or not anew.
     pub halted: Option<Halted>,
     columns: Arc<Vec<Column>>,
@@ -647,6 +682,7 @@ impl Several {
             recounts: false,
             asks: None,
             confirmed: None,
+            alone: None,
             halted: None,
             columns: Arc::default(),
             arranged,
@@ -783,8 +819,36 @@ impl Several {
     /// target on which the query never ran runs now, whatever asks for it (FS-055).
     pub(super) fn read(&mut self, engine: &Reader, connections: &Connections, run: bool) {
         self.confirmed = None;
+        self.alone = None;
         self.is_run = run;
         self.send(engine, connections);
+    }
+
+    /// Asks for the target `at` alone, as [`Several::read`] asks for all of them: what there is of
+    /// the others stays, and nothing is asked of them.
+    pub(super) fn read_alone(&mut self, engine: &Reader, connections: &Connections, at: usize) {
+        if self.can_read_alone(at) {
+            self.confirmed = None;
+            self.alone = Some(at);
+            self.is_run = false;
+            self.send(engine, connections);
+        }
+    }
+
+    /// Whether the target `at` can be read by itself: it was not read, or not when the others were
+    /// asked last.
+    #[must_use]
+    pub fn can_read_alone(&self, at: usize) -> bool {
+        let line = self.shown.lines.get(at).filter(|line| {
+            let is_open = !line.gone && line.away.is_none() && !line.is_loading();
+            is_open && (!line.read || line.before)
+        });
+        let settled = self.halted.is_none() || self.shown.lines.iter().any(Line::is_read);
+        line.is_some()
+            && settled
+            && self.plan.is_some()
+            && !self.is_running()
+            && self.asks.is_none()
     }
 
     fn send(&mut self, engine: &Reader, connections: &Connections) {
@@ -805,9 +869,13 @@ impl Several {
         let mut targets = Vec::new();
         let mut never_ran = false;
         for (at, (line, before)) in lines.iter_mut().zip(&self.shown.lines).enumerate() {
+            if self.alone.is_some_and(|alone| alone != at) {
+                line.kept = Some(Kept::Left);
+                continue;
+            }
             let project = connections.get(&line.goal.connection);
             if project.is_none() && !line.gone {
-                line.kept = true;
+                line.kept = Some(Kept::Away);
                 line.away = connections.view(&line.goal.connection).err();
             }
             line.this =
@@ -867,6 +935,18 @@ impl Several {
         }
         let mut left = lines().filter(|line| !connections.is_removed(&line.goal.connection));
         connections.view(&left.next()?.goal.connection).err()
+    }
+
+    /// The only target that was asked last, when not all of them were.
+    #[must_use]
+    pub(super) const fn alone(&self) -> Option<usize> {
+        self.alone
+    }
+
+    /// How many targets were asked together last.
+    #[must_use]
+    pub(super) fn asked_now(&self) -> usize {
+        self.alone.map_or(self.shown.lines.len(), |_| 1)
     }
 
     /// The target that asks before a large read, when not all of them do together.
@@ -1270,7 +1350,7 @@ impl Several {
             if let Some(page) = target.page {
                 line.take_page(page);
             } else if let Some(error) = target.error {
-                line.kept = error.code == UNKNOWN.as_str();
+                line.kept = (error.code == UNKNOWN.as_str()).then_some(Kept::Away);
                 line.refuse(&error.source, refusal_of(&error));
             }
         }
@@ -1634,10 +1714,13 @@ impl Several {
         let lines = &self.shown.lines;
         let failed = |line: &&Line| {
             let away = line.away.is_some() && !line.read;
-            line.halted.is_some() || line.gone || line.not_read || away
+            line.halted.is_some() || line.gone || line.not_read || line.before || away
         };
         (
-            lines.iter().filter(|line| line.read).count(),
+            lines
+                .iter()
+                .filter(|line| line.read && !line.before)
+                .count(),
             lines.iter().filter(failed).count(),
         )
     }

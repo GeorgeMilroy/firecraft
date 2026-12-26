@@ -199,7 +199,7 @@ impl AppView {
         let width = wide(prepared.widest.saturating_add(4), &theme) + theme.shell.indent;
         let columns = vec![Column::new(LINE, tr!("JSON"), width).fills()];
         let rows = Rc::new(Lines::new(&json, prepared.clone()));
-        let typed = form == JsonForm::Typed;
+        let (typed, large) = (form == JsonForm::Typed, json.is_large());
         if let Some(before) = text {
             before.lines.update(cx, |lines, cx| {
                 lines.set_columns(columns, cx);
@@ -211,6 +211,7 @@ impl AppView {
             return Body::Json {
                 text: lines.into(),
                 typed,
+                large,
             };
         }
         let bars = [tr!("Lines").into(), tr!("Lines, across").into()];
@@ -235,6 +236,7 @@ impl AppView {
         Body::Json {
             text: lines.into(),
             typed,
+            large,
         }
     }
 

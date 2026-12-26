@@ -69,8 +69,13 @@ pub enum Body {
     /// The fields, with the filter over them.
     #[default]
     Fields,
-    /// The row as JSON, with its types or without them.
-    Json { text: AnyView, typed: bool },
+    /// The row as JSON, with its types or without them. A `large` one is drawn without colors and
+    /// folding (UX-111).
+    Json {
+        text: AnyView,
+        typed: bool,
+        large: bool,
+    },
     /// What is known of the row besides its fields.
     Facts(AnyView),
 }
@@ -615,7 +620,7 @@ impl Details {
     }
 
     /// The line over the JSON: which JSON it is, copying it, and editing it.
-    fn json_line(&self, typed: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn json_line(&self, typed: bool, large: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let choose = cx.listener(|_, at: &usize, _, cx| cx.emit(Opened::Typed(*at == 0)));
         let forms = vec![
             Item::new("typed", tr!("Typed")),
@@ -637,7 +642,14 @@ impl Details {
                 .usable(usable.clone())
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Opened::EditJson)))
         });
-        let said = (!typed).then(|| tr!("Plain JSON loses the types of values."));
+        let lossy = (!typed).then(|| {
+            let said = tr!("Plain JSON loses the types of values.");
+            ("details-plain", said, theme.colors.text_secondary)
+        });
+        let large = large.then(|| {
+            let said = tr!("The text is above 1 MiB, so it is drawn without colors and folding.");
+            ("details-large", said, theme.colors.warning)
+        });
         let line = div().flex_none().w_full().flex().flex_wrap().items_center();
         line.gap(theme.space.xs)
             .p(theme.space.s)
@@ -646,12 +658,12 @@ impl Details {
             .child(forms)
             .child(copy)
             .children(edit)
-            .children(said.map(|said| {
+            .children(large.into_iter().chain(lossy).map(|(id, said, ink)| {
                 div()
-                    .id("details-plain")
+                    .id(id)
                     .semantics(Role::Label, said.clone(), States::default())
                     .typeset(Type::Caption, theme)
-                    .text_color(theme.colors.text_secondary)
+                    .text_color(ink)
                     .child(said)
             }))
     }
@@ -764,8 +776,9 @@ impl Render for Details {
             }));
         let whole = match &self.body {
             Body::Fields => None,
-            Body::Json { text, typed } => {
-                let (text, line) = (text.clone(), self.json_line(*typed, &theme, cx));
+            Body::Json { text, typed, large } => {
+                let line = self.json_line(*typed, *large, &theme, cx);
+                let text = text.clone();
                 Some(
                     div()
                         .size_full()

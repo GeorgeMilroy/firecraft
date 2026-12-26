@@ -224,6 +224,23 @@ fn a_document_close_to_its_limit_says_so_beside_the_table_and_where_it_is_edited
 }
 
 #[test]
+fn json_above_a_mebibyte_says_in_the_details_too_that_it_is_drawn_plainly() {
+    covers!(UI: "UX-111", "FS-027");
+    let rig = stocked();
+    let flags = vec![json!({"booleanValue": true}); 150_000];
+    let fields = json!({"flags": {"arrayValue": {"values": flags}}});
+    rig.network
+        .firestore(|firestore| firestore.put(DEFAULT, "users/flags", fields));
+    let mut stage = beside(&rig, "ada");
+    show(&rig, &mut stage, "JSON");
+    let said = "The text is above 1 MiB, so it is drawn without colors and folding.";
+    assert!(!says(&mut stage, said));
+    select(&rig, &mut stage, "flags");
+    assert_says(&mut stage, said);
+    assert!(has(&mut stage, "Button", "Copy all"));
+}
+
+#[test]
 fn a_press_anywhere_draws_nothing_again_when_no_edge_was_dragged() {
     covers!(UI: "UX-120");
     let rig = stocked();

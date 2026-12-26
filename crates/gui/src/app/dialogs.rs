@@ -28,6 +28,7 @@ use firecraft_ui_core::app::home::SavedWith;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::view::Load;
 use firecraft_ui_core::app::{connections, importing, importing::environment_of};
+use firecraft_ui_core::dates::number;
 use firecraft_ui_core::status::Status;
 use firecraft_ui_core::wire;
 use gpui::prelude::*;
@@ -82,7 +83,7 @@ fn read_facts(question: &Question) -> Vec<(String, String, Type)> {
             spot.path().unwrap_or_default().to_owned(),
             Type::MonoSmall,
         ),
-        (tr!("Read so far"), read.loaded.to_string(), Type::MonoSmall),
+        (tr!("Read so far"), number(read.loaded), Type::MonoSmall),
         (
             tr!("The next page"),
             tr!(

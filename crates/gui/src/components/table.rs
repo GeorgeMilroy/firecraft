@@ -35,6 +35,7 @@ use super::value::Value;
 use super::{Look, Use, inner_ring, is_ringed};
 use firecraft_i18n::tr;
 use firecraft_ui_core::data_views::search::Found;
+use firecraft_ui_core::dates::number;
 use firecraft_ui_core::tokens::data::FIND_FRAMES;
 
 use crate::icons::{DataIcon, Draw as _, Icon, draw_glyph as glyph};
@@ -670,7 +671,8 @@ fn line_height(step: Type, theme: &Theme) -> f32 {
 
 /// The width that the numbers of `rows` rows take.
 fn gutter(most: usize, theme: &Theme) -> f64 {
-    let digits = most.max(1).to_string().chars().map(|_| DIGIT).sum::<f32>();
+    // The signs between groups of digits are no wider than a digit.
+    let digits = number(most.max(1)).chars().map(|_| DIGIT).sum::<f32>();
     let size = f32::from(Type::MonoSmall.size(theme));
     f64::from(digits * size + 2.0 * f32::from(theme.space.s))
 }
@@ -2419,7 +2421,7 @@ impl Draw<'_> {
             .name(row)
             .or_else(named)
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| SharedString::from(row.saturating_add(1).to_string()));
+            .unwrap_or_else(|| SharedString::from(number(row.saturating_add(1))));
         div()
             .id(("row", row))
             .semantics(Role::Row, first, States::default())
@@ -2463,7 +2465,7 @@ impl Draw<'_> {
                         .border_color(c.border)
                         .typeset(Type::MonoSmall, theme)
                         .text_color(c.text_muted)
-                        .child(self.table.rows.number(row).to_string()),
+                        .child(number(self.table.rows.number(row))),
                 )
             })
             .children(self.columns(|at| self.cell(row, at)))

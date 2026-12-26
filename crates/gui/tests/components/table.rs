@@ -523,3 +523,33 @@ fn what_is_selected_all_at_once_is_known_from_what_is_picked() {
     stage.press("secondary-home shift-secondary-end");
     assert!(!all(&mut stage));
 }
+
+/// Rows with nothing in them.
+struct Blank;
+
+impl Rows for Blank {
+    fn count(&self) -> usize {
+        1_234
+    }
+
+    fn cell(&self, _: usize, _: &str) -> Cell {
+        Cell::default()
+    }
+}
+
+/// A row without a name is named by its number, whose digits are in groups as every number of the
+/// interface.
+#[test]
+fn the_number_of_a_row_is_grouped_as_settings_say() {
+    covers!(UI: "ARC-094");
+    for (grouped, name) in [(false, "1234"), (true, "1,234")] {
+        firecraft_i18n::group_digits(grouped);
+        let mut stage = stage(1, 1, &Rc::default());
+        stage.change(|page, _, cx| {
+            page.table
+                .update(cx, |table, cx| table.set_rows(Rc::new(Blank), cx));
+        });
+        stage.press("tab secondary-end");
+        assert!(stage.tree().find("Row", name).is_some(), "{name}");
+    }
+}

@@ -441,7 +441,11 @@ mod written {
             form.set_draft(id, Draft::Array((0..31).map(whole).collect()));
         });
         let problems = &checked(&builder).problems;
-        assert!(problems[0].message.contains("31 values") && problems[0].at == At::Value(id));
+        let said = "The list has 31 values; in takes at most 30.";
+        assert_eq!(
+            (&*problems[0].message, problems[0].at),
+            (said, At::Value(id))
+        );
         // An Enterprise database is warned of, and may be asked.
         let enterprise = builder.checked(Edition::Enterprise);
         assert_eq!(enterprise.problems[0].severity, Severity::Warning);

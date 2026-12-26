@@ -5,9 +5,10 @@ use std::collections::BTreeSet;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::query::{
-    Aggregation, AggregationFunction, Condition, Cursor, Filter, GroupOperator, MAX_LIMIT, Operand,
-    ParentSegment, Query, QueryRule, QueryViolation, Target, added_orders, between,
-    document_name_value, fields_that_must_exist, is_parameter_name, query_violations, starts_with,
+    Aggregation, AggregationFunction, Condition, Cursor, FieldOperator, Filter, GroupOperator,
+    MAX_LIMIT, Operand, ParentSegment, Query, QueryRule, QueryViolation, Target, added_orders,
+    between, document_name_value, fields_that_must_exist, is_parameter_name, query_violations,
+    starts_with,
 };
 use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Kind, Value};
 
@@ -409,12 +410,18 @@ pub(in crate::app::front::firestore) fn is_unfilled(draft: &Draft) -> bool {
 pub fn rule_words(violation: &QueryViolation) -> String {
     let found = violation.found.unwrap_or_default().to_string();
     let limit = violation.limit.unwrap_or_default().to_string();
-    match violation.rule {
-        QueryRule::InValues | QueryRule::ArrayContainsAnyValues | QueryRule::NotInValues => tr!(
-            "The list has {found} values; this operator takes at most {limit}.",
+    let too_many = |operator: FieldOperator| {
+        tr!(
+            "The list has {found} values; {operator} takes at most {limit}.",
             found = found,
+            operator = operator.symbol().as_str(),
             limit = limit
-        ),
+        )
+    };
+    match violation.rule {
+        QueryRule::InValues => too_many(FieldOperator::In),
+        QueryRule::ArrayContainsAnyValues => too_many(FieldOperator::ArrayContainsAny),
+        QueryRule::NotInValues => too_many(FieldOperator::NotIn),
         QueryRule::Disjunctions => tr!(
             "The query comes to {found} alternatives; Firestore takes at most {limit}. Each \
              value of in and array-contains-any counts as one.",

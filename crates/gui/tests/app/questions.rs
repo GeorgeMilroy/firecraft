@@ -271,7 +271,7 @@ fn with_account(rig: &Rig) -> (Stage<AppView>, String) {
 /// The engine may still hold a connection that the list cannot show: it goes with the account too.
 #[test]
 fn signing_out_names_a_connection_that_cannot_be_read_and_stays_possible() {
-    covers!(UI: "CON-106", "LOC-015");
+    covers!(UI: "CON-106");
     for asked_before in [false, true] {
         let rig = Rig::open();
         let (mut stage, name) = with_account(&rig);

@@ -35,7 +35,7 @@ fn slash(theme: &Theme) -> Div {
     words("/", Type::Small, theme.colors.text_muted, theme).flex_none()
 }
 
-fn cannot_be_read() -> String {
+pub(super) fn cannot_be_read() -> String {
     tr!("Cannot be read")
 }
 

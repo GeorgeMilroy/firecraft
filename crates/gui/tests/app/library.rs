@@ -318,6 +318,49 @@ fn a_query_is_saved_in_a_folder_opened_and_changed() {
     assert!(!items(&mut stage).contains(&"Over forty".to_owned()));
 }
 
+/// A saved query whose connection only cannot be read now is not said to be without one: the
+/// navigator, its menu and the palette say that it cannot be read.
+#[test]
+fn a_saved_query_whose_connection_cannot_be_read_says_so() {
+    covers!(UI: "FS-056", "UX-083");
+    let rig = stocked();
+    let mut stage = after_saves(&rig);
+    dismissed(&rig, &mut stage);
+    stage.change(|view, _, cx| view.lose_connection("Shop, live", cx));
+    rig.looks(&mut stage);
+    rig.settle(&mut stage);
+    let why = "The connection cannot be read, or it is not saved any more";
+    let gone = "not here any more";
+    let entry = stage.tree().starting("TreeItem", "Over forty");
+    let said = format!("{} {} {}", entry.name, entry.value, entry.description);
+    assert!(
+        !said.contains(gone) && !said.contains("No connection"),
+        "{said}"
+    );
+    assert!(said.contains(why), "{said}");
+    menu_of(&rig, &mut stage, "TreeItem", "Over forty");
+    for name in ["Open in the builder", "Run"] {
+        let offer = last(&mut stage, "MenuItem", name);
+        assert!(offer.disabled && offer.description.contains(why), "{offer}");
+    }
+    rig.press(&mut stage, "escape");
+    // The palette has it too, and opening it from there says why it is not opened.
+    rig.press(&mut stage, "secondary-k");
+    stage.enter("Over forty");
+    rig.settle(&mut stage);
+    let tree = stage.tree();
+    let found = tree.all("ListBoxOption").find(|it| {
+        let said = format!("{} {}", it.name, it.description);
+        said.contains("Over forty") && said.contains("Cannot be read")
+    });
+    let found = found.unwrap_or_else(|| panic!("{:?}", tree.nodes)).clone();
+    rig.network.forget_sent();
+    stage.click(&found);
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, why));
+    assert!(rig.network.sent().is_empty());
+}
+
 /// A query is saved for the connection that its tab was of when the form was opened. What was typed
 /// stays, and the query can be saved for every connection instead.
 #[test]

@@ -5,12 +5,12 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use firecraft_engine::commands::saved_queries::ScopeView;
+use firecraft_engine::commands::saved_queries::{DatabaseView, ScopeView};
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, has_place};
+use firecraft_ui_core::app::front::firestore::library::{LibraryDeed, no_place};
 use firecraft_ui_core::app::front::firestore::spot::SpotKind;
 use firecraft_ui_core::app::front::palette::{Entry, Group};
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -25,7 +25,9 @@ use gpui::{
 };
 
 use super::AppView;
+use super::bar::cannot_be_read;
 use super::firestore::navigator::{icon_of, icon_of_place};
+use super::firestore::several::unread_connection;
 use super::offers::{Act, Deed, Offer, about, alone};
 use super::parts::short;
 use crate::components::button::{Button, Height, Kind};
@@ -408,7 +410,10 @@ impl AppView {
     fn offer_kept(&self, all: &mut Collected) {
         let front = &self.front;
         let named = |id: &str| {
-            let view = front.connections.known(id)?;
+            let Some(view) = front.connections.known(id) else {
+                let unread = front.connections.unread(id);
+                return unread.map(|_| unread_connection());
+            };
             let environment = connections::environment(view).name();
             Some(tr!(
                 "{connection} · {environment}",
@@ -435,15 +440,23 @@ impl AppView {
         let library = &front.firestore.library;
         let saved = library.saved().and_then(Load::ready);
         for query in saved.into_iter().flat_map(|saved| &saved.queries) {
-            if !has_place(query) {
+            // Opening one whose connection only cannot be read now says why.
+            let away = no_place(query, &front.connections);
+            if away.as_ref().is_some_and(|away| away.unread.is_none()) {
                 continue;
             }
             let place = match &query.scope {
                 ScopeView::All => Some(tr!("Every connection")),
                 ScopeView::Connection(on) => named(&on.id),
                 ScopeView::Databases(on) => {
-                    let mut on = on.iter().filter(|on| on.unresolved.is_none());
-                    on.next().and_then(|on| named(&on.connection))
+                    let is_there = |on: &&DatabaseView| {
+                        away.is_some()
+                            || on.unresolved.is_none()
+                                && front.connections.unread(&on.connection).is_none()
+                    };
+                    on.iter()
+                        .filter(is_there)
+                        .find_map(|on| named(&on.connection))
                 }
             };
             let target = query.query.target.as_ref();
@@ -451,6 +464,7 @@ impl AppView {
                 (!query.folder.is_empty()).then(|| query.folder.clone()),
                 target.map(|target| inert(&target.path).0),
                 place,
+                away.map(|_| cannot_be_read()),
             ];
             let parts: Vec<String> = parts.into_iter().flatten().collect();
             let id = query.id.clone();

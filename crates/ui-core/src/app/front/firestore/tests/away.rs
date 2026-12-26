@@ -5,15 +5,19 @@
 mod a_connection_that_cannot_be_read {
     use firecraft_engine::Caller;
     use firecraft_engine::commands::connections::{Remove, RemoveParams};
+    use firecraft_engine::commands::saved_queries::{
+        DatabaseParams, Save, SaveParams, ScopeParams,
+    };
     use firecraft_engine::commands::settings::{
         Choice, ConnectionChoice, Export, ExportParams, FileSection, Import, ImportParams,
     };
     use firecraft_model::{Category, Error, error_code};
     use firecraft_testkit::covers;
+    use serde_json::json;
 
     use super::super::{Action, Reading, Rig, TabId, Why};
     use crate::app::front::editing::Move;
-    use crate::app::front::firestore::library::LibraryDeed;
+    use crate::app::front::firestore::library::{LibraryDeed, no_place};
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::words::{Sought, refusal};
     use crate::data_views::rows::More;
@@ -216,6 +220,85 @@ mod a_connection_that_cannot_be_read {
         let line = &rig.result().lines()[1];
         assert!(line.away().is_none() && !line.gone);
         assert_eq!(rig.rows_of().len(), 6);
+    }
+
+    #[test]
+    fn is_skipped_with_the_reason_where_a_saved_query_runs_and_leaves_no_other_in_its_place() {
+        covers!("LOC-015", "FS-056", "FS-212");
+        let (mut rig, _, second) = on_two(3);
+        let of = |connection: &str| DatabaseParams {
+            connection: connection.to_owned(),
+            database: DEFAULT.to_owned(),
+        };
+        let save = |rig: &Rig, scope: ScopeParams| {
+            let query = json!({"firecraft": "query", "formatVersion": 1, "parent": "",
+                "structuredQuery": {"from": [{"collectionId": "orders"}]}});
+            rig.call::<Save>(SaveParams {
+                name: Some(String::from("Both")),
+                scope: Some(scope),
+                query: Some(query),
+                ..Default::default()
+            })
+            .id
+        };
+        let both = vec![of(&second), of(&rig.connection)];
+        let id = save(&rig, ScopeParams::Databases(both));
+        let alone = save(&rig, ScopeParams::Connection(second.clone()));
+        rig.read(Reading::Library(LibraryDeed::ReadAgain));
+        let place_of = |rig: &Rig, id: &str| {
+            let library = &rig.front.firestore.library;
+            no_place(library.query(id).unwrap(), &rig.front.connections)
+        };
+        let place = |rig: &Rig| place_of(rig, &id);
+        rig.read(Reading::Open(Spot::database(&second, DEFAULT).at("orders")));
+        rig.front.connections.lose_one(&second);
+        rig.settle();
+        assert!(place(&rig).is_none(), "one of them is there");
+        assert!(place_of(&rig, &alone).unwrap().why().starts_with(PART));
+        rig.forget();
+        rig.read(Reading::Library(LibraryDeed::RunOnScope(id.clone())));
+        let choosing = rig.front.firestore.choosing.as_ref().unwrap();
+        let (listed, _) = choosing.databases.listed();
+        let why = listed.iter().find_map(|(_, pick)| pick.why_not.clone());
+        let why = why.unwrap();
+        assert!(why.starts_with(&format!("Skipped. {PART}")), "{why}");
+        rig.read(Reading::RunOnTargets(false));
+        // The database in front is one that it is saved for: no other is read in its place, and
+        // where to run it is asked.
+        let open = |run| {
+            let id = id.clone();
+            Reading::Library(LibraryDeed::OpenSaved { id, run })
+        };
+        rig.read(open(false));
+        let problem = rig.front.firestore.library.problem.take().unwrap();
+        assert!(problem.message.contains(PART), "{}", problem.message);
+        rig.read(open(true));
+        assert!(rig.front.firestore.choosing.is_some());
+        rig.read(Reading::RunOnTargets(false));
+        assert_eq!(rig.sent(), 0);
+        // With none of them there, it says why, and not that they are gone.
+        rig.front.connections.lose(true);
+        rig.settle();
+        let why = place(&rig).unwrap().why();
+        assert_eq!(why, WHOLE);
+    }
+
+    #[test]
+    fn keeps_the_page_size_and_the_question_for_a_key_that_are_of_it() {
+        covers!("LOC-015", "UX-024");
+        for whole in [false, true] {
+            let mut rig = Rig::with_users(1);
+            let tab = rig.open("users");
+            let id = rig.connection.clone();
+            let view = rig.front.connections.get(&id).unwrap().clone();
+            rig.front.saving.target = Some(view);
+            rig.front.connections.lose(whole);
+            let _ = rig.front.firestore.set_page_size(tab, Some(20));
+            rig.settle();
+            let detail = &rig.front.workspace.tab(tab).unwrap().visit().detail;
+            assert_eq!(detail.page_size, Some(20));
+            assert!(rig.front.saving.target.is_some());
+        }
     }
 
     #[test]

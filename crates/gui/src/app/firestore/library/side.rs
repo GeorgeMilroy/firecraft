@@ -4,15 +4,17 @@
 use firecraft_engine::commands::saved_queries::{SavedQueryView, ScopeView};
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::front::Front;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::library::{
-    Doomed, Exported, Library, LibraryDeed, Naming, has_place, session_words,
+    Doomed, Exported, LibraryDeed, Naming, no_place, session_words,
 };
 use firecraft_ui_core::app::view::Load;
 use gpui::{Context, Window};
 use std::collections::BTreeMap;
 
 use super::super::super::AppView;
+use super::super::super::bar::cannot_be_read;
 use super::super::super::offers::{Deed, Does, Offer};
 use super::super::navigator::{Fitting, Items, Say, Stands};
 use super::super::tab::read;
@@ -39,7 +41,8 @@ impl<'a> Folder<'a> {
         folder.queries.push(query);
     }
 
-    fn items(&self, path: &str, level: usize, library: &Library, all: bool, items: &mut Items) {
+    fn items(&self, path: &str, level: usize, front: &Front, all: bool, items: &mut Items) {
+        let library = &front.firestore.library;
         let inner = level.saturating_add(1);
         for (name, folder) in &self.folders {
             let path = if path.is_empty() {
@@ -53,7 +56,7 @@ impl<'a> Folder<'a> {
             let stands = Stands::Folder(path.clone());
             items.push(level, None, node.open(open), Some(stands));
             if open {
-                folder.items(&path, inner, library, all, items);
+                folder.items(&path, inner, front, all, items);
             }
         }
         for query in &self.queries {
@@ -63,11 +66,15 @@ impl<'a> Folder<'a> {
                 Icon::Star,
             )
             .leads();
-            let node = if has_place(query) {
-                node
-            } else {
-                node.detail(tr!("No connection"))
-                    .hint(tr!("The connection it was saved for is not here any more."))
+            let node = match no_place(query, &front.connections) {
+                None => node,
+                Some(gone) => node
+                    .detail(if gone.unread.is_some() {
+                        cannot_be_read()
+                    } else {
+                        tr!("No connection")
+                    })
+                    .hint(gone.why()),
             };
             items.push(level, None, node, Some(Stands::Saved(query.id.clone())));
         }
@@ -97,7 +104,7 @@ impl AppView {
             Some(Load::Ready(saved)) => {
                 let mut root = Folder::default();
                 library.saved_for(&view.id).for_each(|it| root.put(it));
-                root.items("", 0, library, !typed.is_empty(), &mut items);
+                root.items("", 0, &self.front, !typed.is_empty(), &mut items);
                 if saved.session_only && !saved.queries.is_empty() {
                     let said = session_words();
                     items.say(Say::Note, "session", 0, &said, Icon::Info, Tone::Neutral);
@@ -120,10 +127,7 @@ impl AppView {
         let Some(query) = self.front.firestore.library.query(id) else {
             return Vec::new();
         };
-        let gone = || {
-            (!has_place(query))
-                .then(|| tr!("The connection it was saved for is not here any more."))
-        };
+        let gone = || no_place(query, &self.front.connections).map(|gone| gone.why());
         let open = |run: bool| {
             let id = id.to_owned();
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {

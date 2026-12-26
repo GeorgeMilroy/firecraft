@@ -647,9 +647,15 @@ fn place_for(
     used: &DatabaseUse,
     named: Option<String>,
     front: Option<&InFront>,
+    connections: &Connections,
 ) -> Result<(String, Option<String>), String> {
-    let gone =
-        || tr!("The query was not opened: its connection is not saved any more, or none is open.");
+    let not_opened = |why: String| tr!("The query was not opened. {why}", why = why);
+    let gone = || match unread_in(scope, connections) {
+        Some(why) => not_opened(why),
+        None => {
+            tr!("The query was not opened: its connection is not saved any more, or none is open.")
+        }
+    };
     let here = front.and_then(|front| front.spot.as_ref());
     let here = here.map(|spot| (spot.connection.as_str(), spot.database.as_str()));
     match scope {
@@ -663,7 +669,15 @@ fn place_for(
             let database = named.or_else(|| here.map(|(_, it)| it.to_owned()));
             Ok((on.id.clone(), database))
         }
-        ScopeView::Databases(_) => {
+        ScopeView::Databases(scope) => {
+            // Where the user looks is not left for another database that costs reads.
+            let looked_at = scope
+                .iter()
+                .any(|on| here == Some((on.connection.as_str(), on.database.as_str())));
+            let away = here.filter(|_| looked_at);
+            if let Some(why) = away.and_then(|(connection, _)| connections.unread(connection)) {
+                return Err(not_opened(why));
+            }
             let all = used.runs_on.iter();
             let all: Vec<(&str, &str)> = all
                 .filter_map(|on| Some((on.connection.as_deref()?, on.database.as_deref()?)))
@@ -706,6 +720,47 @@ pub fn has_place(query: &SavedQueryView) -> bool {
         ScopeView::All => true,
         ScopeView::Connection(on) => on.unresolved.is_none(),
         ScopeView::Databases(all) => all.iter().any(|on| on.unresolved.is_none()),
+    }
+}
+
+/// Why `query` can run on no connection now.
+pub struct NoPlace {
+    /// Its connection only cannot be read now, or one of them (LOC-015), and why.
+    pub unread: Option<String>,
+}
+
+impl NoPlace {
+    /// Why, in a sentence.
+    #[must_use]
+    pub fn why(&self) -> String {
+        self.unread
+            .clone()
+            .unwrap_or_else(|| tr!("The connection it was saved for is not here any more."))
+    }
+}
+
+/// Why none of `connections` is there on which `query` can run; none when one is.
+#[must_use]
+pub fn no_place(query: &SavedQueryView, connections: &Connections) -> Option<NoPlace> {
+    let unread = unread_in(&query.scope, connections);
+    let is_there = match &query.scope {
+        ScopeView::Databases(all) => all
+            .iter()
+            .any(|on| on.unresolved.is_none() && connections.unread(&on.connection).is_none()),
+        _ => has_place(query) && unread.is_none(),
+    };
+    (!is_there).then_some(NoPlace { unread })
+}
+
+/// Why one of the connections of `scope` cannot be read now; none when none is only that.
+fn unread_in(scope: &ScopeView, connections: &Connections) -> Option<String> {
+    match scope {
+        ScopeView::All => None,
+        ScopeView::Connection(on) => connections.unread(&on.id),
+        ScopeView::Databases(all) => {
+            let mut all = all.iter();
+            all.find_map(|on| connections.unread(&on.connection))
+        }
     }
 }
 
@@ -897,7 +952,7 @@ impl Library {
         self.follow_quick(engine, &mut news);
         // What was just changed is read again at once: nothing else may wake the interface.
         self.read(engine, state, shown);
-        (self.follow_opening(), news)
+        (self.follow_opening(known), news)
     }
 
     /// Reads what is shown and was not read, or may have changed since.
@@ -1004,7 +1059,7 @@ impl Library {
         }
     }
 
-    fn follow_opening(&mut self) -> Option<Found> {
+    fn follow_opening(&mut self, connections: &Connections) -> Option<Found> {
         let opening = self.opening.as_mut()?;
         let found = match &mut opening.fetch {
             Fetch::Run(running) => ended(running)?.map(|got| {
@@ -1016,13 +1071,16 @@ impl Library {
                 let query = read_query(got.text.as_bytes()).ok();
                 let named = query.as_ref().and_then(|query| query.database.clone());
                 let (saved, front) = (got.saved, opening.front.as_ref());
-                let mut place = place_for(&saved.scope, &saved.databases, named, front);
+                let mut place =
+                    place_for(&saved.scope, &saved.databases, named, front, connections);
                 let mut scope = None;
                 if let ScopeView::Databases(all) = &saved.scope
                     && opening.run
                     && all.len() > 1
                     && (opening.on_scope || place.is_err())
-                    && let Some(first) = all.iter().find(|on| on.unresolved.is_none())
+                    && let Some(first) = all.iter().find(|on| {
+                        on.unresolved.is_none() && connections.unread(&on.connection).is_none()
+                    })
                 {
                     place = Ok((first.connection.clone(), Some(first.database.clone())));
                     scope = Some(all.clone());

@@ -10,7 +10,7 @@ use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::{Place, TabId};
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json_state::{JsonSource, JsonViewState, Prepared};
-use firecraft_ui_core::data_views::value::full_text;
+use firecraft_ui_core::data_views::value::{approximately_label, show_whole};
 use firecraft_ui_core::tokens::data::LARGE_VALUE_BYTES;
 use gpui::prelude::*;
 use gpui::{
@@ -25,6 +25,7 @@ use super::panes::{Held, Surface, input, wide};
 use super::show::{LINE, Lines, copied};
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
+use crate::components::details::approximately;
 use crate::components::popup::{self, Opener, list_height, walk};
 use crate::components::table::{Cell, Column, Event, Rows, Table};
 use crate::icons::Icon;
@@ -45,6 +46,8 @@ pub(in crate::app) struct Open {
     opener: Opener,
     title: String,
     kind: String,
+    /// It is not shown exactly.
+    approximate: bool,
     /// Too large to be colored and folded.
     large: bool,
     /// What a copy takes: the exact value (UX-066).
@@ -201,6 +204,7 @@ impl AppView {
             document = short(document.id())
         );
         let holds = matches!(value, Value::Map(_) | Value::Array(_));
+        let mut approximate = false;
         let mut json = None;
         let mut text = None;
         let (rows, width, large): (Rc<dyn Rows>, f32, bool) = if holds {
@@ -213,7 +217,9 @@ impl AppView {
             json = Some((state, prepared));
             (rows, width, large)
         } else {
-            let whole: Rc<str> = full_text(value, &show.context()).into();
+            let shown = show_whole(value, &show.context());
+            approximate = !shown.approximate.is_empty();
+            let whole: Rc<str> = shown.text.into();
             let large = whole.len() > LARGE_VALUE_BYTES;
             let most = letters_across(&theme, window);
             let rows = Rc::new(Wrapped::new(whole.clone(), most));
@@ -241,6 +247,7 @@ impl AppView {
             opener,
             title,
             kind: type_name(value.kind()),
+            approximate,
             large,
             copies: copied(Some(value), &show),
             json,
@@ -334,7 +341,11 @@ impl AppView {
                     ..States::default()
                 },
             )
-            .described(open.kind.clone())
+            .described(if open.approximate {
+                format!("{}\n{}", open.kind, approximately_label())
+            } else {
+                open.kind.clone()
+            })
             .track_focus(&open.place)
             .occlude()
             .w(panel_width(theme, window))
@@ -367,6 +378,7 @@ impl AppView {
                     .child(copy)
                     .child(close),
             )
+            .children(open.approximate.then(|| approximately(theme)))
             .children(warning.map(|text| say(&text, Type::Small, c.warning, theme)))
             .child(
                 div()

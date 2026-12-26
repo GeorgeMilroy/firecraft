@@ -21,14 +21,16 @@ use super::field::{self, Breaks, TextField};
 use super::inview::{self, Column, Piece};
 use super::scroll::ScrollArea;
 use super::table::frame_around;
+use super::tooltip::{Tip, attach};
 use super::value::{Value, json};
-use crate::icons::Icon;
+use crate::icons::{DataIcon, Draw as _, Icon};
 use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, capitals, inert, inert_lines};
 use crate::theme::Theme;
 use firecraft_i18n::tr;
 use firecraft_ui_core::data_views::search::Found;
+use firecraft_ui_core::data_views::value::approximately_label;
 use firecraft_ui_core::shortcuts;
 
 /// How many fields are measured for the height of all of them.
@@ -81,6 +83,22 @@ pub struct Field {
     text: SharedString,
     value: Option<Value>,
     link: Option<SharedString>,
+    /// What there is to say of the value besides its type.
+    about: Option<SharedString>,
+    /// It is not shown exactly, which `about` explains.
+    approximate: bool,
+}
+
+/// The line that says that the value above or below it is not shown exactly (UX-066).
+pub(crate) fn approximately(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(theme.space.xs)
+        .typeset(Type::Caption, theme)
+        .text_color(theme.colors.text_secondary)
+        .child(DataIcon::Approximate.draw(theme.icon_xs, theme.colors.warning))
+        .child(approximately_label())
 }
 
 impl Field {
@@ -98,6 +116,8 @@ impl Field {
             text: text.into(),
             value: Some(value),
             link: None,
+            about: None,
+            approximate: false,
         }
     }
 
@@ -114,6 +134,26 @@ impl Field {
             text: text.into(),
             value: None,
             link: None,
+            about: None,
+            approximate: false,
+        }
+    }
+
+    /// Says `about` of the value: the same time in another zone, for example.
+    #[must_use]
+    pub fn about(self, about: impl Into<SharedString>) -> Self {
+        Self {
+            about: Some(about.into()),
+            ..self
+        }
+    }
+
+    /// Is marked as not shown exactly, for the reasons in `about` (UX-066).
+    #[must_use]
+    pub fn approximate(self, about: impl Into<SharedString>) -> Self {
+        Self {
+            approximate: true,
+            ..self.about(about)
         }
     }
 
@@ -142,15 +182,19 @@ impl Field {
         cx: &Context<Details>,
     ) -> Stateful<Div> {
         let c = theme.colors;
+        let mut said = self.kind.to_string();
+        if let Some(about) = &self.about {
+            said = format!("{said}\n{about}");
+        }
+        if found.contains(&Found::Current) {
+            said = tr!("Current match. {about}", about = said.as_str());
+        }
+        let tip = self.about.clone().map(Tip::new);
         div()
             .id(("field", at))
             .relative()
             .semantics(Role::Label, self.name.clone(), States::default())
-            .described(if found.contains(&Found::Current) {
-                tr!("Current match. {about}", about = self.kind.as_ref()).into()
-            } else {
-                self.kind.clone()
-            })
+            .described(said)
             .valued(self.text.clone())
             .w_full()
             .flex()
@@ -185,8 +229,7 @@ impl Field {
                     ),
             )
             .child(
-                div()
-                    .relative()
+                attach(div().id("value").relative(), tip, false, theme)
                     .children(frame_around(found[1], theme))
                     .w_full()
                     .typeset(Type::Data, theme)
@@ -197,6 +240,7 @@ impl Field {
                         None => el.child(div().relative().child(json(&self.text, theme))),
                     }),
             )
+            .children(self.approximate.then(|| approximately(theme)))
             .children(self.link.clone().zip(link).map(|(link, focus)| {
                 let peeks = cx.listener(move |_, event: &KeyDownEvent, window, cx| {
                     if keys::is(shortcuts::PEEK, event) {

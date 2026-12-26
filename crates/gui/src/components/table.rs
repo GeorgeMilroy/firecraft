@@ -129,6 +129,16 @@ impl Cell {
         self.icon
     }
 
+    /// The [mark](Self::mark) at its end.
+    pub(crate) const fn marking(&self) -> Option<char> {
+        self.mark
+    }
+
+    /// What its [tip](Self::tip) says.
+    pub(crate) fn about(&self) -> Option<SharedString> {
+        self.tip.clone()
+    }
+
     pub(crate) fn ink(&self, theme: &Theme) -> gpui::Rgba {
         let c = theme.colors;
         match self.manner {

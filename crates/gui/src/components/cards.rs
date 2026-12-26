@@ -14,9 +14,11 @@ use gpui::{
 
 use super::choice::asks_for_menu;
 use super::table::{Cell, Finds, Rows, frame_around, to_f64, whole};
+use super::tooltip::{Tip, attach};
 use super::{Look, inner_ring, is_ringed};
 use firecraft_i18n::tr;
 use firecraft_ui_core::data_views::search::Found;
+use firecraft_ui_core::data_views::value::approximately_label;
 
 use crate::icons::draw_glyph;
 use crate::keys;
@@ -249,7 +251,15 @@ impl Cards {
             name.push_str(label);
             name.push_str(": ");
             name.push_str(&cell.said());
+            if cell.marking().is_some() {
+                name.push_str(", ");
+                name.push_str(&approximately_label());
+            }
         }
+        let marked = |cell: &Cell| {
+            let mark = cell.marking();
+            mark.map(|mark| draw_glyph(mark, theme.icon_xs, c.warning))
+        };
         let active = row == self.active;
         div().w_full().px(theme.space.s).pb(theme.space.s).child(
             div()
@@ -299,43 +309,56 @@ impl Cards {
                     }),
                 )
                 .child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .children(frame_around(titled, theme))
-                        .child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .truncate()
-                                .typeset(Type::Data, theme)
-                                .text_color(c.text)
-                                .child(inert(&title.clone().shown())),
-                        ),
+                    attach(
+                        div().id("title").relative(),
+                        title.about().map(Tip::new),
+                        false,
+                        theme,
+                    )
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.s)
+                    .children(frame_around(titled, theme))
+                    .child(
+                        div()
+                            .relative()
+                            .min_w_0()
+                            .truncate()
+                            .typeset(Type::Data, theme)
+                            .text_color(c.text)
+                            .child(inert(&title.clone().shown())),
+                    )
+                    .children(marked(&title)),
                 )
-                .children(cells.into_iter().map(|(label, cell, found)| {
-                    div()
-                        .relative()
-                        .children(frame_around(found, theme))
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(theme.space.s)
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(gpui::px(theme.widths.key_column * 0.7))
-                                .truncate()
-                                .typeset(Type::Caption, theme)
-                                .text_color(c.text_secondary)
-                                .child(inert(&label)),
-                        )
-                        .children(
-                            cell.glyph()
-                                .map(|glyph| draw_glyph(glyph, theme.icon_xs, c.text_muted)),
-                        )
-                        .child(
-                            div()
+                .children(
+                    cells
+                        .into_iter()
+                        .enumerate()
+                        .map(|(at, (label, cell, found))| {
+                            let tip = cell.about().map(Tip::new);
+                            attach(div().id(("line", at)).relative(), tip, false, theme)
+                                .children(frame_around(found, theme))
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(theme.space.s)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(gpui::px(theme.widths.key_column * 0.7))
+                                        .truncate()
+                                        .typeset(Type::Caption, theme)
+                                        .text_color(c.text_secondary)
+                                        .child(inert(&label)),
+                                )
+                                .children(
+                                    cell.glyph().map(|glyph| {
+                                        draw_glyph(glyph, theme.icon_xs, c.text_muted)
+                                    }),
+                                )
+                                .child(
+                                    div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -343,8 +366,10 @@ impl Cards {
                                 .text_color(cell.ink(theme))
                                 // An empty line keeps its height, so that all cards have one.
                                 .child(inert(if cell.is_blank() { "–" } else { cell.text() })),
-                        )
-                }))
+                                )
+                                .children(marked(&cell))
+                        }),
+                )
                 .when(active && ringed, |el| {
                     el.child(inner_ring(theme, theme.radius_card))
                 }),

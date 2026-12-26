@@ -1207,18 +1207,19 @@ pub(super) fn fields_of(row: &DataRow, show: &Showing) -> (Vec<Field>, Vec<Optio
         .map(|(name, value)| {
             let kind = value.kind();
             let label = value::inert(name).0;
-            let shown = firecraft_ui_core::data_views::value::show(Some(value), &show.context());
+            let shown = value::show_whole(value, &show.context());
+            let about = shown.tooltip();
             let field = match value {
                 Value::Array(_) | Value::Map(_) => {
                     Field::json(label, type_name(kind), value_text(value, &show.this))
                 }
                 _ if shown.stand_in => Field::new(label, type_name(kind), shown.text, Color::Null),
-                _ => Field::new(
-                    label,
-                    type_name(kind),
-                    value::full_text(value, &show.context()),
-                    color_of(kind),
-                ),
+                _ => Field::new(label, type_name(kind), shown.text, color_of(kind)),
+            };
+            let field = match about {
+                Some(about) if shown.approximate.is_empty() => field.about(about),
+                Some(about) => field.approximate(about),
+                None => field,
             };
             match value {
                 Value::Reference(reference)

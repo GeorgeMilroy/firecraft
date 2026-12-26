@@ -74,7 +74,19 @@ fn a_table_and_its_details_follow_every_display_setting_without_a_request() {
     if !has(&mut stage, "Button", "Close details") {
         rig.click(&mut stage, "Button", "Details");
     }
-    assert_says(&mut stage, "11.02.2024 at 09");
+    // The panel says it of its own fields, and not the table beside it.
+    let field = |stage: &mut Stage<AppView>, name: &str| stage.node("Label", name);
+    let joined = field(&mut stage, "joined");
+    assert_eq!(joined.value, "11.02.2024 at 09");
+    let said = joined.description;
+    assert!(said.contains("Shown approximately"), "{said}");
+    assert!(
+        said.contains("2024-02-11T09:30:00"),
+        "in UTC, whole: {said}"
+    );
+    let name = field(&mut stage, "name");
+    assert_eq!(name.value, "\"Ada Example\"");
+    assert!(!name.description.contains("approximately"));
     pictures(&rig, &mut stage, "display-changed", true);
     rig.adapt(&mut stage, wide());
     rig.click(&mut stage, "RadioButton", "Tree");
@@ -184,6 +196,21 @@ fn every_column_has_the_width_that_settings_fixes_until_it_is_dragged() {
         fixed.iter().all(|width| (width - 120.0).abs() < 1.5),
         "{fixed:?}"
     );
+}
+
+#[test]
+fn a_card_marks_what_it_does_not_show_exactly() {
+    covers!(UI: "UX-212", "UX-066");
+    let rig = stocked();
+    all_changed(&rig);
+    let mut stage = users(&rig);
+    rig.adapt(&mut stage, window(360.0, 760.0));
+    let card = stage.tree().starting("ListItem", "ada").name.clone();
+    assert!(card.contains("city: \"Lisbon\""), "{card}");
+    let after = |text: &str| card.split(text).nth(1).unwrap_or_default().to_owned();
+    let marked = |text: &str| after(text).starts_with(", Shown approximately");
+    assert!(marked("joined: 11.02.2024 at 09"), "{card}");
+    assert!(!marked("age: 36"), "{card}");
 }
 
 #[test]

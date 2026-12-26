@@ -5,7 +5,7 @@
 //! [`show`] gives a [`Shown`]: the text drawn, at most [`SHOWN_CHARACTERS`] characters and an
 //! ellipsis; the type; what assistive technology is told; the reasons, if any, the value is
 //! **Shown approximately**; and for a timestamp its UTC form for the tooltip. An absent field,
-//! null and the empty string are three different results (UX-102). [`full_text`] is the whole
+//! null and the empty string are three different results (UX-102). [`show_whole`] is the whole
 //! value as **Expand value** shows it, and [`display_text`] the uncut text that Find searches
 //! (UX-108).
 //!
@@ -242,12 +242,7 @@ pub fn show(value: Option<&Value>, cx: &ShowContext<'_>) -> Shown {
         }
         Value::String(text) => {
             let (clean, reasons) = inert(text);
-            let quoted = if settings.string_quotes {
-                format!("\"{clean}\"")
-            } else {
-                clean
-            };
-            let mut shown = Shown::new(kind, quoted);
+            let mut shown = Shown::new(kind, quoted(clean, settings));
             for reason in reasons {
                 shown.add(reason);
             }
@@ -354,43 +349,66 @@ pub fn characters_of(kind: Kind, cx: &ShowContext<'_>) -> Option<usize> {
     Some(show(Some(&sample), cx).text.chars().count())
 }
 
-/// The whole of `value` as **Expand value** shows it (UX-107): a string whole, inert; a map,
-/// an array or a vector as indented Typed JSON; anything else as its cell shows it.
+/// The whole of `value` as **Expand value** and the details show it (UX-107): a string whole,
+/// inert; a map, an array or a vector as indented Typed JSON, which shows every number and time as
+/// it is; anything else as its cell shows it. It says as a cell does why it is shown
+/// approximately.
 #[must_use]
-pub fn full_text(value: &Value, cx: &ShowContext<'_>) -> String {
-    match value {
-        Value::String(text) if !text.is_empty() => inert_lines(text),
+pub fn show_whole(value: &Value, cx: &ShowContext<'_>) -> Shown {
+    let (text, reasons) = match value {
+        Value::String(text) if !text.is_empty() => {
+            let (clean, reasons) = inert_lines(text);
+            (quoted(clean, cx.settings), reasons)
+        }
         Value::Array(_) | Value::Map(_) | Value::Vector(_) => {
             inert_lines(&write_value(value, cx.this, Style::Indented))
         }
-        other => {
-            let shown = show(Some(other), cx);
-            shown.text
-        }
+        other => return show(Some(other), cx),
+    };
+    let mut shown = Shown::new(Some(value.kind()), text);
+    for reason in reasons {
+        shown.add(reason);
+    }
+    shown
+}
+
+/// The text of [`show_whole`].
+#[must_use]
+pub fn full_text(value: &Value, cx: &ShowContext<'_>) -> String {
+    show_whole(value, cx).text
+}
+
+/// `clean` as a string value is shown.
+fn quoted(clean: String, settings: &DisplaySettings) -> String {
+    if settings.string_quotes {
+        format!("\"{clean}\"")
+    } else {
+        clean
     }
 }
 
 /// `text` made inert line by line: its line breaks stay line breaks, as a popover that shows a
 /// whole value draws them, and every other character [`inert`] marks is marked.
-fn inert_lines(text: &str) -> String {
-    text.split('\n')
-        .map(|line| inert(line.strip_suffix('\r').unwrap_or(line)).0)
-        .collect::<Vec<_>>()
-        .join("\n")
+fn inert_lines(text: &str) -> (String, Vec<Approximation>) {
+    let mut all = Vec::new();
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        let (line, reasons) = inert(line.strip_suffix('\r').unwrap_or(line));
+        lines.push(line);
+        for reason in reasons {
+            if !all.contains(&reason) {
+                all.push(reason);
+            }
+        }
+    }
+    (lines.join("\n"), all)
 }
 
 /// The text a view displays for `value`, uncut: what Find searches (UX-108).
 #[must_use]
 pub fn display_text(value: Option<&Value>, cx: &ShowContext<'_>) -> String {
     match value {
-        Some(Value::String(text)) if !text.is_empty() => {
-            let clean = inert(text).0;
-            if cx.settings.string_quotes {
-                format!("\"{clean}\"")
-            } else {
-                clean
-            }
-        }
+        Some(Value::String(text)) if !text.is_empty() => quoted(inert(text).0, cx.settings),
         other => show(other, cx).text,
     }
 }

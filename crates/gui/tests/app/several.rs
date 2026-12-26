@@ -384,6 +384,96 @@ fn a_result_keeps_the_rows_of_a_connection_that_cannot_be_read() {
     }
 }
 
+/// A target that was left out is read by itself: only once no page of another one is on its way,
+/// and a read of it that was declined is tried again as it was, for it alone.
+#[test]
+fn a_target_that_was_left_out_is_read_and_tried_again_by_itself() {
+    covers!(UI: "FS-211", "PRD-015");
+    let rig = peopled();
+    rig.network.emulated(|firestore| {
+        for at in 0..60 {
+            let fields = json!({"age": {"integerValue": "50"}});
+            firestore.put("(default)", &format!("users/p{at:02}"), fields);
+        }
+    });
+    rig.set("safety.large_read_items", 1_000);
+    let mut stage = result(&rig);
+    stage.change(|view, _, cx| view.lose_connection("Shop, live", cx));
+    rig.looks(&mut stage);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Refresh");
+    stage.change(|view, _, cx| view.close_connections(cx));
+    rig.looks(&mut stage);
+    rig.settle(&mut stage);
+    let button = |stage: &mut Stage<AppView>, what: &str| {
+        let tree = stage.tree();
+        let mut all = tree.all("Button");
+        all.find(|it| it.name.starts_with(what)).cloned().unwrap()
+    };
+    let alone = format!("Read {LIVE}");
+    assert!(!button(&mut stage, &alone).disabled);
+    rig.network.forget_sent();
+    rig.network.gate.hold();
+    let more = button(&mut stage, "Load more");
+    stage.click(&more);
+    rig.looks(&mut stage);
+    let waits = button(&mut stage, &alone);
+    assert!(waits.disabled);
+    let why = "Another target is being read.";
+    assert!(waits.description.contains(why), "{waits}");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert_eq!(queries(&rig), 1);
+
+    rig.set("safety.large_read_items", 10);
+    rig.settle(&mut stage);
+    let read = button(&mut stage, &alone);
+    stage.click(&read);
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "escape");
+    assert!(says(&mut stage, "One target was not read again"));
+    rig.set("safety.large_read_items", 1_000);
+    rig.settle(&mut stage);
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Button", "Try again");
+    assert_eq!(queries(&rig), 1, "the other target is not read");
+    assert!(says(&mut stage, "2 of 2 targets read"));
+}
+
+/// The question before a large read is put anew when one of its targets went, and a press that was
+/// meant for the one before reads nothing.
+#[test]
+fn a_large_read_is_asked_anew_when_one_of_its_targets_is_removed() {
+    covers!(UI: "PRD-015");
+    let rig = peopled();
+    rig.set("safety.large_read_items", 60);
+    let mut stage = building(&rig);
+    older(&rig, &mut stage);
+    rig.network.forget_sent();
+    asks_where(&rig, &mut stage);
+    rig.click(&mut stage, "CheckBox", LOCAL);
+    confirm(&rig, &mut stage);
+    assert!(says(&mut stage, "up to 100 documents"));
+    rig.read(&mut stage);
+    let button = last(&mut stage, "Button", "Read on");
+    stage.hover(&button);
+    let all = rig.connections();
+    let local = all.iter().find(|it| it.name == "On this machine").unwrap();
+    let params = RemoveParams {
+        connection: local.id.clone(),
+    };
+    rig.call_confirming::<Remove>(params, "On this machine")
+        .unwrap();
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, "up to 50 documents"));
+    assert!(!says(&mut stage, "100 documents"));
+    stage.click(&button);
+    rig.settle(&mut stage);
+    assert_eq!(queries(&rig), 0);
+    rig.click(&mut stage, "Button", "Read on");
+    assert_eq!((queries(&rig), ids(&mut stage).len()), (1, 3));
+}
+
 #[test]
 fn pictures_of_a_result_with_a_connection_that_cannot_be_read() {
     covers!(UI: "UX-046");

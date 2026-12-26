@@ -287,6 +287,214 @@ mod a_connection_that_cannot_be_read {
         assert_eq!(rig.result().counted(), (2, 0));
     }
 
+    /// The result of [`on_two`], with a limit of 5 for large reads and the second target, which was
+    /// not read with the first, back again.
+    fn left_out(count: usize) -> (Rig, TabId, String) {
+        let (mut rig, result, second) = on_two(count);
+        rig.front.connections.lose_one(&second);
+        rig.read(Reading::Refresh(result));
+        found_again(&mut rig);
+        assert!(rig.result().can_read_alone(1));
+        rig.set("safety.large_read_items", 5);
+        rig.settle();
+        rig.forget();
+        (rig, result, second)
+    }
+
+    /// How many queries were sent: the databases of a connection that comes or goes are listed too.
+    fn queries(rig: &Rig) -> usize {
+        let sent = rig.network.sent.lock().unwrap();
+        sent.iter().filter(|url| url.contains(":runQuery")).count()
+    }
+
+    fn removes(rig: &mut Rig, connection: String, name: &str) {
+        let engine = rig.engine.by(Caller::Interface);
+        let params = RemoveParams { connection };
+        let _removing = engine.call_confirming::<Remove>(params, vec![name.to_owned()]);
+        rig.settle();
+    }
+
+    #[test]
+    fn has_a_declined_or_stopped_read_of_its_target_tried_again_alone() {
+        covers!("LOC-015", "PRD-015", "FS-012");
+        for stops in [false, true] {
+            let (mut rig, result, _) = left_out(8);
+            if stops {
+                rig.set("safety.large_read_items", 1000);
+                rig.settle();
+                rig.forget();
+                rig.ask(Reading::ReadTarget(result, 1));
+                rig.ask(Reading::Stop(result));
+                rig.settle();
+            } else {
+                rig.read(Reading::ReadTarget(result, 1));
+                rig.no(result);
+            }
+            let halted = &rig.result().halted.as_ref().unwrap().report;
+            let said = "One target was not read again: what is shown of it is from before.";
+            assert_eq!(halted.message, said, "{stops}");
+            rig.set("safety.large_read_items", 1000);
+            rig.settle();
+            rig.forget();
+            rig.read(Reading::Again(result));
+            assert_eq!((rig.sent(), rig.rows_of().len()), (1, 16), "{stops}");
+            assert_eq!(rig.result().counted(), (2, 0));
+            assert!(rig.result().halted.is_none());
+        }
+    }
+
+    #[test]
+    fn has_its_target_read_only_after_the_page_of_another_one() {
+        covers!("LOC-015", "PRD-015");
+        let (mut rig, result, _) = left_out(35);
+        rig.set("safety.large_read_items", 1000);
+        rig.settle();
+        rig.forget();
+        rig.ask(Reading::MoreOf(result, 0));
+        let why = rig.result().why_not_alone().unwrap();
+        rig.news();
+        rig.ask(Reading::ReadTarget(result, 1));
+        let news = rig.news();
+        assert!(news[0].text.contains(&why), "{}", news[0].text);
+        rig.settle();
+        // The page came whole, and nothing else was read.
+        assert_eq!((rig.sent(), rig.rows_of().len()), (1, 30));
+        assert!(rig.result().lines()[0].halted.is_none());
+        assert!(rig.result().why_not_alone().is_none());
+        rig.read(Reading::ReadTarget(result, 1));
+        assert_eq!((rig.sent(), rig.result().counted()), (2, (2, 0)));
+    }
+
+    #[test]
+    fn closes_the_question_of_its_target_when_it_is_removed() {
+        covers!("CON-136", "PRD-015");
+        for alone in [false, true] {
+            let (mut rig, result, second) = left_out(35);
+            if !alone {
+                rig.set("safety.large_read_items", 1000);
+                rig.settle();
+                rig.read(Reading::ReadTarget(result, 1));
+                rig.set("safety.large_read_items", 5);
+                rig.settle();
+            }
+            rig.forget();
+            rig.read(if alone {
+                Reading::ReadTarget(result, 1)
+            } else {
+                Reading::MoreOf(result, 1)
+            });
+            let question = rig.front.firestore.question(Some(result)).unwrap();
+            assert_eq!(question.spot.connection, second, "{alone}");
+            removes(&mut rig, second, "Second");
+            assert!(rig.front.firestore.question(Some(result)).is_none());
+            // A yes that was on its way does nothing, and nothing untrue is said.
+            rig.read(Reading::Answer(question.asker, true));
+            assert_eq!(rig.sent(), 0, "{alone}");
+            assert!(rig.result().halted.is_none(), "{alone}");
+            assert!(rig.result().lines()[1].gone);
+            // What is asked for now is asked of the target that is left.
+            rig.set("safety.large_read_items", 1000);
+            rig.settle();
+            rig.read(Reading::Refresh(result));
+            assert_eq!((rig.sent(), rig.rows_of().len()), (1, 10), "{alone}");
+        }
+    }
+
+    #[test]
+    fn has_no_target_read_while_the_question_about_it_is_open() {
+        covers!("LOC-015", "PRD-015");
+        let (mut rig, result, second) = left_out(8);
+        rig.read(Reading::ReadTarget(result, 1));
+        let asker = rig.front.firestore.question(Some(result)).unwrap().asker;
+        rig.front.connections.lose_one(&second);
+        rig.settle();
+        refuses(&mut rig, Reading::Answer(asker.clone(), true), PART);
+        found_again(&mut rig);
+        rig.forget();
+        rig.read(Reading::Answer(asker, true));
+        assert_eq!((rig.sent(), rig.result().counted()), (1, (2, 0)));
+    }
+
+    #[test]
+    fn has_a_target_that_was_never_read_tried_again() {
+        covers!("LOC-015", "FS-012");
+        let (mut rig, result, second) = on_two(3);
+        rig.read(Reading::Clear(result));
+        rig.front.connections.lose_one(&second);
+        rig.settle();
+        rig.read(Reading::Load(result));
+        found_again(&mut rig);
+        let engine = rig.engine.by(Caller::Interface);
+        let params = RemoveParams { connection: second };
+        let _removing = engine.call_confirming::<Remove>(params, vec!["Second".to_owned()]);
+        rig.spawner.run_until_stalled();
+        // The list that is shown still has it.
+        let _ = rig.engine.take_changes();
+        rig.read(Reading::ReadTarget(result, 1));
+        let line = &rig.result().lines()[1];
+        assert!(line.this().is_none(), "nothing was read of it");
+        assert!(line.halted.is_some() && line.away().is_none() && !line.gone);
+        assert_eq!(rig.rows_of().len(), 3);
+        rig.forget();
+        rig.ask(Reading::MoreOf(result, 1));
+        assert!(rig.result().is_loading(), "it is asked for");
+        rig.settle();
+        // The answer is the same, and the other target is left alone.
+        assert_eq!((rig.sent(), rig.rows_of().len()), (0, 3));
+        let lines = rig.result().lines();
+        assert!(lines[1].halted.is_some() && lines[0].halted.is_none());
+    }
+
+    #[test]
+    fn asks_anew_before_a_large_read_with_the_targets_that_are_left() {
+        covers!("CON-136", "PRD-015");
+        for first in [false, true] {
+            let (mut rig, result, second) = on_two(12);
+            rig.set("safety.large_read_items", 5);
+            rig.settle();
+            rig.forget();
+            rig.read(Reading::Refresh(result));
+            let question = rig.front.firestore.question(Some(result)).unwrap();
+            assert_eq!((question.targets, question.read.items), (2, 20));
+            let (gone, name, left) = if first {
+                (rig.connection.clone(), "Here", second)
+            } else {
+                (second, "Second", rig.connection.clone())
+            };
+            removes(&mut rig, gone, name);
+            let question = rig.front.firestore.question(Some(result)).unwrap();
+            assert_eq!((question.targets, question.read.items), (1, 10), "{first}");
+            assert_eq!(question.spot.connection, left);
+            assert_eq!(queries(&rig), 0, "nothing is read to ask");
+            rig.read(Reading::Answer(question.asker, true));
+            assert_eq!((queries(&rig), rig.rows_of().len()), (1, 10), "{first}");
+            assert!(rig.front.firestore.question(Some(result)).is_none());
+        }
+    }
+
+    #[test]
+    fn is_left_out_of_an_open_question_until_it_is_back() {
+        covers!("LOC-015", "PRD-015");
+        let (mut rig, result, second) = on_two(12);
+        rig.set("safety.large_read_items", 5);
+        rig.settle();
+        rig.forget();
+        rig.read(Reading::Refresh(result));
+        let asked = |rig: &Rig| {
+            let question = rig.front.firestore.question(Some(result)).unwrap();
+            (question.targets, question.read.items)
+        };
+        rig.front.connections.lose_one(&second);
+        rig.settle();
+        assert_eq!(asked(&rig), (1, 10));
+        // With none of them there it waits as it is.
+        rig.front.connections.lose(true);
+        rig.settle();
+        assert_eq!(asked(&rig), (1, 10));
+        found_again(&mut rig);
+        assert_eq!((asked(&rig), queries(&rig)), ((2, 20), 0));
+    }
+
     #[test]
     fn of_the_first_target_that_is_removed_leaves_the_others_open() {
         covers!("CON-136");

@@ -519,11 +519,12 @@ impl Firestore {
         let of_tab = focused.and_then(|tab| {
             if let Some(several) = self.several(tab) {
                 let (read, at) = several.asks()?;
-                let line = several.lines().get(at.or(several.alone()).unwrap_or(0))?;
+                let (targets, first) = several.asked_now();
+                let line = several.lines().get(at.or(first).unwrap_or(0))?;
                 return Some(Question {
                     asker: Asker::Tab(tab),
                     spot: line.goal.spot(),
-                    targets: at.map_or(several.asked_now(), |_| 1),
+                    targets: at.map_or(targets, |_| 1),
                     read,
                 });
             }

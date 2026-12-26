@@ -454,11 +454,11 @@ impl Front {
             .follow(&self.engine, &state, &changes, &previous);
         self.accounts
             .follow(&self.engine, &state, &changes, &previous);
+        self.accounts.follow_going(&self.connections);
         self.home.follow();
         if let Some(ids) = &mut self.ids {
             ids.follow();
         }
-        self.accounts.follow_going(&self.connections);
         self.editing.follow(self.connections.listed());
         for removed in self.marking.follow() {
             self.firestore
@@ -519,6 +519,8 @@ impl Front {
                 wake: &self.wake,
             },
         );
+        let size = self.preferences().page_size;
+        self.firestore.ask_results_anew(&self.connections, size);
         let opened = self.firestore.follow_library(
             &self.engine,
             &mut self.workspace,

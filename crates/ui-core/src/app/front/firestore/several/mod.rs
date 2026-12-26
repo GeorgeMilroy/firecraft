@@ -19,7 +19,7 @@ use std::sync::Arc;
 use firecraft_engine::commands::data_views::SavedViewShown;
 use firecraft_engine::commands::firestore_queries::{
     FailureView, PageOutput, QueryParams, RunMany, RunManyOutput, RunManyParams, RunQuery,
-    TargetParams,
+    TargetParams, targets_ask,
 };
 use firecraft_engine::commands::query_history;
 use firecraft_engine::commands::view_state::ViewState;
@@ -588,6 +588,8 @@ pub struct Several {
     recounts: bool,
     asks: Option<LargeRead>,
     confirmed: Option<LargeRead>,
+    /// The targets that were asked last, and how much of each was read anew.
+    asked: Vec<(usize, Option<u64>)>,
     /// The only target that was asked last, when not all of them were.
     alone: Option<usize>,
     /// Why nothing was run, or not anew.
@@ -682,6 +684,7 @@ impl Several {
             recounts: false,
             asks: None,
             confirmed: None,
+            asked: Vec::new(),
             alone: None,
             halted: None,
             columns: Arc::default(),
@@ -841,12 +844,40 @@ impl Several {
     /// Asks for the target `at` alone, as [`Several::read`] asks for all of them: what there is of
     /// the others stays, and nothing is asked of them.
     pub(super) fn read_alone(&mut self, engine: &Reader, connections: &Connections, at: usize) {
-        if self.can_read_alone(at) {
+        if self.can_read_alone(at) && self.why_not_alone().is_none() {
             self.confirmed = None;
             self.alone = Some(at);
             self.is_run = false;
             self.send(engine, connections);
         }
+    }
+
+    /// Asks again for what was declined, stopped or refused: for all targets, or for the only one
+    /// that was asked.
+    pub(super) fn again(&mut self, engine: &Reader, connections: &Connections) {
+        if self.said_of().is_none() {
+            self.read(engine, connections, false);
+        } else if self.why_not_alone().is_none() {
+            self.confirmed = None;
+            self.is_run = false;
+            self.send(engine, connections);
+        }
+    }
+
+    /// Why no target can be read by itself now: the page of another one is on its way, may be
+    /// billed already, and is not given up for it.
+    #[must_use]
+    pub fn why_not_alone(&self) -> Option<String> {
+        let mut lines = self.shown.lines.iter();
+        lines
+            .any(|line| line.running.is_some())
+            .then(|| tr!("Another target is being read. Wait until that is done."))
+    }
+
+    /// Whether the target `at` has nothing to go on from, so that it is asked for anew by itself.
+    pub(super) fn begins_anew(&self, at: usize) -> bool {
+        let line = self.shown.lines.get(at);
+        line.is_some_and(|line| line.this.is_none()) && self.can_read_alone(at)
     }
 
     /// Whether the target `at` can be read by itself: it was not read, or not when the others were
@@ -880,6 +911,7 @@ impl Several {
         }
         let mut lines: Vec<Line> = self.shown.lines.iter().map(Line::anew).collect();
         let mut asked = Vec::new();
+        self.asked.clear();
         let mut targets = Vec::new();
         let mut never_ran = false;
         for (at, (line, before)) in lines.iter_mut().zip(&self.shown.lines).enumerate() {
@@ -899,19 +931,24 @@ impl Several {
                 line.awaited = true;
                 never_ran |= !line.ran;
                 asked.push(at);
+                // What is loaded, a page that broke off in its middle included (FS-012).
+                let documents = (!self.is_run).then_some(before.loaded);
+                self.asked.push((at, documents));
                 targets.push(TargetParams {
-                    // What is loaded, a page that broke off in its middle included (FS-012).
-                    documents: (!self.is_run).then_some(before.loaded),
+                    documents,
                     record_history: (!self.is_run && !line.ran).then_some(true),
                     ..line.goal.params()
                 });
             }
         }
         if targets.is_empty() {
-            let next = self.why_not_asked(connections).unwrap_or_else(|| {
+            let line = self.alone.and_then(|at| self.shown.lines.get(at));
+            let away = line.and_then(|line| connections.view(&line.goal.connection).err());
+            let away = away.or_else(|| self.why_not_asked(connections));
+            let next = away.unwrap_or_else(|| {
                 tr!("None of its connections is there any more. Choose other targets.")
             });
-            let what = tr!("The query was not run.");
+            let what = self.not_run();
             self.halted = Some(Halted::stopped_by_server(what, next));
             return;
         }
@@ -951,20 +988,69 @@ impl Several {
         connections.view(&left.next()?.goal.connection).err()
     }
 
-    /// The only target that was asked last, when not all of them were.
+    /// How many targets were asked together last, and the first of them.
     #[must_use]
-    pub(super) const fn alone(&self) -> Option<usize> {
-        self.alone
+    pub(super) fn asked_now(&self) -> (usize, Option<usize>) {
+        (self.asked.len(), self.asked.first().map(|(at, _)| *at))
     }
 
-    /// How many targets were asked together last.
-    #[must_use]
-    pub(super) fn asked_now(&self) -> usize {
-        self.alone.map_or(self.shown.lines.len(), |_| 1)
+    /// Asks before a large read anew when it would not read what it said any more: a target went,
+    /// cannot be read now, or is there again. Nothing is read for that. The question closes when
+    /// none of its targets is left. `size` is how many documents a page has.
+    pub(super) fn ask_anew(&mut self, connections: &Connections, size: u32) {
+        let (Some(asks), Some(plan)) = (self.asks, self.plan.clone()) else {
+            return;
+        };
+        let lines = self.shown.lines.iter().enumerate();
+        let about: Vec<(usize, &Line)> = lines
+            .filter(|(at, line)| self.alone.is_none_or(|alone| alone == *at) && !line.gone)
+            .collect();
+        if about.is_empty() {
+            self.asks = None;
+            self.alone = None;
+            self.show();
+            return;
+        }
+        let there: Vec<(usize, &Line)> = about
+            .into_iter()
+            .filter(|(_, line)| connections.get(&line.goal.connection).is_some())
+            .collect();
+        let documents = |line: &Line| (!self.is_run).then_some(line.loaded);
+        let now: Vec<_> = there
+            .iter()
+            .map(|(at, line)| (*at, documents(line)))
+            .collect();
+        // While none of them can be read, the question waits as it is.
+        if now.is_empty() || now == self.asked {
+            return;
+        }
+        let targets: Vec<TargetParams> = there
+            .iter()
+            .map(|(_, line)| TargetParams {
+                documents: documents(line),
+                ..line.goal.params()
+            })
+            .collect();
+        let items = targets_ask(&plan.query, u64::from(size), &targets).total();
+        self.asks = Some(LargeRead {
+            items,
+            up_to: items,
+            ..asks
+        });
+        self.asked = now;
+    }
+
+    /// The target that what is said above all of them is about, when that is a single one.
+    pub(super) fn said_of(&self) -> Option<&Line> {
+        let at = self.alone.filter(|_| self.halted.is_some())?;
+        self.shown.lines.get(at)
     }
 
     /// The target that asks before a large read, when not all of them do together.
     pub(super) fn asking(&self) -> Option<&Line> {
+        if let Some(at) = self.alone.filter(|_| self.asks.is_some()) {
+            return self.shown.lines.get(at);
+        }
         let mut lines = self.shown.lines.iter();
         lines
             .find(|line| line.asks.is_some())
@@ -1027,6 +1113,19 @@ impl Several {
         self.show();
     }
 
+    /// That what was asked for last was not read: of all targets, or of the only one.
+    fn not_run(&self) -> String {
+        let alone = self.alone.and_then(|at| self.shown.lines.get(at));
+        match alone.map(Line::is_read) {
+            Some(true) => tr!("One target was not read again: what is shown of it is from before."),
+            Some(false) => tr!("One target was not read."),
+            None if self.is_read() => {
+                tr!("The targets were not read again: what is shown is from before.")
+            }
+            None => tr!("The query was not run."),
+        }
+    }
+
     /// Whether the tab names no entry of the history for its query, and waits for none.
     fn names_no_run(&mut self) -> bool {
         self.follow_record();
@@ -1041,12 +1140,7 @@ impl Several {
                 self.confirmed = Some(asks);
                 self.send(engine, connections);
             } else {
-                let what = if self.is_read() {
-                    tr!("The targets were not read again: what is shown is from before.")
-                } else {
-                    tr!("The query was not run.")
-                };
-                self.halted = Some(Halted::declined(what));
+                self.halted = Some(Halted::declined(self.not_run()));
             }
             return;
         }
@@ -1137,8 +1231,7 @@ impl Several {
     pub(super) fn stop(&mut self) {
         self.fetch = None;
         if self.running.take().is_some() && self.coming.take().is_some() {
-            let what = tr!("The targets were not read again: what is shown is from before.");
-            self.halted = Some(Halted::stopped(what));
+            self.halted = Some(Halted::stopped(self.not_run()));
         }
         for line in &mut self.shown.lines {
             line.stop();
@@ -1219,6 +1312,11 @@ impl Several {
                     line.gone = false;
                 }
             }
+        }
+        if self.said_of().is_some_and(|line| line.gone) {
+            // Its own line says that it went.
+            self.halted = None;
+            self.alone = None;
         }
         if went {
             self.show();
@@ -1338,7 +1436,7 @@ impl Several {
                     return;
                 }
                 let what = if anew {
-                    tr!("The targets were not read again: what is shown is from before.")
+                    self.not_run()
                 } else {
                     for line in &mut self.shown.lines {
                         line.stop();

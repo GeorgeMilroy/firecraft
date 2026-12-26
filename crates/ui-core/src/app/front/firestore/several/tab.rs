@@ -110,6 +110,15 @@ impl Firestore {
         }
     }
 
+    /// Asks anew before the large reads that are not what they were asked as. `size` is how many
+    /// documents a page has where the tab says nothing else.
+    pub(in crate::app::front) fn ask_results_anew(&mut self, connections: &Connections, size: u32) {
+        for (tab, result) in &mut self.results {
+            let own = self.sizes.get(tab).copied();
+            result.ask_anew(connections, own.unwrap_or(size));
+        }
+    }
+
     /// Takes in what arrived for them. Whether a request ended.
     pub(in super::super) fn follow_results(
         &mut self,
@@ -157,14 +166,16 @@ impl Firestore {
             Reading::RunOnTargets(true) => {
                 return Some(self.run_on_targets(engine, workspace, connections));
             }
-            Reading::MoreOf(tab, at) => {
-                self.results.get_mut(tab)?.more(&engine.in_tab(*tab), *at);
-                return Some(false);
-            }
-            Reading::ReadTarget(tab, at) => {
+            Reading::MoreOf(tab, at) | Reading::ReadTarget(tab, at) => {
                 let reader = engine.in_tab(*tab);
                 let result = self.results.get_mut(tab)?;
-                result.read_alone(&reader, connections, *at);
+                if matches!(reading, Reading::MoreOf(..)) && !result.begins_anew(*at) {
+                    result.more(&reader, *at);
+                } else if let Some(why) = result.why_not_alone() {
+                    return Some(self.refuses(Some(nothing_done(&why))));
+                } else {
+                    result.read_alone(&reader, connections, *at);
+                }
                 return Some(false);
             }
             Reading::StartAfter(tab, line, document) => {
@@ -205,6 +216,11 @@ impl Firestore {
                 workspace.set_loaded(tab, true);
                 if result.asked().is_none() {
                     result.load(invoker);
+                } else if matches!(reading, Reading::Again(_)) {
+                    if let Some(why) = result.said_of().and_then(|_| result.why_not_alone()) {
+                        return Some(self.refuses(Some(nothing_done(&why))));
+                    }
+                    result.again(&reader, connections);
                 } else {
                     result.read(&reader, connections, again);
                 }

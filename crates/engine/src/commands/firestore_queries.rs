@@ -1351,7 +1351,8 @@ pub struct TargetOutput {
 }
 
 /// What a run of `query` on `targets` reads at most, in pages of `size` documents.
-fn targets_ask(query: &Query, size: u64, targets: &[TargetParams]) -> ReadAsk {
+#[must_use]
+pub fn targets_ask(query: &Query, size: u64, targets: &[TargetParams]) -> ReadAsk {
     let times = u64::try_from(targets.len()).unwrap_or(u64::MAX);
     let pages = targets.iter().map(|target| target.pages(size));
     ReadAsk::of_query(query, 0, size, times).with_pages(query, size, pages)

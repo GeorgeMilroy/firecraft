@@ -39,6 +39,7 @@ use gpui::{
 };
 
 use super::super::AppView;
+use super::super::home::guarded;
 use super::super::offers::{Deed, Offer, about};
 use super::super::parts::{empty, environment_tag, loading, say, short, told};
 use super::columns_copied::Wanted;
@@ -1421,7 +1422,7 @@ impl AppView {
         }
         if let (Some(halted), Some(line)) = (&several.halted, several.lines().first()) {
             let spot = line.goal.spot();
-            let again = Reading::Refresh(tab);
+            let again = Reading::Again(tab);
             parts.push(self.halted_over(("halted", None), halted, &spot, again, theme, cx));
         }
         if !folded {
@@ -1580,10 +1581,11 @@ impl AppView {
         // What was agreed to was read before it was its turn, or its connection was away then.
         let not_read = several.can_read_alone(at) && line.halted.is_none();
         let not_read = not_read.then(|| {
-            Button::new(("read-target", at), tr!("Read {name}", name = &name))
+            let button = Button::new(("read-target", at), tr!("Read {name}", name = &name))
                 .shown(tr!("Read it"))
                 .height(Height::Compact)
-                .on_click(self.on(read(Reading::ReadTarget(tab, at)), cx))
+                .on_click(self.on(read(Reading::ReadTarget(tab, at)), cx));
+            guarded(button, several.why_not_alone().as_deref())
         });
         let halted = line.halted.as_ref().filter(|_| !line.gone);
         let halted = halted.map(|halted| {

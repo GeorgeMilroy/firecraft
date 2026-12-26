@@ -71,10 +71,16 @@ impl Firestore {
                     None => return self.why_tab_away(*tab, workspace, connections),
                 }
             }
+            Reading::Again(tab) => {
+                let result = self.results.get(tab);
+                match result.and_then(|result| result.said_of()) {
+                    Some(line) => &line.goal.connection,
+                    None => return self.why_tab_away(*tab, workspace, connections),
+                }
+            }
             Reading::Load(tab)
             | Reading::Refresh(tab)
             | Reading::MoreInTab(tab)
-            | Reading::Again(tab)
             | Reading::ShowMissing(tab, _)
             | Reading::Run(tab)
             | Reading::RunFilter(tab)

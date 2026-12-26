@@ -781,6 +781,20 @@ impl Several {
         })
     }
 
+    /// The place of its first target that is not of the connection `id`, nor of another one that was
+    /// removed.
+    pub(super) fn place_without(&self, id: &str, connections: &Connections) -> Option<Place> {
+        let mut lines = self.shown.lines.iter();
+        let left = lines.find(|line| {
+            let of = line.goal.connection.as_str();
+            of != id && !line.gone && !line.removed && !connections.is_removed(of)
+        });
+        Some(Place {
+            kind: QUERY_RESULT,
+            ..left?.goal.spot().place()
+        })
+    }
+
     // ----- the saved views ----------------------------------------------------------------------
 
     /// What a saved view keeps of it: the columns. The documents stand in the order of the targets,

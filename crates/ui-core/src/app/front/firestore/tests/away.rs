@@ -288,6 +288,32 @@ mod a_connection_that_cannot_be_read {
     }
 
     #[test]
+    fn of_the_first_target_that_is_removed_leaves_the_others_open() {
+        covers!("CON-136");
+        let (mut rig, result, second) = on_two(3);
+        let engine = rig.engine.by(Caller::Interface);
+        let params = RemoveParams {
+            connection: rig.connection.clone(),
+        };
+        let _removing = engine.call_confirming::<Remove>(params, vec!["Here".to_owned()]);
+        rig.settle();
+        assert_eq!((rig.front(), rig.rows_of().len()), (result, 3));
+        assert!(rig.result().lines()[0].gone && !rig.result().lines()[1].gone);
+        let tab = rig.front.workspace.tab(result).unwrap();
+        assert_eq!(tab.visit().place.connection, second);
+        assert_eq!(rig.front.shown().unwrap().name, "Second");
+        rig.forget();
+        rig.read(Reading::Refresh(result));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (1, 3));
+        // With the last of them the tab goes.
+        let engine = rig.engine.by(Caller::Interface);
+        let params = RemoveParams { connection: second };
+        let _removing = engine.call_confirming::<Remove>(params, vec!["Second".to_owned()]);
+        rig.settle();
+        assert!(rig.front.workspace.tab(result).is_none());
+    }
+
+    #[test]
     fn is_skipped_with_the_reason_where_a_saved_query_runs_and_leaves_no_other_in_its_place() {
         covers!("LOC-015", "FS-056", "FS-212");
         let (mut rig, _, second) = on_two(3);

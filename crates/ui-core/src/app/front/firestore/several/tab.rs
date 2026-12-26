@@ -17,7 +17,7 @@ use crate::app::front::firestore::remember::Scrolled;
 use crate::app::front::firestore::running::Reader;
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::{Asker, Firestore, Reading, words};
-use crate::app::workspace::model::{TabId, Visit, Workspace};
+use crate::app::workspace::model::{Tab, TabId, Visit, Workspace};
 
 impl Firestore {
     /// The result that `tab` shows of a query on several targets.
@@ -89,6 +89,24 @@ impl Firestore {
     pub(in crate::app::front) fn connection_went(&mut self, id: &str) {
         for result in self.results.values_mut() {
             result.connection_went(id);
+        }
+    }
+
+    /// The connection `id` was removed: a tab that was named after its first target goes on as one
+    /// of the next that is left, so that what was read of the others stays (CON-136).
+    pub(in crate::app::front) fn rehome_results(
+        &self,
+        id: &str,
+        workspace: &mut Workspace,
+        connections: &Connections,
+    ) {
+        for (tab, result) in &self.results {
+            let is_of = |tab: &Tab| tab.visit().place.connection == id;
+            if workspace.tab(*tab).is_some_and(is_of)
+                && let Some(place) = result.place_without(id, connections)
+            {
+                workspace.rehome(*tab, place);
+            }
         }
     }
 

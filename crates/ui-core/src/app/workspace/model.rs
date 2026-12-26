@@ -1099,6 +1099,14 @@ impl Workspace {
         }
     }
 
+    /// Has `tab` named after `place` from now on, with all that it shows as it is: a result of
+    /// several targets whose first one went (CON-136).
+    pub fn rehome(&mut self, tab: TabId, place: Place) {
+        if let Some(kept) = self.tab_mut(tab) {
+            kept.visit.place = place;
+        }
+    }
+
     /// Shows the same path of `tab` in another database of its connection, not loaded: what a
     /// tab offers whose connection is not known to have its database (UX-309).
     pub fn change_database(&mut self, tab: TabId, database: &str) -> bool {

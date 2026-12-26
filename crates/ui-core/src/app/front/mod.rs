@@ -481,6 +481,8 @@ impl Front {
         for id in gone {
             self.firestore.connection_went(&id);
             self.marking.asked.take_if(|on| on.connection == id);
+            self.firestore
+                .rehome_results(&id, &mut self.workspace, &self.connections);
             let _ = self.workspace.remove_connection(&id);
             if self.active.as_ref() == Some(&id) {
                 self.active = None;
@@ -494,6 +496,10 @@ impl Front {
             self.saved = self.accounts.added.take();
         }
         self.open_saved();
+        if self.active.is_none() && self.destination == Destination::Overview {
+            // What is in front may be of another connection than before.
+            self.follow_tab();
+        }
         self.leave_empty_workspace();
         if changes.activity || changes.retention || changes.erased || !changes.cleared.is_empty() {
             self.firestore.writing.log_changed();

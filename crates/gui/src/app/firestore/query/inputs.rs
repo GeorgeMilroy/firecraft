@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
+use firecraft_model::firestore::query::MAX_QUERY_BYTES;
 use firecraft_model::firestore::{DatabaseName, Edition, Kind};
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::query::check::{At, KINDS, Severity};
@@ -702,7 +703,7 @@ impl AppView {
                 let field = cx.new(|cx| {
                     TextField::new(tr!("Query as JSON"), Breaks::Kept, window, cx)
                         .label_hidden()
-                        .code(Some(Markers::new(builder.this())))
+                        .code(Some(Markers::new(builder.this())), MAX_QUERY_BYTES)
                         .text(builder.text())
                 });
                 let events =

@@ -291,7 +291,6 @@ impl Drafts {
         self.changing = None;
         self.form = Form::Json;
         self.reshaped();
-        self.judge();
     }
 
     /// Whether another field of the same map has the name of the one at `at` (FS-084).

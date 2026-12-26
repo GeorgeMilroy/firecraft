@@ -422,7 +422,7 @@ impl TextField {
         self
     }
 
-    /// Takes at most `limit` characters, or bytes when it is masked.
+    /// Takes at most `limit` characters, or bytes when it is masked or its text has a syntax.
     #[must_use]
     pub fn limit(mut self, limit: usize) -> Self {
         self.limit = limit;
@@ -738,20 +738,18 @@ impl TextField {
         if !self.usable.is_ready() || (range.is_empty() && new.is_empty()) {
             return false;
         }
-        let kept = self.text.chars().count().saturating_sub(
-            self.text
-                .get(range.clone())
-                .map_or(0, |cut| cut.chars().count()),
-        );
-        let longer = if self.masked {
-            self.text
-                .len()
-                .saturating_sub(range.len())
-                .saturating_add(new.len())
-        } else {
-            kept.saturating_add(new.chars().count())
+        let cut = self.text.get(range.clone()).unwrap_or_default();
+        let of = |text: &str| {
+            if self.masked || self.is_code() {
+                text.len()
+            } else {
+                text.chars().count()
+            }
         };
-        if longer > self.limit && !new.is_empty() {
+        let (taken, put) = (of(cut), of(new));
+        let longer = of(&self.text).saturating_sub(taken).saturating_add(put);
+        // One that is too long already can be made shorter.
+        if longer > self.limit && put > taken {
             cx.emit(Event::TooLong);
             return false;
         }

@@ -245,6 +245,33 @@ fn it_refuses_a_paste_that_is_too_long_and_changes_nothing() {
     assert_eq!(events(&mut stage), [Event::TooLong]);
 }
 
+/// A text with a syntax is limited in bytes, as its reader limits it, and one that is longer than
+/// that can be made shorter.
+#[test]
+fn json_is_limited_in_bytes_and_a_longer_one_can_be_cut() {
+    covers!(UI: "UX-112");
+    let written = |text: &'static str| {
+        let make = |field: TextField| field.code(None, 6).text(text);
+        let mut stage = form_of(Breaks::Kept, Setup::new(320.0, 160.0), make);
+        stage.press("secondary-end");
+        events(&mut stage);
+        stage
+    };
+    let mut stage = written("éé");
+    stage.enter("é");
+    assert_eq!(value(&mut stage), "ééé");
+    stage.enter("a");
+    assert_eq!(value(&mut stage), "ééé", "seven bytes");
+    assert_eq!(events(&mut stage).last(), Some(&Event::TooLong));
+
+    let mut stage = written("12345678");
+    stage.enter("9");
+    assert_eq!(value(&mut stage), "12345678");
+    stage.press("shift-left shift-left");
+    stage.enter("0");
+    assert_eq!(value(&mut stage), "1234560");
+}
+
 #[test]
 fn a_masked_field_tells_nobody_what_it_holds() {
     covers!(UI: "SEC-033");

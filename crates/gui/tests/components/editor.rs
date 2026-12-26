@@ -306,7 +306,7 @@ fn writing_on(setup: Setup, text: &'static str) -> Stage<Held<TextField>> {
     let mut stage = setup.mount(|window, cx| {
         let view = cx.new(|cx| {
             TextField::new("Code", Breaks::Kept, window, cx)
-                .code(None)
+                .code(None, 1_000_000)
                 .text(text)
         });
         let events = cx.subscribe(&view, |held: &mut Held<_>, _, event, _| {

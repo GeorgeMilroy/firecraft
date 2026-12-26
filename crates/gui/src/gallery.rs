@@ -31,6 +31,7 @@ use crate::icons::{Draw as _, Icon};
 use crate::keys;
 use crate::text::{Type, Typeset as _};
 use crate::theme::Theme;
+use firecraft_model::firestore::query::MAX_QUERY_BYTES;
 use firecraft_model::firestore::{DatabaseName, Edition};
 use firecraft_ui_core::app::front::firestore::query::check::KINDS;
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -637,7 +638,7 @@ impl Gallery {
         let field = cx.new(|cx| {
             let markers = DatabaseName::new("sample-project", "(default)");
             TextField::new("Several lines", Breaks::Kept, window, cx)
-                .code(markers.as_ref().map(Markers::new))
+                .code(markers.as_ref().map(Markers::new), MAX_QUERY_BYTES)
                 .text(text)
         });
         field.update(cx, |field, cx| {

@@ -4,9 +4,10 @@
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
+use serde_json::json;
 
-use crate::editing::beside;
-use crate::firestore::stocked;
+use crate::editing::{beside, in_its_tab};
+use crate::firestore::{DEFAULT, stocked};
 use crate::pictures::pictures;
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, enabled, says};
@@ -28,6 +29,25 @@ fn typing(rig: &Rig) -> Stage<AppView> {
     stage.click(&json);
     rig.settle(&mut stage);
     stage
+}
+
+/// The tab of the document, which shows its editor in a window of any width.
+#[test]
+fn pictures_of_typed_json() {
+    covers!(UI: "UX-216", "FS-220");
+    let rig = stocked();
+    let mut stage = in_its_tab(&rig);
+    rig.click(&mut stage, "RadioButton", "JSON");
+    pictures(&rig, &mut stage, "typed-json", false);
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    write(&rig, &mut stage, &long_lines());
+    rig.click(&mut stage, "Button", "Wrap lines");
+    pictures(&rig, &mut stage, "typed-json-wrapped", true);
+}
+
+/// A text with a line that is longer than a window is wide.
+fn long_lines() -> String {
+    format!("{{\"a\": \"{}\",\n\"b\": 1}}", "word ".repeat(40))
 }
 
 fn holds(stage: &mut Stage<AppView>) -> String {
@@ -74,19 +94,12 @@ fn long_lines_go_on_in_the_next_row_and_the_caret_with_them() {
     covers!(UI: "UX-216");
     let rig = stocked();
     let mut stage = typing(&rig);
-    let long = "word ".repeat(40);
-    write(
-        &rig,
-        &mut stage,
-        &format!("{{\"a\": \"{long}\",\n\"b\": 1}}"),
-    );
+    write(&rig, &mut stage, &long_lines());
     let height = stage.node("MultilineTextInput", TEXT).height();
     rig.click(&mut stage, "Button", "Wrap lines");
     let node = stage.node("Button", "Wrap lines");
     assert_eq!(node.toggled.as_deref(), Some("True"));
     assert!(stage.node("MultilineTextInput", TEXT).height() > height);
-    pictures(&rig, &mut stage, "typed-json-wrapped", true);
-    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
 
     // Down goes to the row below, which is in the same line of the text.
     let node = stage.node("MultilineTextInput", TEXT);
@@ -153,13 +166,21 @@ fn a_timestamp_and_a_reference_say_behind_their_line_what_they_are() {
     let rig = stocked();
     let mut stage = typing(&rig);
     let sent = rig.network.ever_sent().len();
-    pictures(&rig, &mut stage, "typed-json", false);
-    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
     let text = "{\"r\": {\"$reference\": \"teams/blue\"}}";
     write(&rig, &mut stage, text);
     let node = stage.node("MultilineTextInput", TEXT);
     assert_eq!(node.description, "database (default), path teams/blue");
     assert_eq!(node.value, text, "it is no part of the text");
+    // It is there to be seen as well, however long the line is.
+    let long = format!(
+        "{{\"s\": \"{}\", \"r\": {{\"$reference\": \"teams/red\"}}}}",
+        "x".repeat(400)
+    );
+    write(&rig, &mut stage, &long);
+    let seen = "In the line of the caret: database (default), path teams/red";
+    let node = stage.node("Label", seen);
+    let [left, _, right, _] = node.bounds.expect("it is drawn");
+    assert!(left >= 0.0 && right <= 1_280.0, "{node:?}");
     assert_eq!(rig.network.ever_sent().len(), sent);
 }
 
@@ -176,4 +197,39 @@ fn the_address_at_the_caret_is_opened_after_the_question() {
     rig.click(&mut stage, "Button", "Cancel");
     write(&rig, &mut stage, "{\"a\": \"ftp://example.com/x\"");
     assert!(!enabled(&mut stage, "Open link…"));
+}
+
+/// A document of 150,000 booleans, whose text is above a mebibyte while it is well within the
+/// limits of a document, is written in as any other.
+#[test]
+fn a_document_that_opens_takes_typing_formatting_and_snippets_up_to_the_same_limit() {
+    covers!(UI: "UX-112", "UX-216", "FS-220");
+    let rig = stocked();
+    let flags = vec![json!({"booleanValue": true}); 150_000];
+    let fields = json!({"flags": {"arrayValue": {"values": flags}}});
+    rig.network
+        .firestore(|firestore| firestore.put(DEFAULT, "users/ada", fields));
+    let mut stage = typing(&rig);
+    let before = holds(&mut stage).len();
+    assert!(before > 1_048_576, "{before}");
+    // Behind the first brace, where the text begins.
+    let node = stage.node("MultilineTextInput", TEXT);
+    let [left, top, ..] = node.bounds.expect("it is drawn");
+    stage.click_at((left + 20.0, top + 12.0));
+    stage.press("ctrl-home");
+    stage.press("right");
+    stage.enter("\"a\": 1,");
+    rig.settle(&mut stage);
+    assert_eq!(holds(&mut stage).len().checked_sub(before), Some(7));
+    assert!(!says(&mut stage, "would be larger"));
+    rig.click(&mut stage, "Button", "Format");
+    assert!(holds(&mut stage).starts_with("{\n  \"a\": 1,\n"));
+    stage.press("ctrl-home");
+    stage.press("right");
+    stage.enter("\"at\": ,");
+    stage.press("left");
+    rig.click(&mut stage, "ComboBox", "Insert a typed value");
+    rig.click(&mut stage, "ListBoxOption", "$timestamp");
+    assert!(holds(&mut stage).starts_with("{\"at\": {\"$timestamp\""));
+    assert!(!says(&mut stage, "It cannot be saved"));
 }

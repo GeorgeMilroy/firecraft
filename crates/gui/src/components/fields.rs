@@ -18,8 +18,9 @@ use firecraft_ui_core::data_views::editors::{
     Draft, Entry, Outcome, TypeChange, may_add, type_changes,
 };
 use firecraft_ui_core::data_views::glyphs::{DataIcon, type_name};
-use firecraft_ui_core::data_views::json::{Markers, value_text};
+use firecraft_ui_core::data_views::json::{Markers, max_text_bytes, value_text};
 use firecraft_ui_core::data_views::value::inert;
+use firecraft_ui_core::dates::size;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{
@@ -203,18 +204,25 @@ fn held(draft: &Draft) -> Option<String> {
 
 impl FieldsEditor {
     pub fn new(drafts: Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (text, form, shape, this) = {
+        let (text, form, shape, this, most) = {
             let drafts = drafts.borrow();
             let text = drafts.text().to_owned();
-            (text, drafts.form(), drafts.shape(), drafts.this().clone())
+            let most = max_text_bytes(drafts.edition());
+            (
+                text,
+                drafts.form(),
+                drafts.shape(),
+                drafts.this().clone(),
+                most,
+            )
         };
         let json = cx.new(|cx| {
             TextField::new(tr!("Fields as Typed JSON"), Breaks::Kept, window, cx)
                 .label_hidden()
-                .code(Some(Markers::new(&this)))
+                .code(Some(Markers::new(&this)), most)
                 .text(text)
         });
-        let typed = cx.subscribe(&json, |this, json, event, cx| match event {
+        let typed = cx.subscribe(&json, move |this, json, event, cx| match event {
             field::Event::Changed => {
                 let text = json.read(cx).value().to_owned();
                 this.drafts.borrow_mut().set_text(text);
@@ -224,7 +232,11 @@ impl FieldsEditor {
                 cx.notify();
             }
             field::Event::TooLong => json.update(cx, |json, cx| {
-                let said = tr!("The text would be too long. Nothing was pasted.");
+                let said = tr!(
+                    "The text would be larger than {limit}, the most that is read for a document \
+                     of this database, so nothing was changed.",
+                    limit = size(most as u64)
+                );
                 json.set_error(Some(said.into()), cx);
             }),
             _ => {}

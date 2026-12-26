@@ -881,7 +881,7 @@ fn pictures_of_editing_beside_the_table() {
 }
 
 /// The document `ada` in its own tab, being edited.
-fn in_its_tab(rig: &Rig) -> Stage<AppView> {
+pub fn in_its_tab(rig: &Rig) -> Stage<AppView> {
     let mut stage = rig.mount(first());
     collection(rig, &mut stage, "users");
     select(rig, &mut stage, "ada");

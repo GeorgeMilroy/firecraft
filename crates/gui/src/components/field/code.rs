@@ -39,8 +39,6 @@ actions!(
     ]
 );
 
-/// The most characters it takes: a megabyte, as much as the readers of the model take.
-const LIMIT: usize = 1_048_576;
 /// The fewest lines it is high.
 const LEAST: usize = 6;
 const LEAST_OF_PROSE: usize = 3;
@@ -182,15 +180,20 @@ pub(super) fn taken(before: &str, text: &str) -> String {
 
 impl TextField {
     /// Makes it a field of several lines whose text is colored as JSON, in which `markers` stand
-    /// out.
+    /// out. It takes `most` bytes: as much as whatever reads the text.
     #[must_use]
-    pub fn code(mut self, markers: Option<Markers>) -> Self {
+    pub fn code(mut self, markers: Option<Markers>, most: usize) -> Self {
         self.code = Some(Code {
             markers,
             ..Code::default()
         });
-        self.limit = LIMIT;
+        self.limit = most;
         self.mono().compact()
+    }
+
+    /// Whether its text has a syntax.
+    pub(super) fn is_code(&self) -> bool {
+        self.code.as_ref().is_some_and(|code| !code.prose)
     }
 
     /// Makes it a field of several lines of prose.
@@ -205,10 +208,10 @@ impl TextField {
 
     /// `text` as a field of several lines takes it at the place `at`.
     pub(super) fn taken_in_lines(&self, at: usize, text: &str) -> String {
-        if self.code.as_ref().is_some_and(|code| code.prose) {
-            text.replace("\r\n", "\n").replace('\r', "\n")
-        } else {
+        if self.is_code() {
             taken(self.text.get(..at).unwrap_or_default(), text)
+        } else {
+            text.replace("\r\n", "\n").replace('\r', "\n")
         }
     }
 
@@ -235,8 +238,15 @@ impl TextField {
         }
     }
 
-    /// What stands behind the line of the caret, for assistive technology.
-    pub(super) fn hint_here(&self) -> Option<SharedString> {
+    /// Whether anything stands behind a line.
+    #[must_use]
+    pub fn has_hints(&self) -> bool {
+        !self.hints().is_empty()
+    }
+
+    /// What stands behind the line of the caret, wherever the line ends.
+    #[must_use]
+    pub fn hint_here(&self) -> Option<SharedString> {
         let hints = &self.code.as_ref()?.hints;
         if hints.is_empty() {
             return None;

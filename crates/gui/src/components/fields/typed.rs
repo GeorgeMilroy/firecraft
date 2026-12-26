@@ -12,7 +12,7 @@ use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::value::{ShowContext, is_long_link, link, long_link_words};
 use firecraft_ui_core::dates::SystemTime;
 use gpui::prelude::*;
-use gpui::{Context, Entity, Role, Subscription, Window, div, px};
+use gpui::{App, Context, Entity, Role, SharedString, Subscription, Window, div, px};
 
 use super::{Event, FieldsEditor};
 use crate::components::Use;
@@ -21,6 +21,7 @@ use crate::components::field::TextField;
 use crate::components::select::{Choice, Chosen, Select};
 use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
+use crate::text::{Type, Typeset as _};
 use crate::theme::Theme;
 
 /// The longest line in which a web address is looked for at the caret.
@@ -40,6 +41,8 @@ pub(super) struct Tools {
     snippets: Entity<Select>,
     /// The web address that the caret is in, or why there is none to open.
     link: Result<String, String>,
+    /// What the values in the line of the caret say.
+    hint: Option<SharedString>,
     /// Whether it can be opened from where the editor is.
     pub links: bool,
     show: Option<Showing>,
@@ -96,12 +99,13 @@ impl Tools {
         });
         // The caret moves without a change of the text.
         let moved = cx.observe(json, |this, json, cx| {
-            let link = {
+            let (link, hint) = {
                 let json = json.read(cx);
-                address(json.value(), json.caret())
+                (address(json.value(), json.caret()), json.hint_here())
             };
-            if this.tools.link != link {
+            if this.tools.link != link || this.tools.hint != hint {
                 this.tools.link = link;
+                this.tools.hint = hint;
                 cx.notify();
             }
         });
@@ -110,6 +114,7 @@ impl Tools {
             markers,
             snippets,
             link: Err(no_address()),
+            hint: None,
             links: true,
             show: None,
             _events: [chosen, moved],
@@ -221,7 +226,9 @@ impl FieldsEditor {
             .flex_wrap()
             .items_center()
             .gap(theme.space.xs)
-            .p(theme.space.xs)
+            // In line with the text below.
+            .px(theme.space.s)
+            .py(theme.space.xs)
             .child(format)
             .child(wrap)
             .child(
@@ -231,6 +238,29 @@ impl FieldsEditor {
                     .child(self.tools.snippets.clone()),
             )
             .children(self.tools.links.then_some(open))
+            .children(self.hint_line(theme, cx))
+    }
+
+    /// What stands behind the line of the caret, which is out of sight behind a long one (FS-220).
+    /// Its place is kept while the caret is in a line without any.
+    fn hint_line(&self, theme: &Theme, cx: &App) -> Option<impl IntoElement + use<>> {
+        self.json.read(cx).has_hints().then(|| {
+            let hint = self.tools.hint.clone().unwrap_or_default();
+            div()
+                .id("hint-here")
+                .when(!hint.is_empty(), |el| {
+                    let name = tr!("In the line of the caret: {hint}", hint = hint.as_ref());
+                    el.semantics(Role::Label, name, States::default())
+                })
+                .flex_1()
+                .min_w(px(theme.widths.query.path[0]))
+                .min_h(theme.control_compact)
+                .flex()
+                .items_center()
+                .typeset(Type::Caption, theme)
+                .text_color(theme.colors.text_secondary)
+                .child(div().min_w_0().child(hint))
+        })
     }
 }
 

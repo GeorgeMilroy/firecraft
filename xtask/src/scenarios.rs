@@ -9,7 +9,9 @@
 //! A scenario's test is the test function whose name is the title in snake case
 //! (`service_account_end_to_end`), anywhere in the workspace's Rust sources. A scenario that is
 //! not due yet, or that another kind of test plays, is listed in [`NOT_YET`] with the reason;
-//! the check fails when one of those gains a test, so that the list never hides one.
+//! the check fails when one of those gains a test, so that the list never hides one. Scenarios of
+//! several specifications may have one title: there are then as many tests of the name as there are
+//! of them that are not listed.
 
 /// One acceptance scenario.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,24 +130,26 @@ pub fn excused(scenario: &Scenario, not_yet: &[(&str, &[&str], &str)]) -> bool {
     })
 }
 
-/// Whether `sources` holds a test function named `name`: a `fn` item among whose attributes,
+/// How many test functions named `name` there are in `sources`: a `fn` item among whose attributes,
 /// on the lines just above it, is one that ends in `test]` (`#[test]`, `#[tokio::test]`,
 /// `#[wasm_bindgen_test]`).
-pub fn has_test(sources: &[String], name: &str) -> bool {
+pub fn tests_named(sources: &[String], name: &str) -> usize {
     let wanted = format!("fn {name}(");
-    sources.iter().any(|text| {
+    let in_text = |text: &String| {
         let lines: Vec<&str> = text.lines().collect();
-        lines.iter().enumerate().any(|(index, line)| {
+        let of_name = lines.iter().enumerate().filter(|(index, line)| {
             let item = line.trim_start();
             (item.starts_with(&wanted) || item.starts_with(&format!("async {wanted}")))
-                && lines[..index]
+                && lines[..*index]
                     .iter()
                     .rev()
                     .map(|above| above.trim_start())
                     .take_while(|above| above.starts_with("#[") || above.starts_with("//"))
                     .any(|above| above.starts_with("#[") && above.ends_with("test]"))
-        })
-    })
+        });
+        of_name.count()
+    };
+    sources.iter().map(in_text).sum()
 }
 
 /// The problems of QA-033: every due scenario without its test, and every excused one that has
@@ -154,13 +158,17 @@ pub fn problems(scenarios: &[Scenario], sources: &[String]) -> Vec<String> {
     let mut problems = Vec::new();
     for scenario in scenarios {
         let name = scenario.test_name();
-        let tested = has_test(sources, &name);
-        match (excused(scenario, NOT_YET), tested) {
-            (false, false) => problems.push(format!(
+        let tests = tests_named(sources, &name);
+        let due = scenarios
+            .iter()
+            .filter(|other| other.test_name() == name && !excused(other, NOT_YET))
+            .count();
+        match excused(scenario, NOT_YET) {
+            false if tests < due => problems.push(format!(
                 "{} scenario {} \"{}\" has no test named `{name}` (QA-033)",
                 scenario.spec, scenario.label, scenario.title
             )),
-            (true, true) => problems.push(format!(
+            true if tests > due => problems.push(format!(
                 "{} scenario {} has a test named `{name}`: remove it from NOT_YET in \
                  xtask/src/scenarios.rs",
                 scenario.spec, scenario.label
@@ -275,6 +283,32 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn scenarios_of_one_title_have_a_test_each_once_they_are_due() {
+        covers!("QA-033");
+        let scenario = |spec: &str, label: &str| Scenario {
+            spec: spec.to_owned(),
+            label: label.to_owned(),
+            title: "Write and take back".to_owned(),
+        };
+        let test = format!("#[test]\nfn {}() {{}}\n", "write_and_take_back");
+        let found = |scenarios: &[Scenario], tests: usize| {
+            problems(scenarios, &vec![test.clone(); tests]).len()
+        };
+        // The second is not due yet: the one test is that of the first.
+        let one = [
+            scenario("005-connections.md", "1"),
+            scenario("010-realtime-database.md", "5"),
+        ];
+        assert_eq!([0, 1, 2].map(|tests| found(&one, tests)), [1, 0, 1]);
+        // Both are due: one test is not that of both.
+        let both = [
+            scenario("005-connections.md", "1"),
+            scenario("005-connections.md", "5"),
+        ];
+        assert_eq!([1, 2].map(|tests| found(&both, tests)), [2, 0]);
     }
 
     #[test]

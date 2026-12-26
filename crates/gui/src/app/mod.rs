@@ -69,6 +69,8 @@ pub struct AppView {
     mode: Mode,
     /// The layout class of the window as it was last drawn.
     class: LayoutClass,
+    /// The edge of a side panel is being dragged.
+    edge_dragged: bool,
     /// Whether the saved data has been opening for long enough to say so.
     opening_shown: bool,
     opening: Option<Task<()>>,
@@ -230,6 +232,7 @@ impl AppView {
             renderer: None,
             mode: mode_of(window.appearance()),
             class: Theme::of(cx).layout(window.viewport_size().width),
+            edge_dragged: false,
             opening_shown: false,
             opening: None,
             menu: None,

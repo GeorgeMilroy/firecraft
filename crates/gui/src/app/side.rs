@@ -245,6 +245,7 @@ impl AppView {
             .on_drag(Edge, |_, _, _, cx| cx.new(|_| Edge))
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<Edge>, window, cx| {
+                    this.edge_dragged = true;
                     this.set_side_width(f32::from(event.event.position.x), window, cx);
                 }),
             )
@@ -267,11 +268,11 @@ impl AppView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.keep_panels(cx)),
+                cx.listener(|this, _, _, cx| this.let_edge_go(cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.keep_panels(cx)),
+                cx.listener(|this, _, _, cx| this.let_edge_go(cx)),
             )
             .when(ringed, |el| el.child(inner_ring(theme, theme.radius_row)))
     }

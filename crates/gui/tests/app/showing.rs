@@ -196,6 +196,21 @@ fn every_column_has_the_width_that_settings_fixes_until_it_is_dragged() {
         fixed.iter().all(|width| (width - 120.0).abs() < 1.5),
         "{fixed:?}"
     );
+    // The one that is dragged has a width of its own from then on, and no other.
+    let bounds = stage.node("ColumnHeader", "age").bounds.unwrap();
+    let edge = (bounds[2] - 3.0, f32::midpoint(bounds[1], bounds[3]));
+    stage.drag(edge, (edge.0 + 60.0, edge.1));
+    rig.settle(&mut stage);
+    let dragged = |stage: &mut Stage<AppView>| {
+        let width = stage.node("ColumnHeader", "age").width();
+        let name = stage.node("ColumnHeader", "name").width();
+        ((width - 180.0).abs() < 1.5, (name - 120.0).abs() < 1.5)
+    };
+    assert_eq!(dragged(&mut stage), (true, true));
+    rig.set("appearance.column_width", 121);
+    rig.follow(&mut stage);
+    rig.settle(&mut stage);
+    assert_eq!(dragged(&mut stage), (true, true), "it stays as it was left");
 }
 
 #[test]

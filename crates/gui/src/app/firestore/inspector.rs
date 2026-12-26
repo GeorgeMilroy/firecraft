@@ -363,6 +363,7 @@ impl AppView {
                 if event.drag(cx).0 == tab {
                     let right = f32::from(event.bounds.right());
                     let width = (right - f32::from(event.event.position.x)) / scale;
+                    this.edge_dragged = true;
                     this.set_inspector_width(tab, width, cx);
                 }
             }),
@@ -435,13 +436,14 @@ impl AppView {
                         let usual = Front::usual_width(this.class, Which::Inspector);
                         this.front
                             .set_side_width(this.class, Which::Inspector, usual);
+                        this.edge_dragged = true;
                     }
-                    this.keep_panels(cx);
+                    this.let_edge_go(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.keep_panels(cx)),
+                cx.listener(|this, _, _, cx| this.let_edge_go(cx)),
             )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 let by = if event.keystroke.modifiers.shift {
@@ -460,6 +462,14 @@ impl AppView {
                 this.set_inspector_width(tab, width, cx);
                 this.keep_panels(cx);
             }))
+    }
+
+    /// The mouse was released, on the edge of a panel or anywhere else: how the panels stand is
+    /// kept when that ended a drag of an edge.
+    pub(in crate::app) fn let_edge_go(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.edge_dragged) {
+            self.keep_panels(cx);
+        }
     }
 
     /// Keeps how the side panels stand for the next start.

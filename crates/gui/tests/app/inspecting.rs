@@ -222,3 +222,20 @@ fn a_document_close_to_its_limit_says_so_beside_the_table_and_where_it_is_edited
     rig.click(&mut stage, "Button", "Edit");
     assert_says(&mut stage, close);
 }
+
+#[test]
+fn a_press_anywhere_draws_nothing_again_when_no_edge_was_dragged() {
+    covers!(UI: "UX-120");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    let drawn = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counts = drawn.clone();
+    let _seen = stage.change(|_, _, cx| cx.observe_self(move |_, _| counts.set(1)));
+    let at = stage.node("Splitter", EDGE).middle();
+    let button = gpui::MouseButton::Left;
+    drawn.set(0);
+    stage.release((at.0 - 40.0, at.1), button, gpui::Modifiers::default());
+    assert_eq!(drawn.get(), 0);
+    stage.drag(at, (at.0 - 40.0, at.1));
+    assert!(drawn.get() > 0);
+}

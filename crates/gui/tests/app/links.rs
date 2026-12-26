@@ -11,10 +11,12 @@ use gpui::Modifiers;
 use serde_json::json;
 
 use crate::firestore::{DEFAULT, collection, menu_of, select, stocked};
+use crate::library::older;
 use crate::pictures::{first, pictures};
 use crate::querying::{building, condition, run};
 use crate::rig::Rig;
 use crate::say::{assert_says, has, says};
+use crate::several::{LOCAL, asks_where, confirm, peopled};
 
 const ASKS: &str = "Open this address in your browser?";
 
@@ -67,6 +69,14 @@ fn an_address_is_opened_after_a_question_that_shows_all_of_it() {
     assert!(has(&mut stage, "Dialog", ASKS));
     assert_says(&mut stage, PAGE);
     assert_says(&mut stage, "It leads to example.net");
+    // Where it leads is read first, however long the address is.
+    let top = |stage: &mut Stage<AppView>, text: &str| {
+        let tree = stage.tree();
+        let node = tree.starting("Label", text);
+        node.bounds.expect("it is drawn")[1]
+    };
+    let host = top(&mut stage, "It leads to");
+    assert!(host < top(&mut stage, "https://example.com@example.net/a/long"));
     assert_eq!(focused(&mut stage), "Cancel");
     pictures(&rig, &mut stage, "open-address", false);
     rig.adapt(&mut stage, first());
@@ -141,6 +151,64 @@ fn a_link_in_the_answer_of_the_server_is_asked_about_as_any_other() {
     assert_says(&mut stage, "It leads to console.firebase.google.com");
     assert_eq!(opened(&rig), Vec::<String>::new());
     rig.click(&mut stage, "Button", "Open in the browser");
-    let page = opened(&rig);
-    assert!(page.len() == 1 && page[0].starts_with("https://console.firebase.google.com/v1/r/"));
+    assert!(is_whole(&opened(&rig)));
+}
+
+/// Whether the page of the index was opened, to the last sign of its long address.
+fn is_whole(opened: &[String]) -> bool {
+    let begins = "https://console.firebase.google.com/v1/r/";
+    let is_whole =
+        |page: &String| page.starts_with(begins) && page.ends_with("-the-end") && page.len() > 350;
+    matches!(opened, [one] if is_whole(one))
+}
+
+#[test]
+fn a_target_of_several_offers_the_link_of_its_refusal_too() {
+    covers!(UI: "FS-051", "FS-211", "SEC-032");
+    let rig = peopled();
+    let mut stage = building(&rig);
+    older(&rig, &mut stage);
+    asks_where(&rig, &mut stage);
+    rig.click(&mut stage, "CheckBox", LOCAL);
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Unindexed);
+    confirm(&rig, &mut stage);
+    if !has(&mut stage, "Button", "Open the address in the answer…") {
+        rig.click(&mut stage, "Button", "Targets");
+    }
+    rig.click(&mut stage, "Button", "Open the address in the answer…");
+    rig.click(&mut stage, "Button", "Open in the browser");
+    assert!(is_whole(&opened(&rig)), "{:?}", opened(&rig));
+}
+
+#[test]
+fn an_address_that_is_too_long_to_be_read_is_not_offered_and_says_why() {
+    covers!(UI: "SEC-032");
+    let rig = linked();
+    let long = format!("https://example.com/{}", "long".repeat(200_000));
+    rig.network.firestore(|firestore| {
+        firestore.put(
+            DEFAULT,
+            "pages/d-long",
+            json!({"at": {"stringValue": long}}),
+        );
+    });
+    let mut stage = pages(&rig);
+    let why = "longer than 4,096 characters";
+    menu_of(&rig, &mut stage, "GridCell", "https://example.com/long");
+    let offer = stage.node("MenuItem", "Open the web address…");
+    assert!(
+        offer.disabled && offer.description.contains(why),
+        "{offer:?}"
+    );
+    rig.press(&mut stage, "escape");
+    select(&rig, &mut stage, "d-long", Modifiers::none());
+    if !has(&mut stage, "Button", "Close details") {
+        rig.click(&mut stage, "Button", "Details");
+    }
+    let button = stage.node("Button", "Open the web address in at…");
+    assert!(
+        button.disabled && button.description.contains(why),
+        "{button:?}"
+    );
 }

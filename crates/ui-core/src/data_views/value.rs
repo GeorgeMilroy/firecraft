@@ -487,17 +487,43 @@ fn is_simple_script(character: char) -> bool {
 }
 
 /// `text`, when it parses whole as an absolute `http` or `https` URL (SEC-032): the scheme,
-/// `://`, a host, and no white space, control or format character anywhere.
+/// `://`, a host, and no white space, control or format character anywhere, nor the mark that
+/// stands for one: what stood there is not known. One that [`is_long_link`] is none.
 #[must_use]
 pub fn link(text: &str) -> Option<&str> {
-    let lower = text.get(..text.find("://")?)?.to_ascii_lowercase();
-    let rest = text.get(text.find("://")?.saturating_add("://".len())..)?;
+    let rest = after_scheme(text)?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let clean = text
-        .chars()
-        .all(|character| !character.is_whitespace() && !must_escape(character));
-    let web = lower == crate::wire!("http") || lower == crate::wire!("https");
-    (web && !host.is_empty() && clean).then_some(text)
+    let is_clean = |c: char| !c.is_whitespace() && !must_escape(c) && c != MARK;
+    (!host.is_empty() && is_short(text) && text.chars().all(is_clean)).then_some(text)
+}
+
+/// Whether `text` begins as a web address and is longer than one that is opened (SEC-032).
+#[must_use]
+pub fn is_long_link(text: &str) -> bool {
+    after_scheme(text).is_some() && !is_short(text)
+}
+
+/// Why the address of [`is_long_link`] is not opened.
+#[must_use]
+pub fn long_link_words() -> String {
+    tr!(
+        "This web address is longer than {most} characters, so it is not opened from here.",
+        most = crate::dates::number(limits::LINK_CHARACTERS)
+    )
+}
+
+fn is_short(text: &str) -> bool {
+    text.chars().nth(limits::LINK_CHARACTERS).is_none()
+}
+
+/// What stands behind the scheme of a web address.
+fn after_scheme(text: &str) -> Option<&str> {
+    let schemes = [crate::wire!("https"), crate::wire!("http")];
+    schemes.into_iter().find_map(|scheme| {
+        let begins = text.get(..scheme.len())?.eq_ignore_ascii_case(scheme);
+        let rest = text.get(scheme.len()..).filter(|_| begins)?;
+        rest.strip_prefix("://")
+    })
 }
 
 /// `digits`, an optional sign and decimal digits, grouped by threes from the right with the

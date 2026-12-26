@@ -791,8 +791,8 @@ All notable changes to FireCraft are recorded here. The format follows
   of identifiers. A view of a collection can switch its previews by itself. What is copied, edited
   or exported stays the exact value.
 - A web address in a value is opened from the menu of its cell or field, and one in the answer of a
-  refused query from its message, after a question that shows all of it, its host and every hidden
-  character.
+  refused query from its message, after a question that shows its host, all of it and every hidden
+  character. One longer than 4,096 characters is not opened, which its entry says.
 - The details beside a table show a document's fields, its JSON with or without types, and what is
   known of it: its path, times, number of fields and estimated size against the limit. They open and
   close with a button or `Mod+I`, are as wide as the user drags them, and are as they were left after

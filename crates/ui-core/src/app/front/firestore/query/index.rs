@@ -1,10 +1,12 @@
 //! **Index this query may need** (FS-051): what the engine derives from a query that the server
 //! refused, in words, beside what the server said.
 
+use firecraft_engine::commands::firestore_queries::FailureView;
 use firecraft_engine::firestore::index::{IndexMode, IndexNeeded, IndexScope};
 use firecraft_i18n::tr;
 use firecraft_model::json::{Limits, Value as Json, read};
 
+use crate::app::front::links::link_in;
 use crate::data_views::value::inert;
 use crate::wire;
 
@@ -73,7 +75,21 @@ impl From<&IndexNeeded> for Index {
 pub(in crate::app::front::firestore) struct Refusal {
     /// What the server said, cleaned.
     pub said: Option<String>,
+    /// The web address in the whole of it, of which `said` may be a part only.
+    pub link: Option<String>,
     pub index: Option<Index>,
+}
+
+impl Refusal {
+    /// What came with the refusal `error`.
+    pub fn of(error: &FailureView) -> Self {
+        let message = error.message.as_ref();
+        Self {
+            said: message.map(|message| message.shown.clone()),
+            link: message.and_then(|message| link_in(&message.details).map(str::to_owned)),
+            index: error.index.as_ref().map(Index::from),
+        }
+    }
 }
 
 pub(in crate::app::front::firestore) fn member<'a>(json: &'a Json, name: &str) -> Option<&'a Json> {
@@ -93,9 +109,10 @@ pub(in crate::app::front::firestore) fn text<'a>(json: &'a Json, name: &str) -> 
 /// The refusal in `part`, a partial result of a command, when it is one.
 pub(in crate::app::front::firestore) fn refusal_in(part: &Json) -> Option<Refusal> {
     let refusal = member(part, wire!("refusal"))?;
-    let said = member(refusal, wire!("message"))
-        .and_then(|message| text(message, wire!("shown")))
-        .map(str::to_owned);
+    let message = |name| text(member(refusal, wire!("message"))?, name);
+    let said = message(wire!("shown")).map(str::to_owned);
+    let link = message(wire!("details")).and_then(link_in);
+    let link = link.map(str::to_owned);
     let index = member(refusal, wire!("index")).and_then(|index| {
         let collection = text(index, wire!("collection_id"))?;
         let group = text(index, wire!("scope"))? == wire!("collection_group");
@@ -119,7 +136,7 @@ pub(in crate::app::front::firestore) fn refusal_in(part: &Json) -> Option<Refusa
             fields.collect::<Option<_>>()?,
         ))
     });
-    Some(Refusal { said, index })
+    Some(Refusal { said, link, index })
 }
 
 /// A partial result as JSON.

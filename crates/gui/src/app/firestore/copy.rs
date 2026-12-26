@@ -17,6 +17,7 @@ use firecraft_ui_core::data_views::copy::Copied;
 use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text, value_text};
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::data_views::rows::SortKey;
+use firecraft_ui_core::data_views::value;
 use firecraft_ui_core::shortcuts;
 use gpui::{App, Context, Focusable as _, Pixels, Point, Window};
 
@@ -47,9 +48,14 @@ fn link_offer(value: &Value) -> Option<Offer> {
     let Value::String(text) = value else {
         return None;
     };
-    let address = firecraft_ui_core::data_views::value::link(text)?.to_owned();
-    let asks = vec![Action::OpenLink(address)];
-    Some(Deed::new(tr!("Open the web address…"), Some(Icon::ExternalLink), asks).into())
+    let too_long = value::is_long_link(text).then(value::long_link_words);
+    let asks = match value::link(text) {
+        Some(address) => vec![Action::OpenLink(address.to_owned())],
+        None if too_long.is_some() => Vec::new(),
+        None => return None,
+    };
+    let opens = Deed::new(tr!("Open the web address…"), Some(Icon::ExternalLink), asks);
+    Some(opens.unless(too_long).into())
 }
 
 /// An entry that copies what `text` gives once it is chosen: writing it may take long, and the

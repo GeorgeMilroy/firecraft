@@ -4,44 +4,44 @@
 
 use std::sync::Arc;
 
+use firecraft_i18n::tr;
 use firecraft_model::Error;
+use firecraft_model::outside::ELLIPSIS;
 use firecraft_ports::Url;
 
 use super::Front;
 use crate::app::data::{Mailbox, failure};
-use crate::app::view::ErrorReport;
-use crate::data_views::value::{inert, link};
+use crate::app::view::{ErrorReport, said};
+use crate::data_views::value::{inert, is_long_link, link, long_link_words};
 use crate::wire;
 
-/// An address that the user is asked about.
+/// An address that the user is asked about, with its texts for the question.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Asked {
     /// Another one for every question, so that an answer is always to what was read.
     pub number: u64,
     url: Url,
-    written: String,
+    /// The address that is opened, whole. What cannot be seen in it stands as a mark.
+    pub address: String,
+    /// The address as it was found, where that is written another way than the one that is
+    /// opened: a name of a host in letters that look like others is opened in its plain form.
+    pub written: Option<String>,
+    /// The host it leads to, which an address can hide behind a name before an `@`.
+    pub host: String,
 }
 
 impl Asked {
-    /// The address that is opened, whole. What cannot be seen in it stands as a mark.
-    #[must_use]
-    pub fn address(&self) -> String {
-        inert(self.url.as_str()).0
-    }
-
-    /// The address as it was found, where that is written another way than the one that is
-    /// opened: a name of a host in letters that look like others is opened in its plain form.
-    #[must_use]
-    pub fn written(&self) -> Option<String> {
-        let found = inert(&self.written).0;
-        let same = found == self.address() || format!("{found}/") == self.address();
-        (!same).then_some(found)
-    }
-
-    /// The host it leads to, which an address can hide behind a name before an `@`.
-    #[must_use]
-    pub fn host(&self) -> String {
-        inert(self.url.host_str().unwrap_or_default()).0
+    fn new(number: u64, url: Url, found: &str) -> Self {
+        let address = inert(url.as_str()).0;
+        let found = inert(found).0;
+        let same = found == address || address.strip_suffix('/') == Some(&found);
+        Self {
+            number,
+            address,
+            written: (!same).then_some(found),
+            host: inert(url.host_str().unwrap_or_default()).0,
+            url,
+        }
     }
 }
 
@@ -82,6 +82,10 @@ impl Links {
 
     /// Asks whether to open `text`, if it is a web address and nothing else.
     fn ask(&mut self, text: &str) {
+        if is_long_link(text) {
+            self.problem = Some(said(long_link_words()));
+            return;
+        }
         let Some(url) = link(text).and_then(|text| Url::parse(text).ok()) else {
             return;
         };
@@ -90,11 +94,7 @@ impl Links {
         }
         self.last = self.last.wrapping_add(1);
         self.problem = None;
-        self.asked = Some(Asked {
-            number: self.last,
-            url,
-            written: text.to_owned(),
-        });
+        self.asked = Some(Asked::new(self.last, url, text));
     }
 
     /// The user does not want it opened.
@@ -111,11 +111,12 @@ impl Links {
 }
 
 /// The first web address in the words of a server, to be asked about: what stands around it ends
-/// it, and so does the sign that ends a sentence.
+/// it, and so does the sign that ends a sentence. One that was cut leads elsewhere, so it is none.
 #[must_use]
 pub fn link_in(said: &str) -> Option<&str> {
     let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')');
     said.split(ends)
+        .filter(|word| !word.contains(ELLIPSIS))
         .map(|word| word.trim_end_matches(['.', ',', ';', ':', '!', '?']))
         .find_map(link)
 }
@@ -131,6 +132,9 @@ impl Front {
             return;
         };
         let Some(opener) = self.opener.clone() else {
+            self.links.problem = Some(said(tr!(
+                "The address was not opened: no browser can be started from here."
+            )));
             return;
         };
         let mailbox = Mailbox::new();
@@ -150,7 +154,8 @@ impl Front {
 mod tests {
     use firecraft_testkit::covers;
 
-    use super::{Links, link_in};
+    use super::{Links, link_in, long_link_words};
+    use crate::tokens::data::LINK_CHARACTERS;
 
     fn asked(text: &str) -> Option<super::Asked> {
         let mut links = Links::default();
@@ -174,6 +179,8 @@ mod tests {
             "https://exam\u{200b}ple.com/",
             "https://example.com/\nhttps://example.net/",
             "//example.com/",
+            // A mark that stands for what cannot be shown.
+            "https://example.com/\u{25a1}",
             "",
         ] {
             assert!(asked(text).is_none(), "{text:?}");
@@ -187,16 +194,16 @@ mod tests {
     fn the_address_that_is_shown_is_the_one_that_is_opened() {
         covers!("SEC-032");
         let plain = asked("https://example.com/a?b=c").unwrap();
-        assert_eq!(plain.address(), plain.url.as_str());
-        assert_eq!(plain.written(), None);
-        assert_eq!(asked("https://example.com").unwrap().written(), None);
+        assert_eq!(plain.address, plain.url.as_str());
+        assert_eq!(plain.written, None);
+        assert_eq!(asked("https://example.com").unwrap().written, None);
         // Cyrillic letters that look like Latin ones, and a name before the host.
         let other = asked("https://\u{430}\u{440}\u{440}le.example/").unwrap();
-        assert!(other.address().starts_with("https://xn--"));
-        assert!(other.written().is_some());
+        assert!(other.address.starts_with("https://xn--"));
+        assert!(other.written.is_some());
         let hidden = asked("https://example.com@example.net/login").unwrap();
-        assert_eq!(hidden.host(), "example.net");
-        assert!(hidden.address().contains("example.com@example.net"));
+        assert_eq!(hidden.host, "example.net");
+        assert!(hidden.address.contains("example.com@example.net"));
     }
 
     #[test]
@@ -226,5 +233,40 @@ mod tests {
             Some("http://example.com/a")
         );
         assert_eq!(link_in("javascript:alert(1) and nothing"), None);
+        // What was cut, and what holds a mark, leads elsewhere.
+        for said in [
+            "at https://example.com/v1/r/pro\u{2026}",
+            "at https://example.com/v1/\u{2026}.",
+            "at https://example.com/\u{25a1}/a",
+        ] {
+            assert_eq!(link_in(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn an_address_that_nobody_reads_to_its_end_is_refused_with_the_reason() {
+        covers!("SEC-032");
+        let of = |length: usize| {
+            let begins = "https://example.com/";
+            format!(
+                "{begins}{}",
+                "a".repeat(length.saturating_sub(begins.len()))
+            )
+        };
+        let mut links = Links::default();
+        links.ask(&of(LINK_CHARACTERS));
+        assert!(links.asked().is_some() && links.problem.is_none());
+        links.leave();
+        links.ask(&of(LINK_CHARACTERS + 1));
+        assert!(links.asked().is_none());
+        let why = links.problem.unwrap().message;
+        assert!(
+            why == long_link_words() && !why.contains("example"),
+            "{why}"
+        );
+        // What is no web address is none at any length.
+        let mut links = Links::default();
+        links.ask(&format!("javascript:{}", "a".repeat(LINK_CHARACTERS)));
+        assert!(links.asked().is_none() && links.problem.is_none());
     }
 }

@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::DatabaseName;
-use firecraft_ui_core::data_views::json::{Markers, Outline, format_text, hints, link_at};
+use firecraft_ui_core::data_views::json::{Markers, Outline, format_text, hints, string_at};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
-use firecraft_ui_core::data_views::value::ShowContext;
+use firecraft_ui_core::data_views::value::{ShowContext, is_long_link, link, long_link_words};
 use firecraft_ui_core::dates::SystemTime;
 use gpui::prelude::*;
 use gpui::{Context, Entity, Role, Subscription, Window, div, px};
@@ -38,25 +38,39 @@ pub(super) struct Tools {
     wrap: bool,
     markers: Markers,
     snippets: Entity<Select>,
-    /// The web address that the caret is in.
-    link: Option<String>,
+    /// The web address that the caret is in, or why there is none to open.
+    link: Result<String, String>,
     /// Whether it can be opened from where the editor is.
     pub links: bool,
     show: Option<Showing>,
     _events: [Subscription; 2],
 }
 
+fn no_address() -> String {
+    tr!("Put the caret in a text that is a web address.")
+}
+
 /// The web address of the string in the line that `at` is in.
-fn address(text: &str, at: usize) -> Option<String> {
-    let start = text
-        .get(..at)?
-        .rfind('\n')
-        .map_or(0, |at| at.saturating_add(1));
-    let line = text.get(start..)?.split('\n').next()?;
+///
+/// # Errors
+///
+/// Why there is none that can be opened, in words.
+fn address(text: &str, at: usize) -> Result<String, String> {
+    let before = text.get(..at).unwrap_or_default();
+    let start = before.rfind('\n').map_or(0, |at| at.saturating_add(1));
+    let line = text.get(start..).unwrap_or_default().split('\n').next();
+    let line = line.unwrap_or_default();
     if line.len() > LONGEST_LINK {
-        return None;
+        return Err(tr!(
+            "This line is too long to look for a web address in it."
+        ));
     }
-    link_at(line, &Outline::of(line, false), at.saturating_sub(start))
+    let string = string_at(line, &Outline::of(line, false), at.saturating_sub(start));
+    let string = string.ok_or_else(no_address)?;
+    if is_long_link(&string) {
+        return Err(long_link_words());
+    }
+    link(&string).map(str::to_owned).ok_or_else(no_address)
 }
 
 impl Tools {
@@ -95,7 +109,7 @@ impl Tools {
             wrap: false,
             markers,
             snippets,
-            link: None,
+            link: Err(no_address()),
             links: true,
             show: None,
             _events: [chosen, moved],
@@ -194,9 +208,9 @@ impl FieldsEditor {
             }));
         let open = quiet("open-json-link", tr!("Open link…")).icon(Icon::ExternalLink);
         let open = match self.tools.link.clone() {
-            Some(link) => open
+            Ok(link) => open
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::OpenLink(link.clone())))),
-            None => open.disabled(tr!("Put the caret in a text that is a web address.")),
+            Err(why) => open.disabled(why),
         };
         div()
             .id("json-tools")
@@ -224,7 +238,7 @@ impl FieldsEditor {
 mod tests {
     use firecraft_testkit::covers;
 
-    use super::address;
+    use super::{address, long_link_words};
 
     #[test]
     fn the_address_around_the_caret_is_found_in_its_own_line_alone() {
@@ -232,9 +246,15 @@ mod tests {
         let text = "{\n  \"a\": \"https://example.com/a\",\n  \"b\": \"javascript:x\"\n}";
         let at = |part: &str| text.find(part).expect("it is there");
         let found = address(text, at("example.com"));
-        assert_eq!(found.as_deref(), Some("https://example.com/a"));
-        assert_eq!(address(text, at("a\": \"h")), None);
-        assert_eq!(address(text, at("javascript")), None);
-        assert_eq!(address(text, text.len()), None);
+        assert_eq!(found.as_deref(), Ok("https://example.com/a"));
+        assert!(address(text, at("a\": \"h")).is_err());
+        assert!(address(text, at("javascript")).is_err());
+        assert!(address(text, text.len()).is_err());
+        // One that nobody reads to its end is not opened, and that is what is said.
+        let longer = long_link_words();
+        for (length, why) in [(5_000, longer.as_str()), (20_000, "line is too long")] {
+            let text = format!("\"https://example.com/{}\"", "a".repeat(length));
+            assert!(address(&text, 5).is_err_and(|said| said.contains(why)));
+        }
     }
 }

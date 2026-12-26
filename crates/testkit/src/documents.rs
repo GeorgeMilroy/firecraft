@@ -216,8 +216,12 @@ fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
     let message = match mood {
         Mood::NoKeyScans => "Firestore does not support descending key scans",
         Mood::Unindexed => {
+            // The address is longer than what is shown of a message, as those of Google are.
             "The query requires an index. You can create it here: \
-             https://console.firebase.google.com/v1/r/project/demo-project/firestore/indexes?create_composite=example"
+             https://console.firebase.google.com/v1/r/project/demo-project/firestore/indexes?create_composite=\
+             ClNwcm9qZWN0cy9kZW1vLXByb2plY3QvZGF0YWJhc2VzLyhkZWZhdWx0KS9jb2xsZWN0aW9uR3JvdXBzL3Blb3BsZS9pbmRleGVzL18\
+             QARoICgRuYW1lEAEaCAoEY2l0eRABGg0KCWpvaW5lZF9hdBACGgwKCF9fbmFtZV9fEAIaBQoBYRABGgUKAWIQARoFCgFjEAEaBQoBZB\
+             ABGgUKAWUQARoFCgFmEAEaBQoBZxABGgUKAWgQARoFCgFpEAEaBQoBahABGgUKAWsQARoFCgFsEAE-the-end"
         }
         _ => "The request was refused.",
     };

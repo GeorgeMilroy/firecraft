@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use firecraft_engine::commands::data_views::SavedViewShown;
 use firecraft_engine::commands::firestore_queries::{
-    FailureView, PageOutput, QueryParams, RunMany, RunManyOutput, RunManyParams, RunQuery,
-    TargetParams, targets_ask,
+    PageOutput, QueryParams, RunMany, RunManyOutput, RunManyParams, RunQuery, TargetParams,
+    targets_ask,
 };
 use firecraft_engine::commands::query_history;
 use firecraft_engine::commands::view_state::ViewState;
@@ -42,7 +42,7 @@ use super::counting;
 use super::halted::Halted;
 use super::library::answers_of;
 use super::query::fields::Known;
-use super::query::index::{Index, Refusal, member, part_of, refusal_in};
+use super::query::index::{Refusal, member, part_of, refusal_in};
 use super::query::local::LocalFilter;
 use super::query::totals::Totals;
 use super::query::{given, in_short};
@@ -338,7 +338,7 @@ impl Line {
                     )
                 };
                 let what = tr!("Not all of this target was read. What arrived is shown.");
-                with_refusal(Halted::stopped_by_server(what, next), &error)
+                Halted::stopped_by_server(what, next).with(Refusal::of(&error))
             }
         });
     }
@@ -346,11 +346,8 @@ impl Line {
     /// A page of it, or its first, was refused.
     fn refuse(&mut self, error: &Error, refusal: Refusal) {
         let what = self.missing();
-        self.halted = Some(Halted {
-            said: refusal.said,
-            index: refusal.index,
-            ..Halted::refused_query(error, &what, Sought::Listing)
-        });
+        let halted = Halted::refused_query(error, &what, Sought::Listing);
+        self.halted = Some(halted.with(refusal));
     }
 
     /// What is not there of it.
@@ -384,23 +381,6 @@ impl Line {
 /// That a target was not read when the others were.
 fn not_again() -> String {
     tr!("This target was not read again: what is shown is from before.")
-}
-
-/// `halted` with what the server said, and the index that is needed.
-fn with_refusal(halted: Halted, error: &FailureView) -> Halted {
-    let Refusal { said, index } = refusal_of(error);
-    Halted {
-        said,
-        index,
-        ..halted
-    }
-}
-
-fn refusal_of(error: &FailureView) -> Refusal {
-    Refusal {
-        said: error.message.as_ref().map(|it| it.shown.clone()),
-        index: error.index.as_ref().map(Index::from),
-    }
 }
 
 /// What was read together of all targets. The documents of a target stand together, in the order
@@ -1512,7 +1492,7 @@ impl Several {
             } else if let Some(error) = target.error {
                 let is_away = error.code == UNKNOWN.as_str();
                 line.kept = Some(if is_away { Kept::Away } else { Kept::Refused });
-                line.refuse(&error.source, refusal_of(&error));
+                line.refuse(&error.source, Refusal::of(&error));
             }
             if unheard {
                 let _ = line.halted.get_or_insert_with(Halted::change_not_read);

@@ -30,11 +30,12 @@ impl AppView {
         let Some(asked) = self.front.links.asked() else {
             return (body, Button::new("confirm", String::new()));
         };
-        let leads = tr!("It leads to {host}", host = asked.host());
+        // Where it leads comes first: an address can be long enough to put it out of sight.
+        let leads = tr!("It leads to {host}", host = asked.host.as_str());
         let body = body
-            .child(whole(&asked.address(), Type::MonoSmall, c.text, theme))
             .child(say(&leads, Type::Button, c.text, theme))
-            .children(asked.written().map(|written| {
+            .child(whole(&asked.address, Type::MonoSmall, c.text, theme))
+            .children(asked.written.as_deref().map(|written| {
                 let said = tr!(
                     "It is written differently where it was found, with letters or signs that a \
                      browser changes: {written}",

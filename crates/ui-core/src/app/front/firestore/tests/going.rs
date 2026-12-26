@@ -245,3 +245,28 @@ mod the_way_to_a_path {
         assert!(opened.iter().all(|one| one.kind != SpotKind::Document));
     }
 }
+
+#[cfg(test)]
+mod an_address {
+    use firecraft_testkit::covers;
+
+    use super::super::Rig;
+    use crate::app::front::Action;
+    use crate::app::layout::LayoutClass;
+
+    #[test]
+    fn that_no_browser_can_be_started_for_is_said_not_to_be_opened() {
+        covers!("SEC-032");
+        let mut rig = Rig::with_alice().0;
+        rig.front.opener = None;
+        rig.front.perform(
+            Action::OpenLink("https://example.com/a".to_owned()),
+            LayoutClass::Wide,
+        );
+        let asked = rig.front.links.asked().unwrap().number;
+        rig.front.open_link(asked);
+        let said = rig.front.links.problem.take().unwrap().message;
+        assert!(said.contains("was not opened") && !said.contains("example"));
+        assert!(rig.front.links.asked().is_none());
+    }
+}

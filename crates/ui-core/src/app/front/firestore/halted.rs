@@ -5,7 +5,7 @@ use firecraft_engine::LeadsTo;
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
-use super::query::index::Index;
+use super::query::index::{Index, Refusal};
 use super::words::{Sought, refusal};
 use crate::app::view::{ErrorReport, said};
 use crate::wire;
@@ -32,11 +32,25 @@ pub struct Halted {
     pub report: ErrorReport,
     /// What the server said to a refusal, cleaned: shown as inert text.
     pub said: Option<String>,
+    /// The web address in that, whole even where `said` is cut. It is opened after a question
+    /// alone (SEC-032).
+    pub link: Option<String>,
     /// The index that a refused query may need.
     pub index: Option<Index>,
 }
 
 impl Halted {
+    /// With what came with the refusal.
+    pub(super) fn with(self, refusal: Refusal) -> Self {
+        let Refusal { said, link, index } = refusal;
+        Self {
+            said,
+            link,
+            index,
+            ..self
+        }
+    }
+
     pub(super) fn declined(what: String) -> Self {
         let next = tr!("You chose not to read that much. Choose Try again to be asked once more.");
         Self::of(Why::Declined, what, next)
@@ -118,6 +132,7 @@ impl Halted {
                 ..said(what)
             },
             said: None,
+            link: None,
             index: None,
         }
     }
@@ -128,6 +143,7 @@ impl Halted {
             why: Why::Refused,
             report: refusal(error, what, asked),
             said: None,
+            link: None,
             index: None,
         }
     }

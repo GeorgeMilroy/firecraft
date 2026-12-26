@@ -1086,6 +1086,13 @@ fn flat_value_end(bytes: &[u8], at: usize, work: &mut usize) -> Option<usize> {
 /// link** opens, through its caller.
 #[must_use]
 pub fn link_at(text: &str, outline: &Outline, offset: usize) -> Option<String> {
+    let string = string_at(text, outline, offset)?;
+    value::link(&string).map(str::to_owned)
+}
+
+/// The string value around byte `offset` of `text`.
+#[must_use]
+pub fn string_at(text: &str, outline: &Outline, offset: usize) -> Option<String> {
     let place = outline.place(text, offset);
     let line_index = place.line.saturating_sub(1);
     let line = outline.line(text, line_index);
@@ -1099,8 +1106,7 @@ pub fn link_at(text: &str, outline: &Outline, offset: usize) -> Option<String> {
     })?;
     let raw = line.get(token.range)?;
     let read = model_json::read(raw.as_bytes(), small_limits(raw.len())).ok()?;
-    let string = read.as_str()?;
-    value::link(string).map(str::to_owned)
+    read.as_str().map(str::to_owned)
 }
 
 /// The inline hints of FS-220, computed from the text alone: for each line that holds a

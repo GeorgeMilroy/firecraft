@@ -83,6 +83,8 @@ pub struct Field {
     text: SharedString,
     value: Option<Value>,
     link: Option<SharedString>,
+    /// Why the link cannot be opened.
+    closed: Option<SharedString>,
     /// What there is to say of the value besides its type.
     about: Option<SharedString>,
     /// It is not shown exactly, which `about` explains.
@@ -116,6 +118,7 @@ impl Field {
             text: text.into(),
             value: Some(value),
             link: None,
+            closed: None,
             about: None,
             approximate: false,
         }
@@ -134,6 +137,7 @@ impl Field {
             text: text.into(),
             value: None,
             link: None,
+            closed: None,
             about: None,
             approximate: false,
         }
@@ -154,6 +158,15 @@ impl Field {
         Self {
             approximate: true,
             ..self.about(about)
+        }
+    }
+
+    /// Its button cannot be pressed, for this `reason`.
+    #[must_use]
+    pub fn unless(self, reason: impl Into<SharedString>) -> Self {
+        Self {
+            closed: Some(reason.into()),
+            ..self
         }
     }
 
@@ -256,6 +269,7 @@ impl Field {
                         .icon(Icon::ExternalLink)
                         .height(Height::Compact)
                         .focus(focus)
+                        .usable(self.closed.clone().map_or(Use::Ready, Use::Disabled))
                         .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                             let held = event.modifiers();
                             cx.emit(if held.alt {

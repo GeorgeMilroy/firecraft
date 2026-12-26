@@ -16,6 +16,9 @@ pub const SHOWN_CHARACTERS: usize = 1_000;
 /// A value larger than this many bytes is shown in **Expand value** as the JSON view shows a
 /// large value: with a warning, without coloring (UX-107, UX-111).
 pub const LARGE_VALUE_BYTES: usize = 1_024 * 1_024;
+/// The longest web address that is opened from data, in characters (SEC-032): a question shows all
+/// of it, and what is longer nobody reads, nor does every browser take it.
+pub const LINK_CHARACTERS: usize = 4_096;
 /// The most field columns a table creates from the loaded rows (FS-022).
 pub const FIELD_COLUMNS: usize = 500;
 /// The most columns that can be added by their path, and the most that can be split (UX-200,

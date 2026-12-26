@@ -1235,6 +1235,14 @@ pub(super) fn fields_of(row: &DataRow, show: &Showing) -> (Vec<Field>, Vec<Optio
                     );
                     (field.opens(name), Some(Lead::Address(text.clone())))
                 }
+                Value::String(text) if value::is_long_link(text) => {
+                    let name = tr!(
+                        "Open the web address in {field}…",
+                        field = value::inert(name).0
+                    );
+                    let field = field.opens(name).unless(value::long_link_words());
+                    (field, None)
+                }
                 _ => (field, None),
             }
         })

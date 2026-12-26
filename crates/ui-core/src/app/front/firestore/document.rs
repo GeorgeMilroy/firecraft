@@ -228,6 +228,7 @@ impl Document {
                             "The document arrived in a form this version cannot read."
                         )),
                         said: None,
+                        link: None,
                         index: None,
                     });
                 }

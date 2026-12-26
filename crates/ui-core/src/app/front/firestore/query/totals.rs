@@ -210,11 +210,8 @@ impl Totals {
             Err(error) => {
                 let what = tr!("The totals were not calculated.");
                 let refusal = std::mem::take(&mut self.refusal);
-                self.halted = Some(Halted {
-                    said: refusal.said,
-                    index: refusal.index,
-                    ..Halted::refused_query(&error, &what, Sought::Totals)
-                });
+                let halted = Halted::refused_query(&error, &what, Sought::Totals);
+                self.halted = Some(halted.with(refusal));
                 return;
             }
         };

@@ -35,12 +35,12 @@ use self::loaded::{Lens, Loaded};
 pub use self::loaded::{Ordered, Rows};
 use super::counting::counted;
 use super::document::Section;
-use super::halted::{Halted, Why};
+use super::halted::Halted;
 use super::library::{Mark, Origin};
 use super::many::Among;
 use super::query::check::collection_at;
 use super::query::fields::{Known, KnownFields};
-use super::query::index::{Index, Refusal, member, part_of, refusal_in};
+use super::query::index::{Refusal, member, part_of, refusal_in};
 use super::query::local::LocalFilter;
 use super::query::totals::Totals;
 use super::query::{Builder, Mode, given, in_short};
@@ -1307,12 +1307,7 @@ impl Collection {
         let refresh = read
             && !partly
             && matches!(&self.aim, Aim::Anew { by, run: false, .. } if *by == self.shown.by);
-        let Refusal { said, index } = std::mem::take(&mut self.refusal);
-        let halted = Some(Halted {
-            said,
-            index,
-            ..how(what)
-        });
+        let halted = Some(how(what).with(std::mem::take(&mut self.refusal)));
         if refresh {
             self.not_refreshed = halted;
         } else {
@@ -1580,10 +1575,7 @@ impl Collection {
             // The page is whole: it is shown, and takes the place of what a refresh replaces.
             self.halted = Some(Halted::next_page_unknown());
         } else if let Some(error) = output.error {
-            self.refusal = Refusal {
-                said: error.message.as_ref().map(|message| message.shown.clone()),
-                index: error.index.as_ref().map(Index::from),
-            };
+            self.refusal = Refusal::of(&error);
             if self.read && self.coming.is_some() {
                 // A part of the answer does not take the place of what is there.
                 let next = if is_unreadable(error.code) {
@@ -1611,11 +1603,10 @@ impl Collection {
             if is_unreadable(error.code) {
                 report.next_step = after_unreadable();
             }
+            let refusal = std::mem::take(&mut self.refusal);
             self.halted = Some(Halted {
-                why: Why::Refused,
                 report,
-                said: self.refusal.said.take(),
-                index: self.refusal.index.take(),
+                ..Halted::stopped_by_server(String::new(), String::new()).with(refusal)
             });
         }
         let arrived = std::mem::take(&mut self.arriving);

@@ -27,7 +27,14 @@ use crate::annotations::{self, Kept};
 ///   committed configuration (QA-074).
 /// - `CARGO_ALIAS_`: an alias such as `CARGO_ALIAS_NEXTEST` would turn `cargo nextest` into
 ///   another command.
-pub const REMOVED_PREFIXES: &[&str] = &["NEXTEST_", "PROPTEST_", "CARGO_ALIAS_"];
+/// - `CARGO_LLVM_COV_TARGET_DIR`: the coverage tool would leave its profiles in another folder than
+///   the one that is searched for empty ones (QA-069).
+pub const REMOVED_PREFIXES: &[&str] = &[
+    "NEXTEST_",
+    "PROPTEST_",
+    "CARGO_ALIAS_",
+    "CARGO_LLVM_COV_TARGET_DIR",
+];
 
 /// Variables under [`REMOVED_PREFIXES`] that are kept all the same. None is needed today.
 pub const KEPT_VARIABLES: &[&str] = &[];
@@ -153,6 +160,18 @@ pub fn workspace_root() -> Result<PathBuf, String> {
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| String::from("cannot find the workspace root above the xtask crate"))
+}
+
+/// Cargo's target directory: `CARGO_TARGET_DIR`, or `target` in the workspace.
+pub fn target_directory() -> Result<PathBuf, String> {
+    let named = std::env::var_os("CARGO_TARGET_DIR");
+    Ok(target_directory_of(&workspace_root()?, named.as_deref()))
+}
+
+/// The target directory of `workspace` where `CARGO_TARGET_DIR` is `named`. Cargo is started in the
+/// workspace root, so a relative one is taken from there.
+fn target_directory_of(workspace: &Path, named: Option<&OsStr>) -> PathBuf {
+    workspace.join(named.unwrap_or(OsStr::new("target")))
 }
 
 /// A `cargo` command that runs in the workspace root.
@@ -430,6 +449,7 @@ mod tests {
             "PROPTEST_MAX_SHRINK_ITERS",
             "PROPTEST_FORK",
             "CARGO_ALIAS_NEXTEST",
+            "CARGO_LLVM_COV_TARGET_DIR",
             // Windows' names ignore case.
             "nextest_retries",
             "Proptest_Cases",
@@ -449,8 +469,28 @@ mod tests {
         ] {
             assert!(!removed_variable(OsStr::new(name)), "{name}");
         }
-        assert_eq!(REMOVED_PREFIXES, ["NEXTEST_", "PROPTEST_", "CARGO_ALIAS_"]);
+        assert_eq!(
+            REMOVED_PREFIXES,
+            [
+                "NEXTEST_",
+                "PROPTEST_",
+                "CARGO_ALIAS_",
+                "CARGO_LLVM_COV_TARGET_DIR"
+            ]
+        );
         assert!(KEPT_VARIABLES.is_empty());
+    }
+
+    /// Where the coverage profiles are searched, among others: the folder that cargo builds in.
+    #[test]
+    fn the_target_directory_is_the_one_that_cargo_is_told() {
+        covers!("QA-069");
+        let workspace = std::env::temp_dir().join("firecraft");
+        let of = |named: Option<&OsStr>| super::target_directory_of(&workspace, named);
+        assert_eq!(of(None), workspace.join("target"));
+        assert_eq!(of(Some(OsStr::new("built"))), workspace.join("built"));
+        let elsewhere = std::env::temp_dir().join("elsewhere");
+        assert_eq!(of(Some(elsewhere.as_os_str())), elsewhere);
     }
 
     #[test]

@@ -145,9 +145,7 @@ impl Machine {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".cargo"));
         let workspace = process::workspace_root()?;
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(|dir| workspace.join(dir))
-            .unwrap_or_else(|| workspace.join("target"));
+        let target = process::target_directory()?;
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
         let output = Command::new(rustc)
             .args(["--print", "sysroot"])

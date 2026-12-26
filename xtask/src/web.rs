@@ -549,10 +549,7 @@ fn probe_build_arguments() -> Vec<&'static str> {
 /// `browser_probe_bg.wasm`. Returns the directory.
 fn build_probe() -> Result<PathBuf, String> {
     process::cargo(&probe_build_arguments())?;
-    let workspace = process::workspace_root()?;
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| workspace.join("target"), |dir| workspace.join(dir));
-    let module = target
+    let module = process::target_directory()?
         .join(crate::wasm::TARGET)
         .join("release")
         .join("examples")

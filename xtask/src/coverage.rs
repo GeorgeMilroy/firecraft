@@ -39,8 +39,10 @@ use std::path::Path;
 use crate::ci::Ran;
 use crate::{annotations, process, repo};
 
-/// The folder in which `cargo llvm-cov` builds and the profiles are written.
-const PROFILES: &str = "target/llvm-cov-target";
+/// The folder of cargo's target directory in which `cargo llvm-cov` builds and the profiles are
+/// written. The variable that names another one does not reach the tool
+/// ([`process::REMOVED_PREFIXES`]).
+const PROFILES: &str = "llvm-cov-target";
 
 /// Where `cargo llvm-cov` writes the report.
 pub const REPORT: &str = "target/coverage/lcov.info";
@@ -674,7 +676,7 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
             }
             let (name, value) = NO_DEBUG_INFO;
             process::cargo_with_env(&measure_args(), &[(name, value.as_ref())]).map_err(explain)?;
-            none_empty(&repo::path(PROFILES)?)?;
+            none_empty(&process::target_directory()?.join(PROFILES))?;
             report
         }
         ["--report", file] => std::path::PathBuf::from(file),

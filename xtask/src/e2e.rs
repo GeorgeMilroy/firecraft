@@ -144,7 +144,7 @@ pub fn run(extra: &[&str]) -> Result<(), String> {
         "--package",
         "firecraft-testkit",
         "--features",
-        "emulators",
+        "emulators,gui",
         "--profile",
         PROFILE,
         "--run-ignored",

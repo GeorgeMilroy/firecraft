@@ -201,9 +201,9 @@ Commands:
                   run: cargo xtask title
   e2e [<nextest arguments>]
                 Run the end-to-end tests against the Firebase emulators (QA-058): `cargo nextest
-                run --locked --package firecraft-testkit --features emulators --profile e2e
-                --run-ignored only`, with any further arguments passed on. Needs cargo-nextest,
-                Java 21 and the pinned Firebase CLI. `ci` runs the same command
+                run --locked --package firecraft-testkit --features emulators,gui --profile
+                e2e --run-ignored only`, with any further arguments passed on. Needs
+                cargo-nextest, Java 21 and the pinned Firebase CLI. `ci` runs the same command
   keychain      Run the contract tests that change this machine: those of the desktop vault
                 against its keychain (LOC-017), and on Windows the one that maps two free drive
                 letters with subst and net use (SEC-126): `cargo nextest run --locked --package

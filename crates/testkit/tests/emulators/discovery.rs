@@ -620,6 +620,23 @@ impl firecraft_engine::StoreSource for Folder {
 /// An engine as the desktop app makes it, with the CLI's temporary directory of `suite` as the
 /// folder of locator files.
 pub(super) fn desktop_engine(suite: &EmulatorSuite) -> firecraft_engine::Engine {
+    let spawner = firecraft_platform_native::TokioSpawner::current().unwrap();
+    engine_over(
+        suite,
+        std::sync::Arc::new(spawner),
+        |adapter| std::sync::Arc::new(adapter),
+        None,
+    )
+}
+
+/// The same with the `spawner`, with what `client` makes of the desktop HTTP adapter, and with
+/// what the engine calls when there is something new to see.
+pub(super) fn engine_over(
+    suite: &EmulatorSuite,
+    spawner: std::sync::Arc<dyn firecraft_ports::Spawner>,
+    client: impl FnOnce(NativeHttpClient) -> std::sync::Arc<dyn HttpClient>,
+    notify: Option<std::sync::Arc<dyn firecraft_engine::Notify>>,
+) -> firecraft_engine::Engine {
     use std::sync::Arc;
 
     use firecraft_engine::connections::emulators::EmulatorReach;
@@ -632,7 +649,7 @@ pub(super) fn desktop_engine(suite: &EmulatorSuite) -> firecraft_engine::Engine 
     // The clock of the system, as in the app: the emulators give the times of their answers by it.
     let clock = Arc::new(firecraft_platform_native::SystemClock::new());
     let ports = Ports {
-        spawner: Arc::new(firecraft_platform_native::TokioSpawner::current().unwrap()),
+        spawner,
         clock: clock.clone(),
         logger: Logger::new(Arc::new(FakeLogSink::new()), clock.clone()),
     };
@@ -649,7 +666,7 @@ pub(super) fn desktop_engine(suite: &EmulatorSuite) -> firecraft_engine::Engine 
     };
     let policy = EgressPolicy::with_conditional(ConditionalHosts::fillable());
     let network = NetworkPorts {
-        http: Arc::new(NativeHttpClient::new(policy.clone()).unwrap()),
+        http: client(NativeHttpClient::new(policy.clone()).unwrap()),
         signer: Arc::new(firecraft_platform_native::DesktopSigner::new()),
         policy,
         google: None,
@@ -675,7 +692,7 @@ pub(super) fn desktop_engine(suite: &EmulatorSuite) -> firecraft_engine::Engine 
         ports,
         Some(store),
         Some(network),
-        None,
+        notify,
     )
 }
 

@@ -98,10 +98,12 @@ pub const NOT_YET: &[(&str, &[&str], &str)] = &[
         &["7", "8"],
         "the web app: browser tests (W) play them, which the web package adds",
     ),
+    // The others are played in the desktop interface. That the web app plays them too (FS-170) is
+    // for browser tests (W) of its own to prove, which the web package adds.
     (
         "007-firestore.md",
-        &["*"],
-        "Firestore's screens are due in M2 and M3",
+        &["A10"],
+        "renaming a collection with nested data is due in M3",
     ),
     (
         "008-authentication.md",

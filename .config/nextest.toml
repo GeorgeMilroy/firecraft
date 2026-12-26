@@ -75,7 +75,7 @@ path = "junit.xml"
 
 # The emulator tests need Java 21 and the pinned Firebase CLI, are marked #[ignore], and run only
 # with this profile:
-#   cargo nextest run --locked --package firecraft-testkit --features emulators --profile e2e --run-ignored only
+#   cargo nextest run --locked --package firecraft-testkit --features emulators,gui --profile e2e --run-ignored only
 [profile.e2e]
 fail-fast = false
 retries = 0

@@ -54,6 +54,11 @@ mod firestore_engine;
 #[path = "emulators/firestore_engine_queries.rs"]
 mod firestore_engine_queries;
 
+// The acceptance scenarios of the Firestore specification, played in the desktop interface over
+// the engine and the suite (`emulators/scenarios.rs`).
+#[path = "emulators/scenarios.rs"]
+mod scenarios;
+
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{
     Destination, DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, Url,

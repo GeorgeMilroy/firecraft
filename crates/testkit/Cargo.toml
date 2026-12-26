@@ -19,7 +19,7 @@ publish.workspace = true
 ui = ["dep:firecraft-ui", "dep:egui", "dep:egui_kittest", "dep:image"]
 # The harness of the GPUI interface (ADR-0019, `src/gui/`): mounts a view without a window, reads
 # its accessibility tree, drives the keyboard and the pointer, and draws pictures on the CPU. Only
-# the tests of `firecraft-gui` turn it on (ARC-011). `serde_json` reads the tree as the toolkit
+# the tests of `firecraft-gui` and the acceptance scenarios (`emulators`) turn it on (ARC-011). `serde_json` reads the tree as the toolkit
 # reports it, `gpui_renderer_wgpu` gives the text system, and the `probe` feature of `firecraft-gui`
 # puts the states the toolkit's report leaves out into it.
 gui = [
@@ -185,10 +185,11 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "time"] }
 
 # Needs Java and the pinned Firebase CLI, so it is marked ignored and runs only where they are
-# installed: with the `e2e` nextest profile (see `src/emulators/mod.rs`).
+# installed: with the `e2e` nextest profile (see `src/emulators/mod.rs`). `gui` for the acceptance
+# scenarios, which are played in the desktop interface (`tests/emulators/scenarios.rs`).
 [[test]]
 name = "emulators"
-required-features = ["emulators"]
+required-features = ["emulators", "gui"]
 
 # Needs the finished web build and an installed WebDriver, so every test is marked ignored and
 # runs only through `cargo xtask wasm smoke`, with the `web` nextest profile (see `src/web.rs`).

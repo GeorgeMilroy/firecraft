@@ -59,7 +59,7 @@
 //! nextest profile selects them:
 //!
 //! ```text
-//! cargo nextest run --locked --package firecraft-testkit --features emulators --profile e2e --run-ignored only
+//! cargo nextest run --locked --package firecraft-testkit --features emulators,gui --profile e2e --run-ignored only
 //! ```
 
 mod cli;

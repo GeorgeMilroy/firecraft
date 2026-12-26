@@ -4,15 +4,18 @@
 use firecraft_gui::app::AppView;
 use firecraft_ports::fakes::{FakeFileSink, FakeFileSource};
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::{Node, Stage};
+use gpui::{Modifiers, MouseButton};
 use serde_json::json;
 
 use crate::editing::{beside, editing, types};
-use crate::firestore::{DEFAULT, menu_of, stocked};
+use crate::firestore::{DEFAULT, collection, menu_of, stocked};
 use crate::inspecting::drawn;
+use crate::menus::unfolded;
 use crate::pictures::pictures;
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, has, says};
+use crate::several::{asks_where, confirm, peopled, result};
 
 const FILES: &str = "Save to a file or load from one";
 const LOAD: &str = "Load the document from a file…";
@@ -116,6 +119,101 @@ fn a_file_that_is_no_document_is_refused_with_the_reason() {
         "MultilineTextInput",
         "Fields as Typed JSON"
     ));
+}
+
+/// What the open menu writes when the document is saved to a file.
+fn written(rig: &Rig, stage: &mut Stage<AppView>) -> String {
+    let (sink, contents) = FakeFileSink::new();
+    rig.picker.choose_save(Some(sink));
+    rig.click(stage, "MenuItem", "Save the document to a file…");
+    String::from_utf8(contents.get().expect("a file was written")).unwrap()
+}
+
+#[test]
+fn a_document_is_saved_from_every_menu_that_stands_for_it() {
+    covers!(UI: "FS-221");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    let sent = rig.network.ever_sent().len();
+    rig.click(&mut stage, "RadioButton", "Tree");
+    menu_of(&rig, &mut stage, "GridCell", "berto");
+    assert!(written(&rig, &mut stage).contains("\"path\": \"users/berto\""));
+    assert_eq!(rig.network.ever_sent().len(), sent, "nothing is read again");
+
+    // One of the navigator is not loaded: it is opened first.
+    let mut stage = unfolded(&rig);
+    menu_of(&rig, &mut stage, "TreeItem", "chidi");
+    let entry = stage.node("MenuItem", "Save the document to a file…");
+    assert!(entry.description.contains("which is one read"));
+    assert!(written(&rig, &mut stage).contains("\"path\": \"users/chidi\""));
+    rig.click(&mut stage, "Button", "Actions for chidi");
+    assert!(written(&rig, &mut stage).contains("\"path\": \"users/chidi\""));
+
+    // In a result of several targets it is the document of the target of its row.
+    let rig = peopled();
+    let mut stage = result(&rig);
+    menu_of(&rig, &mut stage, "GridCell", "ada");
+    let text = written(&rig, &mut stage);
+    assert!(
+        text.contains("Ada Local") && !text.contains("Ada Example"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_document_that_two_targets_brought_is_saved_as_the_target_of_its_row_has_it() {
+    covers!(UI: "FS-221");
+    let rig = stocked();
+    let put = |id: usize, text: &str| {
+        let fields = json!({"text": {"stringValue": text}});
+        let path = format!("many/n{id:03}");
+        rig.network
+            .firestore(|firestore| firestore.put(DEFAULT, &path, fields.clone()));
+    };
+    // One more than a page holds.
+    for id in 0..51 {
+        put(id, "older");
+    }
+    let mut stage = rig.mount(window(1_280.0, 4_000.0));
+    collection(&rig, &mut stage, "many");
+    rig.click(&mut stage, "Button", "Query");
+    asks_where(&rig, &mut stage);
+    let field = stage.node("TextInput", "Another collection");
+    stage.click(&field);
+    stage.enter("many");
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "CheckBox", "Every collection with this ID");
+    rig.click(&mut stage, "Button", "Add");
+    confirm(&rig, &mut stage);
+    let more = |stage: &mut Stage<AppView>| -> Vec<Node> {
+        let tree = stage.tree();
+        let all = tree.all("Button");
+        let more = all.filter(|it| it.name.starts_with("Load more from"));
+        more.cloned().collect()
+    };
+    // Others change the last document after the first target brought it.
+    let first = more(&mut stage);
+    assert_eq!(first.len(), 2);
+    stage.click(&first[0]);
+    rig.settle(&mut stage);
+    put(50, "newer");
+    let second = more(&mut stage);
+    assert_eq!(second.len(), 1);
+    stage.click(&second[0]);
+    rig.settle(&mut stage);
+
+    for (row, text) in ["older", "newer"].into_iter().enumerate() {
+        let tree = stage.tree();
+        let cells: Vec<_> = tree
+            .all("GridCell")
+            .filter(|it| it.name.ends_with("n050"))
+            .collect();
+        assert_eq!(cells.len(), 2);
+        stage.click_with(cells[row].middle(), MouseButton::Right, Modifiers::none());
+        rig.settle(&mut stage);
+        let file = written(&rig, &mut stage);
+        assert!(file.contains(text), "{row} {file}");
+    }
 }
 
 /// The document `held` with bytes, in its editor.

@@ -21,6 +21,7 @@ mod a_document_of_a_file {
     use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
+    use crate::data_views::json::max_text_bytes;
 
     const ALICE: &str = "users/alice";
 
@@ -217,6 +218,30 @@ mod a_document_of_a_file {
         load(&mut rig, &picker, edit, padded(max));
         assert!(edited(&rig, edit).from_file().is_some());
         assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn a_document_larger_than_the_editor_reads_is_refused_with_the_limit() {
+        covers!("FS-221", "SEC-061");
+        let (mut rig, tab, spot, picker) = with_picker();
+        let edit = rig.edit(tab, &spot);
+        let most = max_text_bytes(Edition::Standard);
+        assert_eq!(most, 4 << 20);
+        let around = r#"{"name":""}"#.len() + 100;
+        let of = |count: usize| file_of(&json!({"name": "x".repeat(count)}));
+        load(&mut rig, &picker, edit, of(most));
+        let words = said(&mut rig);
+        assert!(words.contains("Written out"), "{words}");
+        assert!(
+            words.contains("4 MiB") && words.contains("nothing was changed"),
+            "{words}"
+        );
+        let state = edited(&rig, edit);
+        assert!(!state.verdict().changed && state.from_file().is_none());
+        // Below it the text is taken, and the limit of the document is said there as ever.
+        load(&mut rig, &picker, edit, of(most - around));
+        assert!(edited(&rig, edit).from_file().is_some());
+        assert!(!edited(&rig, edit).can_be_saved());
     }
 
     #[test]

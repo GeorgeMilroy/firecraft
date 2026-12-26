@@ -4,7 +4,7 @@ use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
-use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_testkit::gui::{Node, Setup, Stage};
 use serde_json::{Value, json};
 
 use crate::changing::{select_to, undo};
@@ -12,7 +12,7 @@ use crate::editing::{beside, has, held, others_set, wait};
 use crate::firestore::{collection, menu_of, says, stocked};
 use crate::pictures::{first, pictures};
 use crate::querying::{building, choose, run, types};
-use crate::rig::{PROJECT, Rig};
+use crate::rig::{PROJECT, Rig, window};
 use crate::shell::{is_sound, is_walked, windows};
 
 const LOADED: &str = "In the 7 loaded documents";
@@ -341,6 +341,44 @@ fn the_keyboard_walks_every_state_of_a_field() {
     each_state(&windows(&[Pointer::Fine]), |state, setup, stage| {
         is_walked(state, setup.width, stage);
     });
+}
+
+#[test]
+fn the_first_comparison_holds_the_choice_for_all_documents() {
+    covers!(UI: "UX-114");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(&rig, &mut stage, "users");
+    from_header(
+        &rig,
+        &mut stage,
+        "age",
+        "Add this field where it is missing…",
+    );
+    choose(&rig, &mut stage, "Type", "Double");
+    fill(&rig, &mut stage, "Value", "36");
+    rig.click(
+        &mut stage,
+        "CheckBox",
+        "Replace the value where the field is there already",
+    );
+    let tree = stage.tree();
+    let choices = tree.all("RadioButton");
+    let choices = choices.filter(|it| it.name == "Side by side").count();
+    assert_eq!(choices, 1);
+    let heights = |stage: &mut Stage<AppView>| -> Vec<f32> {
+        let tree = stage.tree();
+        let changed = tree.all("ListItem").filter(|it| it.name == "Changed: age");
+        changed.map(Node::height).collect()
+    };
+    let below = heights(&mut stage);
+    assert!(below.len() > 1, "several documents are compared");
+    rig.click(&mut stage, "RadioButton", "Side by side");
+    // The two values share a row in every one of them.
+    let beside = heights(&mut stage);
+    assert_eq!(beside.len(), below.len());
+    let lower = beside.iter().zip(&below).all(|(now, was)| *now < was - 5.0);
+    assert!(lower, "{below:?} {beside:?}");
 }
 
 #[test]

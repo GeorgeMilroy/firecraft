@@ -139,6 +139,11 @@ impl Document {
         }
     }
 
+    /// Whether there is no document at the path, as far as is known.
+    pub(super) const fn is_missing(&self) -> bool {
+        matches!(self.found, Some(Found::Missing { .. }))
+    }
+
     /// Reads it, or reads it again: one read.
     pub(super) fn read(&mut self, engine: &Reader) {
         self.halted = None;

@@ -156,12 +156,22 @@ mod a_peek {
         assert_eq!(rig.collection(tab).rows().len(), 20, "the tab stays");
 
         // What was not read yet is read by its tab, once.
+        rig.put("users/bob", json!({}));
         rig.act(Action::ShowTab(tab));
         rig.peeks("users/bob", false);
         rig.read(Reading::OpenPeeked);
         assert_eq!(rig.sent(), 2);
         assert!(rig.focused() != tab && rig.focused() != opened);
         assert!(rig.front.firestore.document(rig.focused()).is_some());
+
+        // Of a path without a document, the tab lists what lies below it (FS-007).
+        rig.act(Action::ShowTab(tab));
+        rig.peeks("users/ghost", true);
+        assert_eq!(rig.sent(), 3);
+        rig.read(Reading::OpenPeeked);
+        assert_eq!(rig.sent(), 4);
+        let below = rig.root().at("users/ghost");
+        assert!(rig.front.firestore.listed(&below).unwrap().is_read());
     }
 
     #[test]

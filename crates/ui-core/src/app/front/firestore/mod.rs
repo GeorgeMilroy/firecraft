@@ -872,6 +872,7 @@ impl Firestore {
     /// Takes in what the tabs asked for and what has arrived by now. Whether a request ended.
     fn take_in(&mut self, reader: &Reader) -> bool {
         let mut ended = self.peek.as_mut().is_some_and(Peek::follow);
+        let mut without = Vec::new();
         for (tab, content) in &mut self.tabs {
             let engine = reader.in_tab(*tab);
             ended |= match content {
@@ -883,8 +884,18 @@ impl Firestore {
                     }
                     over
                 }
-                Content::Document(document) => document.follow().is_some(),
+                Content::Document(document) => {
+                    let over = document.follow();
+                    if over == Some(true) && document.is_missing() {
+                        without.push((*tab, document.spot().clone()));
+                    }
+                    over.is_some()
+                }
             };
+        }
+        // Where there is no document, what lies below the path is all there is to see (FS-007).
+        for (tab, spot) in without {
+            self.list_once(reader, &spot, Some(tab));
         }
         ended
     }
@@ -1734,7 +1745,11 @@ impl Firestore {
         self.remembered.was_loaded(tab);
         self.remembered.forget_scrolled(tab, &spot);
         workspace.set_loaded(tab, true);
+        let is_missing = document.is_missing();
         self.tabs.insert(tab, Content::Document(Box::new(document)));
+        if is_missing {
+            self.list_once(engine, &spot, Some(tab));
+        }
     }
 
     /// Everything that `tab` holds, and what is said of that now.
@@ -2957,6 +2972,29 @@ mod tests {
         let document = rig.front.firestore.document(tab).unwrap();
         let next = &document.halted().unwrap().report.next_step;
         assert!(next.contains("datastore.entities.get"));
+    }
+
+    #[test]
+    fn what_lies_below_a_path_without_a_document_is_listed_with_it() {
+        covers!("FS-007", "FS-005");
+        let mut rig = Rig::with_users(1);
+        rig.put("users/ghost/orders/one", json!({}));
+        let below = |rig: &Rig, path: &str| {
+            let listed = rig.front.firestore.listed(&rig.root().at(path));
+            listed.map(|it| (it.is_read(), it.entries().len()))
+        };
+        rig.forget();
+        rig.open("users/ghost");
+        assert_eq!(
+            (rig.sent(), below(&rig, "users/ghost")),
+            (2, Some((true, 1)))
+        );
+        rig.open("users/nobody");
+        assert_eq!(below(&rig, "users/nobody"), Some((true, 0)));
+        // Below one that is there they are listed when the user asks.
+        rig.forget();
+        rig.open("users/u0000");
+        assert_eq!((rig.sent(), below(&rig, "users/u0000")), (1, None));
     }
 
     #[test]

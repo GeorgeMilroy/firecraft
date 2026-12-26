@@ -876,7 +876,7 @@ fn a_document_shows_its_fields_and_leads_to_what_it_refers_to() {
 
 #[test]
 fn a_document_that_was_deleted_is_said_to_be_gone() {
-    covers!(UI: "FS-008");
+    covers!(UI: "FS-007", "FS-008");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "users");
@@ -896,6 +896,9 @@ fn a_document_that_was_deleted_is_said_to_be_gone() {
     select(&rig, &mut stage, "ada", Modifiers::none());
     rig.press(&mut stage, "enter");
     assert!(says(&mut stage, "No document at this path"));
+    // What lies below it is listed without being asked for.
+    assert!(stage.tree().find("Button", "List subcollections").is_none());
+    assert!(stage.tree().find("Button", "Collection orders").is_some());
 }
 
 #[test]

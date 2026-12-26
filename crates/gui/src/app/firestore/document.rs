@@ -151,9 +151,7 @@ impl AppView {
         } else {
             (
                 tr!("No document at this path"),
-                tr!(
-                    "Nothing is stored here. Collections may still lie below it: list them to see."
-                ),
+                tr!("Nothing is stored here. What lies below it is listed under Subcollections."),
             )
         };
         middle(
@@ -268,7 +266,8 @@ impl AppView {
         )
     }
 
-    /// The collections below a document, read when the user asks (FS-028).
+    /// The collections below a document, read when the user asks (FS-028), or with a path that has
+    /// no document (FS-007).
     fn below(&self, tab: TabId, spot: &Spot, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let c = theme.colors;
         let listed = self.front.firestore.listed(spot);

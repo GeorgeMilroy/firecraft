@@ -401,9 +401,8 @@ impl Documents {
         if let Some(refused) = refusal(self.mood, "datastore.entities.update") {
             return refused;
         }
-        let path = path.replace("%28", "(").replace("%29", ")");
         let name = path.split("/documents").next().unwrap_or_default();
-        let name = name.trim_start_matches("/v1/").to_owned();
+        let name = decoded(name.trim_start_matches("/v1/"));
         let refused = |(status, error): (u16, &str)| {
             let error = json!({"error": {"code": status, "status": error,
                 "message": "The commit was refused."}});
@@ -499,7 +498,6 @@ impl Documents {
     /// The answer to a request: its status and its body.
     #[must_use]
     pub fn answer(&self, path: &str, query: Option<&str>, body: &[u8]) -> (u16, String) {
-        let path = path.replace("%28", "(").replace("%29", ")");
         if path.ends_with("/databases") {
             return refusal(self.listing, "datastore.databases.list")
                 .unwrap_or_else(|| (200, json!({"databases": self.databases}).to_string()));
@@ -507,10 +505,11 @@ impl Documents {
         let Some((name, rest)) = path.split_once("/documents") else {
             return (200, String::from("{}"));
         };
-        let name = name.trim_start_matches("/v1/");
+        let name = &decoded(name.trim_start_matches("/v1/"));
         let database = name.rsplit('/').next().unwrap_or_default();
+        // An ID can hold a colon, which is `%3A` until here.
         let (parent, verb) = rest.rsplit_once(':').unwrap_or((rest, ""));
-        let parent = parent.trim_start_matches('/');
+        let parent = &decoded(parent.trim_start_matches('/'));
         let permission = if verb == "batchGet" {
             "datastore.entities.get"
         } else {
@@ -539,6 +538,22 @@ impl Documents {
         };
         (200, answer.to_string())
     }
+}
+
+/// A part of an address with each `%XX` as the byte it stands for, once.
+fn decoded(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((first, after)) = rest.split_first() {
+        let hex = after
+            .get(..2)
+            .filter(|hex| *first == b'%' && hex.iter().all(u8::is_ascii_hexdigit));
+        let hex = hex.and_then(|hex| std::str::from_utf8(hex).ok());
+        let byte = hex.and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        bytes.push(byte.unwrap_or(*first));
+        rest = byte.and_then(|_| after.get(2..)).unwrap_or(after);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// A database that answers.
@@ -899,6 +914,30 @@ mod tests {
             write["updateMask"] = json!({"fieldPaths": mask});
         }
         write
+    }
+
+    #[test]
+    fn ids_are_read_from_an_address_as_they_were_sent() {
+        crate::covers!("QA-057");
+        let base = "/v1/projects/demo-project/databases/%28default%29/documents";
+        for (id, sent) in [
+            ("a b", "a%20b"),
+            ("50%", "50%25"),
+            ("%41", "%2541"),
+            ("ñ:1", "%C3%B1%3A1"),
+        ] {
+            let mut documents = Documents::new();
+            documents.put("(default)", &format!("users/{id}/orders/o1"), json!({}));
+            let ask =
+                |rest: &str| documents.answer(&format!("{base}/users/{sent}{rest}"), None, b"{}");
+            let (_, names) = ask(":listCollectionIds");
+            assert!(names.contains("orders"), "{id}: {names}");
+            let (_, listed) = ask("/orders");
+            assert!(
+                listed.contains(&format!("users/{id}/orders/o1")),
+                "{id}: {listed}"
+            );
+        }
     }
 
     #[test]

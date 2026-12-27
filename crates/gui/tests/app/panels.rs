@@ -88,6 +88,30 @@ fn a_path_is_followed_and_each_panel_is_read_when_it_is_asked_for() {
 }
 
 #[test]
+fn a_document_with_any_id_shows_what_is_below_it() {
+    covers!(UI: "FS-005", "UX-110");
+    for id in ["z b", "z50%", "z%41", "zñ:1"] {
+        let rig = deep();
+        rig.network.firestore(|firestore| {
+            firestore.put(DEFAULT, &format!("users/{id}"), json!({}));
+            firestore.put(DEFAULT, &format!("users/{id}/parts/é 1"), json!({}));
+        });
+        let mut stage = panels(&rig, window(1_600.0, 900.0));
+        for name in [id, "parts", "é 1"] {
+            choose(&rig, &mut stage, name);
+        }
+        assert_eq!(heads(&mut stage), ["users", id, "parts", "é 1"]);
+        drop(stage);
+
+        let mut stage = crate::below::tree(&rig);
+        for (name, key) in [(id, "right"), ("Collections", "enter"), ("parts", "right")] {
+            crate::below::on(&rig, &mut stage, name, key);
+        }
+        assert!(has(&mut stage, "GridCell", "é 1"), "{id}");
+    }
+}
+
+#[test]
 fn the_keys_move_in_a_panel_and_from_panel_to_panel() {
     covers!(UI: "UX-121");
     let rig = deep();

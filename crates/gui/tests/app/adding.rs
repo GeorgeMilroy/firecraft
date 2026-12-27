@@ -469,6 +469,27 @@ fn a_project_named_before_its_key_is_the_one_that_is_added() {
     assert_eq!(rig.connections()[0].project_id, OTHER_PROJECT);
 }
 
+/// An ID may have been typed only to open the page.
+#[test]
+fn a_project_that_is_not_the_one_of_the_key_is_told() {
+    covers!(UI: "CON-100");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Use a service account key");
+    paste(&rig, &mut stage, "Project ID", OTHER_PROJECT);
+    let key = key_file(ACCOUNT, 1);
+    pick(&rig, &mut stage, "Choose a key file", "key.json", &key);
+    let differs = format!("and not for {PROJECT}, which the key names");
+    assert_says(&mut stage, &differs);
+    for (typed, told) in [(PROJECT, false), ("demo-third", true), ("", false)] {
+        rig.click(&mut stage, "TextInput", "Project ID");
+        stage.press("ctrl-a backspace");
+        stage.enter(typed);
+        rig.settle(&mut stage);
+        assert_eq!(stage.node("TextInput", "Project ID").value, typed);
+        assert_eq!(says(&mut stage, &differs), told, "{typed:?}");
+    }
+}
+
 #[test]
 fn a_project_that_cannot_be_one_is_told_where_it_is_typed() {
     covers!(UI: "CON-100");

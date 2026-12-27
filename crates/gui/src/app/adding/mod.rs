@@ -1115,6 +1115,7 @@ impl AppView {
             theme,
         ))
         .children(names)
+        .children(adding.other_project().map(|said| note(&said, theme)))
         .child(
             Button::new("another-key", tr!("Use another key"))
                 .height(Height::Compact)

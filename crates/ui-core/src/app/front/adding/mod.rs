@@ -593,6 +593,21 @@ impl Adding {
         self.key_names.as_ref()
     }
 
+    /// That the project typed is not the one that the key names; `None` when it is, or either is
+    /// not known.
+    #[must_use]
+    pub fn other_project(&self) -> Option<String> {
+        let named = &self.key_names.as_ref()?.project_id;
+        let typed = self.form.project()?;
+        (typed != named.details).then(|| {
+            tr!(
+                "The connection is for the project ID typed below, and not for {project}, which \
+                 the key names.",
+                project = named.shown.as_str()
+            )
+        })
+    }
+
     /// What was found on this computer.
     #[must_use]
     pub const fn suggestions(&self) -> &Suggestions {

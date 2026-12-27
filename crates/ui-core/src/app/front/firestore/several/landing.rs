@@ -48,6 +48,7 @@ struct News<'a> {
     spot: &'a Spot,
     path: &'a DocumentPath,
     now: Option<&'a Version>,
+    /// When the version that was deleted was written, as far as that or a row says it.
     was: Option<Timestamp>,
 }
 
@@ -104,6 +105,15 @@ impl Body {
         let path = spot.path().unwrap_or_default();
         let mut rows = self.rows.iter_from(self.start(at)).take(line.shown);
         rows.position(|row| path.ends_with(row.id.as_str()) && goal.spot_of(row) == *spot)
+    }
+
+    /// When the latest version of the document at `spot` that is shown was written.
+    fn written_at(&self, spot: &Spot) -> Option<Timestamp> {
+        let places = (0..self.lines.len())
+            .filter_map(|at| Some(self.start(at).saturating_add(self.place_in(at, spot)?)));
+        places
+            .filter_map(|row| changed_at(self.rows.get(row)?))
+            .max()
     }
 
     /// Where a document that the target `at` did not bring belongs among its own: among the names
@@ -292,6 +302,11 @@ impl Several {
         let Some(judge) = self.plan.as_deref().map(Judge::of) else {
             return;
         };
+        // What is shown tells the refresh on its way, which has nothing of it yet, which version
+        // went.
+        let was = was
+            .max(self.shown.written_at(spot))
+            .filter(|_| now.is_none());
         let news = News {
             spot,
             path,

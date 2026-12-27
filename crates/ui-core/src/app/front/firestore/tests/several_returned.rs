@@ -425,6 +425,29 @@ mod a_later_page_of_a_target {
     }
 
     #[test]
+    fn has_a_document_that_was_written_anew_after_an_earlier_read_missed_it() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, _, result) = results(25);
+        // Another client writes it anew, and the refresh that finds it is on its way.
+        rig.other_writes("orders/a0001", json!({"n": {"integerValue": "4444"}}));
+        rig.ask(Reading::Refresh(result));
+        rig.spawner.run_until_stalled();
+        let spot = order(&rig, "a0001");
+        let path = DocumentPath::from_text("orders/a0001").unwrap();
+        let several = rig.front.firestore.results.get_mut(&result).unwrap();
+        // An earlier read says that it was not there, and not since when.
+        several.landed(&spot, &path, None, None);
+        several.settle_landed();
+        assert_eq!(
+            row_in(&rig, result, 0, "a0001").unwrap().2,
+            Some(Mark::Deleted)
+        );
+        rig.settle();
+        let row = row_in(&rig, result, 0, "a0001").unwrap();
+        assert_eq!((row.1, row.2), (whole(4_444), None));
+    }
+
+    #[test]
     fn has_nothing_of_what_was_changed_under_the_same_name_in_another_connection() {
         covers!("FS-205");
         let (mut rig, tab) = Rig::with_two_databases(25, 0);

@@ -294,8 +294,11 @@ pub struct TextField {
     scrolled: f32,
     /// How often the caret was to be brought into view.
     asked: usize,
-    /// Another text was put here, of which the beginning is to be seen, whatever has the focus.
-    begins: bool,
+    /// The row of the caret is to be seen in the next frame, whatever has the focus: another text
+    /// was put here, or its rows are other ones.
+    shows_caret: bool,
+    /// All of the row of the caret was in view in the last frame.
+    caret_seen: bool,
     dragging: bool,
     _focus: [Subscription; 2],
 }
@@ -356,7 +359,8 @@ impl TextField {
             bounds: None,
             scrolled: 0.0,
             asked: 0,
-            begins: false,
+            shows_caret: false,
+            caret_seen: false,
             dragging: false,
             _focus: subscriptions,
         }
@@ -469,8 +473,8 @@ impl TextField {
             self.text = text.into();
         }
         self.forget_places();
-        self.begins = self.is_code();
-        let at = if self.begins { 0 } else { self.text.len() };
+        self.shows_caret = self.is_code();
+        let at = if self.shows_caret { 0 } else { self.text.len() };
         self.selected = at..at;
         self.reversed = false;
         self.marked = None;

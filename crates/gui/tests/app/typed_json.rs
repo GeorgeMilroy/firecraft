@@ -621,56 +621,67 @@ fn room(stage: &mut Stage<AppView>, below: f32, row: f32) -> (f32, f32) {
     (to - row - top, bottom - to)
 }
 
-/// The caret is seen on whatever moves the rows of a long text: the interface scale, the wrapping
-/// of long lines, and the height of the window.
+const LINES: usize = 600;
+/// How many rows are below the caret.
+const BELOW: usize = 40;
+
+/// A long text in the tab of a document, with the caret near its end and at the lower edge of what
+/// is seen, and how high a row is at 100% and at 125%.
+fn long_text(rig: &Rig, wraps: bool) -> (Stage<AppView>, f32, f32) {
+    let mut stage = in_its_tab(rig);
+    rig.click(&mut stage, "RadioButton", "JSON");
+    let line = |at: usize| {
+        // Those after the caret take one row in any case.
+        let long = if at < LINES - BELOW - 40 { at % 60 } else { 1 };
+        format!("\"k{at}\": \"{}\"", "word ".repeat(long))
+    };
+    let lines: Vec<String> = (1..LINES - 1).map(line).collect();
+    let text = format!("{{\n{}\n}}", lines.join(",\n"));
+    rig.adapt(&mut stage, window(1_280.0, 800.0));
+    paste(&mut stage, &["1"; LINES].join("\n"));
+    rig.settle(&mut stage);
+    let row = height(&mut stage) / LINES as f32;
+    rig.set("appearance.scale_percent", 125);
+    rig.settle(&mut stage);
+    let larger = height(&mut stage) / LINES as f32;
+    rig.set("appearance.scale_percent", 100);
+    rig.settle(&mut stage);
+    // The next text is put in at a click into the first row.
+    rig.press(&mut stage, "ctrl-home");
+    if wraps {
+        rig.click(&mut stage, "Button", "Wrap lines");
+    }
+    paste(&mut stage, &text);
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "ctrl-end");
+    for _ in 0..BELOW + 35 {
+        stage.press("up");
+    }
+    for _ in 0..35 {
+        stage.press("down");
+    }
+    sees(&mut stage, "at first", row);
+    (stage, row, larger)
+}
+
+fn height(stage: &mut Stage<AppView>) -> f32 {
+    stage.node("MultilineTextInput", TEXT).height()
+}
+
+#[track_caller]
+fn sees(stage: &mut Stage<AppView>, what: &str, row: f32) {
+    let (over, under) = room(stage, BELOW as f32, row);
+    assert!(over > -2.0 && under > -2.0, "{what}: {over} {under}");
+}
+
+/// The caret is seen on whatever moves the rows of a long text: the interface scale, the room for
+/// long lines that are wrapped, and the height of the window.
 #[test]
 fn the_caret_of_a_long_text_is_seen_when_the_layout_changes() {
     covers!(UI: "UX-216", "UX-085");
-    const LINES: usize = 600;
-    const BELOW: usize = 40;
     for wraps in [false, true] {
         let rig = stocked();
-        let mut stage = in_its_tab(&rig);
-        rig.click(&mut stage, "RadioButton", "JSON");
-        let mut lines = Vec::new();
-        for at in 1..LINES - 1 {
-            // Those after the caret take one row in any case.
-            let long = if at < LINES - BELOW - 40 { at % 60 } else { 1 };
-            lines.push(format!("\"k{at}\": \"{}\"", "word ".repeat(long)));
-        }
-        let text = format!("{{\n{}\n}}", lines.join(",\n"));
-        rig.adapt(&mut stage, window(1_280.0, 800.0));
-        let height = |stage: &mut Stage<AppView>| stage.node("MultilineTextInput", TEXT).height();
-        paste(&mut stage, &["1"; LINES].join("\n"));
-        rig.settle(&mut stage);
-        let row = height(&mut stage) / LINES as f32;
-        rig.set("appearance.scale_percent", 125);
-        rig.settle(&mut stage);
-        let larger = height(&mut stage) / LINES as f32;
-        rig.set("appearance.scale_percent", 100);
-        rig.settle(&mut stage);
-        // The next text is put in at a click into the first row.
-        rig.press(&mut stage, "ctrl-home");
-        if wraps {
-            rig.click(&mut stage, "Button", "Wrap lines");
-        }
-        paste(&mut stage, &text);
-        rig.settle(&mut stage);
-        rig.press(&mut stage, "ctrl-end");
-        for _ in 0..BELOW + 35 {
-            stage.press("up");
-        }
-        for _ in 0..35 {
-            stage.press("down");
-        }
-        let sees = |stage: &mut Stage<AppView>, what: &str, row: f32| {
-            let (over, under) = room(stage, BELOW as f32, row);
-            assert!(
-                over > -2.0 && under > -2.0,
-                "{what} {wraps}: {over} {under}"
-            );
-        };
-        sees(&mut stage, "at first", row);
+        let (mut stage, row, larger) = long_text(&rig, wraps);
         let was = height(&mut stage);
         for what in ["no side bar", "the side bar"] {
             // What is shown beside the tabs is kept, which no button of the test asked for.
@@ -691,5 +702,66 @@ fn the_caret_of_a_long_text_is_seen_when_the_layout_changes() {
         rig.set("appearance.scale_percent", 100);
         rig.settle(&mut stage);
         sees(&mut stage, "100%", row);
+    }
+}
+
+/// Presses "Wrap lines" with the pointer or with the keyboard, which then has the focus.
+fn wrap_lines(rig: &Rig, stage: &mut Stage<AppView>, by_key: bool) {
+    let focused = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        tree.focused().map(|node| node.name.clone())
+    };
+    if by_key {
+        for _ in 0..10 {
+            if focused(stage).as_deref() == Some("Wrap lines") {
+                break;
+            }
+            stage.press("shift-tab");
+        }
+        assert_eq!(focused(stage).as_deref(), Some("Wrap lines"));
+        rig.press(stage, "space");
+    } else {
+        rig.click(stage, "Button", "Wrap lines");
+    }
+    assert_eq!(focused(stage).as_deref(), Some("Wrap lines"));
+}
+
+/// The button takes the focus and keeps it. The caret is seen after it as before it, and a text
+/// that is scrolled away from its caret stays there.
+#[test]
+fn wrapping_long_lines_leaves_the_caret_in_view() {
+    covers!(UI: "UX-216", "UX-085", "UX-121");
+    for by_key in [false, true] {
+        let rig = stocked();
+        let (mut stage, row, _) = long_text(&rig, false);
+        let low = height(&mut stage);
+        for what in ["wrapped", "not wrapped"] {
+            wrap_lines(&rig, &mut stage, by_key);
+            sees(&mut stage, what, row);
+            let higher = height(&mut stage) - low;
+            assert_eq!(higher > 1_000.0, what == "wrapped", "{higher}");
+        }
+        // The editor has the focus again, and is scrolled far from the caret.
+        rig.press(&mut stage, "tab");
+        for _ in 0..10 {
+            if stage.tree().focused().is_some_and(|node| node.name == TEXT) {
+                break;
+            }
+            stage.press("tab");
+        }
+        rig.press(&mut stage, "right");
+        sees(&mut stage, "the next key", row);
+        stage.scroll((700.0, 500.0), (0.0, 5_000.0));
+        rig.settle(&mut stage);
+        let top = |stage: &mut Stage<AppView>| {
+            let node = stage.node("MultilineTextInput", TEXT);
+            node.bounds.expect("it is drawn")[1]
+        };
+        let before = top(&mut stage);
+        for what in ["wrapped", "not wrapped"] {
+            wrap_lines(&rig, &mut stage, by_key);
+            let after = top(&mut stage);
+            assert!((after - before).abs() < 2.0, "{what}: {before} {after}");
+        }
     }
 }

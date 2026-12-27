@@ -517,6 +517,50 @@ fn what_was_chosen_for_another_project_changes_nothing_of_this_one() {
     }
 }
 
+/// An answer to a question that showed the connection with another tag than it has does nothing;
+/// one that showed the tag it has counts (SEC-051).
+#[test]
+fn an_answer_counts_only_for_the_tag_that_was_shown() {
+    covers!("SEC-110", "SEC-131", "CON-054", "CON-109");
+    let marked = || {
+        let rig = rig();
+        let id = id_of(&rig.add_key(&json!({ "name": "Shop", "environment": "production" })));
+        let database = json!({ "connection": id, "kind": "firestore_database", "name": "orders" });
+        rig.run("connections.resources.add", &database).unwrap();
+        let mut marks = database;
+        super::merge(&mut marks, &json!({ "read_only": true }));
+        rig.run("connections.read_only_marks.set", &marks).unwrap();
+        (rig, id)
+    };
+    let asked = [
+        "connections.read_only_marks.set",
+        "connections.resources.remove",
+        "connections.remove_credential",
+        "connections.remove",
+    ];
+    let given = |text: Option<&str>, tag: Tag| {
+        let texts: Vec<String> = text.iter().map(|text| (*text).to_owned()).collect();
+        let place = LeadsTo::real("demo-project");
+        Given::from(texts).prepared_for(place).tagged(tag)
+    };
+    let mut tried = 0;
+    for at in 0..on_connection("").len() {
+        let (rig, id) = marked();
+        let (command, params, text) = on_connection(&id).swap_remove(at);
+        if !asked.contains(&command) {
+            continue;
+        }
+        tried += 1;
+        let before = (rig.list(), rig.stored("credentials"));
+        let refused = rig.given(command, &params, given(text, Tag::Development));
+        assert!(is_outdated(&unconfirmed(refused)), "{command}");
+        assert_eq!((rig.list(), rig.stored("credentials")), before, "{command}");
+        let done = rig.given(command, &params, given(text, Tag::Production));
+        assert!(done.is_ok(), "{command}: {done:?}");
+    }
+    assert_eq!(tried, asked.len());
+}
+
 /// A mark is named by its database alone, so the interface has to say of which project it is.
 #[test]
 fn the_interface_changes_no_mark_without_saying_whose_it_is() {

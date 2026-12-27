@@ -8,7 +8,9 @@
     reason = "test code: the counts here are small and fixed by the test"
 )]
 
+use std::future::poll_fn;
 use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use firecraft_auth::gcloud::{PRINT_TOKEN_ARGS, VERSION_ARGS};
@@ -32,8 +34,9 @@ use serde_json::{Value, json};
 use super::GcloudPorts;
 use crate::commands;
 use crate::connections::NetworkPorts;
+use crate::connections::view::Tag;
 use crate::store_tests::{AsJson, Source, new_source, plaintexts};
-use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Options, Ports, StorePorts};
+use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Given, Options, Ports, StorePorts};
 
 const FOLDER: &str = "/home/someone/google-cloud-sdk/bin";
 const GCLOUD: &str = "/home/someone/google-cloud-sdk/bin/gcloud";
@@ -71,6 +74,9 @@ struct Received {
 struct GoogleState {
     info: Info,
     received: Vec<Received>,
+    /// Whether an answer waits until this is taken back, and who waits for it.
+    holds: bool,
+    waiting: Vec<Waker>,
 }
 
 #[derive(Clone)]
@@ -101,12 +107,25 @@ impl Google {
             state: Arc::new(Mutex::new(GoogleState {
                 info,
                 received: Vec::new(),
+                holds: false,
+                waiting: Vec::new(),
             })),
         }
     }
 
     fn answer_info(&self, info: Info) {
         self.state.lock().unwrap().info = info;
+    }
+
+    fn holds(&self, holds: bool) {
+        let waiting = {
+            let mut state = self.state.lock().unwrap();
+            state.holds = holds;
+            std::mem::take(&mut state.waiting)
+        };
+        for waker in waiting {
+            waker.wake();
+        }
     }
 
     fn received(&self) -> Vec<Received> {
@@ -173,7 +192,15 @@ impl HttpClient for Google {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
         let answered = firecraft_ports::http::admit(&EgressPolicy::fixed(), &request)
             .map(|_| self.answer(&request));
-        Box::pin(async move { answered })
+        let mut answered = Some(answered);
+        Box::pin(poll_fn(move |context| {
+            let mut state = self.state.lock().unwrap();
+            if state.holds {
+                state.waiting.push(context.waker().clone());
+                return Poll::Pending;
+            }
+            Poll::Ready(answered.take().expect("polled once after it is ready"))
+        }))
     }
 }
 
@@ -1051,6 +1078,21 @@ fn a_known_principal_is_switched_only_once_both_accounts_are_named() {
     }
     assert_eq!(rig.list()[0]["principal"]["shown"], USER, "nothing saved");
 
+    // Nor does an answer to a question that showed the connection with another tag (SEC-051).
+    let params = json!({ "connection": id, "address": OTHER_USER, "replaces": USER });
+    let given = Given::default().tagged(Tag::Production);
+    let mut refused = rig.engine.by(Caller::Interface).invoke_confirming(
+        "connections.switch_principal",
+        &params,
+        given,
+    );
+    rig.spawner.run_until_stalled();
+    let error = block_on(refused.outcome()).unwrap().unwrap_err();
+    drop(refused);
+    assert_eq!(error.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(error.fact("outdated"), Some(true.into()));
+    assert_eq!(rig.list()[0]["principal"]["shown"], USER, "nothing saved");
+
     let switched = rig
         .run(
             "connections.switch_principal",
@@ -1114,6 +1156,38 @@ fn a_new_run_learns_the_tokens_account_before_it_offers_a_switch() {
         code(unknown.run("connections.switch_principal", &json!({ "connection": id }))),
         super::NO_SWITCH_OFFERED.as_str()
     );
+}
+
+/// A connection that got another tag while its account was being learned is not switched by an
+/// answer to a question that showed the tag before.
+#[test]
+fn an_account_is_not_switched_when_the_tag_changes_while_it_is_learned() {
+    covers!("CON-021");
+    let rig = rig();
+    let id = connection_of(&rig.add("synthetic-token"))["id"].clone();
+    rig.google.answer_info(Info::Of(OTHER_USER));
+    let rig = rig.restarted();
+    rig.clock.advance(Duration::from_secs(2 * 3600));
+    prints(&rig.process, "synthetic-other-token");
+    rig.google.holds(true);
+    let params = json!({ "connection": id, "address": OTHER_USER, "replaces": USER });
+    let mut switching = rig.engine.by(Caller::Interface).invoke_confirming(
+        "connections.switch_principal",
+        &params,
+        Given::default().tagged(Tag::Development),
+    );
+    rig.spawner.run_until_stalled();
+    assert!(!switching.is_ended(), "it waits for the account");
+    let params = json!({ "connection": id, "environment": "production" });
+    let name = rig.list()[0]["name"].clone();
+    rig.confirmed("connections.update", &params, name.as_str().unwrap())
+        .unwrap();
+    rig.google.holds(false);
+    rig.spawner.run_until_stalled();
+    let error = block_on(switching.outcome()).unwrap().unwrap_err();
+    assert_eq!(error.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(error.fact("outdated"), Some(true.into()));
+    assert_eq!(rig.list()[0]["principal"]["shown"], USER, "nothing saved");
 }
 
 // ----- 6. the user-project header --------------------------------------------------------------

@@ -285,6 +285,23 @@ fn copied(rig: &Rig, name: &str, copy: &str, tag: Tag) {
     .unwrap();
 }
 
+/// What changed before the question about it was opened, and was not seen yet, is in the question
+/// from its first look on.
+#[test]
+fn a_question_opened_on_what_changed_unseen_shows_it_as_it_is() {
+    covers!(UI: "SEC-051", "CON-054", "CON-109");
+    for what in ["Remove", "Remove key and its connections"] {
+        let rig = marked();
+        changed(&rig, SHOP, &json!({"environment": "development"}));
+        let mut stage = rig.mount(window(1_280.0, 1_600.0));
+        rig.click(&mut stage, "Button", &format!("Actions for {SHOP}"));
+        changed(&rig, SHOP, &json!({"environment": "production"}));
+        rig.click(&mut stage, "MenuItem", what);
+        assert!(in_dialog(&mut stage, "Production"), "{what}");
+        assert!(!in_dialog(&mut stage, "Development"), "{what}");
+    }
+}
+
 /// The question about a key names every connection that goes with it. When another one than that it
 /// was opened from became Production, the answer to it removes nothing.
 #[test]

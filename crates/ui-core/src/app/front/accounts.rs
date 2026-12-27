@@ -18,7 +18,7 @@ use firecraft_engine::connections::google::{
 };
 use firecraft_engine::connections::view::Tag;
 use firecraft_engine::{
-    CONFIRMATION_REQUIRED, Changes, Given, Invocation, Invoker, LeadsTo, STORE_UNAVAILABLE,
+    CONFIRMATION_REQUIRED, Changes, Given, Going, Invocation, Invoker, STORE_UNAVAILABLE,
     StatedChange, StoreState,
 };
 use firecraft_i18n::tr;
@@ -55,9 +55,10 @@ impl Adding {
 pub struct SignOut {
     pub target: Option<AccountView>,
     pub statement: Option<Load<Statement>>,
-    /// The connections that go with it, as the engine names them, with where each led when the
-    /// question was asked, as far as that is known (LOC-015). None until it has named them.
-    pub going: Option<Vec<(String, Option<LeadsTo>)>>,
+    /// The connections that go with it, with where each led and its tag when the question was asked.
+    /// Which they are, and what one is that is not listed, the engine says (LOC-015). None until
+    /// then.
+    pub going: Option<Vec<Going>>,
     asking: Option<Invocation<RemoveCredentialOutput>>,
     asking_going: Option<Invocation<CredentialUsersOutput>>,
     /// The accounts being signed out, each until its own answer.
@@ -201,7 +202,7 @@ impl Accounts {
     }
 
     /// Takes in which connections go with the account of the open question. One of them may only not
-    /// be readable now: it goes too, and is named as it was last known (LOC-015).
+    /// be readable now: it goes too, and is what the engine says it is (LOC-015).
     pub(super) fn follow_going(&mut self, connections: &Connections) {
         let asking = self.sign_out.asking_going.as_mut();
         let Some(result) = asking.and_then(ended) else {
@@ -210,9 +211,9 @@ impl Accounts {
         self.sign_out.asking_going = None;
         match result {
             Ok(output) => {
-                let going = output.connections.into_iter().map(|id| {
-                    let leads = connections.known(&id).map(LeadsTo::of);
-                    (id, leads)
+                let going = output.going.into_iter().map(|going| {
+                    let listed = connections.get(&going.connection);
+                    listed.map_or(going, Going::of)
                 });
                 self.sign_out.going = Some(going.collect());
             }
@@ -509,15 +510,7 @@ impl Accounts {
             &self.sign_out.going,
         ) {
             let texts = vec![statement.confirm_text(target)];
-            let known = going.iter().cloned();
-            let known = known.map(|(id, leads)| Some((id, leads?)));
-            // Of one of which nothing is known, it cannot be said where it leads.
-            let given = match known.collect::<Option<Vec<_>>>() {
-                Some(going) => {
-                    Given::of(texts, vec![StatedChange::removed_with_credential(&going)])
-                }
-                None => Given::from(texts),
-            };
+            let given = Given::of(texts, vec![StatedChange::removed_with_credential(going)]);
             let running = engine.call_confirming::<RemoveCredential>(
                 RemoveCredentialParams {
                     connection: None,

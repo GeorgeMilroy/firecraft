@@ -4,6 +4,8 @@
 use firecraft_clients::EmulatorService;
 use firecraft_model::Error;
 use firecraft_store::records::{ConnectionRecord, Method};
+use schemars::JsonSchema;
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::commands::connections::OldKey;
@@ -106,12 +108,12 @@ impl StatedChange {
     }
 
     /// Removing a credential with the connections `going` that use it (CON-109, CON-106): which they
-    /// are, by ID, and where each leads.
+    /// are, by ID, and where each leads and its environment tag (SEC-051).
     #[must_use]
-    pub fn removed_with_credential(going: &[(String, LeadsTo)]) -> Self {
+    pub fn removed_with_credential(going: &[Going]) -> Self {
         let connections: serde_json::Map<String, Value> = going
             .iter()
-            .map(|(id, leads)| (id.clone(), leads.stated()))
+            .map(|one| (one.connection.clone(), one.stated()))
             .collect();
         Self {
             what: "connections_removed".to_owned(),
@@ -180,16 +182,21 @@ impl std::fmt::Debug for StatedChange {
 /// the address of its Firestore emulator. An import can turn a connection into another project's,
 /// or an emulator's into a real one's, under the same ID (LOC-041), so the ID alone does not say
 /// where what was read of it came from.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct LeadsTo {
+    /// The project's ID.
     project: String,
+    /// Whether it is the real project or an emulator's.
     place: Place,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+/// Whether a connection leads to a real project or to an emulator's.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 enum Place {
+    /// The real project.
     Google,
-    /// None when no Firestore emulator is named.
+    /// An emulator's, with the address of its Firestore emulator, or none when it names none.
     Emulator(Option<AddressView>),
 }
 
@@ -271,6 +278,43 @@ impl std::fmt::Debug for LeadsTo {
         f.debug_struct("LeadsTo")
             .field("emulator", &self.is_emulator())
             .finish_non_exhaustive()
+    }
+}
+
+/// A connection that goes with a credential, as the question about the credential names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Going {
+    /// Its ID.
+    pub connection: String,
+    /// Where it leads.
+    pub leads: LeadsTo,
+    /// Its environment tag (SEC-051).
+    pub environment: Tag,
+}
+
+impl Going {
+    /// The connection of `view`.
+    #[must_use]
+    pub fn of(view: &ConnectionView) -> Self {
+        Self {
+            connection: view.id.clone(),
+            leads: LeadsTo::of(view),
+            environment: view.environment,
+        }
+    }
+
+    /// The connection of `record`.
+    pub(crate) fn of_record(record: &ConnectionRecord) -> Self {
+        Self {
+            connection: record.id.as_str().to_owned(),
+            leads: LeadsTo::of_record(record),
+            environment: Tag::from(record.environment),
+        }
+    }
+
+    /// Where it leads and its tag, as a value to compare.
+    fn stated(&self) -> Value {
+        serde_json::json!({ "leads": self.leads.stated(), "environment": self.environment })
     }
 }
 

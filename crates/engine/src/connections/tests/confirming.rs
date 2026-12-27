@@ -15,7 +15,7 @@ use super::{ACCOUNT, OTHER_ACCOUNT, Rig, id_of, key_file, rig};
 use crate::commands::connections::{CheckCredential, OldKey};
 use crate::connections::view::Tag;
 use crate::settings::SettingChange;
-use crate::{CONFIRMATION_REQUIRED, Caller, Given, LeadsTo, StatedChange, StoreNeed};
+use crate::{CONFIRMATION_REQUIRED, Caller, Given, Going, LeadsTo, StatedChange, StoreNeed};
 
 /// One invocation: the command, its parameters and the confirmation given.
 type Call<'a> = (&'a str, Value, Option<&'a str>);
@@ -542,39 +542,45 @@ fn the_interface_changes_no_mark_without_saying_whose_it_is() {
     }
 }
 
-/// The connections that go with a credential are those the question named, where they led.
+/// The connections that go with a credential are those the question named, where they led and with
+/// the tags they had.
 #[test]
 fn a_credential_is_removed_only_with_the_connections_that_were_named() {
     covers!("CON-109", "SEC-131", "LOC-041");
     let rig = rig();
-    let id = id_of(&rig.add_key(&json!({ "name": "Shop" })));
+    let shop = json!({ "name": "Shop", "environment": "production" });
+    let id = id_of(&rig.add_key(&shop));
     let params = json!({ "connection": id });
-    let place = || LeadsTo::real("demo-project");
-    let shown = |going: Vec<(String, LeadsTo)>| {
+    let at = |id: &str, project: &str, environment| Going {
+        connection: id.to_owned(),
+        leads: LeadsTo::real(project),
+        environment,
+    };
+    let as_it_is = |id: &str| at(id, "demo-project", Tag::Production);
+    let shown = |going: Vec<Going>| {
         let change = StatedChange::removed_with_credential(&going);
         Given::of(vec!["Shop".to_owned()], vec![change])
     };
     let copy = rig
         .run(
             "connections.duplicate",
-            &json!({ "connection": id, "name": "Copy" }),
+            &json!({ "connection": id, "name": "Copy", "environment": "production" }),
         )
         .unwrap();
     let copy = copy["id"].as_str().unwrap().to_owned();
     let command = "connections.remove_credential";
     for going in [
-        vec![(id.clone(), place())],
-        vec![
-            (id.clone(), place()),
-            (copy.clone(), LeadsTo::real("demo-other")),
-        ],
+        vec![as_it_is(&id)],
+        vec![as_it_is(&id), at(&copy, "demo-other", Tag::Production)],
+        // The other one had another tag when it was named.
+        vec![as_it_is(&id), at(&copy, "demo-project", Tag::Development)],
     ] {
         let refused = rig.given(command, &params, shown(going));
         assert!(is_outdated(&unconfirmed(refused)));
         assert_eq!(rig.list().len(), 2);
     }
     // In whatever order they are named.
-    let both = vec![(copy, place()), (id, place())];
+    let both = vec![as_it_is(&copy), as_it_is(&id)];
     rig.given(command, &params, shown(both)).unwrap();
     assert!(rig.list().is_empty());
 }

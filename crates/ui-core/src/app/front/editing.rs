@@ -13,7 +13,9 @@ use firecraft_engine::connections::view::{
     ConnectionView, LOCAL_IS_FOR_EMULATORS, MethodName, QuotaProject, SETTING_INVALID, Tag,
     WRONG_KIND,
 };
-use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, LeadsTo, StatedChange};
+use firecraft_engine::{
+    CONFIRMATION_REQUIRED, Given, Going, Invocation, Invoker, LeadsTo, StatedChange,
+};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
@@ -896,27 +898,27 @@ impl SettingsFlow {
     }
 }
 
-/// A connection that removing a credential removes too: as listed, or by its ID alone when it is
-/// not listed.
+/// A connection that removing a credential removes too: as listed, or as the engine names it when
+/// it is not listed.
 #[derive(Clone, Debug)]
 pub enum User {
     Listed(Box<ConnectionView>),
-    Unlisted(String),
+    Unlisted(Going),
 }
 
 impl User {
     fn name(&self) -> String {
         match self {
             Self::Listed(view) => view.name.clone(),
-            Self::Unlisted(id) => id.clone(),
+            Self::Unlisted(going) => going.connection.clone(),
         }
     }
 
-    /// Its ID, and where it leads; `None` when it is not listed.
-    fn leads(&self) -> Option<(String, LeadsTo)> {
+    /// What the question says of it, for the answer to state.
+    fn going(&self) -> Going {
         match self {
-            Self::Listed(view) => Some((view.id.clone(), LeadsTo::of(view))),
-            Self::Unlisted(_) => None,
+            Self::Listed(view) => Going::of(view),
+            Self::Unlisted(going) => going.clone(),
         }
     }
 
@@ -927,10 +929,10 @@ impl User {
             .filter(|view| is_user(&view.id))
             .map(|view| Self::Listed(Box::new(view.clone())));
         let unknown = output
-            .connections
+            .going
             .iter()
-            .filter(|id| !listed.iter().any(|view| view.id == **id))
-            .map(|id| Self::Unlisted(id.clone()));
+            .filter(|going| !listed.iter().any(|view| view.id == going.connection))
+            .map(|going| Self::Unlisted(going.clone()));
         known.chain(unknown).collect()
     }
 }
@@ -991,14 +993,9 @@ impl CredentialFlow {
             (&self.target, &self.users, self.is_told())
         {
             let texts = vec![target.name.clone()];
-            // Those the question named go, where they led then, and no others.
-            let given = match users.iter().map(User::leads).collect::<Option<Vec<_>>>() {
-                Some(going) => {
-                    let going = StatedChange::removed_with_credential(&going);
-                    Given::of(texts, vec![going])
-                }
-                None => Given::from(texts),
-            };
+            // Those the question named go, where they led and with the tags they had, and no others.
+            let going: Vec<Going> = users.iter().map(User::going).collect();
+            let given = Given::of(texts, vec![StatedChange::removed_with_credential(&going)]);
             let running = engine.call_confirming::<RemoveCredential>(
                 RemoveCredentialParams {
                     connection: Some(target.id.clone()),

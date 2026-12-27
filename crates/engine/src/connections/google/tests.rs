@@ -31,9 +31,13 @@ use serde_json::{Value, json};
 use super::GooglePorts;
 use crate::commands;
 use crate::connections::NetworkPorts;
+use crate::connections::view::Tag;
 use crate::invocation::Event;
 use crate::store_tests::{Source, about, new_source};
-use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Options, Ports, StorePorts};
+use crate::{
+    CONFIRMATION_REQUIRED, Caller, Engine, Given, Going, LeadsTo, Options, Ports, StatedChange,
+    StorePorts,
+};
 
 const SUB: &str = "100000000000000000001";
 const OTHER_SUB: &str = "100000000000000000002";
@@ -2194,6 +2198,59 @@ fn nothing_begins_to_use_an_account_that_is_being_signed_out() {
     // The account can be signed in anew at once.
     let account = rig.keep_account();
     rig.add_project(&account, "demo-other");
+}
+
+/// The question names the connections that go with their tags: nothing is revoked when one has
+/// another tag by then, and one that gets another tag while Google is asked stays (SEC-051).
+#[test]
+fn signing_out_removes_no_connection_that_got_another_tag() {
+    covers!("CON-106", "CON-109");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+    let id = shop.as_str().unwrap();
+    let becomes = |tag: &str| {
+        let params = json!({ "connection": id, "environment": tag });
+        let name =
+            rig.run("connections.list", &json!({})).unwrap()["connections"][0]["name"].clone();
+        rig.run_confirmed("connections.update", &params, name.as_str())
+            .unwrap();
+    };
+    becomes("staging");
+    let out = |environment: Tag| {
+        let going = Going {
+            connection: id.to_owned(),
+            leads: LeadsTo::real("demo-project"),
+            environment,
+        };
+        let going = StatedChange::removed_with_credential(&[going]);
+        let given = Given::of(vec![ADDRESS.to_owned()], vec![going]);
+        let params = json!({ "account": account });
+        let interface = rig.engine.by(Caller::Interface);
+        let running = interface.invoke_confirming("connections.remove_credential", &params, given);
+        rig.spawner.run_until_stalled();
+        running
+    };
+    let refused = block_on(out(Tag::Development).outcome())
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(refused.fact("outdated"), Some(true.into()));
+    assert!(rig.google.to("/revoke").is_empty());
+    assert_eq!((rig.accounts().len(), rig.stored("connections")), (1, 1));
+
+    rig.google
+        .set(|google| google.revoke = Revoke::NeverAnswers);
+    let running = out(Tag::Staging);
+    becomes("production");
+    let ended = gives_up(&rig, running);
+    assert_eq!(
+        (&ended["removed"], &ended["left"]),
+        (&json!([]), &json!([id]))
+    );
+    assert!(rig.accounts().is_empty());
+    assert_eq!(rig.stored("connections"), 1);
 }
 
 /// A sign-in that ends, and a project whose test ends, while the account is being signed out are

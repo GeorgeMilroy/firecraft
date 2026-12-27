@@ -3,9 +3,10 @@
 //! (LOC-041, SEC-110, SEC-131). Databases of two projects have the same names.
 
 use firecraft_engine::commands::connections::{
-    AddResource, AddResourceParams, SetReadOnlyMark, SetReadOnlyMarkParams,
+    AddResource, AddResourceParams, Duplicate, DuplicateParams, SetReadOnlyMark,
+    SetReadOnlyMarkParams,
 };
-use firecraft_engine::connections::view::ResourceKindName;
+use firecraft_engine::connections::view::{ResourceKindName, Tag};
 use firecraft_gui::app::AppView;
 use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::elsewhere::{changed, turned, turned_to};
 use crate::firestore::{browse, stocked};
+use crate::pictures::pictures;
 use crate::querying::last;
 use crate::rig::key::key_file;
 use crate::rig::{ADDRESS, OTHER_PROJECT, Rig, window};
@@ -253,6 +255,86 @@ fn a_question_is_asked_anew_when_its_connection_is_renamed_or_becomes_production
     }
 }
 
+/// Adds a connection `copy` with the credential of `name`, as another window does.
+fn copied(rig: &Rig, name: &str, copy: &str, tag: Tag) {
+    let of = rig.connections().into_iter().find(|it| it.name == name);
+    rig.call_elsewhere::<Duplicate>(
+        DuplicateParams {
+            connection: of.unwrap().id,
+            name: Some(copy.to_owned()),
+            read_only: None,
+            environment: Some(tag),
+        },
+        "",
+    )
+    .unwrap();
+}
+
+/// The question about a key names every connection that goes with it. When another one than that it
+/// was opened from became Production, the answer to it removes nothing.
+#[test]
+fn a_key_is_not_removed_when_another_of_its_connections_became_production() {
+    covers!(UI: "SEC-051", "CON-109");
+    let answer = "Remove key and its connections";
+    for before_it_is_seen in [false, true] {
+        let rig = marked();
+        changed(&rig, SHOP, &json!({"environment": "development"}));
+        copied(&rig, SHOP, "Second", Tag::Development);
+        let mut stage = rig.mount(window(1_280.0, 1_600.0));
+        offer(&rig, &mut stage, answer);
+        assert!(in_dialog(&mut stage, "Second"));
+        assert!(!in_dialog(&mut stage, "Production"));
+        rig.read(&mut stage);
+        let button = last(&mut stage, "Button", answer);
+        changed(&rig, "Second", &json!({"environment": "production"}));
+        let before = saved(&rig);
+        if !before_it_is_seen {
+            rig.settle(&mut stage);
+            assert!(in_dialog(&mut stage, "Production"));
+        }
+        stage.click(&button);
+        rig.settle(&mut stage);
+        assert_eq!(saved(&rig), before, "seen: {}", !before_it_is_seen);
+        if before_it_is_seen {
+            assert_says(&mut stage, "is not what you were shown any more");
+        } else {
+            rig.click(&mut stage, "Button", answer);
+            assert_ne!(saved(&rig), before);
+        }
+    }
+}
+
+/// One of the connections cannot be read here. The answer says all the same which they are, so that
+/// one that came to use the key meanwhile is not removed unasked.
+#[test]
+fn a_key_with_a_connection_that_cannot_be_read_goes_only_with_those_named() {
+    covers!(UI: "CON-109");
+    let answer = "Remove key and its connections";
+    for another in [false, true] {
+        let rig = marked();
+        copied(&rig, SHOP, "Second", Tag::Staging);
+        let mut stage = rig.mount(window(1_280.0, 1_600.0));
+        stage.change(|view, _, cx| view.lose_connection("Second", cx));
+        rig.looks(&mut stage);
+        rig.settle(&mut stage);
+        offer(&rig, &mut stage, answer);
+        assert!(in_dialog(&mut stage, "2 connections"));
+        assert!(in_dialog(&mut stage, "Staging"), "its tag is told");
+        rig.read(&mut stage);
+        let button = last(&mut stage, "Button", answer);
+        if another {
+            copied(&rig, SHOP, "Third", Tag::Production);
+        }
+        let before = saved(&rig);
+        stage.click(&button);
+        rig.settle(&mut stage);
+        assert_eq!(saved(&rig) == before, another);
+        if another {
+            assert_says(&mut stage, "is not what you were shown any more");
+        }
+    }
+}
+
 /// An account with one connection, whose name is given.
 fn with_account(rig: &Rig) -> (Stage<AppView>, String) {
     rig.sign_in();
@@ -285,12 +367,17 @@ fn signing_out_names_a_connection_that_cannot_be_read_and_stays_possible() {
         }
         rig.click(&mut stage, "Button", "Sign out");
         if asked_before {
-            assert_says(&mut stage, &format!("removed with it: {name}."));
+            assert_says(&mut stage, "1 connection is removed with it:");
+            assert!(in_dialog(&mut stage, &name));
             assert!(!in_dialog(&mut stage, "cannot be read"));
             lose(&mut stage);
         }
-        let named = format!("1 connection is removed with it: {name} (cannot be read now).");
-        assert_says(&mut stage, &named);
+        assert_says(&mut stage, "1 connection is removed with it:");
+        assert!(in_dialog(
+            &mut stage,
+            &format!("{name} (cannot be read now)")
+        ));
+        assert!(in_dialog(&mut stage, "Development"), "its tag is told");
         assert_says(
             &mut stage,
             "Some of the saved connections cannot be read now.",
@@ -298,6 +385,72 @@ fn signing_out_names_a_connection_that_cannot_be_read_and_stays_possible() {
         rig.confirm(&mut stage);
         assert!(rig.accounts().is_empty(), "{asked_before}");
         assert!(rig.connections().is_empty(), "{asked_before}");
+    }
+}
+
+/// The question about signing out shows the tag of each connection that goes, and its answer removes
+/// none that has another one by then.
+#[test]
+fn signing_out_shows_the_tags_and_removes_nothing_that_became_production() {
+    covers!(UI: "SEC-051", "CON-106");
+    for before_it_is_seen in [false, true] {
+        let rig = Rig::open();
+        let (mut stage, name) = with_account(&rig);
+        rig.click(&mut stage, "Button", "Sign out");
+        assert!(in_dialog(&mut stage, "Development"));
+        rig.read(&mut stage);
+        let button = last(&mut stage, "Button", "Sign out");
+        changed(&rig, &name, &json!({"environment": "production"}));
+        if !before_it_is_seen {
+            rig.settle(&mut stage);
+            assert!(in_dialog(&mut stage, "Production"));
+            assert!(!in_dialog(&mut stage, "Development"));
+        }
+        stage.click(&button);
+        rig.settle(&mut stage);
+        let kept = (rig.accounts().len(), rig.connections().len());
+        assert_eq!(kept, (1, 1), "seen: {}", !before_it_is_seen);
+        if before_it_is_seen {
+            assert_says(&mut stage, "is not what you were shown any more");
+            rig.click(&mut stage, "Button", "Sign out");
+        }
+        rig.confirm(&mut stage);
+        assert!(rig.accounts().is_empty());
+        assert!(rig.connections().is_empty());
+    }
+}
+
+/// A connection that this window never listed is named as such with its tag, and the answer still
+/// says what the others were.
+#[test]
+fn signing_out_with_a_connection_never_listed_holds_what_was_said_of_each() {
+    covers!(UI: "SEC-051", "CON-106");
+    for changes in [None, Some("Unseen"), Some("First")] {
+        let rig = Rig::open();
+        let (mut stage, name) = with_account(&rig);
+        changed(&rig, &name, &json!({"name": "First"}));
+        rig.settle(&mut stage);
+        copied(&rig, "First", "Unseen", Tag::Staging);
+        let _ = rig.engine.take_changes();
+        rig.click(&mut stage, "Button", "Sign out");
+        assert!(in_dialog(&mut stage, "2 connections are removed"));
+        assert!(in_dialog(
+            &mut stage,
+            "A connection that cannot be read now"
+        ));
+        assert!(in_dialog(&mut stage, "Staging"));
+        if changes.is_none() {
+            pictures(&rig, &mut stage, "sign-out-connections", true);
+        }
+        rig.read(&mut stage);
+        let button = last(&mut stage, "Button", "Sign out");
+        if let Some(name) = changes {
+            changed(&rig, name, &json!({"environment": "production"}));
+        }
+        stage.click(&button);
+        rig.settle(&mut stage);
+        let left = if changes.is_some() { (1, 2) } else { (0, 0) };
+        assert_eq!((rig.accounts().len(), rig.connections().len()), left);
     }
 }
 

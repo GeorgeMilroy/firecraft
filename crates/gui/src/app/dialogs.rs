@@ -3,6 +3,7 @@
 //! The state says which dialog is open and what is under way in it; the view keeps what is typed
 //! until it is sent.
 
+use firecraft_engine::Going;
 use firecraft_engine::commands::data::DataFamily;
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag as Environment};
 use firecraft_engine::firestore::PAGE_SIZES;
@@ -1213,8 +1214,8 @@ impl AppView {
                     Some(Load::Ready(users)) if ready => el
                         .children(users.iter().map(|user| match user {
                             User::Listed(view) => named(view, theme).into_any_element(),
-                            User::Unlisted(id) => {
-                                say(id, Type::MonoSmall, c.text_secondary, theme).into_any_element()
+                            User::Unlisted(going) => {
+                                goes(going, &going.connection, theme).into_any_element()
                             }
                         }))
                         .child(text(&if flow.key_stays() {
@@ -1376,17 +1377,15 @@ impl AppView {
             }
         };
         let connections = &self.front.connections;
-        let going = sign_out.going.iter().flatten();
-        let names: Vec<String> = going
-            .map(|(id, _)| {
-                let known = connections.known(id).map(|view| view.name.clone());
-                match known {
-                    Some(name) if connections.get(id).is_some() => name,
-                    Some(name) => tr!("{name} (cannot be read now)", name = name),
-                    None => tr!("a connection that cannot be read now"),
-                }
-            })
-            .collect();
+        let going = sign_out.going.iter().flatten().map(|going| {
+            let known = connections.known(&going.connection);
+            let name = match known.map(|view| view.name.as_str()) {
+                Some(name) if connections.get(&going.connection).is_some() => name.to_owned(),
+                Some(name) => tr!("{name} (cannot be read now)", name = name),
+                None => tr!("A connection that cannot be read now"),
+            };
+            goes(going, &name, theme)
+        });
         // What the engine cannot read either is not among them.
         let missed = connections.misses_some().then(|| {
             tr!(
@@ -1423,16 +1422,16 @@ impl AppView {
             tr!("No connection uses this account.")
         } else {
             tr!(
-                one: "{count} connection is removed with it: {names}.",
-                other: "{count} connections are removed with it: {names}.",
+                one: "{count} connection is removed with it:",
+                other: "{count} connections are removed with it:",
                 count = statement.connections,
-                names = names.join(", "),
             )
         };
         (
             body.child(text(&google))
                 .children(others.map(|others| text(&others)))
                 .child(text(&removed))
+                .children(going)
                 .children(missed.map(|missed| text(&missed)))
                 .children(statement.saved.sentences().iter().map(|said| text(said)))
                 .child(text(&tr!(
@@ -1943,20 +1942,26 @@ impl Settings {
 
 /// A connection by its name, project and tag.
 pub(super) fn named(view: &ConnectionView, theme: &Theme) -> gpui::Stateful<Div> {
+    goes(&Going::of(view), &view.name, theme)
+}
+
+/// A connection that a question names, as it is called there, with its project and tag.
+fn goes(going: &Going, name: &str, theme: &Theme) -> gpui::Stateful<Div> {
     let c = theme.colors;
+    let environment = connections::environment_of(going.environment);
     div()
-        .id(id_of("named", &view.id))
+        .id(id_of("named", &going.connection))
         .flex()
         .flex_wrap()
         .items_center()
         .gap(theme.space.s)
-        .child(say(&view.name, Type::Button, c.text, theme))
+        .child(say(name, Type::Button, c.text, theme))
         // A connection can have the name of its project.
         .child(div().id("project").child(say(
-            &view.project_id,
+            going.leads.project(),
             Type::MonoSmall,
             c.text_secondary,
             theme,
         )))
-        .child(environment_tag(connections::environment(view)))
+        .child(environment_tag(environment))
 }

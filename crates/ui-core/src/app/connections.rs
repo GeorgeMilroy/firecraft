@@ -301,7 +301,12 @@ pub fn sections(listed: &[&ConnectionView]) -> Vec<(Option<String>, Vec<usize>)>
 
 /// The environment tag of `view`, as the chips draw it (SEC-051).
 pub const fn environment(view: &ConnectionView) -> Environment {
-    match view.environment {
+    environment_of(view.environment)
+}
+
+/// The same of the tag alone.
+pub const fn environment_of(tag: Tag) -> Environment {
+    match tag {
         Tag::Production => Environment::Production,
         Tag::Staging => Environment::Staging,
         Tag::Development => Environment::Development,

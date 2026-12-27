@@ -28,7 +28,7 @@ use crate::connections::google::{
 use crate::connections::removal;
 use crate::connections::view::{SETTING_INVALID, WRONG_KIND, parse_id};
 use crate::connections::{Book, Holding};
-use crate::given::{LeadsTo, StatedChange};
+use crate::given::{Going, StatedChange};
 use crate::local::Slot;
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -464,7 +464,7 @@ pub struct RemoveCredentialOutput {
     /// whether it is the same one.
     pub perhaps: u64,
     /// The connections of a signed-out account that stay and need a sign-in: what was confirmed to go
-    /// did not name them, or named them where they led before.
+    /// did not name them, or named them where they led before or with the tag they had before.
     pub left: Vec<String>,
 }
 
@@ -530,20 +530,17 @@ async fn sign_in_target(
     })
 }
 
-/// The connections `users`, which go with a credential, with where each leads, as a confirmation
-/// states them: the user was shown those, and no others (CON-109, LOC-041).
-fn going(book: &Book, users: &[RecordId]) -> StatedChange {
-    let going = leading(book, users).into_iter();
-    let going: Vec<_> = going
-        .map(|(id, leads)| (id.as_str().to_owned(), leads))
-        .collect();
-    StatedChange::removed_with_credential(&going)
+/// The connections `users`, which go with a credential, as a confirmation states them: the user was
+/// shown those, and no others (CON-109, LOC-041, SEC-051).
+fn going(book: &Book, users: &[RecordId]) -> Vec<Going> {
+    let named = named_users(book, users).into_iter();
+    named.map(|(_, going)| going).collect()
 }
 
-/// The connections `users`, with where each leads.
-fn leading(book: &Book, users: &[RecordId]) -> Vec<(RecordId, LeadsTo)> {
-    let leads = |id: &RecordId| Some((id.clone(), LeadsTo::of_record(&book.get(id)?.record)));
-    users.iter().filter_map(leads).collect()
+/// The connections `users`, each with where it leads and its tag.
+fn named_users(book: &Book, users: &[RecordId]) -> Vec<(RecordId, Going)> {
+    let named = |id: &RecordId| Some((id.clone(), Going::of_record(&book.get(id)?.record)));
+    users.iter().filter_map(named).collect()
 }
 
 /// What the credential the parameters name is, and which connections go with it.
@@ -622,12 +619,12 @@ fn sign_out_decision(
 
 /// **Sign out** (CON-106): revokes the refresh token first, with ten seconds on the clock, then
 /// deletes the credential whatever Google answered, with the connections `named` that still lead
-/// where they led when that was confirmed. The store is let go meanwhile: any other connection that
+/// where they led, and have the tag they had, when that was confirmed. The store is let go meanwhile: any other connection that
 /// uses the credential by then stays, and needs a sign-in. `_running` refuses new ones.
 async fn sign_out(
     context: &Context,
     credential: &RecordId,
-    named: &[(RecordId, LeadsTo)],
+    named: &[(RecordId, Going)],
     others: u64,
     _running: SigningOut,
 ) -> Result<RemoveCredentialOutput, Error> {
@@ -678,19 +675,19 @@ async fn sign_out(
 }
 
 /// The part of **Sign out** that follows the revocation: deletes the credential with the connections
-/// `named` that still lead where they led. Returns the connections that went and those that stay.
+/// `named` that still lead where they led and have the tag they had. Returns the connections that went and those that stay.
 async fn end_sign_out(
     context: &Context,
     credential: &RecordId,
-    named: &[(RecordId, LeadsTo)],
+    named: &[(RecordId, Going)],
 ) -> Result<(Vec<String>, Vec<String>), Error> {
     let net = context.local().net();
     let mut slot = open(context).await?;
     let (store, keeper, book) = slot.connections()?;
-    let stands = |(id, leads): &&(RecordId, LeadsTo)| {
+    let stands = |(id, asked): &&(RecordId, Going)| {
         let held = book.get(id).map(|held| &held.record);
         held.is_some_and(|record| {
-            record.credential.as_ref() == Some(credential) && LeadsTo::of_record(record) == *leads
+            record.credential.as_ref() == Some(credential) && Going::of_record(record) == *asked
         })
     };
     let going: Vec<RecordId> = named
@@ -709,7 +706,7 @@ async fn end_sign_out(
             held.holding = net.attach(&held.record, None);
         }
     }
-    // One that was named and led elsewhere by then stays too, though it was said to go.
+    // One that was named and is not as it was then stays too, though it was said to go.
     let stayed = named
         .iter()
         .map(|(id, _)| id)
@@ -815,7 +812,8 @@ impl Command for RemoveCredential {
             let target = credential_users(&context, &mut slot, &params).await?;
             let (Target::Kept { users, .. } | Target::SignIn { users, .. }) = &target;
             let (_, _, book) = slot.connections()?;
-            context.still_confirmed(Vec::new(), &[going(book, users)])?;
+            let named = StatedChange::removed_with_credential(&going(book, users));
+            context.still_confirmed(Vec::new(), &[named])?;
             let (credential, users, copies) = match target {
                 Target::SignIn {
                     credential,
@@ -824,7 +822,7 @@ impl Command for RemoveCredential {
                     ..
                 } => {
                     let running = context.local().net().google.begin_sign_out(&credential)?;
-                    let named = leading(book, &users);
+                    let named = named_users(book, &users);
                     // The store is not held while Google is asked to revoke.
                     drop(slot);
                     let others = other_credentials;
@@ -917,6 +915,9 @@ pub struct CredentialUsersOutput {
     /// What becomes of the service account key when the connection named alone no longer uses it, as
     /// when its credential is replaced (CON-101); `None` for another kind, or an account.
     pub key: Option<OldKey>,
+    /// The same connections in the same order, each with where it leads and its environment tag, so
+    /// that a question can name one that the list of connections cannot show (LOC-015).
+    pub going: Vec<Going>,
 }
 
 /// `connections.credential_users` (CON-109, CON-106): which connections go with a credential,
@@ -963,6 +964,9 @@ impl Command for CredentialUsers {
                 Some(connection) => old_key(&mut slot, &parse_id(connection)?).await?,
                 None => None,
             };
+            let (Target::Kept { users, .. } | Target::SignIn { users, .. }) = &target;
+            let (_, _, book) = slot.connections()?;
+            let going = going(book, users);
             drop(slot);
             let (users, kind) = match target {
                 Target::Kept {
@@ -981,6 +985,7 @@ impl Command for CredentialUsers {
                 connections: users.iter().map(|id| id.as_str().to_owned()).collect(),
                 kind,
                 key,
+                going,
             })
         })
     }

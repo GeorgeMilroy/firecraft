@@ -12,6 +12,7 @@
 //! selected and deleted; the text keeps them as they are (SEC-128).
 
 mod code;
+mod places;
 mod rows;
 
 use std::ops::Range;
@@ -30,7 +31,7 @@ use gpui::{
     Subscription, TextRun, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred,
     div, fill, point, px, relative, size,
 };
-use unicode_segmentation::UnicodeSegmentation as _;
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 
 use self::code::Code;
 use super::button::{Button, Height};
@@ -358,6 +359,7 @@ impl TextField {
     #[must_use]
     pub fn text(mut self, text: impl Into<String>) -> Self {
         self.text = text.into();
+        self.forget_places();
         self.selected = self.text.len()..self.text.len();
         self
     }
@@ -458,6 +460,7 @@ impl TextField {
         } else {
             self.text = text.into();
         }
+        self.forget_places();
         self.selected = self.text.len()..self.text.len();
         self.reversed = false;
         self.marked = None;
@@ -632,20 +635,25 @@ impl TextField {
     }
 
     fn before(&self, at: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .map(|(index, _)| index)
-            .take_while(|index| *index < at)
-            .last()
-            .unwrap_or(0)
+        let at = self.within(&(at..at)).start;
+        let mut cursor = GraphemeCursor::new(at, self.text.len(), true);
+        let before = cursor.prev_boundary(&self.text, 0);
+        before.ok().flatten().unwrap_or(0)
     }
 
     fn after(&self, at: usize) -> usize {
-        self.text
-            .grapheme_indices(true)
-            .map(|(index, _)| index)
-            .find(|index| *index > at)
-            .unwrap_or(self.text.len())
+        let at = self.within(&(at..at)).start;
+        let mut cursor = GraphemeCursor::new(at, self.text.len(), true);
+        let after = cursor.next_boundary(&self.text, 0);
+        after.ok().flatten().unwrap_or(self.text.len())
+    }
+
+    /// Where the line that `at` is in begins, and the line. No word goes on in the next line, so
+    /// that one is looked for in it alone.
+    fn line_around(&self, at: usize) -> (usize, &str) {
+        let start = self.line_start(at);
+        let line = self.text.get(start..self.line_end(at));
+        (start, line.unwrap_or_default())
     }
 
     /// The start of the word before `at`. In a masked field, which must not tell where its words
@@ -654,23 +662,53 @@ impl TextField {
         if self.hides() {
             return 0;
         }
-        self.text
-            .unicode_word_indices()
-            .map(|(index, _)| index)
-            .take_while(|index| *index < at)
-            .last()
-            .unwrap_or(0)
+        let mut from = at;
+        loop {
+            let (start, line) = self.line_around(from);
+            let words = line.unicode_word_indices();
+            let words = words.map(|(index, _)| start.saturating_add(index));
+            let before = words.take_while(|index| *index < at).last();
+            match (before, start.checked_sub(1)) {
+                (Some(before), _) => return before,
+                (None, None) => return 0,
+                (None, Some(above)) => from = above,
+            }
+        }
     }
 
     fn word_after(&self, at: usize) -> usize {
         if self.hides() {
             return self.text.len();
         }
-        self.text
-            .unicode_word_indices()
-            .map(|(index, word)| index.saturating_add(word.len()))
-            .find(|end| *end > at)
-            .unwrap_or(self.text.len())
+        let mut from = at;
+        loop {
+            let (start, line) = self.line_around(from);
+            let words = line.unicode_word_indices();
+            let mut ends =
+                words.map(|(index, word)| start.saturating_add(index).saturating_add(word.len()));
+            if let Some(end) = ends.find(|end| *end > at) {
+                return end;
+            }
+            let end = start.saturating_add(line.len());
+            if end >= self.text.len() {
+                return self.text.len();
+            }
+            from = end.saturating_add(1);
+        }
+    }
+
+    /// The word around `at`, or what stands between two.
+    fn word_around(&self, at: usize) -> Range<usize> {
+        let (start, line) = self.line_around(at);
+        let end = start.saturating_add(line.len());
+        // What ends the line is a part of it here.
+        let line = self.text.get(start..end.saturating_add(1)).unwrap_or(line);
+        let words = line.split_word_bound_indices().map(|(index, word)| {
+            let from = start.saturating_add(index);
+            from..from.saturating_add(word.len())
+        });
+        let mut words = words.filter(|word| word.contains(&at) || word.end == self.text.len());
+        words.next().unwrap_or(at..at)
     }
 
     fn move_to(&mut self, at: usize, window: &Window, cx: &mut Context<Self>) {
@@ -767,6 +805,7 @@ impl TextField {
         self.leave_column();
         self.refused = None;
         self.text.replace_range(range.clone(), new);
+        self.keep_places(&range, new.len());
         // Its place is in the text that was.
         self.marked = None;
         let at = range.start.saturating_add(new.len());
@@ -810,6 +849,7 @@ impl TextField {
         }
         self.refused = None;
         self.text = moment.text;
+        self.forget_places();
         self.selected = moment.selected;
         self.reversed = false;
         self.marked = None;
@@ -915,14 +955,7 @@ impl TextField {
         window.request_virtual_keyboard();
         let at = self.index_at(event.position);
         match event.click_count {
-            2 if !self.hides() => {
-                let word = self
-                    .text
-                    .split_word_bound_indices()
-                    .map(|(index, word)| index..index.saturating_add(word.len()))
-                    .find(|word| word.contains(&at) || word.end == self.text.len());
-                self.select(word.unwrap_or(at..at), window, cx);
-            }
+            2 if !self.hides() => self.select(self.word_around(at), window, cx),
             3 if self.code.is_some() => {
                 self.select(self.line_start(at)..self.line_end(at), window, cx);
             }
@@ -1582,12 +1615,10 @@ impl Render for TextField {
                     ..self.usable.states()
                 },
             )
-            .when(!self.masked, |el| {
-                if self.code.is_some() {
-                    el.valued_lines(&self.text)
-                } else {
-                    el.valued(self.text.clone())
-                }
+            .when(!self.masked, |el| match self.told(window) {
+                Some(told) => el.valued_lines(told),
+                None if self.code.is_some() => el,
+                None => el.valued(self.text.clone()),
             })
             .when(!self.placeholder.is_empty(), |el| {
                 el.with_placeholder(self.placeholder.clone())

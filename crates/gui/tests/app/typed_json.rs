@@ -199,6 +199,54 @@ fn the_address_at_the_caret_is_opened_after_the_question() {
     assert!(!enabled(&mut stage, "Open link…"));
 }
 
+/// The document of `count` booleans in its editor, with the caret behind the first brace.
+pub fn with_flags(rig: &Rig, count: usize) -> Stage<AppView> {
+    let flags = vec![json!({"booleanValue": true}); count];
+    let fields = json!({"flags": {"arrayValue": {"values": flags}}});
+    rig.network
+        .firestore(|firestore| firestore.put(DEFAULT, "users/ada", fields));
+    let mut stage = typing(rig);
+    let node = stage.node("MultilineTextInput", TEXT);
+    let [left, top, ..] = node.bounds.expect("it is drawn");
+    stage.click_at((left + 20.0, top + 12.0));
+    stage.press("ctrl-home");
+    stage.press("right");
+    stage
+}
+
+/// The caret stays in view wherever a key takes it, in a window that is 1,600 points high.
+#[test]
+fn the_caret_is_brought_into_view_at_either_end() {
+    covers!(UI: "UX-112");
+    let rig = stocked();
+    let mut stage = with_flags(&rig, 200);
+    for wrapped in [false, true] {
+        if wrapped {
+            rig.click(&mut stage, "Button", "Wrap lines");
+            let node = stage.node("MultilineTextInput", TEXT);
+            let [left, top, ..] = node.bounds.expect("it is drawn");
+            stage.click_at((left + 20.0, top.max(200.0) + 12.0));
+        }
+        let top = |stage: &mut Stage<AppView>| {
+            let node = stage.node("MultilineTextInput", TEXT);
+            node.bounds.expect("it is drawn")
+        };
+        stage.press("ctrl-home");
+        let [_, first, ..] = top(&mut stage);
+        stage.press("ctrl-end");
+        stage.settle();
+        let [_, above, _, below] = top(&mut stage);
+        assert!(
+            above < first - 1_000.0 && below < 1_600.0,
+            "{above} {below}"
+        );
+        stage.press("ctrl-home");
+        stage.settle();
+        let [_, back, ..] = top(&mut stage);
+        assert!((back - first).abs() < 1.0, "{back} {first}");
+    }
+}
+
 /// A document of 150,000 booleans, whose text is above a mebibyte while it is well within the
 /// limits of a document, is written in as any other.
 #[test]

@@ -108,11 +108,11 @@ pub trait Describe: StatefulInteractiveElement + Sized {
         self.aria_value(spoken(&text.into()))
     }
 
-    /// As [`Self::valued`], for a field of several lines, whose line breaks are no marks.
+    /// As [`Self::valued`], for a field of several lines, with what
+    /// [`spoken_lines`](crate::text::spoken_lines) made of its text.
     #[must_use]
-    fn valued_lines(self, text: &str) -> Self {
-        let lines: Vec<SharedString> = text.split('\n').map(spoken).collect();
-        self.aria_value(lines.join("\n"))
+    fn valued_lines(self, told: SharedString) -> Self {
+        self.aria_value(told)
     }
 
     /// The keys that do the same.

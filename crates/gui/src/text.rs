@@ -207,6 +207,21 @@ pub fn spoken(text: &str) -> SharedString {
         .into()
 }
 
+/// As [`spoken`], for a text of several lines, whose line breaks are no marks.
+#[must_use]
+pub fn spoken_lines(text: &str) -> SharedString {
+    let is_plain = |byte: u8| byte == b'\n' || byte == b' ' || byte.is_ascii_graphic();
+    if text.bytes().all(is_plain) {
+        return text.to_owned().into();
+    }
+    let mut told = String::with_capacity(text.len());
+    let mark = |c: char| {
+        if must_escape(c) && c != '\n' { MARK } else { c }
+    };
+    told.extend(text.chars().map(mark));
+    told.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SHOWN_CHARACTERS, inert, inert_lines, inert_pieces, spoken};

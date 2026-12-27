@@ -1109,6 +1109,26 @@ pub fn string_at(text: &str, outline: &Outline, offset: usize) -> Option<String>
     read.as_str().map(str::to_owned)
 }
 
+/// What is said of a value beside its line (FS-220).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Hint {
+    /// The number of the line, from 0.
+    pub line: usize,
+    /// Where the value ends, counted from the start of the line.
+    pub end: usize,
+    pub said: String,
+}
+
+/// What it says is the project's data (SEC-091).
+impl std::fmt::Debug for Hint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(std::any::type_name::<Self>())
+            .field(&self.line)
+            .field(&self.end)
+            .finish()
+    }
+}
+
 /// The inline hints of FS-220, computed from the text alone: for each line that holds a
 /// timestamp, the time in the display time zone; for each that holds a reference, its database
 /// and path. Each is `(line index, hint)`. The text need not be valid, so that the hints stay
@@ -1120,6 +1140,18 @@ pub fn hints(
     markers: &Markers,
     cx: &ShowContext<'_>,
 ) -> Vec<(usize, String)> {
+    let hints = placed_hints(text, outline, markers, cx).into_iter();
+    hints.map(|hint| (hint.line, hint.said)).collect()
+}
+
+/// [`hints`], each with the place of its value.
+#[must_use]
+pub fn placed_hints(
+    text: &str,
+    outline: &Outline,
+    markers: &Markers,
+    cx: &ShowContext<'_>,
+) -> Vec<Hint> {
     hints_counting(text, outline, markers, cx, &mut 0)
 }
 
@@ -1130,7 +1162,7 @@ fn hints_counting(
     markers: &Markers,
     cx: &ShowContext<'_>,
     work: &mut usize,
-) -> Vec<(usize, String)> {
+) -> Vec<Hint> {
     let timestamp = markers.of(|value| matches!(value, Value::Timestamp(_)), cx.this);
     let reference = markers.of(|value| matches!(value, Value::Reference(_)), cx.this);
     let bytes = text.as_bytes();
@@ -1175,23 +1207,33 @@ fn hints_counting(
             else {
                 continue;
             };
+            let mut hint = |said: String| {
+                // The brace that ends the object of the marker belongs to the value.
+                let behind = text.get(value_end..).unwrap_or_default();
+                let brace = behind.trim_start();
+                let brace = if brace.starts_with('}') {
+                    behind.len().saturating_sub(brace.len()).saturating_add(1)
+                } else {
+                    0
+                };
+                out.push(Hint {
+                    line: index,
+                    end: value_end.saturating_add(brace).saturating_sub(start),
+                    said,
+                });
+            };
             match decoded {
-                Value::Timestamp(time) => {
-                    out.push((index, value::timestamp_text(time, cx).0));
-                }
+                Value::Timestamp(time) => hint(value::timestamp_text(time, cx).0),
                 Value::Reference(reference) => {
                     let database = if reference.database.project() == cx.this.project() {
                         reference.database.database().to_owned()
                     } else {
                         reference.database.format()
                     };
-                    out.push((
-                        index,
-                        tr!(
-                            "database {database}, path {path}",
-                            database = value::inert(&database).0,
-                            path = value::inert(&reference.path.format()).0,
-                        ),
+                    hint(tr!(
+                        "database {database}, path {path}",
+                        database = value::inert(&database).0,
+                        path = value::inert(&reference.path.format()).0,
                     ));
                 }
                 _ => {}

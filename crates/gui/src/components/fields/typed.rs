@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::DatabaseName;
-use firecraft_ui_core::data_views::json::{Markers, Outline, format_text, hints, string_at};
+use firecraft_ui_core::data_views::json::{Markers, Outline, format_text, placed_hints, string_at};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::value::{ShowContext, is_long_link, link, long_link_words};
 use firecraft_ui_core::dates::SystemTime;
@@ -152,7 +152,7 @@ impl FieldsEditor {
         };
         self.json.update(cx, |json, cx| {
             let text = json.value();
-            let hints = hints(text, &Outline::of(text, false), &self.tools.markers, &show);
+            let hints = placed_hints(text, &Outline::of(text, false), &self.tools.markers, &show);
             json.set_hints(hints, cx);
         });
     }

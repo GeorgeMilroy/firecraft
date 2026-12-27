@@ -35,6 +35,7 @@ use crate::firestore::{DEFAULT, collection, stocked};
 use crate::pictures::first;
 use crate::rig::Rig;
 use crate::say::{has, says};
+use crate::typed_json::with_flags;
 
 const PAGE: usize = 1_000;
 const PAGES: usize = if cfg!(debug_assertions) { 2 } else { 100 };
@@ -246,4 +247,32 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
         all <= bound,
         "a frame over {rows} rows takes {all:?}, over {PAGE} {few:?}"
     );
+}
+
+/// How long most moves of the caret take at the end of the Typed JSON of `count` booleans, of the
+/// key that takes longer.
+fn moves(count: usize) -> Duration {
+    const MOVES: usize = 9;
+    let rig = stocked();
+    let mut stage = with_flags(&rig, count);
+    stage.press("ctrl-end");
+    let mut of = |key: &str| {
+        let times = (0..MOVES).map(|_| {
+            let start = Instant::now();
+            stage.hold(key);
+            start.elapsed()
+        });
+        figures(&format!("{key} in {count} lines"), times.collect())
+    };
+    of("left").max(of("up"))
+}
+
+/// Where the caret goes is found without a look at the whole text.
+#[test]
+fn frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one() {
+    covers!(UI: "UX-216");
+    let short = moves(1_000);
+    // Other work on the machine may slow a part of it.
+    let is_as_fast = (0..AGAIN).any(|_| moves(200_000) < short * 2);
+    assert!(is_as_fast, "a move takes longer in a long text");
 }

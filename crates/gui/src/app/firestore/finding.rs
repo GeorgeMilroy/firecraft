@@ -168,7 +168,7 @@ impl Finds for Findings {
                 };
                 search.found(*at, node_mark(below, column))
             }
-            Drawn::Pane(Held::Lines(_)) | Drawn::No => Found::No,
+            Drawn::Pane(Held::Lines(_) | Held::Items(_)) | Drawn::No => Found::No,
             Drawn::Pane(Held::Documents(_)) | Drawn::Several => search.found(row, mark_of(column)),
         }
     }
@@ -281,7 +281,11 @@ impl AppView {
             return Some((tab, Way::Table, Shown::Table(table.clone())));
         }
         let (tab, _) = self.front.firestore_tab()?;
+        // The panels have their filters for what they list.
         let way = self.current_way(tab)?;
+        if matches!(way, Way::Panel(_)) {
+            return None;
+        }
         // The editor of a document is in the place of its data.
         if self.front.firestore.document(tab).is_some() && self.edit_in(tab).is_some() {
             return None;
@@ -623,7 +627,7 @@ impl AppView {
         let shown = collection.laid().shown_columns();
         match way {
             Way::Table | Way::Cards => shown.iter().map(|column| column.name()).collect(),
-            Way::Tree | Way::Json => Vec::new(),
+            Way::Tree | Way::Json | Way::Panel(_) => Vec::new(),
         }
     }
 

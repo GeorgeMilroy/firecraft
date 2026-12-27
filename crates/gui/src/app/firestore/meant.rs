@@ -151,7 +151,7 @@ impl AppView {
         let among = match way {
             Way::Table | Way::Cards => collection.among(&all),
             Way::Tree | Way::Json if all_at_once => Among::AllSelected,
-            Way::Tree | Way::Json => Among::Picked,
+            Way::Tree | Way::Json | Way::Panel(_) => Among::Picked,
         };
         let one = match all.as_slice() {
             [one] => Some(one.clone()),

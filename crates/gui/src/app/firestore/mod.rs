@@ -23,6 +23,8 @@ mod marking;
 mod meant;
 mod meter;
 pub(super) mod navigator;
+mod panel_rows;
+mod panels;
 pub(super) mod panes;
 mod pasting;
 pub(super) mod path;

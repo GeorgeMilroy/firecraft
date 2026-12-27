@@ -1,0 +1,204 @@
+//! What one panel of the panel view lists, as the rows of a table (UX-214): the documents of a
+//! collection, the collections and fields of a document, or what is in a map or an array.
+
+use std::collections::{BTreeSet, HashMap};
+
+use firecraft_model::firestore::{FieldPath, Value};
+use firecraft_ui_core::app::front::firestore::collection::{Item, Panel, PanelItem, PanelOf};
+use firecraft_ui_core::app::front::firestore::spot::Spot;
+use firecraft_ui_core::data_views::previews::one_line;
+use firecraft_ui_core::data_views::rows::DataRow;
+use firecraft_ui_core::data_views::value::show;
+
+use super::show::{Showing, cell_of, id_cell, went};
+use crate::components::table::{Cell, Rows};
+use crate::icons::Icon;
+
+/// The lines of a panel.
+pub(super) struct Items {
+    pub panel: Panel,
+    /// What was chosen to come here, or the collection of the tab.
+    pub name: String,
+    show: Showing,
+}
+
+fn is_called(item: &PanelItem, name: &Item) -> bool {
+    match (item, name) {
+        (PanelItem::Document { row, .. }, Item::Document(id)) => row.id == *id,
+        (PanelItem::Collection(name), Item::Collection(other))
+        | (PanelItem::Field(name), Item::Field(other)) => name == other,
+        (PanelItem::Index(at), Item::Index(other)) => at == other,
+        _ => false,
+    }
+}
+
+/// The name of `item` as the tree writes it.
+pub(super) fn name_of(item: &Item) -> String {
+    match item {
+        Item::Index(at) => format!("[{at}]"),
+        Item::Document(name) | Item::Collection(name) | Item::Field(name) => one_line(name),
+    }
+}
+
+impl Items {
+    pub(super) const fn new(panel: Panel, name: String, show: Showing) -> Self {
+        Self { panel, name, show }
+    }
+
+    /// Whether both are of the same place, whatever was read of it since.
+    pub(super) fn is_of(&self, other: &Self) -> bool {
+        match (&self.panel.of, &other.panel.of) {
+            (PanelOf::Documents(one), PanelOf::Documents(other))
+            | (PanelOf::Document { spot: one, .. }, PanelOf::Document { spot: other, .. }) => {
+                one == other
+            }
+            (
+                PanelOf::Value { spot, steps, .. },
+                PanelOf::Value {
+                    spot: other,
+                    steps: there,
+                    ..
+                },
+            ) => spot == other && steps == there,
+            (PanelOf::Absent, PanelOf::Absent) => self.name == other.name,
+            _ => false,
+        }
+    }
+
+    fn at(&self, row: usize) -> Option<&PanelItem> {
+        self.panel.items.get(row)
+    }
+
+    pub(super) fn item(&self, row: usize) -> Option<Item> {
+        self.at(row).map(PanelItem::item)
+    }
+
+    pub(super) fn place(&self, item: &Item) -> Option<usize> {
+        self.panel.items.iter().position(|it| is_called(it, item))
+    }
+
+    /// Where the lines that `before` has at `rows` are now. A document that was deleted since is
+    /// not there any more, though its line still is.
+    pub(super) fn places_from(
+        &self,
+        before: &Self,
+        rows: &BTreeSet<usize>,
+    ) -> HashMap<usize, usize> {
+        if !self.is_of(before) {
+            return HashMap::new();
+        }
+        let now = |row: usize| {
+            let was = before.at(row)?;
+            let at = self.place(&was.item())?;
+            match (was, self.at(at)?) {
+                (PanelItem::Document { row: was, .. }, PanelItem::Document { row: now, .. })
+                    if went(was, now) =>
+                {
+                    None
+                }
+                _ => Some((row, at)),
+            }
+        };
+        rows.iter().filter_map(|row| now(*row)).collect()
+    }
+
+    /// The document that `row` is, or whose field it is, and whether there is one at its path.
+    pub(super) fn document(&self, row: usize) -> Option<(&DataRow, bool)> {
+        match (self.at(row)?, &self.panel.of) {
+            (PanelItem::Document { row, there }, _) => Some((&**row, *there)),
+            // A collection below a document is no part of it.
+            (PanelItem::Collection(_), _) => None,
+            (_, PanelOf::Document { row, there, .. }) => Some((&**row, *there)),
+            (_, PanelOf::Value { row, .. }) => Some((&**row, !row.is_deleted())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_document(&self, row: usize) -> bool {
+        matches!(self.at(row), Some(PanelItem::Document { .. }))
+    }
+
+    /// The collection that `row` is.
+    pub(super) fn collection(&self, row: usize) -> Option<Spot> {
+        match (self.at(row)?, &self.panel.of) {
+            (PanelItem::Collection(name), PanelOf::Document { spot, .. }) => Some(spot.below(name)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn value(&self, row: usize) -> Option<&Value> {
+        let item = self.at(row)?;
+        if let (PanelOf::Document { row, .. }, PanelItem::Field(name)) = (&self.panel.of, item) {
+            return row.fields.get(name);
+        }
+        match (self.panel.of.value()?, item) {
+            (Value::Map(map), PanelItem::Field(name)) => map.get(name),
+            (Value::Array(items), PanelItem::Index(at)) => items.get(*at),
+            _ => None,
+        }
+    }
+
+    /// Whether choosing `row` leads to a panel.
+    pub(super) fn leads(&self, row: usize) -> bool {
+        match self.at(row) {
+            Some(PanelItem::Document { .. } | PanelItem::Collection(_)) => true,
+            Some(_) => matches!(self.value(row), Some(Value::Map(_) | Value::Array(_))),
+            None => false,
+        }
+    }
+
+    /// The name of `row`, uncut.
+    pub(super) fn raw_name(&self, row: usize) -> String {
+        self.item(row).map(|item| item.name()).unwrap_or_default()
+    }
+
+    /// The path of the field that `row` is; none for what is in an array.
+    pub(super) fn path(&self, row: usize) -> Option<FieldPath> {
+        let steps: &[Item] = match &self.panel.of {
+            PanelOf::Value { steps, .. } => steps,
+            PanelOf::Document { .. } => &[],
+            _ => return None,
+        };
+        let last = self.item(row)?;
+        let names = steps.iter().chain([&last]).map(|step| match step {
+            Item::Field(name) => Some(name.clone()),
+            _ => None,
+        });
+        FieldPath::new(names.collect::<Option<_>>()?)
+    }
+}
+
+impl Rows for Items {
+    fn count(&self) -> usize {
+        self.panel.items.len()
+    }
+
+    fn cell(&self, row: usize, _: &str) -> Cell {
+        let name = match self.at(row) {
+            None => return Cell::default(),
+            Some(PanelItem::Document { row, there }) => {
+                let cell = id_cell(row, !there, &self.show);
+                return if row.mark.is_some() || !there {
+                    cell
+                } else {
+                    cell.icon(Icon::FileText)
+                };
+            }
+            Some(PanelItem::Collection(name)) => {
+                return Cell::new(one_line(name)).icon(Icon::Folder);
+            }
+            Some(item) => name_of(&item.item()),
+        };
+        let shown = show(self.value(row), &self.show.context());
+        cell_of(&shown, true).led_by(&name)
+    }
+
+    /// Pointing at a line for its menu does not choose it.
+    fn gathers(&self) -> bool {
+        true
+    }
+
+    fn refers(&self, row: usize, _: &str) -> bool {
+        matches!(self.value(row), Some(Value::Reference(_)))
+    }
+}

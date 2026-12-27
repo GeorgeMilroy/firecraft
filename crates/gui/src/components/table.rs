@@ -140,6 +140,27 @@ impl Cell {
         }
     }
 
+    /// It with `name` before its text, in one line: the text keeps its ink, and both are read.
+    #[must_use]
+    pub fn led_by(self, name: &str) -> Self {
+        let ink = match self.manner {
+            Manner::Data(value) => Some(Ink::Data(value)),
+            Manner::Quiet => Some(Ink::Quiet),
+            Manner::Plain | Manner::Strong => None,
+        };
+        let text = format!("{name}  {}", self.text);
+        let from = text.len().saturating_sub(self.text.len());
+        let spoken = tr!("{name}: {value}", name = name, value = self.said().as_ref());
+        Self {
+            inks: ink.map(|ink| (from..text.len(), ink)).into_iter().collect(),
+            text: text.into(),
+            spoken: Some(spoken.into()),
+            manner: Manner::Plain,
+            is_number: false,
+            ..self
+        }
+    }
+
     /// The text as it is drawn.
     #[must_use]
     pub fn shown(self) -> SharedString {
@@ -503,6 +524,8 @@ pub enum Event {
     Block,
     /// Enter, F2 or a double click on this cell: open or edit it.
     Opened { row: usize, column: SharedString },
+    /// A press or Space on this row of a [list](Table::list).
+    Chosen(usize),
     /// The mark at the end of a value that does not fit was pressed: show it whole.
     Expand { row: usize, column: SharedString },
     /// Shift+Space on this cell, or a press on it with Alt (Option on macOS): show the row, or
@@ -832,6 +855,10 @@ pub struct Table {
     numbered: bool,
     tree: bool,
     lines: bool,
+    /// One row is chosen from them, by the view.
+    list: bool,
+    /// The row of a list that was pressed last.
+    pressed_once: Option<usize>,
     /// Its cells are values of data.
     data: bool,
     /// Lines are drawn between its rows and its columns.
@@ -897,6 +924,8 @@ impl Table {
             numbered: false,
             tree: false,
             lines: false,
+            list: false,
+            pressed_once: None,
             data: false,
             ruled: true,
             offset: (0.0, 0.0),
@@ -996,6 +1025,20 @@ impl Table {
         self.lines = true;
         self.tree = true;
         self
+    }
+
+    /// Shows a list to choose one row from, without a header. A press and Space tell the view of the
+    /// row with [`Event::Chosen`], and the view says which one is chosen, with
+    /// [`Self::set_selection`]. Left and Right are the view's.
+    #[must_use]
+    pub fn list(mut self) -> Self {
+        self.list = true;
+        self
+    }
+
+    /// Whether the columns have headers.
+    const fn is_headed(&self) -> bool {
+        !self.lines && !self.list
     }
 
     /// Shows values of data, in the face and the size that Settings gives them.
@@ -1704,7 +1747,9 @@ impl Table {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
         self.keep_active();
-        let held = event.keystroke.modifiers;
+        let mut held = event.keystroke.modifiers;
+        // One row is chosen in a list, and no range.
+        held.shift &= !self.list;
         let secondary = keys::command(held);
         let count = self.rows.count();
         let last_row = count.saturating_sub(1);
@@ -1739,6 +1784,9 @@ impl Table {
             self.reveal();
             return;
         }
+        if self.list && matches!(key, "left" | "right") {
+            return;
+        }
         if self.tree
             && !held.shift
             && !secondary
@@ -1767,7 +1815,7 @@ impl Table {
                 column,
             },
             "up" => Place {
-                row: row.and_then(|row| row.checked_sub(1).or(self.lines.then_some(0))),
+                row: row.and_then(|row| row.checked_sub(1).or((!self.is_headed()).then_some(0))),
                 column,
             },
             "down" => Place {
@@ -1843,6 +1891,7 @@ impl Table {
         }
         self.pointed |= matches!(key, "space" | "enter" | "f2") || menu;
         match (key, row) {
+            ("a", _) if secondary && self.list => {}
             ("a", _) if secondary => {
                 if let Some(last) = self.rows.count().checked_sub(1) {
                     let keys = self.keys_beside(row.unwrap_or(0).min(last), 0..=last);
@@ -1855,6 +1904,7 @@ impl Table {
             ("space", Some(row)) if shift && self.peeks => {
                 cx.emit(Event::Peek { row, column: id });
             }
+            ("space", Some(row)) if self.list => cx.emit(Event::Chosen(row)),
             ("space", Some(row)) if shift => self.select_range(row, cx),
             ("space", Some(row)) => self.toggle(row, cx),
             ("enter" | "f2", Some(row)) => cx.emit(Event::Opened { row, column: id }),
@@ -1953,7 +2003,7 @@ impl Table {
         if event.button == MouseButton::Right {
             if block.is_some_and(|block| block.has(row, column)) {
                 // The menu is for the block too.
-            } else if !self.is_selected(row) && !self.rows.gathers() {
+            } else if !self.is_selected(row) && !self.rows.gathers() && !self.list {
                 self.select_only(row, cx);
             }
             cx.emit(Event::Menu {
@@ -1961,6 +2011,22 @@ impl Table {
                 column: self.column_id(column),
                 at: event.position,
             });
+            return;
+        }
+        if self.list {
+            // The first press can have led to another list, which is under the pointer by now.
+            let first = self
+                .pressed_once
+                .replace(row)
+                .filter(|_| event.click_count > 1);
+            if first == Some(row) {
+                cx.emit(Event::Opened {
+                    row,
+                    column: self.column_id(column),
+                });
+            } else if event.click_count == 1 {
+                cx.emit(Event::Chosen(row));
+            }
             return;
         }
         let adds = keys::command(held);
@@ -2685,7 +2751,7 @@ impl Draw<'_> {
                             .child(inert(&self.table.empty))
                     }),
             )
-            .when(!self.table.lines, |el| el.child(self.header()))
+            .when(self.table.is_headed(), |el| el.child(self.header()))
             // Where the columns that stay end, once the others go under them.
             .when(self.frame.pinned > 0 && self.frame.across.offset > 0.0, |el| {
                 el.child(
@@ -2714,7 +2780,7 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
                 let last = table.rows.count().checked_sub(1);
                 last.map_or(1, |last| table.rows.number(last))
             }),
-            (!table.lines, table.row_height(&theme)),
+            (table.is_headed(), table.row_height(&theme)),
             table.offset,
             size,
             &theme,

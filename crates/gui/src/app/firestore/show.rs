@@ -972,17 +972,34 @@ fn failure(node: Option<&Node<'_>>) -> Option<String> {
     else {
         return None;
     };
-    let mut characters = why.chars();
-    let first = characters.next().into_iter().flat_map(char::to_uppercase);
-    Some(first.chain(characters).collect())
+    Some(capital(why))
 }
 
-fn unread_words(count: u64) -> String {
+/// `text` with a capital letter at first.
+pub(super) fn capital(text: &str) -> String {
+    let mut characters = text.chars();
+    let first = characters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(characters).collect()
+}
+
+pub(super) fn unread_words(count: u64) -> String {
     tr!(
         one: "{count} document cannot be read here",
         other: "{count} documents cannot be read here",
         count = count
     )
+}
+
+pub(super) fn documents_words(count: usize, more: bool) -> String {
+    if more {
+        tr!(
+            one: "{count} document loaded, more may exist",
+            other: "{count} documents loaded, more may exist",
+            count = count
+        )
+    } else {
+        tr!(one: "{count} document", other: "{count} documents", count = count)
+    }
 }
 
 /// What the line of a collection says of what is loaded of it.
@@ -997,15 +1014,7 @@ fn group_words(lazy: Option<&Lazy>, more: bool) -> String {
         return tr!("Not loaded");
     };
     let count = rows.len().saturating_sub(*deleted);
-    let mut said = if more {
-        tr!(
-            one: "{count} document loaded, more may exist",
-            other: "{count} documents loaded, more may exist",
-            count = count
-        )
-    } else {
-        tr!(one: "{count} document", other: "{count} documents", count = count)
-    };
+    let mut said = documents_words(count, more);
     if *unread > 0 {
         said = [said, unread_words(*unread)].join(". ");
     }

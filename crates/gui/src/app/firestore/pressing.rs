@@ -13,7 +13,7 @@ use gpui::{App, Context, Focusable as _, KeyDownEvent, Window};
 use super::super::AppView;
 use super::super::offers::{Does, Offer, meaning};
 use super::meant::Meant;
-use super::panes::{Held, Surface, Way};
+use super::panes::{Surface, Way};
 use super::tab::read;
 use crate::components::from_now;
 use crate::keys::{self, is_typing};
@@ -190,11 +190,11 @@ impl AppView {
         Some((self.pointed_offers(tab, cx), does))
     }
 
-    /// What the key that deletes means in `row`: the field that a line of the tree shows, or the
+    /// What the key that deletes means in `row`: the field that a line of the tree or of a panel shows, or the
     /// document.
     pub(super) fn deletes(&self, tab: TabId, way: Way, row: usize, meant: Option<&Meant>) -> Does {
         let held = self.pane(tab).and_then(|pane| pane.held(way));
-        let is_value = matches!(held, Some(Held::Nodes(nodes)) if nodes.value(row).is_some());
+        let is_value = held.is_some_and(|held| held.value_of(row).is_some());
         let of_many = |meant: &Meant| meant.are_several() || meant.across.is_some();
         if is_value && !meant.is_some_and(of_many) {
             Does::RemoveField

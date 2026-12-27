@@ -8,10 +8,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{Reference, Value};
+use firecraft_model::firestore::{FieldPath, Reference, Value};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::{Collection, Column as Known, DataView};
+use firecraft_ui_core::app::front::firestore::collection::{
+    Collection, Column as Known, DataView, PanelsSeen,
+};
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::front::firestore::document::Section;
 use firecraft_ui_core::app::front::firestore::query::in_short;
@@ -40,6 +42,8 @@ use gpui::{
 
 use super::super::AppView;
 use super::inspector::Rest;
+use super::panel_rows::Items;
+use super::panels::Panels;
 use super::query::Inputs;
 use super::show::{Documents, KIND, LINE, Lead, Lines, NAME, Nodes, Showing, VALUE, fields_of};
 use crate::components::Use;
@@ -56,6 +60,8 @@ pub(super) enum Way {
     Cards,
     Tree,
     Json,
+    /// The lines of the panel at this level (UX-214).
+    Panel(usize),
 }
 
 /// The view of one way.
@@ -71,6 +77,7 @@ pub(super) enum Held {
     Documents(Rc<Documents>),
     Nodes(Rc<Nodes>),
     Lines(Rc<Lines>),
+    Items(Rc<Items>),
 }
 
 impl Held {
@@ -87,6 +94,7 @@ impl Held {
             (Self::Documents(now), Self::Documents(before)) => now.places_from(before, rows),
             (Self::Nodes(now), Self::Nodes(before)) => now.places_from(before, rows, or_above),
             (Self::Lines(now), Self::Lines(before)) => now.places_from(before, rows, or_above),
+            (Self::Items(now), Self::Items(before)) => now.places_from(before, rows),
             _ => HashMap::new(),
         }
     }
@@ -145,6 +153,34 @@ impl Held {
                 Some((document.row, document.there))
             }
             Self::Lines(lines) => Some((lines.document(row)?.0, true)),
+            Self::Items(items) => items.document(row),
+        }
+    }
+
+    /// The value that the line at `row` of a tree or of a panel shows.
+    pub(super) fn value_of(&self, row: usize) -> Option<&Value> {
+        match self {
+            Self::Nodes(nodes) => nodes.value(row),
+            Self::Items(items) => items.value(row),
+            Self::Documents(_) | Self::Lines(_) => None,
+        }
+    }
+
+    /// The name of that line, uncut.
+    pub(super) fn name_of(&self, row: usize) -> String {
+        match self {
+            Self::Nodes(nodes) => nodes.raw_name(row),
+            Self::Items(items) => items.raw_name(row),
+            Self::Documents(_) | Self::Lines(_) => String::new(),
+        }
+    }
+
+    /// The path of the field that the line shows; none for what is in an array.
+    pub(super) fn field_of(&self, row: usize) -> Option<FieldPath> {
+        match self {
+            Self::Nodes(nodes) => nodes.path(row)?.cell()?.2,
+            Self::Items(items) => items.path(row),
+            Self::Documents(_) | Self::Lines(_) => None,
         }
     }
 
@@ -164,6 +200,13 @@ impl Held {
                 there.map(|document| document.row).collect()
             }
             Self::Lines(lines) => lines.documents_among(rows),
+            Self::Items(items) => {
+                let documents = rows.iter().filter(|row| items.is_document(**row));
+                let there = documents.filter_map(|row| items.document(*row));
+                there
+                    .filter_map(|(row, there)| there.then_some(row))
+                    .collect()
+            }
         }
     }
 
@@ -215,6 +258,8 @@ pub(super) struct Seen {
     names: Option<f32>,
     /// Of the tree: items under different parents are selected together.
     across: bool,
+    /// Of the panels: what they are drawn from.
+    pub(super) panels: Option<PanelsSeen>,
     settings: DisplaySettings,
     /// The size of the interface, which the widths of the columns follow.
     scale: f32,
@@ -272,7 +317,7 @@ struct Beside {
 
 /// The views of one tab.
 pub(in crate::app) struct Pane {
-    spot: Spot,
+    pub(super) spot: Spot,
     kept: HashMap<Way, Kept>,
     beside: Option<Beside>,
     /// The way it was shown last.
@@ -300,11 +345,17 @@ pub(in crate::app) struct Pane {
     pub(super) begin: FocusHandle,
     /// The edge between the table and the details.
     pub(super) edge: FocusHandle,
+    pub(super) panels: Panels,
 }
 
 impl Pane {
     pub(super) fn surface(&self, way: Way) -> Option<&Surface> {
         self.kept.get(&way).map(|kept| &kept.surface)
+    }
+
+    /// Lets go of the views of the ways that `stays` does not name.
+    pub(super) fn keep_ways(&mut self, stays: impl Fn(Way) -> bool) {
+        self.kept.retain(|way, _| stays(*way));
     }
 
     /// What is selected in the view `way` and folded away is not selected any more.
@@ -354,7 +405,7 @@ impl Pane {
         };
         let row = whole(down);
         let folded = match &kept.held {
-            Held::Documents(_) => row,
+            Held::Documents(_) | Held::Items(_) => row,
             Held::Nodes(nodes) => nodes.folded(row).unwrap_or(row),
             Held::Lines(lines) => lines.line(row).unwrap_or(row),
         };
@@ -588,8 +639,8 @@ impl AppView {
             {
                 Way::Cards
             }
-            // The panels are not drawn yet, and nothing here offers them.
-            DataView::Table | DataView::Panels => Way::Table,
+            DataView::Table => Way::Table,
+            DataView::Panels => Way::Panel(collection.focused_panel()),
             DataView::Tree => Way::Tree,
             DataView::Json => Way::Json,
         }
@@ -652,6 +703,7 @@ impl AppView {
             filtered: cx.focus_handle(),
             begin: cx.focus_handle().tab_stop(true),
             edge: cx.focus_handle().tab_stop(true),
+            panels: Panels::default(),
         });
         let there = match kind {
             SpotKind::Database => {
@@ -690,6 +742,7 @@ impl AppView {
             below: 0,
             names: None,
             across: false,
+            panels: None,
             settings: self.display_in(tab),
             scale: Theme::of(cx).scale,
             compact: self.class_in(tab) == LayoutClass::Compact,
@@ -726,8 +779,11 @@ impl AppView {
             seen.across = pane.across;
         }
         let busy = collection.is_loading();
+        let of_panels = matches!(way, Way::Panel(_));
         let stale = pane.kept.get(&way).is_none_or(|kept| kept.seen != seen);
-        if stale {
+        if of_panels {
+            self.sync_panels(tab, pane, seen, window, cx)?;
+        } else if stale {
             let show = self.showing_in(tab, collection.this());
             let name = tr!("Documents of {collection}", collection = pane.spot.id());
             match way {
@@ -772,6 +828,8 @@ impl AppView {
                     };
                     self.text(tab, pane, name, lines, seen, window, cx);
                 }
+                // Above.
+                Way::Panel(_) => {}
             }
         }
         // The text of documents that were read anew went from the state: none of it stays here.
@@ -789,6 +847,8 @@ impl AppView {
         }
         let said = self.described(tab)?;
         match pane.surface(way) {
+            // Each says what it holds itself.
+            _ if of_panels => {}
             Some(Surface::Grid(table)) => table.update(cx, |table, cx| {
                 table.set_busy(busy, cx);
                 table.set_description(said, cx);
@@ -876,7 +936,7 @@ impl AppView {
         clippy::too_many_arguments,
         reason = "the parts of one view, made in one place"
     )]
-    fn grid(
+    pub(super) fn grid(
         &self,
         tab: TabId,
         way: Way,
@@ -941,6 +1001,7 @@ impl AppView {
                 }
                 Way::Tree => table.tree().peeks(),
                 Way::Json => table.lines().numbered(),
+                Way::Panel(_) => table.list().peeks(),
             }
         });
         let events = cx.subscribe_in(&table, window, move |this, _, event, window, cx| {
@@ -1300,6 +1361,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Way::Panel(level) = way
+            && self.on_panel(tab, level, event, window, cx)
+        {
+            return;
+        }
         match event {
             Event::Sort(column) => self.sort_by(tab, way, (column, false), window, cx),
             Event::SortToo(column) => self.sort_by(tab, way, (column, true), window, cx),
@@ -1347,6 +1413,8 @@ impl AppView {
                 }
             }
             Event::Block => cx.notify(),
+            // Only the lists of the panels have it, which took it above.
+            Event::Chosen(_) => {}
             Event::Opened { row, column } => {
                 let cell = (*row, column.as_ref());
                 // On the name of a reference, what it refers to is opened.
@@ -1563,7 +1631,7 @@ impl AppView {
                     json.toggle_fold(line);
                 }
             }
-            Held::Documents(_) => return,
+            Held::Documents(_) | Held::Items(_) => return,
         }
         self.folded(tab, window, cx);
         if let Some(node) = loads {

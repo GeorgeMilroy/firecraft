@@ -24,6 +24,7 @@ mod adding;
 mod below;
 mod changes;
 mod home;
+mod panels;
 mod query;
 mod reading;
 mod regions;
@@ -481,9 +482,9 @@ fn is_around(rings: &[[f32; 4]], at: [f32; 4]) -> bool {
 
 /// The scenes, each of which is a test.
 const SCENES: &[&str] = &[
-    "accounts", "activity", "adding", "below", "changes", "history", "home", "panes", "query",
-    "reading", "regions", "rest", "saved", "settings", "start", "tabs", "targets", "tree", "usage",
-    "views", "writes",
+    "accounts", "activity", "adding", "below", "changes", "history", "home", "panels", "panes",
+    "query", "reading", "regions", "rest", "saved", "settings", "start", "tabs", "targets", "tree",
+    "usage", "views", "writes",
 ];
 
 /// A row leads to a scene that is there, to a table, or to actions that have a way of their own,

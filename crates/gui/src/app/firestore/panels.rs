@@ -1,0 +1,844 @@
+//! The panels of a collection (UX-214): one beside the other for each level of the path that the
+//! user follows, each with its own filter, menu, state and width. Where one region is shown at a
+//! time, that is the panel in use, with the way back to the one before.
+//!
+//! The lines of the panels are rows as those of the other views are, so that what a menu or a key
+//! means is found in the same way: in the panel in use, and in no other.
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use firecraft_i18n::tr;
+use firecraft_model::firestore::Value;
+use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::{DataView, Panel, PanelOf, ShownPanels};
+use firecraft_ui_core::app::front::firestore::spot::SpotKind;
+use firecraft_ui_core::app::layout::LayoutClass;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::tree_nodes::Tail;
+use firecraft_ui_core::dates::number;
+use firecraft_ui_core::tokens::shape::HALF;
+use firecraft_ui_core::tokens::shell::{PANEL, PANEL_MAX, SIDE_MIN};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, Focusable as _,
+    KeyDownEvent, MouseButton, Role, ScrollHandle, Stateful, Subscription, Window, div, point, px,
+};
+
+use super::super::AppView;
+use super::super::offers::{Offer, about};
+use super::super::parts::{loading, say, short_name, told, words};
+use super::inspector::{edge, width_with};
+use super::meant::Meant;
+use super::navigator::icon_of;
+use super::panel_rows::{Items, name_of};
+use super::panes::{Held, Pane, Seen, Surface, Way};
+use super::show::{NAME, VALUE, capital, documents_words, unread_words};
+use super::tab::read;
+use crate::components::button::{Button, Height, Kind};
+use crate::components::field::{self, Breaks, TextField};
+use crate::components::scroll::ScrollArea;
+use crate::components::table::{Column, Event, Place};
+use crate::icons::{Draw as _, Icon};
+use crate::keys::is_typing;
+use crate::semantics::{Describe as _, States};
+use crate::text::Type;
+use crate::theme::Theme;
+
+/// What is dragged when the edge of a panel is: its tab and its level.
+struct Edge(TabId, usize);
+
+impl Render for Edge {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// What is kept for one panel.
+struct Level {
+    items: Rc<Items>,
+    filter: Entity<TextField>,
+    /// The whole of it, which has the focus while it has no lines.
+    area: FocusHandle,
+    edge: FocusHandle,
+    _events: [Subscription; 2],
+}
+
+/// The panels of one tab.
+#[derive(Default)]
+pub(super) struct Panels {
+    levels: Vec<Level>,
+    seen: Option<Seen>,
+    focused: usize,
+    scroll: ScrollHandle,
+    /// How wide the user made them, from the first on, in points.
+    widths: Vec<Option<f32>>,
+}
+
+impl Panels {
+    fn width(&self, level: usize) -> f32 {
+        let own = self.widths.get(level).copied().flatten();
+        own.unwrap_or(PANEL)
+    }
+
+    /// How wide all are together, in points.
+    fn whole(&self, count: usize) -> f32 {
+        (0..count).map(|level| self.width(level)).sum()
+    }
+
+    /// Scrolls sideways as little as shows the panel at `level`, and the one it leads to as far as
+    /// there is room for both.
+    fn reveal(&self, level: usize, scale: f32) {
+        let view = f32::from(self.scroll.bounds().size.width);
+        if view <= 0.0 {
+            return;
+        }
+        let left = self.whole(level) * scale;
+        let next = level.saturating_add(2).min(self.levels.len());
+        let right = self.whole(next) * scale;
+        let now = self.scroll.offset();
+        let from = -f32::from(now.x);
+        let to = from.max(right - view).min(left);
+        if (to - from).abs() > f32::EPSILON {
+            self.scroll.set_offset(point(px(-to), now.y));
+        }
+    }
+}
+
+/// How many lines a panel has, with how many of them its filter lets through (FS-053).
+fn counted(panel: &Panel) -> String {
+    let more = panel.ending == Some(Tail::More);
+    if !panel.filter.is_empty() {
+        return tr!(
+            "{passing} of {loaded} loaded",
+            passing = number(panel.passing),
+            loaded = number(panel.loaded)
+        );
+    }
+    match panel.of {
+        PanelOf::Documents(_) => documents_words(panel.loaded, more),
+        _ => tr!(one: "{count} item", other: "{count} items", count = panel.loaded),
+    }
+}
+
+/// Whether something is on its way to a panel.
+fn is_busy(panel: &Panel) -> bool {
+    panel.ending == Some(Tail::Loading) && !panel.waits
+}
+
+/// What a panel without lines says in their place.
+fn nothing(panel: &Panel) -> String {
+    if panel.waits {
+        return tr!("Nothing more is read before you answer.");
+    }
+    if panel.loaded > 0 {
+        return tr!("None of what is loaded passes the filter.");
+    }
+    match &panel.of {
+        PanelOf::Absent => tr!(
+            "It is not among what is loaded. Load more in the panel before it, or choose something \
+             else there."
+        ),
+        _ if !panel.read => tr!("Not loaded"),
+        _ if panel.ending.is_some() => tr!("Nothing was loaded yet."),
+        PanelOf::Documents(_) if panel.unread > 0 => {
+            tr!("None of the documents that were read can be shown here.")
+        }
+        PanelOf::Documents(_) => tr!("No documents"),
+        PanelOf::Document { there: false, .. } => tr!("There is no document at this path."),
+        PanelOf::Document { .. } => tr!("The document has no fields and no collections."),
+        PanelOf::Value { .. } => tr!("It is empty."),
+    }
+}
+
+const fn icon(of: &PanelOf) -> Icon {
+    match of {
+        PanelOf::Documents(_) => icon_of(SpotKind::Collection),
+        PanelOf::Document { .. } => icon_of(SpotKind::Document),
+        PanelOf::Value { .. } => Icon::Braces,
+        PanelOf::Absent => Icon::Minus,
+    }
+}
+
+impl AppView {
+    // ----- what is kept -------------------------------------------------------------------------
+
+    /// Brings the panels in line with the state. A panel of another place than before begins anew,
+    /// and when it had the focus, that goes to the panel in use.
+    pub(super) fn sync_panels(
+        &mut self,
+        tab: TabId,
+        pane: &mut Pane,
+        mut seen: Seen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<()> {
+        let collection = self.front.firestore.collection(tab)?;
+        seen.panels = Some(collection.panels_seen());
+        if pane.panels.seen.as_ref() == Some(&seen) {
+            return Some(());
+        }
+        let show = self.showing_in(tab, collection.this());
+        let ShownPanels { panels, focused } = collection.shown_panels();
+        let had = |it: &Level| it.area.contains_focused(window, cx);
+        let had = pane.panels.levels.iter().position(had);
+        let count = panels.len();
+        let mut kept = pane.panels.levels.len();
+        let mut name = pane.spot.id().to_owned();
+        for (level, panel) in panels.into_iter().enumerate() {
+            let next = panel.chosen.as_ref().map(name_of).unwrap_or_default();
+            let items = Items::new(panel, std::mem::replace(&mut name, next), show.clone());
+            let items = Rc::new(items);
+            let there = pane.panels.levels.get(level);
+            if there.is_none_or(|there| !there.items.is_of(&items)) {
+                kept = kept.min(level);
+                Self::end_panels(pane, level);
+                let begun = self.begin_panel(tab, level, Rc::clone(&items), window, cx);
+                pane.panels.levels.push(begun);
+            } else if let Some(there) = pane.panels.levels.get_mut(level) {
+                there.items = Rc::clone(&items);
+            }
+            self.sync_lines(tab, level, pane, items, &seen, window, cx);
+        }
+        kept = kept.min(count);
+        Self::end_panels(pane, count);
+        let collection = self.front.firestore.collection_mut(tab)?;
+        if collection.focused_panel() != focused {
+            collection.focus_panel(focused);
+            seen.panels = Some(collection.panels_seen());
+        }
+        let moved = pane.panels.focused != focused || kept < count;
+        pane.panels.focused = focused;
+        pane.panels.seen = Some(seen);
+        if moved {
+            pane.panels.reveal(focused, Theme::of(cx).scale);
+        }
+        if had.is_some_and(|had| had >= kept)
+            && let Some(focus) = Self::panel_focus(pane, focused, cx)
+        {
+            window.focus(&focus, cx);
+        }
+        Some(())
+    }
+
+    /// Lets go of the panels from `level` on.
+    fn end_panels(pane: &mut Pane, level: usize) {
+        pane.panels.levels.truncate(level);
+        pane.keep_ways(|way| !matches!(way, Way::Panel(at) if at >= level));
+    }
+
+    fn begin_panel(
+        &self,
+        tab: TabId,
+        level: usize,
+        items: Rc<Items>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Level {
+        let label = tr!("Filter {name}", name = short_name(&items.name));
+        let typed = items.panel.filter.clone();
+        let filter = cx.new(|cx| {
+            TextField::new(label, Breaks::AtEnd, window, cx)
+                .label_hidden()
+                .compact()
+                .placeholder(tr!("Filter what is loaded"))
+                .search()
+                .text(typed)
+        });
+        let changed = cx.subscribe_in(&filter, window, move |this, filter, event, window, cx| {
+            if *event == field::Event::Changed {
+                let text = filter.read(cx).value().to_owned();
+                if let Some(collection) = this.front.firestore.collection_mut(tab) {
+                    collection.filter_panel(level, &text);
+                }
+                this.settle(window, cx);
+            }
+        });
+        let area = cx.focus_handle();
+        // Whatever way the focus comes into a panel, that panel is the one in use.
+        let entered = cx.on_focus_in(&area, window, move |this, window, cx| {
+            this.use_panel(tab, level, window, cx);
+        });
+        Level {
+            items,
+            filter,
+            area,
+            edge: cx.focus_handle().tab_stop(true),
+            _events: [changed, entered],
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one view, made in one place"
+    )]
+    fn sync_lines(
+        &self,
+        tab: TabId,
+        level: usize,
+        pane: &mut Pane,
+        items: Rc<Items>,
+        seen: &Seen,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = &items.panel;
+        let chosen = panel.chosen.as_ref().and_then(|item| items.place(item));
+        let busy = is_busy(panel);
+        let has_lines = !panel.items.is_empty();
+        let said = counted(panel);
+        let name = tr!("Items of {name}", name = short_name(&items.name));
+        let columns = vec![Column::new(NAME, tr!("Name"), SIDE_MIN).fills()];
+        let held = Held::Items(Rc::clone(&items));
+        let way = Way::Panel(level);
+        // Until the user goes to a line, the active one is that which is chosen, or the first.
+        let untouched = match pane.surface(way) {
+            Some(Surface::Grid(table)) => table.read(cx).pointed().is_none(),
+            _ => true,
+        };
+        let table = self.grid(
+            tab,
+            way,
+            pane,
+            name,
+            columns,
+            items,
+            held,
+            seen.clone(),
+            window,
+            cx,
+        );
+        table.update(cx, |table, cx| {
+            // What is chosen is known by its name, which the state keeps.
+            table.set_selection(Arc::new(BTreeSet::from_iter(chosen)), false, cx);
+            let place = Place {
+                row: has_lines.then(|| chosen.unwrap_or(0)),
+                column: 0,
+            };
+            if untouched && table.active() != place {
+                table.go_to(place, cx);
+            }
+            table.set_busy(busy, cx);
+            table.set_description(said, cx);
+        });
+    }
+
+    /// What has the focus when the panel at `level` is gone to: its lines, if it has any.
+    fn panel_focus(pane: &Pane, level: usize, cx: &App) -> Option<FocusHandle> {
+        let there = pane.panels.levels.get(level)?;
+        match pane.surface(Way::Panel(level)) {
+            Some(Surface::Grid(table)) if !there.items.panel.items.is_empty() => {
+                Some(table.focus_handle(cx))
+            }
+            _ => Some(there.area.clone()),
+        }
+    }
+
+    // ----- what the user does -------------------------------------------------------------------
+
+    /// The panel at `level` is the one in use: menus, keys and the palette are for it.
+    pub(super) fn use_panel(
+        &mut self,
+        tab: TabId,
+        level: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab)
+            && collection.looks.view == DataView::Panels
+            && collection.focused_panel() != level
+        {
+            collection.focus_panel(level);
+            self.settle(window, cx);
+        }
+    }
+
+    /// Goes to the panel at `level`, with the focus.
+    fn go_to_panel(
+        &mut self,
+        tab: TabId,
+        level: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.focus_panel(level);
+        }
+        self.settle(window, cx);
+        let focus = self.pane(tab).and_then(|pane| {
+            let level = pane.panels.focused;
+            Self::panel_focus(pane, level, cx)
+        });
+        if let Some(focus) = focus {
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn items_at(&self, tab: TabId, level: usize) -> Option<&Rc<Items>> {
+        let levels = &self.pane(tab)?.panels.levels;
+        levels.get(level).map(|level| &level.items)
+    }
+
+    /// Chooses the line at `row`, which is what asks for the panel after it, and with `goes_on`
+    /// goes there. Where one panel is shown at a time that is the only way to see it.
+    fn choose_line(
+        &mut self,
+        tab: TabId,
+        (level, row): (usize, usize),
+        goes_on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((item, leads)) = self
+            .items_at(tab, level)
+            .and_then(|items| Some((items.item(row)?, items.leads(row))))
+        else {
+            return;
+        };
+        let one = self.class_in(tab) == LayoutClass::Compact;
+        let Some(collection) = self.front.firestore.collection_mut(tab) else {
+            return;
+        };
+        let next = level.saturating_add(1);
+        if collection.choose_in_panel(level, Some(item)) {
+            self.perform(read(Reading::Panel(tab, next)), window, cx);
+        }
+        if leads && (goes_on || one) {
+            self.go_to_panel(tab, next, window, cx);
+        } else {
+            self.settle(window, cx);
+        }
+    }
+
+    /// Enter or a double click: opens a document or what a reference refers to, goes into what
+    /// holds others, and shows another value whole.
+    fn open_line(
+        &mut self,
+        tab: TabId,
+        (level, row): (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(items) = self.items_at(tab, level).cloned() else {
+            return;
+        };
+        if items.is_document(row) {
+            let spot = self.document_at(tab, Way::Panel(level), row);
+            self.open_spot(spot, window, cx);
+        } else if let Some(Value::Reference(reference)) = items.value(row) {
+            let spot = self.reference_spot(tab, reference);
+            self.open_spot(spot, window, cx);
+        } else if items.leads(row) {
+            self.choose_line(tab, (level, row), true, window, cx);
+        } else {
+            self.expand(tab, row, VALUE, window, cx);
+        }
+    }
+
+    /// What `event` of the lines at `level` asks for. Whether that was something that panels alone
+    /// have.
+    pub(super) fn on_panel(
+        &mut self,
+        tab: TabId,
+        level: usize,
+        event: &Event,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // What follows asks which panel is in use, and the focus tells it only with the next frame.
+        self.use_panel(tab, level, window, cx);
+        match event {
+            Event::Chosen(row) => self.choose_line(tab, (level, *row), false, window, cx),
+            Event::Opened { row, .. } => self.open_line(tab, (level, *row), window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Left goes to the panel before, and Right into what the line leads to.
+    fn panel_key(
+        &mut self,
+        tab: TabId,
+        level: usize,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if is_typing(window) || event.keystroke.modifiers.modified() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "left" => {
+                if let Some(before) = level.checked_sub(1) {
+                    self.go_to_panel(tab, before, window, cx);
+                }
+            }
+            "right" => {
+                let table = self.table_of(tab, Way::Panel(level));
+                if let Some(row) = table.and_then(|table| table.read(cx).active().row)
+                    && self.items_at(tab, level).is_some_and(|it| it.leads(row))
+                {
+                    self.choose_line(tab, (level, row), true, window, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// What the menu of the line at `row` offers.
+    pub(super) fn line_offers_in(
+        &self,
+        tab: TabId,
+        level: usize,
+        row: usize,
+        meant: Option<Meant>,
+    ) -> Vec<Offer> {
+        let way = Way::Panel(level);
+        let Some(items) = self.items_at(tab, level) else {
+            return Vec::new();
+        };
+        if let Some(spot) = items.collection(row) {
+            let path = short_name(spot.path().unwrap_or_default());
+            return about(&path, self.spot_offers(&spot));
+        }
+        let Some(spot) = self.document_at(tab, way, row) else {
+            return Vec::new();
+        };
+        if !items.is_document(row) {
+            let held = Held::Items(Rc::clone(items));
+            return self.value_offers(tab, (way, row), &held, Some(&spot));
+        }
+        let name = self.name_away(tab, &spot);
+        let mut offers = self.opening_offers(tab, &spot, true);
+        offers.push(Offer::Line);
+        let missing = items.document(row).is_some_and(|(_, there)| !there);
+        if missing {
+            offers.push(self.create_offer(tab, &spot).into());
+        } else if level == 0 {
+            // The query is of the documents in the first panel.
+            offers.extend(self.start_offer(tab, way, row, meant.as_ref()));
+        }
+        offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it)));
+        let collection = tr!("Add a collection to {document}…", document = name.as_str());
+        offers.push(self.collection_offer(&spot).away(collection).into());
+        offers.push(Offer::Line);
+        offers.extend(Self::name_copies(&spot));
+        let pointed = self.pointed(tab, way, row).filter(|_| !missing);
+        let copies = pointed.map(|pointed| Self::copy_document_offers(&pointed, &name));
+        offers.extend(copies.into_iter().flatten());
+        offers
+    }
+
+    fn set_panel_width(
+        &mut self,
+        tab: TabId,
+        level: usize,
+        width: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = self.pane_mut(tab) {
+            let widths = &mut pane.panels.widths;
+            if widths.len() <= level {
+                widths.resize(level.saturating_add(1), None);
+            }
+            if let Some(there) = widths.get_mut(level) {
+                *there = width.map(|width| width.clamp(SIDE_MIN, PANEL_MAX));
+            }
+            cx.notify();
+        }
+    }
+
+    // ----- how it is drawn ----------------------------------------------------------------------
+
+    /// The panels beside each other, or the one in use where there is no room for two.
+    pub(super) fn panels_view(
+        &self,
+        tab: TabId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let pane = self.pane(tab)?;
+        let panels = &pane.panels;
+        if self.class_in(tab) == LayoutClass::Compact {
+            let level = panels.focused;
+            let panel = self.panel(tab, pane, level, true, theme, cx)?;
+            return Some(panel.size_full().into_any_element());
+        }
+        let all = panels.levels.len();
+        let scale = theme.scale;
+        // The bar is drawn over what it scrolls, and must not cover the feet.
+        let view = f32::from(panels.scroll.bounds().size.width);
+        let is_wider = panels.whole(all) * scale > view;
+        let bar = theme.widths.scroll_bar[0];
+        let drawn: Vec<_> = (0..all)
+            .filter_map(|level| {
+                let panel = self.panel(tab, pane, level, false, theme, cx)?;
+                let width = px(panels.width(level) * scale);
+                Some(panel.flex_none().w(width).h_full())
+            })
+            .collect();
+        // Over the panels, half of each on either side.
+        let edges: Vec<_> = (0..all)
+            .filter_map(|level| {
+                let left = panels.whole(level.saturating_add(1)) * scale;
+                let edge = self.panel_edge(tab, pane, level, theme, cx)?;
+                Some(edge.left(px(left - theme.shell.splitter * HALF)))
+            })
+            .collect();
+        let row = div()
+            .relative()
+            .h_full()
+            .w(px(panels.whole(all) * scale))
+            .flex()
+            .when(is_wider, |el| el.pb(px(bar)))
+            .children(drawn)
+            .children(edges);
+        let names = [tr!("Panels, down").into(), tr!("Panels").into()];
+        let area = ScrollArea::new("panels", names, row).handle(panels.scroll.clone());
+        Some(area.into_any_element())
+    }
+
+    fn panel(
+        &self,
+        tab: TabId,
+        pane: &Pane,
+        level: usize,
+        alone: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let c = theme.colors;
+        let there = pane.panels.levels.get(level)?;
+        let panel = &there.items.panel;
+        let in_use = level == pane.panels.focused;
+        let name = short_name(&there.items.name);
+        let all = pane.panels.levels.len();
+        let called = tr!(
+            "Panel {number} of {all}: {name}",
+            number = number(level.saturating_add(1)),
+            all = number(all),
+            name = name.as_str()
+        );
+        let is_absent = matches!(panel.of, PanelOf::Absent);
+        let surface = pane.surface(Way::Panel(level));
+        let lines = match surface {
+            Some(Surface::Grid(table)) if !panel.items.is_empty() => {
+                Some(table.clone().into_any_element())
+            }
+            _ => None,
+        };
+        let filter = (!is_absent && (panel.loaded > 0 || !panel.filter.is_empty())).then(|| {
+            div()
+                .flex_none()
+                .w_full()
+                .p(theme.space.xs)
+                .child(there.filter.clone())
+        });
+        let body = lines.unwrap_or_else(|| {
+            let busy = is_busy(panel);
+            let said = nothing(panel);
+            let said = (!busy).then(|| say(&said, Type::Small, c.text_secondary, theme));
+            div()
+                .size_full()
+                .p(theme.space.m)
+                .children(said)
+                .into_any_element()
+        });
+        let drawn = div()
+            .id(("panel", level))
+            .semantics(Role::Group, called, States::default())
+            .track_focus(&there.area)
+            .relative()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .bg(c.canvas)
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Edge>, _, cx| {
+                    this.drag_panel(event, tab, level, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                this.panel_key(tab, level, event, window, cx);
+            }))
+            .children(self.panel_head(tab, pane, level, (in_use, alone), theme, cx))
+            .children(filter)
+            .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(self.panel_foot(tab, level, panel, &name, theme, cx));
+        Some(drawn)
+    }
+
+    /// The name of a panel, under a line in the accent color where it is the one in use.
+    fn panel_head(
+        &self,
+        tab: TabId,
+        pane: &Pane,
+        level: usize,
+        (in_use, alone): (bool, bool),
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let c = theme.colors;
+        let there = pane.panels.levels.get(level)?;
+        let before = level.checked_sub(1).filter(|_| alone);
+        let before = before.and_then(|at| Some((at, pane.panels.levels.get(at)?)));
+        let back = before.map(|(before, it)| {
+            let name = tr!("Back to {name}", name = short_name(&it.items.name));
+            Button::icon_only("panel-back", Icon::ChevronLeft, name)
+                .kind(Kind::Quiet)
+                .height(Height::Compact)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.go_to_panel(tab, before, window, cx);
+                }))
+        });
+        let name = short_name(&there.items.name);
+        let (step, ink) = if in_use {
+            (Type::Button, c.text)
+        } else {
+            (Type::Small, c.text_secondary)
+        };
+        let line = if in_use { c.accent } else { c.surface };
+        let head = div()
+            .flex_none()
+            .w_full()
+            .min_h(theme.control)
+            .flex()
+            .items_center()
+            .gap(theme.space.s)
+            .px(theme.space.s)
+            .bg(c.surface)
+            .border_t(theme.mark)
+            .border_color(line)
+            .children(back)
+            .child(icon(&there.items.panel.of).draw(theme.icon_s, c.text_muted))
+            .child(words(&name, step, ink, theme).truncate());
+        Some(head)
+    }
+
+    /// How much of a panel is loaded, and what asks for more of it.
+    fn panel_foot(
+        &self,
+        tab: TabId,
+        level: usize,
+        panel: &Panel,
+        name: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = theme.colors;
+        let foot = div()
+            .flex_none()
+            .w_full()
+            .min_h(theme.control)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.space.s)
+            .px(theme.space.s)
+            .py(theme.space.xs)
+            .bg(c.surface)
+            .border_t(theme.hairline)
+            .border_color(c.border);
+        if matches!(panel.of, PanelOf::Absent) {
+            return foot;
+        }
+        let count = (panel.read && panel.loaded > 0).then(|| counted(panel));
+        let unread = (panel.unread > 0).then(|| unread_words(panel.unread));
+        let has_groups = matches!(panel.of, PanelOf::Document { .. });
+        let (said, load) = match &panel.ending {
+            Some(Tail::Loading) if panel.waits => (Some(tr!("Waits for your answer")), None),
+            Some(Tail::Loading) => (None, None),
+            Some(Tail::More) => (None, Some(tr!("Load more"))),
+            Some(Tail::Failed(why)) => (Some(capital(why)), Some(tr!("Try again"))),
+            None if panel.read => (None, None),
+            None if has_groups => (
+                Some(tr!("Its collections are not loaded.")),
+                Some(tr!("Load")),
+            ),
+            None => (None, Some(tr!("Load"))),
+        };
+        let load = load.map(|label| {
+            let about = tr!("{action}: {name}", action = label.as_str(), name = name);
+            Button::new(("panel-load", level), about)
+                .shown(label)
+                .height(Height::Compact)
+                .on_click(self.on(read(Reading::Panel(tab, level)), cx))
+        });
+        let busy = is_busy(panel);
+        foot.children(count.map(|said| {
+            told(
+                ("panel-count", level),
+                &said,
+                &said,
+                (Type::Caption, c.text),
+                theme,
+            )
+        }))
+        .children(busy.then(|| loading(("panel-loading", level), &tr!("Loading…"), theme)))
+        .children(
+            unread
+                .into_iter()
+                .chain(said)
+                .map(|said| say(&said, Type::Caption, c.text_secondary, theme)),
+        )
+        .children(load.map(|load| div().ml_auto().child(load)))
+    }
+
+    /// The edge after a panel, which is dragged or moved with the keys; pressed twice, the panel is
+    /// as wide as it usually is.
+    fn panel_edge(
+        &self,
+        tab: TabId,
+        pane: &Pane,
+        level: usize,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let now = pane.panels.width(level);
+        let there = pane.panels.levels.get(level)?;
+        let focus = there.edge.clone();
+        let name = short_name(&there.items.name);
+        let range = [SIDE_MIN, PANEL_MAX];
+        let label = tr!("Width of the panel {name}", name = name);
+        let drawn = edge(("panel-width", level), label, (now, range), focus, theme);
+        Some(
+            drawn
+                .on_drag(Edge(tab, level), |edge, _, _, cx| {
+                    let edge = Edge(edge.0, edge.1);
+                    cx.new(|_| edge)
+                })
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseUpEvent, _, cx| {
+                        if event.click_count == 2 {
+                            this.set_panel_width(tab, level, None, cx);
+                        }
+                    }),
+                )
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if let Some(width) = width_with(event, now, range, true) {
+                        cx.stop_propagation();
+                        this.set_panel_width(tab, level, Some(width), cx);
+                    }
+                })),
+        )
+    }
+
+    /// Follows the pointer with the edge of the panel at `level`.
+    fn drag_panel(
+        &mut self,
+        event: &DragMoveEvent<Edge>,
+        tab: TabId,
+        level: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let dragged = event.drag(cx);
+        if (dragged.0, dragged.1) == (tab, level) {
+            let width = f32::from(event.event.position.x) - f32::from(event.bounds.left());
+            let width = width / Theme::of(cx).scale;
+            self.set_panel_width(tab, level, Some(width), cx);
+        }
+    }
+}

@@ -92,7 +92,11 @@ struct InCell {
 }
 
 impl AppView {
-    pub(super) fn table_of(&self, tab: TabId, way: Way) -> Option<&Entity<Table>> {
+    pub(in crate::app::firestore) fn table_of(
+        &self,
+        tab: TabId,
+        way: Way,
+    ) -> Option<&Entity<Table>> {
         match self.pane(tab)?.surface(way)? {
             Surface::Grid(table) => Some(table),
             Surface::Cards(_) => None,
@@ -112,7 +116,8 @@ impl AppView {
                 (documents.value(row, column)?, path.clone())
             }
             Held::Nodes(nodes) => (nodes.value(row)?.clone(), nodes.path(row)?.cell()?.2?),
-            Held::Lines(_) => return None,
+            // A panel has one cell for the name and the value.
+            Held::Lines(_) | Held::Items(_) => return None,
         };
         held.document(row).filter(|(_, there)| *there)?;
         let this = self.this_of(tab)?;

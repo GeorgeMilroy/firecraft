@@ -1,0 +1,380 @@
+//! The panels of a collection, which nothing offers yet: a path is followed from one to the next,
+//! with the pointer and with the keys, and each says what it holds and what it does not.
+
+use firecraft_gui::app::AppView;
+use firecraft_testkit::covers;
+use firecraft_testkit::documents::Mood;
+use firecraft_testkit::gui::{Setup, Stage};
+use gpui::{Modifiers, MouseButton};
+use serde_json::json;
+
+use crate::below::deep;
+use crate::changing::act;
+use crate::firestore::{DEFAULT, collection, menu_of, tabs};
+use crate::pictures::{first, pictures};
+use crate::rig::{Rig, window};
+use crate::say::{assert_says, fill, has, says};
+
+/// The users in panels, with nothing sent since.
+fn panels(rig: &Rig, setup: Setup) -> Stage<AppView> {
+    let mut stage = rig.mount(first());
+    collection(rig, &mut stage, "users");
+    rig.adapt(&mut stage, setup);
+    stage.change(|view, window, cx| view.show_panels(window, cx));
+    rig.settle(&mut stage);
+    rig.network.forget_sent();
+    stage
+}
+
+/// The names of the panels, from the first on.
+fn heads(stage: &mut Stage<AppView>) -> Vec<String> {
+    let tree = stage.tree();
+    let panels = tree.all("Group").filter(|it| it.name.starts_with("Panel "));
+    panels
+        .map(|it| it.name.rsplit(": ").next().unwrap().to_owned())
+        .collect()
+}
+
+/// Presses the line that starts with `name`.
+fn choose(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    let line = stage.tree().starting("GridCell", name);
+    stage.click(&line);
+    rig.settle(stage);
+}
+
+fn sent(rig: &Rig) -> usize {
+    rig.network.sent().len()
+}
+
+/// The panel, by its name, that has the focus in it.
+fn in_use(stage: &mut Stage<AppView>) -> String {
+    let tree = stage.tree();
+    let owner = tree.focus_owner().expect("something has the focus");
+    let mut panels = tree.all("Group").filter(|it| it.name.starts_with("Panel "));
+    let panel = panels.find(|it| it.name == owner.name || tree.is_inside(owner, it));
+    let name = &panel.expect("a panel has the focus").name;
+    name.rsplit(": ").next().unwrap().to_owned()
+}
+
+#[test]
+fn a_path_is_followed_and_each_panel_is_read_when_it_is_asked_for() {
+    covers!(UI: "FS-005", "FS-140");
+    let rig = deep();
+    let mut stage = panels(&rig, window(1_600.0, 900.0));
+    assert_eq!(heads(&mut stage), ["users"]);
+    choose(&rig, &mut stage, "ada");
+    // The names of its collections, and no document.
+    assert_eq!(sent(&rig), 1);
+    assert_eq!(heads(&mut stage), ["users", "ada"]);
+    assert!(has(&mut stage, "GridCell", "orders") && has(&mut stage, "GridCell", "notes"));
+    choose(&rig, &mut stage, "orders");
+    assert_eq!(sent(&rig), 2);
+    assert_eq!(heads(&mut stage), ["users", "ada", "orders"]);
+    assert!(has(&mut stage, "GridCell", "o-10") && !has(&mut stage, "GridCell", "o-11"));
+    assert_says(&mut stage, "10 documents loaded, more may exist");
+    rig.click(&mut stage, "Button", "Load more: orders");
+    assert_eq!(sent(&rig), 3);
+    assert!(has(&mut stage, "GridCell", "o-12"));
+    assert_says(&mut stage, "12 documents");
+    // A map is there with its document. What was open after it goes.
+    choose(&rig, &mut stage, "address: ");
+    assert_eq!(heads(&mut stage), ["users", "ada", "address"]);
+    choose(&rig, &mut stage, "orders");
+    assert!(has(&mut stage, "GridCell", "o-12"));
+    assert_eq!(sent(&rig), 3, "both were there");
+    // A value that holds no others leads nowhere.
+    choose(&rig, &mut stage, "name: ");
+    assert_eq!(heads(&mut stage), ["users", "ada"]);
+}
+
+#[test]
+fn the_keys_move_in_a_panel_and_from_panel_to_panel() {
+    covers!(UI: "UX-121");
+    let rig = deep();
+    let mut stage = panels(&rig, window(1_600.0, 900.0));
+    choose(&rig, &mut stage, "ada");
+    rig.press(&mut stage, "right");
+    assert_eq!(in_use(&mut stage), "ada");
+    let before = sent(&rig);
+    // Moving over the lines reads nothing.
+    rig.press(&mut stage, "down up down");
+    rig.press(&mut stage, "ctrl-a");
+    assert_eq!(sent(&rig), before);
+    assert_eq!(heads(&mut stage), ["users", "ada"]);
+    rig.press(&mut stage, "space");
+    assert_eq!(heads(&mut stage), ["users", "ada", "orders"]);
+    assert_eq!(in_use(&mut stage), "ada");
+    rig.press(&mut stage, "right right");
+    assert_eq!(heads(&mut stage), ["users", "ada", "orders", "o-01"]);
+    assert_eq!(in_use(&mut stage), "o-01");
+    rig.press(&mut stage, "left left left left");
+    assert_eq!(in_use(&mut stage), "users");
+    assert_eq!(heads(&mut stage).len(), 4, "the path stays");
+    // Another document ends it.
+    rig.press(&mut stage, "down right");
+    assert_eq!(heads(&mut stage).len(), 2);
+    rig.press(&mut stage, "left up enter");
+    assert_eq!(tabs(&mut stage).last().unwrap(), "ada");
+}
+
+#[test]
+fn a_menu_and_a_key_mean_the_line_of_the_panel_in_use() {
+    covers!(UI: "UX-105", "UX-120");
+    let rig = deep();
+    let mut stage = panels(&rig, window(1_600.0, 900.0));
+    for name in ["ada", "orders", "o-01"] {
+        choose(&rig, &mut stage, name);
+    }
+    let before = sent(&rig);
+    // Its menu does not choose a line.
+    menu_of(&rig, &mut stage, "GridCell", "o-02");
+    assert_eq!(heads(&mut stage).last().unwrap(), "o-01");
+    rig.click(&mut stage, "MenuItem", "Copy path");
+    assert_eq!(stage.clipboard().unwrap(), "users/ada/orders/o-02");
+    menu_of(&rig, &mut stage, "GridCell", "orders");
+    assert!(!has(&mut stage, "MenuItem", "Delete the document"));
+    rig.click(&mut stage, "MenuItem", "Copy path");
+    assert_eq!(stage.clipboard().unwrap(), "users/ada/orders");
+    act(&rig, &mut stage, "total: ", "Copy the name");
+    assert_eq!(stage.clipboard().unwrap(), "total");
+    rig.press(&mut stage, "ctrl-c");
+    assert_eq!(stage.clipboard().unwrap(), "1");
+    assert_eq!(sent(&rig), before);
+    // The key is for the panel with the focus, though others have a chosen line too.
+    let line = stage.tree().starting("GridCell", "o-03");
+    stage.click(&line);
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "delete");
+    assert_says(&mut stage, "users/ada/orders/o-03");
+    assert!(!says(&mut stage, "Delete ada"));
+}
+
+#[test]
+fn a_second_press_opens_the_line_that_was_pressed_first() {
+    covers!(UI: "UX-041");
+    let rig = deep();
+    let mut stage = panels(&rig, window(1_600.0, 900.0));
+    let ada = stage.tree().starting("GridCell", "ada").middle();
+    stage.click_at(ada);
+    stage.push(ada, MouseButton::Left, Modifiers::none(), 2);
+    rig.settle(&mut stage);
+    assert_eq!(tabs(&mut stage).last().unwrap(), "ada");
+    // Where one panel is shown at a time, the first press leads to another panel.
+    let rig = deep();
+    let mut stage = panels(&rig, window(360.0, 700.0));
+    let ada = stage.tree().starting("GridCell", "ada").middle();
+    stage.click_at(ada);
+    rig.settle(&mut stage);
+    let open = tabs(&mut stage);
+    let shown = heads(&mut stage);
+    assert_eq!(shown, ["ada"]);
+    stage.push(ada, MouseButton::Left, Modifiers::none(), 2);
+    rig.settle(&mut stage);
+    assert_eq!((tabs(&mut stage), heads(&mut stage)), (open, shown));
+}
+
+#[test]
+fn one_panel_is_shown_where_there_is_no_room_for_two() {
+    covers!(UI: "UX-040", "UX-041");
+    let rig = deep();
+    let mut stage = panels(&rig, window(360.0, 700.0));
+    assert!(!has(&mut stage, "Button", "Back to users"));
+    choose(&rig, &mut stage, "ada");
+    choose(&rig, &mut stage, "orders");
+    assert_eq!(heads(&mut stage), ["orders"]);
+    assert_eq!(in_use(&mut stage), "orders");
+    // A wider window shows the whole path, and this one the panel in use again.
+    rig.adapt(&mut stage, window(1_600.0, 900.0));
+    rig.settle(&mut stage);
+    assert_eq!(heads(&mut stage), ["users", "ada", "orders"]);
+    rig.adapt(&mut stage, window(360.0, 700.0));
+    rig.settle(&mut stage);
+    assert_eq!(heads(&mut stage), ["orders"]);
+    rig.click(&mut stage, "Button", "Back to ada");
+    assert_eq!(heads(&mut stage), ["ada"]);
+    assert_eq!(in_use(&mut stage), "ada");
+    rig.click(&mut stage, "Button", "Back to users");
+    assert_eq!(heads(&mut stage), ["users"]);
+    assert_eq!(sent(&rig), 2);
+}
+
+#[test]
+fn a_filter_leaves_what_it_lets_through_of_what_is_loaded() {
+    covers!(UI: "UX-127");
+    let rig = deep();
+    let mut stage = panels(&rig, window(1_600.0, 900.0));
+    choose(&rig, &mut stage, "ada");
+    choose(&rig, &mut stage, "orders");
+    let before = sent(&rig);
+    fill(&rig, &mut stage, "Filter orders", "o-1");
+    assert_says(&mut stage, "1 of 10 loaded");
+    assert!(has(&mut stage, "GridCell", "o-10") && !has(&mut stage, "GridCell", "o-02"));
+    assert!(has(&mut stage, "GridCell", "notes"), "the others stay");
+    fill(&rig, &mut stage, "Filter orders", "nothing like it");
+    assert_says(&mut stage, "None of what is loaded passes the filter.");
+    assert_eq!(sent(&rig), before);
+    // It is of this panel in this place.
+    choose(&rig, &mut stage, "notes");
+    assert!(has(&mut stage, "GridCell", "n-1"));
+}
+
+#[test]
+fn a_panel_is_made_wider_and_they_scroll_sideways() {
+    covers!(UI: "UX-042", "UX-085", "UX-120", "UX-121");
+    let rig = deep();
+    let mut stage = panels(&rig, window(1_280.0, 800.0));
+    let width = |stage: &mut Stage<AppView>, panel: &str| {
+        let tree = stage.tree();
+        let mut panels = tree.all("Group").filter(|it| it.name.starts_with("Panel "));
+        panels.find(|it| it.name.ends_with(panel)).unwrap().width()
+    };
+    let usual = width(&mut stage, ": users");
+    let edge = stage.node("Splitter", "Width of the panel users").middle();
+    stage.drag(edge, (edge.0 + 100.0, edge.1));
+    rig.settle(&mut stage);
+    let now = width(&mut stage, ": users");
+    assert!((now - usual - 100.0).abs() < 6.0, "{usual} {now}");
+    let edge = stage.node("Splitter", "Width of the panel users").middle();
+    stage.click_at(edge);
+    rig.press(&mut stage, "left");
+    let less = width(&mut stage, ": users");
+    assert!((now - less - 8.0).abs() < 0.5, "{now} {less}");
+    rig.press(&mut stage, "end");
+    let across = |stage: &mut Stage<AppView>| has(stage, "ScrollBar", "Panels");
+    assert!(!across(&mut stage));
+    for name in ["ada", "orders", "o-01"] {
+        choose(&rig, &mut stage, name);
+    }
+    assert!(across(&mut stage));
+    // What is gone to comes into view.
+    rig.press(&mut stage, "right");
+    let view = stage.node("ScrollBar", "Panels").bounds.unwrap();
+    let tree = stage.tree();
+    let last = tree.all("Group").find(|it| it.name.ends_with(": o-01"));
+    let last = last.unwrap().bounds.unwrap();
+    assert!(
+        last[0] >= view[0] - 1.0 && last[2] <= view[2] + 1.0,
+        "{last:?} {view:?}"
+    );
+}
+
+/// Chooses `name` and goes into the panel it leads to.
+fn go_into(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    choose(rig, stage, name);
+    rig.press(stage, "right");
+}
+
+/// The pictures of a state, and the window it was led up to in.
+fn drawn(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    pictures(rig, stage, name, true);
+    rig.adapt(stage, first());
+}
+
+#[test]
+fn a_panel_says_what_is_on_its_way_stopped_or_refused() {
+    covers!(UI: "UX-160", "UX-046");
+    let rig = deep();
+    let mut stage = panels(&rig, first());
+    rig.network.gate.hold();
+    go_into(&rig, &mut stage, "ada");
+    assert_says(&mut stage, "Loading…");
+    drawn(&rig, &mut stage, "panels-loading");
+    rig.click(&mut stage, "Button", "Stop");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    // What the document holds is there without them.
+    assert_says(&mut stage, "Its collections are not loaded.");
+    assert!(!says(&mut stage, "Loading…"));
+    assert!(!has(&mut stage, "GridCell", "orders"));
+    // The notice of it covers a part of the panel.
+    rig.click(&mut stage, "Button", "Dismiss");
+    drawn(&rig, &mut stage, "panels-stopped");
+    rig.click(&mut stage, "Button", "Load: ada");
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Refuses);
+    go_into(&rig, &mut stage, "orders");
+    assert!(has(&mut stage, "Button", "Try again: orders"));
+    assert!(!says(&mut stage, "No documents"));
+    drawn(&rig, &mut stage, "panels-refused");
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Answers);
+    rig.click(&mut stage, "Button", "Try again: orders");
+    assert!(has(&mut stage, "GridCell", "o-01"));
+    drawn(&rig, &mut stage, "panels");
+    fill(&rig, &mut stage, "Filter orders", "nothing like it");
+    drawn(&rig, &mut stage, "panels-filtered");
+}
+
+#[test]
+fn a_panel_says_that_it_is_empty_or_that_its_place_went() {
+    covers!(UI: "UX-160", "UX-046");
+    let rig = deep();
+    let mut stage = panels(&rig, first());
+    choose(&rig, &mut stage, "ada");
+    choose(&rig, &mut stage, "notes");
+    go_into(&rig, &mut stage, "n-1");
+    assert_says(&mut stage, "The document has no fields and no collections.");
+    drawn(&rig, &mut stage, "panels-empty");
+    // The map is not in the document any more when that is read again.
+    choose(&rig, &mut stage, "address: ");
+    rig.network.firestore(|firestore| {
+        let fields = json!({"name": {"stringValue": "Ada"}});
+        firestore.put(DEFAULT, "users/ada", fields);
+    });
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Refresh");
+    choose(&rig, &mut stage, "city: ");
+    assert_eq!(in_use(&mut stage), "address");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "It is not among what is loaded.");
+    assert!(!has(&mut stage, "GridCell", "city: Lisbon, String"));
+    // The keys still have a place to start from.
+    assert_eq!(in_use(&mut stage), "address");
+    rig.press(&mut stage, "left");
+    assert_eq!(in_use(&mut stage), "ada");
+}
+
+#[test]
+fn a_large_read_in_a_panel_waits_for_the_answer() {
+    covers!(UI: "PRD-015", "UX-160");
+    let rig = deep();
+    rig.set("safety.large_read_items", 15);
+    let mut stage = panels(&rig, first());
+    choose(&rig, &mut stage, "ada");
+    go_into(&rig, &mut stage, "orders");
+    let before = sent(&rig);
+    rig.click(&mut stage, "Button", "Load more: orders");
+    // Nothing is on its way.
+    assert_says(&mut stage, "Read so far: 10");
+    assert_says(&mut stage, "Waits for your answer");
+    assert!(!says(&mut stage, "Loading…"));
+    assert_eq!(sent(&rig), before);
+    drawn(&rig, &mut stage, "panels-question");
+    stage.press("escape");
+    rig.settle(&mut stage);
+    assert_eq!(sent(&rig), before);
+    assert!(has(&mut stage, "GridCell", "o-10") && !has(&mut stage, "GridCell", "o-11"));
+    rig.click(&mut stage, "Button", "Try again: orders");
+    rig.click(&mut stage, "Button", "Read on");
+    assert!(has(&mut stage, "GridCell", "o-12"));
+    assert_eq!(sent(&rig), before.saturating_add(1));
+}
+
+#[test]
+fn a_panel_counts_the_documents_that_cannot_be_read() {
+    covers!(UI: "SEC-061");
+    let rig = deep();
+    rig.network.firestore(|firestore| {
+        let held = json!({"heldField": {"heldType": "heldText"}});
+        firestore.put(DEFAULT, "users/ada/notes/held-id", held);
+    });
+    let mut stage = panels(&rig, first());
+    choose(&rig, &mut stage, "ada");
+    choose(&rig, &mut stage, "notes");
+    assert_says(&mut stage, "1 document");
+    assert_says(&mut stage, "cannot");
+    for held in ["held-id", "heldField", "heldType", "heldText"] {
+        assert!(!says(&mut stage, held), "{held}");
+    }
+}

@@ -19,8 +19,8 @@ use firecraft_ui_core::tokens::shape::{HALF, SPLITTER_STEP, SPLITTER_STEP_LARGE}
 use firecraft_ui_core::tokens::shell::{INSPECTOR_MAX_SHARE, SIDE_MIN};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, KeyDownEvent, MouseButton,
-    Orientation, Role, Stateful, Subscription, Window, div, px,
+    AnyElement, Context, Div, DragMoveEvent, ElementId, Empty, Entity, FocusHandle, KeyDownEvent,
+    MouseButton, Orientation, Role, Stateful, Subscription, Window, div, px,
 };
 
 use super::super::AppView;
@@ -59,6 +59,69 @@ impl RenderOnce for Ring {
         let place = div().absolute().inset_0();
         place.when(ringed, |el| el.child(inner_ring(&theme, theme.radius_row)))
     }
+}
+
+/// The edge of something that is `now` so wide, within `range`, which is dragged or moved with the
+/// keys (UX-022).
+pub(super) fn edge(
+    id: impl Into<ElementId>,
+    label: String,
+    (now, [least, most]): (f32, [f32; 2]),
+    focus: FocusHandle,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let c = theme.colors;
+    let half = theme.shell.splitter * HALF;
+    div()
+        .id(id)
+        .semantics(Role::Splitter, label, States::default())
+        .aria_orientation(Orientation::Vertical)
+        .aria_numeric_value(f64::from(now))
+        .aria_min_numeric_value(f64::from(least))
+        .aria_max_numeric_value(f64::from(most))
+        .track_focus(&focus.clone().tab_stop(true))
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(theme.shell.splitter))
+        // What lies under it is not pressed with it.
+        .occlude()
+        .cursor_col_resize()
+        .group("edge")
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(half))
+                .w(theme.hairline)
+                .bg(c.border)
+                .group_hover("edge", move |style| style.bg(c.accent)),
+        )
+        .child(Ring(focus))
+}
+
+/// How wide the key of `event` makes what is `now` so wide, with its edge on the right side or on
+/// the left; none for a key that does not move an edge.
+pub(super) fn width_with(
+    event: &KeyDownEvent,
+    now: f32,
+    [least, most]: [f32; 2],
+    on_the_right: bool,
+) -> Option<f32> {
+    let step = if event.keystroke.modifiers.shift {
+        SPLITTER_STEP_LARGE
+    } else {
+        SPLITTER_STEP
+    };
+    let by = if on_the_right { step } else { -step };
+    Some(match event.keystroke.key.as_str() {
+        "left" => now - by,
+        "right" => now + by,
+        "home" => least,
+        "end" => most,
+        _ => return None,
+    })
 }
 
 /// What the inspector shows was made of: the row, the state of the rows it is from, the section,
@@ -392,42 +455,11 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let c = theme.colors;
         let now = self.inspector_width(tab);
-        let [least, most] = self.inspector_range(tab);
-        let half = theme.shell.splitter * HALF;
-        div()
-            .id("inspector-width")
-            .semantics(
-                Role::Splitter,
-                tr!("Width of the details"),
-                States::default(),
-            )
-            .aria_orientation(Orientation::Vertical)
-            .aria_numeric_value(f64::from(now))
-            .aria_min_numeric_value(f64::from(least))
-            .aria_max_numeric_value(f64::from(most))
-            .track_focus(&focus.clone().tab_stop(true))
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(px(-half))
-            .w(px(theme.shell.splitter))
-            // What lies under it is not pressed with it.
-            .occlude()
-            .cursor_col_resize()
-            .group("inspector-edge")
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(half))
-                    .w(theme.hairline)
-                    .bg(c.border)
-                    .group_hover("inspector-edge", move |style| style.bg(c.accent)),
-            )
-            .child(Ring(focus))
+        let range = self.inspector_range(tab);
+        let label = tr!("Width of the details");
+        edge("inspector-width", label, (now, range), focus, theme)
+            .left(px(-theme.shell.splitter * HALF))
             .on_drag(Edge(tab), |edge, _, _, cx| {
                 let edge = Edge(edge.0);
                 cx.new(|_| edge)
@@ -449,21 +481,11 @@ impl AppView {
                 cx.listener(|this, _, _, cx| this.let_edge_go(cx)),
             )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                let by = if event.keystroke.modifiers.shift {
-                    SPLITTER_STEP_LARGE
-                } else {
-                    SPLITTER_STEP
-                };
-                let width = match event.keystroke.key.as_str() {
-                    "left" => now + by,
-                    "right" => now - by,
-                    "home" => least,
-                    "end" => most,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.set_inspector_width(tab, width, cx);
-                this.keep_panels(cx);
+                if let Some(width) = width_with(event, now, range, false) {
+                    cx.stop_propagation();
+                    this.set_inspector_width(tab, width, cx);
+                    this.keep_panels(cx);
+                }
             }))
     }
 

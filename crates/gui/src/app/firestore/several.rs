@@ -688,6 +688,8 @@ impl AppView {
                 self.open_menu(name, offers, menu::Place::At(*at), window, cx);
             }
             Event::Selected | Event::Block => cx.notify(),
+            // This is no list.
+            Event::Chosen(_) => {}
             Event::Fold(_) => {}
         }
     }

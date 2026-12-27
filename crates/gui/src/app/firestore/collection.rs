@@ -302,6 +302,7 @@ impl AppView {
     ) -> AnyElement {
         let c = theme.colors;
         let way = self.way_of(tab, collection);
+        let of_panels = matches!(way, Way::Panel(_));
         let pane = self.pane(tab);
         let surface = pane
             .and_then(|pane| pane.surface(way))
@@ -309,6 +310,11 @@ impl AppView {
                 Surface::Grid(table) => table.clone().into_any_element(),
                 Surface::Cards(cards) => cards.clone().into_any_element(),
             });
+        let surface = if of_panels {
+            self.panels_view(tab, theme, cx)
+        } else {
+            surface
+        };
         let taker = (self.is_web() && way == Way::Table).then(|| self.takes_cells(tab, cx));
         let edit = self.edit_in(tab);
         let details = (way == Way::Table && collection.looks.details == Some(true))
@@ -577,7 +583,9 @@ impl AppView {
         let (progress, stop_below) = below.unzip();
         said.extend(progress);
         let loading = collection.is_loading();
-        let more = (collection.has_next() || loading).then(|| {
+        // Each panel loads what is next in it.
+        let of_panels = collection.looks.view == DataView::Panels;
+        let more = ((collection.has_next() || loading) && !of_panels).then(|| {
             let button = Button::new("load-more", tr!("Load more")).height(Height::Compact);
             if loading {
                 button.usable(Use::Busy)

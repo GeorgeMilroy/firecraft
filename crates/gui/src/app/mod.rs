@@ -323,6 +323,18 @@ impl AppView {
         cx.notify();
     }
 
+    /// Shows the tab in front in panels, which nothing offers yet. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn show_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tab_in_front()
+            && let Some(collection) = self.front.firestore.collection_mut(tab)
+        {
+            collection.looks.view =
+                firecraft_ui_core::app::front::firestore::collection::DataView::Panels;
+        }
+        self.settle(window, cx);
+    }
+
     /// Tells the view what the system asks for now.
     pub fn set_system(&mut self, system: System, cx: &mut Context<Self>) {
         self.system = system;

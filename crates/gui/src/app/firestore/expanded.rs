@@ -125,7 +125,9 @@ impl AppView {
             Held::Documents(documents) => {
                 Some((self.called(tab, column), documents.value(row, column)?))
             }
-            Held::Nodes(nodes) => Some((nodes.raw_name(row), nodes.value(row)?.clone())),
+            held @ (Held::Nodes(_) | Held::Items(_)) => {
+                Some((held.name_of(row), held.value_of(row)?.clone()))
+            }
             Held::Lines(_) => None,
         }
     }

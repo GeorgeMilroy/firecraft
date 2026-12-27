@@ -114,8 +114,7 @@ impl AppView {
     ) -> Option<Value> {
         match self.pane(tab)?.held(way)? {
             Held::Documents(documents) => documents.value(row, column),
-            Held::Nodes(nodes) => nodes.value(row).cloned(),
-            _ => None,
+            held => held.value_of(row).cloned(),
         }
     }
 

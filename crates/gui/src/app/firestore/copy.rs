@@ -268,6 +268,17 @@ impl AppView {
                     .collect();
                 clipboard::write(lines.join("\n"), cx).detach();
             }
+            Held::Items(items) => {
+                let (Some(this), Some(row)) = (self.this_of(tab), rows.first()) else {
+                    return;
+                };
+                let text = match items.value(*row) {
+                    Some(value) if typed => value_text(value, &this),
+                    Some(value) => copied(Some(value), &self.showing(&this)),
+                    None => items.raw_name(*row),
+                };
+                clipboard::write(text, cx).detach();
+            }
             Held::Lines(lines) => {
                 let text: Vec<String> = rows.iter().map(|row| lines.text(*row)).collect();
                 clipboard::write(text.join("\n"), cx).detach();
@@ -326,6 +337,7 @@ impl AppView {
             }
             (Way::Tree, Some(row)) => self.node_offers(tab, row, meant, cx),
             (Way::Json, Some(row)) => self.line_offers(tab, row),
+            (Way::Panel(level), Some(row)) => self.line_offers_in(tab, level, row, meant),
             (Way::Table, None) => self.header_offers(tab, column, cx),
             _ => Vec::new(),
         };
@@ -371,6 +383,9 @@ impl AppView {
             }
             (Some(Way::Tree), Some(row)) => self.node_offers(tab, row, meant.clone(), cx),
             (Some(Way::Json), Some(row)) => self.line_offers(tab, row),
+            (Some(Way::Panel(level)), Some(row)) => {
+                self.line_offers_in(tab, level, row, meant.clone())
+            }
             _ => Vec::new(),
         };
         // A part of a document, and what is selected without being pointed at, lead to it too.
@@ -637,7 +652,7 @@ impl AppView {
     }
 
     /// Has the query that is written start just after the document in `row` (FS-207).
-    fn start_offer(
+    pub(super) fn start_offer(
         &self,
         tab: TabId,
         way: Way,
@@ -754,7 +769,7 @@ impl AppView {
     }
 
     /// Opening the document at `spot`, here and in a tab of its own, and peeking at it.
-    fn opening_offers(&self, tab: TabId, spot: &Spot, keys: bool) -> Vec<Offer> {
+    pub(super) fn opening_offers(&self, tab: TabId, spot: &Spot, keys: bool) -> Vec<Offer> {
         let name = self.name_away(tab, spot);
         let peek = self.peek_offer(spot, tr!("Peek at the document"));
         let peek = peek.away(tr!(
@@ -1019,7 +1034,7 @@ impl AppView {
     }
 
     /// The whole document of the row that is `pointed` at, whose name is `name`.
-    fn copy_document_offers(pointed: &Pointed, name: &str) -> [Offer; 2] {
+    pub(super) fn copy_document_offers(pointed: &Pointed, name: &str) -> [Offer; 2] {
         [
             (tr!("Copy the document as Typed JSON"), true),
             (tr!("Copy as plain JSON, which loses types"), false),
@@ -1088,7 +1103,8 @@ impl AppView {
         let alone = || Some(self.front.firestore.document(tab)?.spot().clone());
         let spot = self.document_at(tab, Way::Tree, row).or_else(alone);
         if nodes.value(row).is_some() {
-            let mut offers = self.value_offers(tab, row, nodes, spot.as_ref());
+            let held = Held::Nodes(nodes.clone());
+            let mut offers = self.value_offers(tab, (Way::Tree, row), &held, spot.as_ref());
             // A value that holds no others has nothing to expand.
             if nodes.open(row).is_some() {
                 offers.push(Offer::Line);
@@ -1145,26 +1161,26 @@ impl AppView {
         offers
     }
 
-    /// What the menu of a value in the tree offers, of the document at `spot`.
-    fn value_offers(
+    /// What the menu of a value in the tree or in a panel offers, of the document at `spot`.
+    pub(super) fn value_offers(
         &self,
         tab: TabId,
-        row: usize,
-        nodes: &Rc<Nodes>,
+        (way, row): (Way, usize),
+        held: &Held,
         spot: Option<&Spot>,
     ) -> Vec<Offer> {
         let mut offers = Vec::new();
-        if let Some(Value::Reference(reference)) = nodes.value(row) {
+        if let Some(Value::Reference(reference)) = held.value_of(row) {
             offers.extend(self.reference_offer(tab, reference));
             offers.push(Offer::Line);
         }
-        if let Some(link) = nodes.value(row).and_then(link_offer) {
+        if let Some(link) = held.value_of(row).and_then(link_offer) {
             offers.extend([link, Offer::Line]);
         }
-        let path = nodes.path(row).and_then(|path| path.cell()?.2);
+        let path = held.field_of(row);
         let mut field = Vec::new();
         if let Some(spot) = spot {
-            let edit = self.cell_offer(tab, Way::Tree, (row, VALUE));
+            let edit = self.cell_offer(tab, way, (row, VALUE));
             field.push(edit.unwrap_or_else(|| self.value_offer(tab, spot, path.as_ref())));
             field.extend(self.field_changes(tab, spot, path.as_ref()));
             field.push(Offer::Line);
@@ -1172,9 +1188,9 @@ impl AppView {
         field.push(self.expand_offer(tab, row, VALUE));
         let copies = |label: String, icon: Icon, typed: bool| {
             // What the menu was opened over, though more came since.
-            let nodes = nodes.clone();
+            let held = held.clone();
             copy_made(label, icon, move |this| {
-                let value = nodes.value(row)?;
+                let value = held.value_of(row)?;
                 let this_database = this.this_of(tab)?;
                 Some(if typed {
                     value_text(value, &this_database)
@@ -1186,8 +1202,8 @@ impl AppView {
         field.push(copies(tr!("Copy the value"), Icon::Copy, false).into());
         let typed = copies(tr!("Copy the value as Typed JSON"), Icon::Braces, true);
         field.push(typed.shortcut(Some(self.copy_json_keys())).into());
-        field.push(copy_text(tr!("Copy the name"), nodes.raw_name(row)));
-        let shown = path.map_or_else(|| nodes.raw_name(row), |path| path.format());
+        field.push(copy_text(tr!("Copy the name"), held.name_of(row)));
+        let shown = path.map_or_else(|| held.name_of(row), |path| path.format());
         let of = match spot {
             Some(spot) => tr!(
                 "{field} of {document}",

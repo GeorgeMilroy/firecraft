@@ -16,7 +16,7 @@ use crate::pictures::{first, pictures};
 use crate::querying::{building, condition, run};
 use crate::rig::Rig;
 use crate::say::{assert_says, has, says};
-use crate::several::{LOCAL, asks_where, confirm, peopled};
+use crate::several::{LOCAL, asks_where, confirm, peopled, result};
 
 const ASKS: &str = "Open this address in your browser?";
 
@@ -194,6 +194,22 @@ fn a_target_of_several_offers_the_link_of_its_refusal_too() {
     if !has(&mut stage, "Button", "Open the address in the answer…") {
         rig.click(&mut stage, "Button", "Targets");
     }
+    rig.click(&mut stage, "Button", "Open the address in the answer…");
+    rig.click(&mut stage, "Button", "Open in the browser");
+    assert!(is_whole(&opened(&rig)), "{:?}", opened(&rig));
+}
+
+/// So does one that was read before and keeps its rows when it is refused.
+#[test]
+fn a_target_that_keeps_its_rows_offers_the_link_of_its_refusal() {
+    covers!(UI: "FS-051", "FS-211", "SEC-032");
+    let rig = peopled();
+    let mut stage = result(&rig);
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Unindexed);
+    rig.click(&mut stage, "Button", "Refresh");
+    assert_says(&mut stage, "This target was not read again");
+    assert_says(&mut stage, "documents loaded, not read again");
     rig.click(&mut stage, "Button", "Open the address in the answer…");
     rig.click(&mut stage, "Button", "Open in the browser");
     assert!(is_whole(&opened(&rig)), "{:?}", opened(&rig));

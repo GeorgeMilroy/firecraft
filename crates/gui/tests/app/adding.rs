@@ -490,6 +490,27 @@ fn a_project_that_is_not_the_one_of_the_key_is_told() {
     }
 }
 
+/// The project is typed anew after Google did not know it, too.
+#[test]
+fn an_unknown_project_that_is_corrected_is_still_told_from_the_one_of_the_key() {
+    covers!(UI: "CON-100", "CON-102");
+    let rig = Rig::open();
+    let mut stage = with_key(&rig, tall());
+    let differs = format!("and not for {PROJECT}, which the key names");
+    paste(&rig, &mut stage, "Project ID", "nobody-knows");
+    choose(&rig, &mut stage, "Staging");
+    press(&rig, &mut stage, ADD);
+    assert_says(&mut stage, "Google does not know the project nobody-knows");
+    assert_says(&mut stage, &differs);
+    for (typed, told) in [(PROJECT, false), ("demo-third", true)] {
+        rig.click(&mut stage, "TextInput", "Project ID");
+        stage.press("ctrl-a backspace");
+        stage.enter(typed);
+        rig.settle(&mut stage);
+        assert_eq!(says(&mut stage, &differs), told, "{typed:?}");
+    }
+}
+
 #[test]
 fn a_project_that_cannot_be_one_is_told_where_it_is_typed() {
     covers!(UI: "CON-100");

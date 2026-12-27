@@ -1490,6 +1490,7 @@ impl AppView {
                         Vec::new(),
                         theme,
                     ))
+                    .children(adding.other_project().map(|said| note(&said, theme)))
                     .child(rows_of(any(inputs.text(Field::Project)), theme))
                 })
                 .map(|el| self.saved(el, output, adding.form.project.trim(), theme, cx))

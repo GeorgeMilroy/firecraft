@@ -76,6 +76,21 @@ fn a_value_is_edited_in_the_tree_from_its_name_and_from_its_cell() {
 }
 
 #[test]
+fn a_boolean_is_left_with_the_keyboard() {
+    covers!(UI: "UX-211", "UX-121");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    on(&rig, &mut stage, "ada", "right");
+    on(&rig, &mut stage, "active", "enter");
+    assert!(has(&mut stage, "Group", "active of ada"));
+    assert_eq!(stage.tree().focused().unwrap().role, "RadioButton");
+    rig.press(&mut stage, "escape");
+    assert!(!has(&mut stage, "Group", "active of ada"));
+    assert_eq!(stage.tree().focus_owner().unwrap().role, "TreeGrid");
+    assert_eq!(focused(&mut stage), "true", "the cell of the value");
+}
+
+#[test]
 fn a_value_in_a_map_and_one_of_a_document_below_are_edited_where_they_are() {
     covers!(UI: "UX-211");
     let rig = deep();

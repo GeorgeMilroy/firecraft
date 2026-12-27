@@ -112,6 +112,8 @@ pub struct ValueEditor {
     loading: Option<Task<()>>,
     /// Why the last one was not loaded.
     refused: Option<String>,
+    /// Of `true` and of `false`.
+    truth: [FocusHandle; 2],
     events: Vec<Subscription>,
 }
 
@@ -184,6 +186,7 @@ impl ValueEditor {
             loads: false,
             loading: None,
             refused: None,
+            truth: [cx.focus_handle(), cx.focus_handle()],
             events: Vec::new(),
         };
         editor.build(draft, window, cx);
@@ -864,6 +867,7 @@ impl ValueEditor {
                 let items = vec![Item::new("true", "true"), Item::new("false", "false")];
                 let choice = Choice::segments("truth", tr!("Value"), items, usize::from(!*truth))
                     .compact()
+                    .focused_by(self.truth.to_vec())
                     .on_choose(cx.processor(|this: &mut Self, at: usize, _, cx| {
                         this.set_truth(at == 0, cx);
                     }));
@@ -984,10 +988,14 @@ impl Focusable for ValueEditor {
                     None => child.value.focus_handle(cx),
                 },
             ),
-            Body::Fixed | Body::Truth | Body::Many(_) => self
-                .kind
-                .as_ref()
-                .map_or_else(|| self.add.clone(), |kind| kind.focus_handle(cx)),
+            Body::Fixed | Body::Truth | Body::Many(_) => match (&self.kind, &self.draft) {
+                (Some(kind), _) => kind.focus_handle(cx),
+                (None, Draft::Boolean(truth)) => {
+                    let [yes, no] = &self.truth;
+                    if *truth { yes.clone() } else { no.clone() }
+                }
+                (None, _) => self.add.clone(),
+            },
         }
     }
 }

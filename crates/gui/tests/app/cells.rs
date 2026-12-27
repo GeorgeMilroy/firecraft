@@ -101,6 +101,37 @@ fn a_boolean_is_chosen_in_its_cell() {
 }
 
 #[test]
+fn a_boolean_is_typed_in_and_left_with_the_keyboard() {
+    covers!(UI: "FS-095", "UX-105", "UX-121");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    let cell = stage.tree().starting("GridCell", "true");
+    stage.click(&cell);
+    rig.press(&mut stage, "enter");
+    assert_eq!(focused(&mut stage), "true");
+    assert_eq!(stage.tree().focused().unwrap().role, "RadioButton");
+    rig.press(&mut stage, "escape");
+    assert!(!has(&mut stage, "Group", "active of ada"));
+    assert_eq!(stage.tree().focus_owner().unwrap().role, "Grid");
+    // Chosen with the keys, it is dropped with Escape and saved with Enter.
+    for end in ["escape", "enter"] {
+        rig.press(&mut stage, "enter");
+        rig.press(&mut stage, "right");
+        assert_eq!(focused(&mut stage), "false");
+        assert!(is_unsaved(&mut stage, "users"));
+        rig.press(&mut stage, end);
+        assert_eq!(has(&mut stage, "Dialog", "Save ada?"), end == "enter");
+    }
+    assert_eq!(rig.network.commits(), 0);
+    rig.click(&mut stage, "Button", "Save");
+    assert_eq!(
+        held(&rig, "users/ada").unwrap()["active"],
+        json!({"booleanValue": false})
+    );
+    assert_eq!(focused(&mut stage), "false", "the focus returns");
+}
+
+#[test]
 fn what_a_cell_cannot_hold_opens_the_document() {
     covers!(UI: "FS-095", "SEC-050");
     let rig = stocked();

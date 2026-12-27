@@ -2729,6 +2729,38 @@ fn a_use_of_the_account_before_is_none_of_an_imported_connection() {
     }
 }
 
+/// A listing that began with a pasted token says nothing of the project that a file brought
+/// meanwhile: that it is not listed for the token before does not make it gone (CON-110).
+#[test]
+fn a_listing_of_the_token_before_calls_no_imported_project_gone() {
+    covers!("CON-110", "LOC-041");
+    for replaced in [false, true] {
+        let rig = rig();
+        let token = json!({
+            "token": "a-token-made-for-this-test", "project_id": "demo-project",
+            "environment": "staging",
+        });
+        let added = rig.run("connections.add_access_token", &token).unwrap();
+        let id = added["connection"]["id"].as_str().unwrap();
+        rig.google.set(|google| {
+            google.holds_services = true;
+            google.projects = vec![String::from("demo-other")];
+        });
+        let mut running = rig.start("projects.list", &json!({ "connection": id }), None);
+        rig.spawner.run_until_stalled();
+        assert!(!running.is_ended(), "it waits for its answer");
+        if replaced {
+            turned(&rig, id, &json!({ "projectId": "demo-third" }));
+        }
+        rig.google.gate.release();
+        rig.spawner.run_until_stalled();
+        let listed = block_on(running.outcome()).unwrap().unwrap();
+        let gone = if replaced { json!([]) } else { json!([id]) };
+        assert_eq!(listed["gone"], gone);
+        assert_eq!(only(&rig)["project_gone"], !replaced);
+    }
+}
+
 /// The same for a pasted token, of which nothing is saved: the test of the project it led to is not
 /// kept for the project that a file brought meanwhile.
 #[test]

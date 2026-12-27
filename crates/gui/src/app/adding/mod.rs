@@ -1311,7 +1311,14 @@ impl AppView {
             ))
         };
         let cannot = Adding::cannot_sign_in(&self.front);
-        body.child(guarded(
+        body.children(adding.client_needed(&self.front).map(|_| {
+            guarded(
+                Button::new("supply-client", tr!("Supply the client"))
+                    .on_click(self.adds(|adding, front| adding.supply_client(front), cx)),
+                self.front.adding_blocked().as_deref(),
+            )
+        }))
+        .child(guarded(
             Button::new("sign-in-another", sign_in)
                 .icon(Icon::User)
                 .on_click(self.adds(|adding, front| adding.sign_in_another(front), cx)),
@@ -1345,7 +1352,9 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        let client = matches!(adding.place(), Place::Google(_));
+        // An account is chosen after its client was supplied: no key is pasted there.
+        let client =
+            matches!(adding.place(), Place::Google(_)) || matches!(adding.page(), Page::Account(_));
         let status = match adding.clipboard() {
             Clipboard::Nothing => return None,
             Clipboard::Emptied => Status::Info,

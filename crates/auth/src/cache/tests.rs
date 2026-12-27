@@ -201,6 +201,26 @@ fn gcloud_runs_at_most_once_a_minute_except_after_a_rejection() {
     ));
 }
 
+/// What a renewal elsewhere learned of the same credential holds here too, but a renewal that runs
+/// here says it itself.
+#[test]
+fn a_slot_takes_over_what_was_told_of_its_credential() {
+    covers!("CON-053");
+    let refused = Error::new(Category::Auth, error_code!("auth.token.credential_refused"));
+    let (mut slot, first) = holding(Renewal::TokenEndpoint, 0);
+    assert!(!slot.told(Ok(())), "nothing was said against it");
+    assert_eq!(slot.need_token(t(1)), Decision::Use(first));
+    assert!(slot.told(Err(&refused)));
+    assert!(!slot.told(Err(&refused)));
+    assert_eq!(slot.token(first).map(|_| ()), None);
+    assert_eq!(slot.need_token(t(2)), Decision::Fail(refused.clone()));
+    assert!(slot.told(Ok(())));
+    let renewal = slot.need_token(t(3));
+    assert!(!slot.told(Err(&refused)), "its own renewal runs");
+    let next = used(&slot.renewal_finished(t(4), ticket(&renewal), renewed(1, t(3600))));
+    assert_eq!(slot.need_token(t(5)), Decision::Use(next));
+}
+
 #[test]
 fn a_credential_that_stops_working_needs_attention_until_reset() {
     covers!("CON-053");

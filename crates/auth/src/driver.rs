@@ -328,6 +328,40 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
             .and_then(|slot| slot.needs_attention().cloned())
     }
 
+    /// The source that `connection` has now, for [`TokenDriver::told`].
+    #[must_use]
+    pub fn source(&self, connection: &C) -> Option<Arc<dyn TokenSource>> {
+        self.inner.lock().sources.get(connection).cloned()
+    }
+
+    /// A renewal with the credential of `connection` that ran for another entry ended with `told`:
+    /// refused, or with a token. `connection`'s tokens for each of `scopes` are put into "needs
+    /// attention", or out of it, accordingly (CON-053). Nothing changes when `connection` has no
+    /// longer the `source` it had when that renewal began: what was told is not of the credential
+    /// it has now (CON-101). Whether anything changed.
+    pub fn told(
+        &self,
+        connection: &C,
+        source: &Arc<dyn TokenSource>,
+        scopes: impl IntoIterator<Item = ScopeSet>,
+        told: Result<(), &Error>,
+    ) -> bool {
+        let mut state = self.inner.lock();
+        let same = |held: &Arc<dyn TokenSource>| Arc::ptr_eq(held, source);
+        if !state.sources.get(connection).is_some_and(same) {
+            return false;
+        }
+        let mut changed = false;
+        for scopes in scopes {
+            let key = slot_scopes(&**source, scopes);
+            changed |= state
+                .cache
+                .slot(connection, key, source.renewal())
+                .told(told);
+        }
+        changed
+    }
+
     /// Takes the text the user pasted as `connection`'s token (CON-026, CON-028). It is held in
     /// memory only, and never sent anywhere to be inspected.
     ///

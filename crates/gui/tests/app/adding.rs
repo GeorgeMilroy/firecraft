@@ -71,7 +71,7 @@ fn press(rig: &Rig, stage: &mut Stage<AppView>, button: &str) {
 }
 
 /// Pastes `text` into the field `label`, of whatever kind it is.
-fn paste(rig: &Rig, stage: &mut Stage<AppView>, label: &str, text: &str) {
+pub fn paste(rig: &Rig, stage: &mut Stage<AppView>, label: &str, text: &str) {
     let tree = stage.tree();
     let field = tree
         .nodes

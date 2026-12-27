@@ -571,6 +571,9 @@ impl Google {
     }
 }
 
+/// The sources that an account and its connections had at a moment ([`Net::account_sources`]).
+pub(crate) struct AccountSources(Vec<(RecordId, Arc<dyn TokenSource>)>);
+
 impl Net {
     /// Holds `pending` until it is answered, and no longer than [`DECISION_LIFETIME`]: then its
     /// tokens are erased, answered or not (CON-132).
@@ -620,6 +623,41 @@ impl Net {
         self.driver.add(credential.clone(), shared(source));
         self.google.mark_attached(credential.clone());
         true
+    }
+
+    /// The sources that the account `credential` and its `connections` have now, for
+    /// [`Net::account_told`]. The account gets its own entry, if it has none.
+    pub(crate) fn account_sources(
+        &self,
+        credential: &RecordId,
+        connections: Vec<RecordId>,
+    ) -> AccountSources {
+        self.attach_account(credential);
+        AccountSources(
+            std::iter::once(credential.clone())
+                .chain(connections)
+                .filter_map(|id| {
+                    let source = self.driver.source(&id)?;
+                    Some((id, source))
+                })
+                .collect(),
+        )
+    }
+
+    /// A renewal of the account ended with `told`, refused or with a token, for an entry that is not
+    /// kept: the account's own entry and those of its connections say so from now on (CON-130). One
+    /// that has another source than in `sources` is left as it is: the account signed in again or
+    /// its client was supplied meanwhile. The entries that changed.
+    pub(crate) fn account_told(
+        &self,
+        sources: AccountSources,
+        told: Result<(), &Error>,
+    ) -> Vec<RecordId> {
+        let mut scopes = super::scope_sets(firecraft_auth::Access::ReadWrite);
+        scopes.extend(super::scope_sets(firecraft_auth::Access::ReadOnly));
+        let mut changed = sources.0;
+        changed.retain(|(id, source)| self.driver.told(id, source, scopes.iter().copied(), told));
+        changed.into_iter().map(|(id, _)| id).collect()
     }
 
     /// Gives the account `credential` a new entry, with an empty cache, if it has one: after a

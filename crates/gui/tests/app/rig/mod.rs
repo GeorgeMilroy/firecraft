@@ -247,11 +247,14 @@ fn capabilities(platform: PlatformKind) -> CapabilityReport {
         })
 }
 
+/// The secret of [`client_file`].
+pub const CLIENT_SECRET: &str = "synthetic-client-secret";
+
 /// An OAuth client file of a desktop app, made up.
 pub fn client_file() -> String {
     let secret = ["client", "secret"].join("_");
     format!(
-        r#"{{"installed":{{"client_id":"{CLIENT_ID}","project_id":"{PROJECT}","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token","{secret}":"synthetic-client-secret","redirect_uris":["http://localhost"]}}}}"#
+        r#"{{"installed":{{"client_id":"{CLIENT_ID}","project_id":"{PROJECT}","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token","{secret}":"{CLIENT_SECRET}","redirect_uris":["http://localhost"]}}}}"#
     )
 }
 

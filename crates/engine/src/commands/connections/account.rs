@@ -16,7 +16,7 @@ use super::edit::{NotGiven, SetCredentialOutput, judged};
 use super::{meant, open, run_test, shown, usable};
 use crate::command::Context;
 use crate::commands::google::announce_account;
-use crate::connections::google::{NEXT_SUPPLY_CLIENT, NO_SUCH_ACCOUNT, next_of};
+use crate::connections::google::{AccountSources, NEXT_SUPPLY_CLIENT, NO_SUCH_ACCOUNT, next_of};
 use crate::connections::view::{
     HAS_CREDENTIAL, LastTest, NOT_READY, Outcome, TestReport, WRONG_KIND, record_access,
 };
@@ -119,6 +119,43 @@ async fn tested(
     Ok((LastTest { at, test }, attention))
 }
 
+/// Whether a service answered in `test`, which it does only to a request with a token.
+fn had_token(test: &TestReport) -> bool {
+    test.services.iter().any(|service| {
+        matches!(
+            service.outcome,
+            Outcome::Reachable | Outcome::ListingWorksDataUnknown | Outcome::Refused
+        )
+    })
+}
+
+/// Tells the account and its connections, as they were when the test began, what the test learned
+/// of the account itself. The entry of the test goes with it, and only the account's own is what
+/// Home and its connections show, with the step it needs (CON-130, CON-133).
+fn say_of_account(
+    context: &Context,
+    account: &RecordId,
+    sources: AccountSources,
+    test: &TestReport,
+    attention: Option<&Error>,
+) {
+    let told = match attention {
+        Some(error) => Err(error),
+        None if had_token(test) => Ok(()),
+        None => return,
+    };
+    let changed = context.local().net().account_told(sources, told);
+    if changed.is_empty() {
+        return;
+    }
+    announce_account(context, account);
+    context.local().changed(|changes| {
+        let connections = changed.iter().filter(|id| *id != account);
+        let connections = connections.map(|id| id.as_str().to_owned());
+        changes.connections.changed.extend(connections);
+    });
+}
+
 /// Why the account of `test` is not kept: Google does not know the project for it, the account needs
 /// its user first, as `attention` says, or none of the project's services let it in.
 fn refusal(test: &TestReport, attention: Option<&Error>) -> Option<NotGiven> {
@@ -155,12 +192,14 @@ pub(super) async fn give(
 ) -> Result<SetCredentialOutput, Error> {
     let net = context.local().net();
     super::network(net)?;
-    let (asked, credential) = {
+    let (asked, credential, sources) = {
         let mut slot = open(context).await?;
         let held = meant(context, &mut slot, id)?;
         needs_one(&held)?;
         let credential = sign_in(context, &mut slot, account).await?;
-        (held.record, credential)
+        let (_, _, book) = slot.connections()?;
+        let sources = net.account_sources(account, book.users_of(account));
+        (held.record, credential, sources)
     };
     let tested = tested(
         context,
@@ -168,9 +207,8 @@ pub(super) async fn give(
         &credential,
     )
     .await;
-    // The test may have changed the account's state, which its other connections show.
-    announce_account(context, account);
     let (tested, attention) = tested?;
+    say_of_account(context, account, sources, &tested.test, attention.as_ref());
 
     let mut slot = open(context).await?;
     let held = meant(context, &mut slot, id)?;

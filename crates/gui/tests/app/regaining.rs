@@ -7,14 +7,15 @@ use firecraft_engine::connections::view::{ConnectionState, ConnectionView, Tag};
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::{Node, Stage};
 use serde_json::json;
 
+use crate::adding::paste;
 use crate::elsewhere::{changed, imported, turned};
 use crate::pictures::pictures;
 use crate::questions::in_dialog;
 use crate::rig::network::Answer;
-use crate::rig::{ADDRESS, OTHER_PROJECT, PROJECT, Rig, window};
+use crate::rig::{ADDRESS, CLIENT_ID, OTHER_PROJECT, PROJECT, Rig, window};
 use crate::say::{assert_says, enabled, has, says};
 use crate::shell::{is_sound, is_walked, windows};
 
@@ -24,6 +25,7 @@ const DATA: &str = "https://www.googleapis.com/auth/datastore";
 const GIVE: &str = "Test and use this account";
 const FIRST: &str = "Sign in with a Google account";
 const ANOTHER: &str = "Sign in with another account";
+const SUPPLY: &str = "Supply the client";
 
 /// The connection of an account that was signed out without it, since its tag changed meanwhile.
 fn stranded(rig: &Rig) -> Stage<AppView> {
@@ -228,6 +230,79 @@ fn an_account_whose_sign_in_ended_signs_in_again_and_is_given() {
     rig.click(&mut stage, "Button", GIVE);
     assert_says(&mut stage, "Shop uses the new credential.");
     assert_eq!(rig.accounts().len(), 1);
+}
+
+/// Presses the dialog's own offer to supply the client, which Home offers behind it too.
+fn supply_here(rig: &Rig, stage: &mut Stage<AppView>) {
+    let tree = stage.tree();
+    let of_name = |node: &&Node| node.role == "Button" && node.name == SUPPLY;
+    let offers: Vec<&Node> = tree.nodes.iter().filter(of_name).collect();
+    let [_, in_dialog] = offers[..] else {
+        panic!("one on Home and one in the dialog: {}", offers.len());
+    };
+    stage.click(in_dialog);
+    rig.settle(stage);
+}
+
+/// Types the client again with its next secret, and saves it.
+fn supplies(rig: &Rig, stage: &mut Stage<AppView>) {
+    paste(rig, stage, "Client ID", CLIENT_ID);
+    paste(rig, stage, "Client secret", "synthetic-next-secret");
+    rig.click(stage, "Button", "Use this ID and secret");
+    paste(rig, stage, "Name of the client", "My client");
+    rig.click(stage, "Button", "Save the client");
+}
+
+/// An account whose client Google refused says so on Home, where the client is supplied, and in the
+/// dialog that found it out, which offers the same and comes back to the account. Either way the
+/// account can be given then. It says so also when it never granted the listing of its projects.
+#[test]
+fn an_account_whose_client_was_refused_is_given_once_the_client_is_supplied() {
+    covers!(UI: "CON-101", "CON-130", "CON-133");
+    for on_home in [true, false] {
+        let rig = Rig::open();
+        let mut stage = stranded(&rig);
+        opens(&rig, &mut stage);
+        signs_in(&rig, &mut stage, ADDRESS);
+        assert!(!rig.accounts()[0].lists_projects);
+        assert!(!has(&mut stage, "Button", SUPPLY));
+        rig.network.answer(Answer::RefuseClient);
+        rig.click(&mut stage, "Button", GIVE);
+        assert_says(
+            &mut stage,
+            "Supply the client again, here or at the account on Home.",
+        );
+        assert!(lacks_one(&only(&rig)));
+        if on_home {
+            rig.press(&mut stage, "escape");
+            let row = format!("{ADDRESS}, Google account, client My client");
+            assert_says(&mut stage, &format!("{row}, needs attention"));
+            rig.click(&mut stage, "Button", SUPPLY);
+            supplies(&rig, &mut stage);
+            rig.press(&mut stage, "escape");
+            assert!(!says(&mut stage, &format!("{row}, needs attention")));
+            opens(&rig, &mut stage);
+            rig.click(
+                &mut stage,
+                "RadioButton",
+                &format!("{ADDRESS} (client My client)"),
+            );
+        } else {
+            pictures(&rig, &mut stage, "give-account-client", true);
+            supply_here(&rig, &mut stage);
+            rig.click(&mut stage, "Button", "Back to the accounts");
+            assert_says(&mut stage, &format!("Google account for {SHOP}"));
+            supply_here(&rig, &mut stage);
+            supplies(&rig, &mut stage);
+            assert_says(&mut stage, &format!("Google account for {SHOP}"));
+            assert_says(&mut stage, "If you pasted the client file or its secret");
+        }
+        assert!(!has(&mut stage, "Button", SUPPLY));
+        assert!(lacks_one(&only(&rig)), "nothing is given by itself");
+        rig.click(&mut stage, "Button", GIVE);
+        assert_says(&mut stage, "Shop uses the new credential.");
+        assert_eq!(rig.accounts().len(), 1);
+    }
 }
 
 /// The account is chosen for the connection as it is shown: with another tag or name it is chosen

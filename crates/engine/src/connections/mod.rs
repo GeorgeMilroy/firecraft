@@ -435,14 +435,19 @@ impl Net {
     /// The error that put the connection's tokens into "needs attention", for any scope set its
     /// requests use (CON-053).
     pub(crate) fn needs_attention(&self, id: &RecordId, access: Access) -> Option<Error> {
-        let sets: BTreeSet<ScopeSet> = ScopeNeed::ALL
-            .iter()
-            .map(|need| scopes_for(*need, access))
-            .chain([ScopeSet::NONE])
-            .collect();
-        sets.into_iter()
+        scope_sets(access)
+            .into_iter()
             .find_map(|scopes| self.driver.needs_attention(id, scopes))
     }
+}
+
+/// Every scope set that the requests of a connection with `access` use.
+pub(crate) fn scope_sets(access: Access) -> BTreeSet<ScopeSet> {
+    ScopeNeed::ALL
+        .iter()
+        .map(|need| scopes_for(*need, access))
+        .chain([ScopeSet::NONE])
+        .collect()
 }
 
 /// The access of a connection's tokens (CON-013, SEC-008).

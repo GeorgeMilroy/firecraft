@@ -482,6 +482,21 @@ impl TokenSlot {
         Some(generation)
     }
 
+    /// A renewal with the same credential that ran outside this slot ended with `told`: `Err` when
+    /// it was refused, which puts the slot into "needs attention" as a refusal of its own does
+    /// (CON-053), and `Ok` when it gave a token, which ends an earlier refusal. A renewal that this
+    /// slot runs meanwhile is left to say it itself. Whether anything changed.
+    pub fn told(&mut self, told: Result<(), &Error>) -> bool {
+        if self.renewing.is_some() || self.attention.as_ref() == told.err() {
+            return false;
+        }
+        self.attention = told.err().cloned();
+        if self.attention.is_some() {
+            self.held = None;
+        }
+        true
+    }
+
     /// The user asked to try again, or replaced the credential (CON-101): the token held, the
     /// "needs attention" state and the last failure are dropped. A renewal still running is
     /// forgotten: its result is ignored. The once-a-minute limit of `gcloud` still holds.

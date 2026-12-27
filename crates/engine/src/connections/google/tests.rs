@@ -2820,6 +2820,82 @@ fn an_account_that_needs_its_user_is_not_told_as_out_of_reach() {
     }
 }
 
+/// What the test of an account that is not given learns of the account itself is said by the account
+/// and by every connection that uses it, with the step that helps, until that step is done
+/// (CON-130, CON-133).
+#[test]
+fn an_account_that_needs_its_user_says_so_itself_and_at_its_connections() {
+    covers!("CON-130", "CON-133", "CON-101");
+    for (what, next) in [("grant", "sign_in_again"), ("client", "supply_client")] {
+        let rig = rig();
+        let shop = stranded(&rig);
+        let account = rig.keep_account();
+        rig.add_project(&account, "demo-other");
+        rig.google.set(|google| match what {
+            "grant" => google.ends_grants = true,
+            _ => google.refused_secret = Some(CLIENT_SECRET.to_owned()),
+        });
+        let rig = rig.restarted();
+        let states = || {
+            let listed = rig.run("connections.list", &json!({})).unwrap();
+            let all = listed["connections"].as_array().unwrap().clone();
+            let other = all.iter().find(|one| one["id"] != json!(shop)).unwrap();
+            (rig.accounts()[0]["state"].clone(), other["state"].clone())
+        };
+        assert_eq!(states().0["state"], "ready");
+        assert_eq!(states().1["state"], "ready");
+        rig.run("connections.set_credential", &give(&shop, &account))
+            .unwrap();
+        for state in [states().0, states().1] {
+            assert_eq!(state["state"], "needs_attention", "{what}");
+            assert_eq!(state["next"], next);
+        }
+        if what == "client" {
+            let client = rig.accounts()[0]["client"]["id"].clone();
+            let again = json!({
+                "name": "Mine again", "client_id": CLIENT_ID, "secret": "standin-secret-2",
+                "client": client,
+            });
+            rig.run("connections.google_client.set", &again).unwrap();
+        } else {
+            rig.google.set(|google| google.ends_grants = false);
+            let given = rig.run("connections.set_credential", &give(&shop, &account));
+            assert_eq!(given.unwrap()["not_given"], Value::Null);
+        }
+        assert_eq!(states().0["state"], "ready", "{what}");
+        assert_eq!(states().1["state"], "ready", "{what}");
+    }
+}
+
+/// The client is supplied again while an account is tested with the one before: what that test found
+/// is not true of the account any more, and is not said of it (CON-133).
+#[test]
+fn a_test_with_the_client_before_says_nothing_of_the_account_with_the_next_one() {
+    covers!("CON-130", "CON-133");
+    let rig = rig();
+    let shop = stranded(&rig);
+    let account = rig.keep_account();
+    rig.google.set(|google| {
+        google.holds_renewals = true;
+        google.refused_secret = Some(CLIENT_SECRET.to_owned());
+    });
+    let rig = rig.restarted();
+    let mut giving = rig.start("connections.set_credential", &give(&shop, &account), None);
+    rig.spawner.run_until_stalled();
+    assert!(!giving.is_ended(), "its test waits for a token");
+    let client = rig.accounts()[0]["client"]["id"].clone();
+    let again = json!({
+        "name": "Mine again", "client_id": CLIENT_ID, "secret": "standin-secret-2",
+        "client": client,
+    });
+    rig.run("connections.google_client.set", &again).unwrap();
+    rig.google.gate.release();
+    rig.spawner.run_until_stalled();
+    let ended = block_on(giving.outcome()).unwrap().unwrap();
+    assert_eq!(ended["not_given"], "client_refused");
+    assert_eq!(rig.accounts()[0]["state"]["state"], "ready");
+}
+
 /// When every API of the project is disabled, the answer names each with the command that enables it,
 /// exactly as adding the project does (CON-103).
 #[test]

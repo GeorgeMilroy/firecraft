@@ -69,7 +69,7 @@ pub fn not_given(reason: NotGiven, address: &str, view: &ConnectionView) -> Stri
         ),
         NotGiven::ClientRefused => tr!(
             "Google refused the OAuth client of {address}, or the client is no longer on this \
-             device. Supply the client again, at the account on Home.",
+             device. Supply the client again, here or at the account on Home.",
             address = address
         ),
         NotGiven::Failed => tr!(

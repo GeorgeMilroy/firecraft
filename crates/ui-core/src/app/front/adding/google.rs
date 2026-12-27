@@ -126,6 +126,8 @@ pub struct Flow {
     chosen: usize,
     /// The client that the one supplied takes the place of.
     replacing: Option<String>,
+    /// Whether a client was supplied in the place of another and saved.
+    pub(super) supplied_again: bool,
     listing: Option<Invocation<ListClientsOutput>>,
     /// Whether removing the chosen client is being asked about.
     pub asks_remove: bool,
@@ -159,6 +161,7 @@ impl Flow {
             clients: Vec::new(),
             chosen: 0,
             replacing: None,
+            supplied_again: false,
             listing: None,
             asks_remove: false,
             removing: None,
@@ -652,7 +655,7 @@ impl Flow {
                     self.clients.retain(|client| client.id != saved.client.id);
                     self.clients.push(saved.client);
                     self.chosen = self.clients.len().saturating_sub(1);
-                    self.replacing = None;
+                    self.supplied_again = self.replacing.take().is_some();
                     self.problem = None;
                     self.step = Step::Services;
                 }

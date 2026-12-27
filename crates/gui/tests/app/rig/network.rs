@@ -30,6 +30,9 @@ pub enum Answer {
     Unreachable,
     /// The token endpoint refuses the key or the renewal (`invalid_grant`).
     RefuseTokens,
+    /// The token endpoint refuses the OAuth client while it comes with the secret of
+    /// `client_file` (`invalid_client`).
+    RefuseClient,
 }
 
 struct State {
@@ -294,7 +297,7 @@ impl Network {
             Answer::Refused => Ok(response(403, DENIED)),
             Answer::Disabled => Ok(response(403, &disabled(&host))),
             Answer::Unreachable => unreachable(),
-            Answer::Reachable | Answer::RefuseTokens => {
+            Answer::Reachable | Answer::RefuseTokens | Answer::RefuseClient => {
                 let known: BTreeSet<&str> =
                     state.projects.iter().map(|(id, _)| id.as_str()).collect();
                 // The path's segment after `projects/`: an ID, or the number of a known project.
@@ -371,6 +374,13 @@ impl Network {
             return response(400, r#"{"error":"invalid_grant"}"#);
         }
         let body = String::from_utf8_lossy(request.body()).into_owned();
+        if state.answer == Answer::RefuseClient
+            && body
+                .split('&')
+                .any(|pair| pair == format!("client_secret={}", super::CLIENT_SECRET))
+        {
+            return response(401, r#"{"error":"invalid_client"}"#);
+        }
         if body.contains("grant_type=authorization_code") {
             return response(
                 200,

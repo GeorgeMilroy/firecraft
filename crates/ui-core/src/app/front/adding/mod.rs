@@ -44,6 +44,7 @@ use crate::app::add::{Form, not_read, oauth_client, words};
 use crate::app::confirming::{Standing, leads_elsewhere, overtaken, shows};
 use crate::app::emulators::typed_address;
 use crate::app::following::ended;
+use crate::app::google::{Need, state_of};
 use crate::app::suggest::{Chosen, Suggestions};
 use crate::app::view;
 use crate::wire;
@@ -1099,6 +1100,28 @@ impl Adding {
         }
     }
 
+    /// The client of the account chosen for the connection, when Google refused it or it is gone, by
+    /// its ID: it is supplied again before the account can be used (CON-133).
+    #[must_use]
+    pub fn client_needed(&self, front: &Front) -> Option<String> {
+        let (id, _) = self.account.as_ref()?;
+        let account = front.accounts.account(id)?;
+        matches!(state_of(account), Some((.., Need::SupplyClient)))
+            .then(|| account.client.id.clone())
+    }
+
+    /// Lets the user supply the client of the account chosen again. The choice of an account comes
+    /// back once it is saved.
+    pub fn supply_client(&mut self, front: &Front) {
+        if matches!(self.page(), Page::Account(_))
+            && let Some(client) = self.client_needed(front)
+        {
+            self.problem = None;
+            let begin = Begin::SupplyClient { client };
+            self.signing = Some(Box::new(google::Flow::new(begin, front)));
+        }
+    }
+
     /// Whether the open sign-in is that of another account for a connection.
     #[must_use]
     pub const fn signs_in_another(&self) -> bool {
@@ -1127,13 +1150,15 @@ impl Adding {
             return;
         };
         flow.follow(front);
-        match flow.signed_in.take() {
-            Some(account) => {
-                self.account = Some(account);
-                self.refused = None;
-            }
-            None => self.signing = Some(flow),
+        if let Some(account) = flow.signed_in.take() {
+            self.account = Some(account);
+        } else if !flow.supplied_again {
+            self.signing = Some(flow);
+            return;
         }
+        self.refused = None;
+        // A secret that was pasted on the way may still be there.
+        self.clipboard = flow.clipboard;
     }
 
     /// What becomes of the key that is replaced; `None` when there is none, or it is not known yet.

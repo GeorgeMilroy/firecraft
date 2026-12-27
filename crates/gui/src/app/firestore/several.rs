@@ -689,7 +689,7 @@ impl AppView {
             }
             Event::Selected | Event::Block => cx.notify(),
             // This is no list.
-            Event::Chosen(_) => {}
+            Event::Chosen(_) | Event::Turned(_) => {}
             Event::Fold(_) => {}
         }
     }

@@ -14,6 +14,7 @@ use super::super::rows::{PATH, metadata, path_of};
 use super::super::running::LargeRead;
 use super::super::spot::Spot;
 use super::{Column, Source};
+use crate::data_views::find::matches;
 use crate::data_views::layout::{ColumnKey, ColumnLayout, Discovery, value_at};
 use crate::data_views::list::List;
 use crate::data_views::rows::{DataRow, Marks, More, SortKey, SortNotes, compared, sorted};
@@ -108,6 +109,22 @@ impl Ordered {
             let way = compared(there, this, &self.keys, &metadata);
             way.is_lt() || (way.is_eq() && *other < row)
         })
+    }
+
+    /// The same without the rows whose IDs do not hold `text`, which a panel is filtered by.
+    pub(super) fn named(&self, text: &str) -> Self {
+        if text.is_empty() {
+            return self.clone();
+        }
+        let holds = |at: &usize| {
+            let row = self.rows.get(*at);
+            row.is_some_and(|row| matches(&row.id, text, false))
+        };
+        Self {
+            rows: self.rows.clone(),
+            keys: self.keys.clone(),
+            order: Some(self.iter().filter(holds).collect()),
+        }
     }
 
     /// Whether what is read next is shown after everything there is.
@@ -693,6 +710,53 @@ impl Loaded {
             order,
         };
         self.passes = passes;
+    }
+
+    /// Shows `rows`, in which each keeps its place: those there were as they were, unless some
+    /// `changed`, and more after them. Those that were deleted are paths without a document.
+    pub(super) fn take_all(&mut self, rows: &Rows, changed: bool, lens: Lens<'_>) {
+        let from = if changed { 0 } else { self.rows.len() };
+        self.rows = rows.clone();
+        self.whole = rows.len();
+        if self.pages == 0 && !rows.is_empty() {
+            self.first = rows.len();
+            self.pages = 1;
+        }
+        if changed {
+            self.missing = List::default();
+        }
+        for (at, row) in (from..).zip(rows.iter_from(from)) {
+            if row.is_deleted() {
+                self.missing.push(at);
+            }
+            if !changed {
+                self.tally.read(at, row, at < self.first);
+            }
+        }
+        if changed {
+            self.recount();
+            self.reorder(lens);
+        } else {
+            self.let_in(from, lens);
+        }
+    }
+
+    /// The columns that the rows have. Those among `known` stay as wide as they are: the widths
+    /// follow the first page (UX-201).
+    pub(super) fn columns_after(&self, known: &[Column]) -> Vec<Column> {
+        let known: HashMap<&ColumnKey, usize> = known
+            .iter()
+            .map(|column| (&column.key, column.characters))
+            .collect();
+        // The column of the IDs makes room for a mark: it says what became of a document.
+        let is_marked = self.tally.marks() != Marks::default();
+        self.tally.columns(
+            |key: &ColumnKey, new: usize| match known.get(key).copied() {
+                Some(known) if is_marked && *key == ColumnKey::Id => known.max(new),
+                Some(known) => known,
+                None => new,
+            },
+        )
     }
 
     /// Whether there is no document at the path of the row `at`.

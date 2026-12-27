@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, Kind, Reference, Value};
-use firecraft_ui_core::app::front::firestore::collection::{Collection, Ordered, Rows as Loaded};
+use firecraft_ui_core::app::front::firestore::collection::{
+    Collection, Ordered, Rows as Loaded, TableView,
+};
 use firecraft_ui_core::app::front::firestore::rows::{meta_of, metadata};
 use firecraft_ui_core::data_views::copy::cell_text;
 use firecraft_ui_core::data_views::glyphs::type_name;
@@ -238,27 +240,27 @@ pub(super) struct Documents {
     /// By their names.
     pub columns: HashMap<String, Written>,
     pub show: Showing,
-    /// The revision since which rows were only added after these.
-    base: u64,
+    /// What stays the same while rows are only added after these.
+    base: (u64, u64),
 }
 
 impl Documents {
-    pub(super) fn new(collection: &Collection, show: Showing) -> Self {
-        let columns = collection.columns().iter().map(|column| {
+    pub(super) fn new(table: TableView<'_>, show: Showing) -> Self {
+        let columns = table.laid().columns().iter().map(|column| {
             let written = Written {
                 key: column.key.clone(),
                 shared: column.kind.is_some(),
-                since: collection.first_with(&column.key),
+                since: table.first_with(&column.key),
             };
             (column.name(), written)
         });
         Self {
-            rows: collection.rows().clone(),
-            order: collection.order().clone(),
-            missing: collection.missing().clone(),
+            rows: table.rows().clone(),
+            order: table.order(),
+            missing: table.missing().clone(),
             columns: columns.collect(),
             show,
-            base: collection.grows_since(),
+            base: table.since(),
         }
     }
 

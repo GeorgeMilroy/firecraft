@@ -410,6 +410,17 @@ pub(super) struct Opened {
     pub pasted: Option<Pasted>,
 }
 
+/// The path of the collection that all documents at `paths` are of, when that is below a document.
+#[must_use]
+pub fn below_document(paths: &[String]) -> Option<String> {
+    let above = |path: &String| Some(path.rsplit_once('/')?.0.to_owned());
+    let place = above(paths.first()?)?;
+    let same = paths
+        .iter()
+        .all(|path| above(path).as_ref() == Some(&place));
+    (same && place.contains('/')).then_some(place)
+}
+
 impl Many {
     pub(super) fn new(
         opened: Opened,
@@ -511,6 +522,13 @@ impl Many {
         let mut parents = self.documents.iter().map(parent);
         let first = parents.next();
         first.is_some_and(|first| parents.any(|other| other != first))
+    }
+
+    /// The collection that all of them are of, when it is below a document.
+    #[must_use]
+    pub fn below(&self) -> Option<String> {
+        let paths = self.documents.iter().map(|one| one.path.format());
+        below_document(&paths.collect::<Vec<_>>())
     }
 
     /// How many documents are read whole before it can be shown what becomes of them.

@@ -180,7 +180,7 @@ impl AppView {
 
     /// The names of the columns that are shown in `tab`, with what each is called.
     pub(super) fn named_columns(&self, tab: TabId) -> Vec<(String, String)> {
-        let Some(laid) = self.front.firestore.laid(tab) else {
+        let Some(laid) = self.front.firestore.laid_in_use(tab) else {
             return Vec::new();
         };
         let columns = laid.shown_columns().iter();
@@ -191,7 +191,7 @@ impl AppView {
 
     /// The column of `tab` with this name, with what its header says of it.
     fn column_of<'a>(&'a self, tab: TabId, name: &str) -> Option<(&'a ColumnKey, String)> {
-        let laid = self.front.firestore.laid(tab)?;
+        let laid = self.front.firestore.laid_in_use(tab)?;
         let column = laid.columns().iter().find(|it| it.name() == name)?;
         Some((&column.key, laid.label(column)))
     }

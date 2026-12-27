@@ -8,10 +8,11 @@ mod expanding;
 mod landing;
 mod loaded;
 mod panels;
+mod sheet;
 mod viewed;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -23,8 +24,7 @@ use firecraft_engine::{Recorded, RunRecord};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::query::{
-    Answers, DOCUMENT_NAME, Direction, Order, Parameter, Query, is_document_name,
-    start_after_document, write_query,
+    Answers, DOCUMENT_NAME, Direction, Order, Parameter, Query, start_after_document, write_query,
 };
 use firecraft_model::firestore::{
     DatabaseName, Document, DocumentPath, Edition, FieldPath, Kind, Map, Timestamp,
@@ -43,6 +43,7 @@ use self::panels::Panels;
 pub use self::panels::{
     Item, Panel, PanelItem, PanelOf, PanelPath, PanelView, PanelsSeen, ShownPanels,
 };
+pub use self::sheet::{Sort, TableView};
 use super::counting::counted;
 use super::document::Section;
 use super::halted::Halted;
@@ -63,7 +64,7 @@ use crate::data_views::json_state::{JsonForm, JsonViewState, Prepared};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
 use crate::data_views::list::List;
 use crate::data_views::listed_json::ListedJson;
-use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, Marks, More, ReadAt, SortKey};
+use crate::data_views::rows::{DataRow, Marks, More, ReadAt, SortKey};
 use crate::data_views::settings::DisplaySettings;
 use crate::data_views::tree_nodes::{LoadedChildren, NodePath, Step as TreeStep};
 use crate::dates::SystemTime;
@@ -1308,8 +1309,9 @@ impl Collection {
         }
     }
 
-    /// The tree is drawn anew: something below its documents changed.
-    const fn redraw_tree(&mut self) {
+    /// The tree and the panels are drawn anew: something below the documents changed.
+    fn redraw_tree(&mut self) {
+        self.below.tell_sheets();
         self.tree_revision = self.tree_revision.wrapping_add(1);
     }
 
@@ -1823,20 +1825,8 @@ impl Collection {
 
     /// The columns the loaded rows have. The widths follow the first page (UX-201).
     fn name_columns(&mut self, anew: bool) {
-        let known: HashMap<&ColumnKey, usize> = self
-            .columns
-            .iter()
-            .filter(|_| !anew)
-            .map(|column| (&column.key, column.characters))
-            .collect();
-        // The column of the IDs makes room for a mark: it says what became of a document.
-        let is_marked = self.marks() != Marks::default();
-        let characters = |key: &ColumnKey, new: usize| match known.get(key).copied() {
-            Some(known) if is_marked && *key == ColumnKey::Id => known.max(new),
-            Some(known) => known,
-            None => new,
-        };
-        let columns = self.shown.tally.columns(characters);
+        let known = if anew { &[][..] } else { &self.columns };
+        let columns = self.shown.columns_after(known);
         if columns != *self.columns {
             self.columns = Arc::new(columns);
             self.arranged.arrange(&self.columns);
@@ -1867,53 +1857,19 @@ impl Collection {
     /// Orders the loaded rows by the column named `name`, or as they were read without one
     /// (UX-103). Reads nothing.
     pub fn sort_loaded(&mut self, by: Option<(&str, bool)>) {
-        let sort: Vec<SortKey> = by
-            .and_then(|(name, descending)| {
-                let column = self.columns.iter().find(|column| column.name() == name)?;
-                Some(SortKey {
-                    column: column.key.clone(),
-                    descending,
-                })
-            })
-            .into_iter()
-            .collect();
-        self.sort_by(sort);
+        self.sort_in(&self.spot.clone(), Sort::By(by));
     }
 
     /// Has the column named `name` order the rows after those that do already, or in its place
     /// among them; without a direction it is taken out of the order (UX-202). Reads nothing.
     pub fn sort_loaded_too(&mut self, name: &str, descending: Option<bool>) {
-        let Some(column) = self.columns.iter().find(|column| column.name() == name) else {
-            return;
-        };
-        let mut sort = self.shown.sort.clone();
-        let known = sort.iter_mut().find(|key| key.column == column.key);
-        let is_known = known.is_some();
-        match (known, descending) {
-            (Some(key), Some(descending)) => key.descending = descending,
-            (Some(_), None) => sort.retain(|key| key.column != column.key),
-            (None, Some(descending)) => sort.push(SortKey {
-                column: column.key.clone(),
-                descending,
-            }),
-            (None, None) => return,
-        }
-        if !is_known && sort.len() > MAX_SORT_KEYS {
-            return;
-        }
-        self.sort_by(sort);
+        self.sort_in(&self.spot.clone(), Sort::Too(name, descending));
     }
 
     /// Why no further column can be added to the order of the loaded rows.
     #[must_use]
     pub fn why_not_sorted_too(&self) -> Option<String> {
-        (self.shown.sort.len() >= MAX_SORT_KEYS).then(|| {
-            tr!(
-                one: "Rows are sorted by at most {count} column.",
-                other: "Rows are sorted by at most {count} columns.",
-                count = MAX_SORT_KEYS
-            )
-        })
+        self.own_table().why_not_sorted_too()
     }
 
     pub(super) fn sort_by(&mut self, sort: Vec<SortKey>) {
@@ -2140,21 +2096,7 @@ impl Collection {
     /// in an order of FireCraft's own.
     #[must_use]
     pub fn server_sort(&self) -> Vec<(String, bool)> {
-        if !self.shown.sort.is_empty() {
-            return Vec::new();
-        }
-        let orders = self.shown.query().map(|query| query.orders.as_slice());
-        let orders = orders.unwrap_or_default().iter();
-        let named = orders.filter_map(|order| {
-            let key = if is_document_name(&order.field) {
-                ColumnKey::Id
-            } else {
-                ColumnKey::Field(order.field.clone())
-            };
-            let column = self.columns.iter().find(|column| column.key == key)?;
-            Some((column.name(), order.direction == Direction::Descending))
-        });
-        named.collect()
+        self.own_table().server_sort()
     }
 
     /// Selects the rows at `places` of the order shown; `current` is the one the details show.
@@ -2252,8 +2194,7 @@ impl Collection {
     /// The first row that has a value in the column `key`.
     #[must_use]
     pub fn first_with(&self, key: &ColumnKey) -> usize {
-        let path = key.field();
-        path.map_or(0, |path| self.shown.tally.since_path(path))
+        self.own_table().first_with(key)
     }
 
     /// Where the document at `spot` is shown, which was last `seen` there. Only rows that came
@@ -2329,12 +2270,7 @@ impl Collection {
     /// whether downwards (UX-202).
     #[must_use]
     pub fn sort(&self) -> Vec<(String, bool)> {
-        let keys = self.shown.sort.iter().filter_map(|key| {
-            let mut columns = self.columns.iter();
-            let column = columns.find(|column| column.key == key.column)?;
-            Some((column.name(), key.descending))
-        });
-        keys.collect()
+        self.own_table().sort()
     }
 
     /// The same, as it is kept.
@@ -2376,12 +2312,9 @@ impl Collection {
     /// that the user picked goes on.
     #[must_use]
     pub fn why_not_all(&self) -> Option<String> {
-        // Only the tree and the panels show what is below the documents.
-        let below = match self.looks.view {
-            DataView::Tree | DataView::Panels => self.below.unread(),
-            DataView::Table | DataView::Json => 0,
-        };
-        not_all(self.unread().saturating_add(below))
+        let place = self.place_in_use();
+        // What is in a document leaves out no document.
+        self.why_not_all_in(place.as_ref()?)
     }
 
     /// How the documents at `spots`, for which something is offered now, were chosen. The rows that
@@ -2407,7 +2340,7 @@ impl Collection {
     /// Whether every document of the result is loaded and was read, so that the rows are all of it.
     #[must_use]
     pub fn is_whole(&self) -> bool {
-        self.shown.more == More::None && self.unread() == 0
+        self.is_whole_in(&self.spot)
     }
 
     /// Why nothing is done with the selected rows: they stand for everything

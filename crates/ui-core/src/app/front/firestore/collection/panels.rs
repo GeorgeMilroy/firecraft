@@ -8,6 +8,7 @@
 //! What is chosen is known by its name, never by its place: rows that come, go or are read again
 //! leave the path as it is. A panel whose item is not among what is loaded says so and waits.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use firecraft_model::firestore::Value;
@@ -19,7 +20,7 @@ use super::super::spot::Spot;
 use super::Collection;
 use super::below::said;
 use crate::data_views::find::matches;
-use crate::data_views::rows::{DataRow, More};
+use crate::data_views::rows::{DataRow, More, SortKey};
 use crate::data_views::tree_nodes::Tail;
 use crate::tokens::data::{PANEL_PATH_BYTES, PANELS_JSON_DEPTH};
 use crate::wire;
@@ -253,12 +254,19 @@ impl PanelPath {
     }
 }
 
-/// The panels of a tab: the path, and what is typed in the filter of each.
+/// The panels of a tab: the path, what is typed in the filter of each, and how each orders its
+/// documents.
 #[derive(Clone, Default)]
 pub(super) struct Panels {
     path: Arc<PanelPath>,
     filters: Vec<String>,
+    /// Counts what was typed.
+    filtered: u64,
+    /// By the path of the collection. Those of the tab have the order of its table.
+    orders: HashMap<String, Vec<SortKey>>,
     revision: u64,
+    /// What there was when each was last given its table.
+    given: Option<PanelsSeen>,
 }
 
 impl Panels {
@@ -277,10 +285,12 @@ impl Panels {
         self.filters.iter().any(|filter| !filter.is_empty())
     }
 
-    /// The same in another place: what was typed is of the old one (UX-309).
+    /// The same in another place: what was typed is of the old one (UX-309), and so is the order,
+    /// which names fields.
     pub(super) fn without_filters(self) -> Self {
         Self {
             filters: Vec::new(),
+            orders: HashMap::new(),
             ..self
         }
     }
@@ -289,8 +299,25 @@ impl Panels {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    fn filter(&self, level: usize) -> &str {
+    pub(super) fn filter(&self, level: usize) -> &str {
         self.filters.get(level).map_or("", String::as_str)
+    }
+
+    pub(super) const fn filtered(&self) -> u64 {
+        self.filtered
+    }
+
+    pub(super) fn keep_order(&mut self, path: String, order: Vec<SortKey>) {
+        self.orders.insert(path, order);
+    }
+
+    pub(super) fn order_of(&self, path: &str) -> Vec<SortKey> {
+        self.orders.get(path).cloned().unwrap_or_default()
+    }
+
+    /// Whether there is something else than when this was asked last.
+    pub(super) fn look(&mut self, now: PanelsSeen) -> bool {
+        self.given.replace(now) != Some(now)
     }
 }
 
@@ -581,10 +608,45 @@ impl Collection {
         }
     }
 
-    /// The rows of the tab, without those that its own local filter holds back.
+    /// The collection whose documents the panel at `level` lists; none for a panel of something
+    /// else. What was chosen says it, whether or not it is loaded.
+    pub(super) fn panel_place(&self, level: usize) -> Option<Spot> {
+        let chosen = self.panels.path.chosen.get(..level)?;
+        let mut place = self.spot.clone();
+        for item in chosen {
+            place = match item {
+                // In a collection group it is the whole path.
+                Item::Document(id) if id.contains('/') => place.at(id.as_str()),
+                Item::Document(name) | Item::Collection(name) => place.below(name),
+                Item::Field(_) | Item::Index(_) => return None,
+            };
+        }
+        let lists = |last: &Item| matches!(last, Item::Collection(_));
+        chosen.last().is_none_or(lists).then_some(place)
+    }
+
+    /// The panel that lists the documents of the collection at `spot`.
+    pub(super) fn level_of(&self, spot: &Spot) -> Option<usize> {
+        let levels = 0..=self.panels.path.chosen.len();
+        let mut levels = levels.filter(|level| self.panel_place(*level).as_ref() == Some(spot));
+        levels.next()
+    }
+
+    /// The collections below the first panel whose documents are shown.
+    pub(super) fn collections_shown(&self) -> Vec<Spot> {
+        let places = self.places().into_iter().skip(1);
+        let collections = places.filter_map(|of| match of {
+            PanelOf::Documents(spot) => Some(spot),
+            _ => None,
+        });
+        collections.collect()
+    }
+
+    /// The rows of the tab in the order of its table, without those that its own local filter
+    /// holds back.
     fn first_items(&self) -> Vec<PanelItem> {
-        let rows = self.shown.rows.iter().enumerate();
-        let rows = rows.filter(|(at, _)| self.passes().is_none_or(|it| it.contains(at)));
+        let rows = self.order().iter();
+        let rows = rows.filter_map(|at| Some((at, self.shown.rows.get(at)?)));
         rows.map(|(at, row)| PanelItem::Document {
             row: Arc::clone(row),
             there: !self.missing().contains(&at),
@@ -595,12 +657,23 @@ impl Collection {
     fn items_of(&self, of: &PanelOf) -> Vec<PanelItem> {
         match of {
             PanelOf::Documents(spot) => {
-                let rows = self.below.documents(spot.path().unwrap_or_default(), 0);
-                rows.map(|(_, row)| PanelItem::Document {
+                let path = spot.path().unwrap_or_default();
+                let item = |row: &Arc<DataRow>| PanelItem::Document {
                     there: !row.is_deleted(),
                     row: Arc::clone(row),
-                })
-                .collect()
+                };
+                // In the order of their table.
+                match self.below.sheet(path) {
+                    Some(sheet) => {
+                        let rows = sheet.order().iter();
+                        rows.filter_map(|at| sheet.rows().get(at).map(item))
+                            .collect()
+                    }
+                    None => {
+                        let rows = self.below.documents(path, 0);
+                        rows.map(|(_, row)| item(row)).collect()
+                    }
+                }
             }
             PanelOf::Document { spot, row, .. } => {
                 let names = self.below.groups(spot.path().unwrap_or_default(), 0);
@@ -659,6 +732,7 @@ impl Collection {
         }
         path.focus = level;
         self.panels.changed();
+        self.open_sheets();
         let path = next.as_ref().and_then(PanelOf::asked).and_then(Spot::path);
         path.is_some_and(|path| {
             let (read, ending, _) = self.below.standing(path);
@@ -700,7 +774,11 @@ impl Collection {
         if let Some(filter) = filters.get_mut(level) {
             text.clone_into(filter);
         }
+        self.panels.filtered = self.panels.filtered.wrapping_add(1);
         self.panels.changed();
+        if let Some(spot) = self.panel_place(level) {
+            self.select_shown(&spot);
+        }
     }
 
     /// Asks for what comes next in the panel at `level`: its first page, one more, or the one that
@@ -719,6 +797,7 @@ impl Collection {
         if let Some(spot) = spot
             && self.below.load(engine, spot, 0, None)
         {
+            self.open_sheets();
             self.redraw_tree();
         }
     }

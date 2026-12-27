@@ -6,8 +6,9 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::FieldPath;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::{Column, DataView, Laid};
+use firecraft_ui_core::app::front::firestore::collection::{Column, Laid};
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
+use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::layout::ColumnKey;
@@ -39,6 +40,8 @@ use crate::theme::Theme;
 /// The column chooser while it is open.
 pub(in crate::app) struct Open {
     tab: TabId,
+    /// The collection whose columns they are, in that tab.
+    of: Option<Spot>,
     /// The panel as a whole, inside of which the focus stays.
     place: FocusHandle,
     opener: Opener,
@@ -62,7 +65,7 @@ pub(super) struct Sheet<'a> {
 impl AppView {
     /// The column named `name` in the table of `tab`.
     pub(super) fn column_key(&self, tab: TabId, name: &str) -> Option<ColumnKey> {
-        let laid = self.front.firestore.laid(tab)?;
+        let laid = self.front.firestore.laid_in_use(tab)?;
         let mut columns = laid.columns().iter();
         let column = columns.find(|column| column.name() == name)?;
         Some(column.key.clone())
@@ -78,7 +81,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         if let Some(key) = self.column_key(tab, name) {
-            let action = Action::Firestore(Reading::Arrange(tab, how(key)));
+            let action = Action::Firestore(Reading::Arrange(tab, self.arranged_in(tab), how(key)));
             self.perform(action, window, cx);
         }
     }
@@ -97,7 +100,7 @@ impl AppView {
 
     /// What a copy of whole rows leaves out; none while no column is hidden.
     pub(super) fn hidden_from_copy(&self, tab: TabId) -> Option<String> {
-        let hidden = self.front.firestore.laid(tab)?.hidden_columns();
+        let hidden = self.front.firestore.laid_in_use(tab)?.hidden_columns();
         (hidden > 0).then(|| {
             tr!(
                 one: "The copy is without the {count} column that is hidden.",
@@ -112,13 +115,14 @@ impl AppView {
     /// What the menu of a header offers for the condition on its column, in the table of a
     /// collection, and for the place of the column.
     pub(super) fn layout_offers(&self, tab: TabId, column: &str) -> Vec<Offer> {
-        let Some((laid, key)) = (self.front.firestore.laid(tab)).zip(self.column_key(tab, column))
-        else {
+        let laid = self.front.firestore.laid_in_use(tab);
+        let Some((laid, key)) = laid.zip(self.column_key(tab, column)) else {
             return Vec::new();
         };
+        let of = self.arranged_in(tab);
         let key = &key;
         let does = |label: String, icon, how: Arrange| {
-            let reading = Reading::Arrange(tab, how);
+            let reading = Reading::Arrange(tab, of.clone(), how);
             Deed::new(label, icon, vec![Action::Firestore(reading)])
         };
         let step = |left: bool| {
@@ -184,6 +188,10 @@ impl AppView {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return Vec::new();
         };
+        // The query is of the documents of the tab.
+        if self.arranged_in(tab).as_ref() != Some(collection.spot()) {
+            return vec![Offer::Line];
+        }
         let edition = self.front.firestore.edition_in(tab);
         let filtered = key.clone();
         let filter = Deed::does(
@@ -263,6 +271,22 @@ impl AppView {
         Some((tab, self.front.firestore.laid(tab)?))
     }
 
+    /// The collection whose table is in use in `tab`: that of the tab, or of the panel in use while
+    /// it shows its documents as a table. None in another view.
+    pub(super) fn arranged_in(&self, tab: TabId) -> Option<Spot> {
+        self.table_place(tab, self.current_way(tab)?)
+    }
+
+    /// The same with its columns, in the tab in front, for the column chooser.
+    fn chosen_from(&self) -> Option<(TabId, Option<Spot>, Laid<'_>)> {
+        let tab = self.tab_in_front()?;
+        let of = self.arranged_in(tab);
+        if of.is_none() && self.front.firestore.collection(tab).is_some() {
+            return None;
+        }
+        Some((tab, of, self.front.firestore.laid_in_use(tab)?))
+    }
+
     /// Where a change of the layout is kept.
     pub(super) fn layout_note(laid: Laid<'_>) -> String {
         match laid.saved_view() {
@@ -278,7 +302,7 @@ impl AppView {
     }
 
     fn open_chooser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab, laid)) = self.table_in_front() else {
+        let Some((tab, of, laid)) = self.chosen_from() else {
             return;
         };
         let count = laid.columns().len();
@@ -322,6 +346,7 @@ impl AppView {
         window.focus(&focus, cx);
         self.chooser = Some(Open {
             tab,
+            of,
             place,
             opener,
             search,
@@ -334,10 +359,11 @@ impl AppView {
 
     /// Has a column there for the path that was typed, or says at the field why not.
     fn add_column(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab, field)) = self.chooser.as_ref().map(|it| (it.tab, it.path.clone())) else {
+        let open = self.chooser.as_ref();
+        let Some((tab, of, field)) = open.map(|it| (it.tab, it.of.clone(), it.path.clone())) else {
             return;
         };
-        let Some(laid) = self.front.firestore.laid(tab) else {
+        let Some(laid) = self.front.firestore.laid_in_use(tab) else {
             return;
         };
         let read = FieldPath::parse(field.read(cx).value().trim());
@@ -353,7 +379,7 @@ impl AppView {
             }),
             Ok(path) => {
                 let added = tr!("The column {column} is there now.", column = path.format());
-                let how = Reading::Arrange(tab, Arrange::Add(ColumnKey::Field(path)));
+                let how = Reading::Arrange(tab, of, Arrange::Add(ColumnKey::Field(path)));
                 self.perform(Action::Firestore(how), window, cx);
                 field.update(cx, |field, cx| {
                     field.take(cx);
@@ -376,13 +402,9 @@ impl AppView {
         let Some(open) = &self.chooser else {
             return;
         };
-        let front = self.table_in_front().filter(|(tab, _)| *tab == open.tab);
-        let shown = front.is_some_and(|(tab, laid)| {
-            let collection = self.front.firestore.collection(tab);
-            collection.map_or(!laid.columns().is_empty(), |it| {
-                it.looks.view == DataView::Table
-            })
-        });
+        let front = self.chosen_from();
+        let front = front.filter(|(tab, of, _)| *tab == open.tab && *of == open.of);
+        let shown = front.is_some_and(|(_, of, laid)| of.is_some() || !laid.columns().is_empty());
         if !shown {
             self.close_chooser(window, cx);
         }
@@ -391,7 +413,7 @@ impl AppView {
     /// One column with what can be done to it.
     fn chooser_row(
         &self,
-        tab: TabId,
+        open: &Open,
         laid: Laid<'_>,
         column: &Column,
         theme: &Theme,
@@ -401,15 +423,16 @@ impl AppView {
         let key = &column.key;
         let name = laid.label(column);
         let id = |what: &'static str| id_of(what, &column.name());
-        let arrange = |how: Arrange| Action::Firestore(Reading::Arrange(tab, how));
+        let (tab, of) = (open.tab, open.of.clone());
+        let arrange = |how: Arrange| Action::Firestore(Reading::Arrange(tab, of.clone(), how));
         let hidden = laid.is_hidden(key);
         let shows = Toggle::checkbox(id("column-shown"), name.clone(), !hidden);
         let shows = if *key == ColumnKey::Id {
             shows.disabled(tr!("It tells the documents apart, so it stays."))
         } else {
-            let key = key.clone();
+            let (key, of) = (key.clone(), of.clone());
             shows.on_change(cx.processor(move |this: &mut Self, on: bool, window, cx| {
-                let how = Reading::Arrange(tab, Arrange::Hide(key.clone(), !on));
+                let how = Reading::Arrange(tab, of.clone(), Arrange::Hide(key.clone(), !on));
                 this.perform(Action::Firestore(how), window, cx);
             }))
         };
@@ -502,7 +525,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let open = self.chooser.as_ref()?;
-        let laid = self.front.firestore.laid(open.tab)?;
+        let laid = self.front.firestore.laid_in_use(open.tab)?;
         let c = theme.colors;
         let title = tr!("Columns");
         let sought = open.search.as_ref().map(|it| it.read(cx).value().trim());
@@ -518,7 +541,7 @@ impl AppView {
         let more = found.len().saturating_sub(COLUMNS_LISTED);
         let mut list = div().w_full().flex().flex_col();
         for column in found.iter().take(COLUMNS_LISTED) {
-            list = list.child(self.chooser_row(open.tab, laid, column, theme, cx));
+            list = list.child(self.chooser_row(open, laid, column, theme, cx));
         }
         let note = if found.is_empty() {
             Some(tr!("No column has this name."))
@@ -535,13 +558,13 @@ impl AppView {
             .kind(Kind::Quiet)
             .height(Height::Compact)
             .on_click(cx.listener(|this, _, window, cx| this.close_chooser(window, cx)));
-        let tab = open.tab;
+        let (tab, of) = (open.tab, open.of.clone());
         let reset = Button::new("reset-columns", tr!("Reset columns"))
             .kind(Kind::Quiet)
             .height(Height::Compact);
         let reset = if laid.is_arranged() {
             reset.on_click(cx.listener(move |this, _, window, cx| {
-                let how = Reading::Arrange(tab, Arrange::Reset);
+                let how = Reading::Arrange(tab, of.clone(), Arrange::Reset);
                 this.perform(Action::Firestore(how), window, cx);
             }))
         } else {

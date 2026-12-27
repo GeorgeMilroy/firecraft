@@ -16,7 +16,7 @@ use crate::rig::{Rig, window};
 use crate::say::{assert_says, fill, has, says};
 
 /// The users in panels, with nothing sent since.
-fn panels(rig: &Rig, setup: Setup) -> Stage<AppView> {
+pub fn panels(rig: &Rig, setup: Setup) -> Stage<AppView> {
     let mut stage = rig.mount(first());
     collection(rig, &mut stage, "users");
     rig.adapt(&mut stage, setup);
@@ -27,7 +27,7 @@ fn panels(rig: &Rig, setup: Setup) -> Stage<AppView> {
 }
 
 /// The names of the panels, from the first on.
-fn heads(stage: &mut Stage<AppView>) -> Vec<String> {
+pub fn heads(stage: &mut Stage<AppView>) -> Vec<String> {
     let tree = stage.tree();
     let panels = tree.all("Group").filter(|it| it.name.starts_with("Panel "));
     panels
@@ -36,7 +36,7 @@ fn heads(stage: &mut Stage<AppView>) -> Vec<String> {
 }
 
 /// Presses the line that starts with `name`.
-fn choose(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+pub fn choose(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     let line = stage.tree().starting("GridCell", name);
     stage.click(&line);
     rig.settle(stage);
@@ -47,7 +47,7 @@ fn sent(rig: &Rig) -> usize {
 }
 
 /// The panel, by its name, that has the focus in it.
-fn in_use(stage: &mut Stage<AppView>) -> String {
+pub fn in_use(stage: &mut Stage<AppView>) -> String {
     let tree = stage.tree();
     let owner = tree.focus_owner().expect("something has the focus");
     let mut panels = tree.all("Group").filter(|it| it.name.starts_with("Panel "));
@@ -289,7 +289,7 @@ fn go_into(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
 }
 
 /// The pictures of a state, and the window it was led up to in.
-fn drawn(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+pub fn drawn(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     pictures(rig, stage, name, true);
     rig.adapt(stage, first());
 }

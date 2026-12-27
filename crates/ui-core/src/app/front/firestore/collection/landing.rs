@@ -163,7 +163,7 @@ impl Collection {
     }
 
     /// The path of `spot`, when it is in the database of this collection.
-    fn path_here<'a>(&self, spot: &'a Spot) -> Option<&'a str> {
+    pub(super) fn path_here<'a>(&self, spot: &'a Spot) -> Option<&'a str> {
         let here = spot.connection == self.spot.connection && spot.database == self.spot.database;
         spot.path().filter(|_| here)
     }

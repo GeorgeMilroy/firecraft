@@ -11,7 +11,7 @@ use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::drafts::Form;
 use firecraft_ui_core::app::front::firestore::edit::{Edit, Meanwhile};
-use firecraft_ui_core::app::front::firestore::many::{Doing, are_apart};
+use firecraft_ui_core::app::front::firestore::many::{Doing, are_apart, below_document};
 use firecraft_ui_core::app::front::firestore::versions::{Both, Pick, Side};
 use firecraft_ui_core::app::front::firestore::way::Way;
 use firecraft_ui_core::app::front::firestore::writing::{
@@ -303,6 +303,8 @@ impl AppView {
                         collections.",
                 count = count
             ),
+            What::Delete | What::Field(_) if count > 1 => below_document(&question.paths)
+                .map_or_else(String::new, |place| super::many::all_of(&place)),
             _ => String::new(),
         };
         let tone = match question.what {

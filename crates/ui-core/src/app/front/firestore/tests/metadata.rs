@@ -58,7 +58,11 @@ mod metadata_columns {
             assert!(laid.is_hidden(&key(&column.key)), "{}", column.key);
         }
         assert_eq!(laid.hidden_columns(), 0);
-        rig.read(Reading::Arrange(tab, Arrange::Hide(key("size"), false)));
+        rig.read(Reading::Arrange(
+            tab,
+            None,
+            Arrange::Hide(key("size"), false),
+        ));
         let laid = rig.front.firestore.laid(tab).unwrap();
         assert!(laid.is_shown(&key("size")) && !laid.is_shown(&key("path")));
         // It stays shown when the rows are read again.

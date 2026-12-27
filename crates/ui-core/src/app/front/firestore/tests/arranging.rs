@@ -35,7 +35,7 @@ mod the_layout_of_the_columns {
         }
 
         pub(in super::super) fn arrange(&mut self, tab: TabId, how: Arrange) {
-            self.read(Reading::Arrange(tab, how));
+            self.read(Reading::Arrange(tab, None, how));
         }
 
         pub(in super::super) fn drawn(&self, tab: TabId) -> String {

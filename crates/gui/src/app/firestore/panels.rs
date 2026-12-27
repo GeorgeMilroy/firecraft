@@ -12,8 +12,10 @@ use std::sync::Arc;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Value;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::{DataView, Panel, PanelOf, ShownPanels};
-use firecraft_ui_core::app::front::firestore::spot::SpotKind;
+use firecraft_ui_core::app::front::firestore::collection::{
+    DataView, Panel, PanelOf, PanelView, ShownPanels,
+};
+use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::tree_nodes::Tail;
@@ -27,14 +29,14 @@ use gpui::{
 };
 
 use super::super::AppView;
-use super::super::offers::{Offer, about};
+use super::super::offers::{Deed, Offer, about};
 use super::super::parts::{loading, say, short_name, told, words};
 use super::inspector::{edge, width_with};
 use super::meant::Meant;
 use super::navigator::icon_of;
 use super::panel_rows::{Items, name_of};
-use super::panes::{Held, Pane, Seen, Surface, Way};
-use super::show::{NAME, VALUE, capital, documents_words, unread_words};
+use super::panes::{Held, Pane, Seen, Surface, Way, table_columns};
+use super::show::{Documents, NAME, VALUE, capital, documents_words, unread_words};
 use super::tab::read;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::field::{self, Breaks, TextField};
@@ -187,6 +189,7 @@ impl AppView {
         let mut kept = pane.panels.levels.len();
         let mut name = pane.spot.id().to_owned();
         for (level, panel) in panels.into_iter().enumerate() {
+            let is_table = panel.view == PanelView::Table && !panel.items.is_empty();
             let next = panel.chosen.as_ref().map(name_of).unwrap_or_default();
             let items = Items::new(panel, std::mem::replace(&mut name, next), show.clone());
             let items = Rc::new(items);
@@ -199,7 +202,19 @@ impl AppView {
             } else if let Some(there) = pane.panels.levels.get_mut(level) {
                 there.items = Rc::clone(&items);
             }
-            self.sync_lines(tab, level, pane, items, &seen, window, cx);
+            let documents = match &items.panel.of {
+                PanelOf::Documents(spot) if is_table => Some(spot.clone()),
+                _ => None,
+            };
+            let was = pane.held(Way::Panel(level));
+            if was.is_some_and(|was| matches!(was, Held::Documents(_)) != documents.is_some()) {
+                pane.let_go(Way::Panel(level));
+            }
+            if let Some(spot) = documents {
+                self.sync_table(tab, level, pane, &items, &spot, &seen, window, cx);
+            } else {
+                self.sync_lines(tab, level, pane, items, &seen, window, cx);
+            }
         }
         kept = kept.min(count);
         Self::end_panels(pane, count);
@@ -207,6 +222,14 @@ impl AppView {
         if collection.focused_panel() != focused {
             collection.focus_panel(focused);
             seen.panels = Some(collection.panels_seen());
+        }
+        for level in 0..count {
+            let way = Way::Panel(level);
+            if let (Some(Surface::Grid(table)), Some(Held::Documents(_))) =
+                (pane.surface(way), pane.held(way))
+            {
+                table.update(cx, |table, cx| table.set_muted(level != focused, cx));
+            }
         }
         let moved = pane.panels.focused != focused || kept < count;
         pane.panels.focused = focused;
@@ -324,6 +347,56 @@ impl AppView {
         });
     }
 
+    /// The documents of the collection at `spot` as a table, whose order and selection are those that
+    /// the state has for it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one view, made in one place"
+    )]
+    fn sync_table(
+        &self,
+        tab: TabId,
+        level: usize,
+        pane: &mut Pane,
+        items: &Items,
+        spot: &Spot,
+        seen: &Seen,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let collection = self.front.firestore.collection(tab);
+        let Some((collection, shown)) = collection.and_then(|it| Some((it, it.table_of(spot)?)))
+        else {
+            return;
+        };
+        let show = self.showing_in(tab, collection.this());
+        let columns = table_columns(shown, &show, &Theme::of(cx));
+        let documents = Rc::new(Documents::new(shown, show));
+        let (selected, all) = (shown.selected().clone(), shown.is_all_selected());
+        let (busy, said) = (is_busy(&items.panel), counted(&items.panel));
+        let name = short_name(spot.path().unwrap_or_default());
+        let name = tr!("Documents of {collection}", collection = name);
+        let held = Held::Documents(Rc::clone(&documents));
+        let way = Way::Panel(level);
+        let seen = seen.clone();
+        let table = self.grid(
+            tab, way, pane, name, columns, documents, held, seen, window, cx,
+        );
+        table.update(cx, |table, cx| {
+            table.set_selection(selected, all, cx);
+            table.set_busy(busy, cx);
+            table.set_description(said, cx);
+        });
+    }
+
+    /// The collection whose documents the panel at `level` lists.
+    pub(super) fn listed_in(&self, tab: TabId, level: usize) -> Option<Spot> {
+        match &self.items_at(tab, level)?.panel.of {
+            PanelOf::Documents(spot) => Some(spot.clone()),
+            _ => None,
+        }
+    }
+
     /// What has the focus when the panel at `level` is gone to: its lines, if it has any.
     fn panel_focus(pane: &Pane, level: usize, cx: &App) -> Option<FocusHandle> {
         let there = pane.panels.levels.get(level)?;
@@ -397,11 +470,9 @@ impl AppView {
             return;
         };
         let one = self.class_in(tab) == LayoutClass::Compact;
-        let Some(collection) = self.front.firestore.collection_mut(tab) else {
-            return;
-        };
         let next = level.saturating_add(1);
-        if collection.choose_in_panel(level, Some(item)) {
+        let state = &mut self.front.firestore;
+        if state.choose_in_panel(tab, level, Some(item)) {
             self.perform(read(Reading::Panel(tab, next)), window, cx);
         }
         if leads && (goes_on || one) {
@@ -409,6 +480,24 @@ impl AppView {
         } else {
             self.settle(window, cx);
         }
+    }
+
+    /// Chooses nothing any more in the panel at `level`, so that those after it go.
+    fn choose_none(
+        &mut self,
+        tab: TabId,
+        level: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.front.firestore.choose_in_panel(tab, level, None);
+        self.settle(window, cx);
+    }
+
+    /// Whether the line at `row` is the one that is chosen.
+    fn is_chosen(&self, tab: TabId, level: usize, row: usize) -> bool {
+        let items = self.items_at(tab, level);
+        items.is_some_and(|it| it.panel.chosen.is_some() && it.item(row) == it.panel.chosen)
     }
 
     /// Enter or a double click: opens a document or what a reference refers to, goes into what
@@ -446,10 +535,20 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Before anything is settled, which would give the table what was selected before.
+        if matches!(event, Event::Selected)
+            && let Some(place) = self.table_place(tab, Way::Panel(level))
+        {
+            self.take_selection(tab, Way::Panel(level), &place, cx);
+        }
         // What follows asks which panel is in use, and the focus tells it only with the next frame.
         self.use_panel(tab, level, window, cx);
         match event {
             Event::Chosen(row) => self.choose_line(tab, (level, *row), false, window, cx),
+            Event::Turned(row) if self.is_chosen(tab, level, *row) => {
+                self.choose_none(tab, level, window, cx);
+            }
+            Event::Turned(row) => self.choose_line(tab, (level, *row), false, window, cx),
             Event::Opened { row, .. } => self.open_line(tab, (level, *row), window, cx),
             _ => return false,
         }
@@ -492,8 +591,52 @@ impl AppView {
         &self,
         tab: TabId,
         level: usize,
-        row: usize,
+        (row, column): (usize, &str),
         meant: Option<Meant>,
+        cx: &App,
+    ) -> Vec<Offer> {
+        let mut offers = self.offers_of_line(tab, level, (row, column), meant, cx);
+        if let Some(turn) = self.choosing_offer(tab, level, row) {
+            offers.extend([Offer::Line, turn]);
+        }
+        offers
+    }
+
+    /// Showing what the line at `row` leads to in the panel after it, or not any more.
+    fn choosing_offer(&self, tab: TabId, level: usize, row: usize) -> Option<Offer> {
+        let items = self.items_at(tab, level).filter(|it| it.leads(row))?;
+        let item = items.item(row)?;
+        let chosen = self.is_chosen(tab, level, row);
+        let (label, icon) = if chosen {
+            (tr!("Close the panels after this one"), Icon::X)
+        } else {
+            (tr!("Show in the next panel"), Icon::ChevronRight)
+        };
+        let deed = Deed::does(label, Some(icon), move |this, window, cx| {
+            let items = this.items_at(tab, level);
+            // It is told by its name: others may have come before it.
+            let row = items.and_then(|items| items.place(&item));
+            match row {
+                Some(row) if this.is_chosen(tab, level, row) == chosen => {
+                    if chosen {
+                        this.choose_none(tab, level, window, cx);
+                    } else {
+                        this.choose_line(tab, (level, row), false, window, cx);
+                    }
+                }
+                _ => {}
+            }
+        });
+        Some(deed.into())
+    }
+
+    fn offers_of_line(
+        &self,
+        tab: TabId,
+        level: usize,
+        (row, column): (usize, &str),
+        meant: Option<Meant>,
+        cx: &App,
     ) -> Vec<Offer> {
         let way = Way::Panel(level);
         let Some(items) = self.items_at(tab, level) else {
@@ -526,8 +669,14 @@ impl AppView {
         offers.push(Offer::Line);
         offers.extend(Self::name_copies(&spot));
         let pointed = self.pointed(tab, way, row).filter(|_| !missing);
-        let copies = pointed.map(|pointed| Self::copy_document_offers(&pointed, &name));
-        offers.extend(copies.into_iter().flatten());
+        if let Some(pointed) = pointed {
+            offers.extend(Self::copy_document_offers(&pointed, &name));
+        }
+        if self.table_place(tab, way).is_some()
+            && let Some(pointed) = self.pointed(tab, way, row)
+        {
+            offers.extend(self.row_copies(tab, way, (row, column), &pointed, cx));
+        }
         offers
     }
 
@@ -717,6 +866,14 @@ impl AppView {
         Some(head)
     }
 
+    /// How many rows are selected in the panel at `level`, where it is a table.
+    fn selected_in(&self, tab: TabId, level: usize) -> usize {
+        let place = self.table_place(tab, Way::Panel(level));
+        let collection = self.front.firestore.collection(tab);
+        let table = place.and_then(|place| collection?.table_of(&place));
+        table.map_or(0, |table| table.selected().len())
+    }
+
     /// How much of a panel is loaded, and what asks for more of it.
     fn panel_foot(
         &self,
@@ -745,6 +902,9 @@ impl AppView {
             return foot;
         }
         let count = (panel.read && panel.loaded > 0).then(|| counted(panel));
+        let selected = self.selected_in(tab, level);
+        let selected = (selected > 1)
+            .then(|| tr!(one: "{count} selected", other: "{count} selected", count = selected));
         let unread = (panel.unread > 0).then(|| unread_words(panel.unread));
         let has_groups = matches!(panel.of, PanelOf::Document { .. });
         let (said, load) = match &panel.ending {
@@ -778,8 +938,9 @@ impl AppView {
         }))
         .children(busy.then(|| loading(("panel-loading", level), &tr!("Loading…"), theme)))
         .children(
-            unread
+            selected
                 .into_iter()
+                .chain(unread)
                 .chain(said)
                 .map(|said| say(&said, Type::Caption, c.text_secondary, theme)),
         )

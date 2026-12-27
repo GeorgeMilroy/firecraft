@@ -12,7 +12,7 @@ use firecraft_model::firestore::{FieldPath, Reference, Value};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{
-    Collection, Column as Known, DataView, PanelsSeen,
+    Collection, Column as Known, DataView, PanelsSeen, Sort, TableView,
 };
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::front::firestore::document::Section;
@@ -358,6 +358,11 @@ impl Pane {
         self.kept.retain(|way, _| stays(*way));
     }
 
+    /// Lets go of the view `way`, of which another kind is shown next.
+    pub(super) fn let_go(&mut self, way: Way) {
+        self.kept.remove(&way);
+    }
+
     /// What is selected in the view `way` and folded away is not selected any more.
     pub(super) fn forget_folded(&mut self, way: Way) {
         if let Some(kept) = self.kept.get_mut(&way) {
@@ -490,13 +495,13 @@ pub(super) fn own_width(
     wide(characters, theme).max(wide(head, theme) + beside) + sides
 }
 
-fn table_columns(collection: &Collection, show: &Showing, theme: &Theme) -> Vec<Column> {
-    let mut sort = collection.sort();
+pub(super) fn table_columns(shown: TableView<'_>, show: &Showing, theme: &Theme) -> Vec<Column> {
+    let mut sort = shown.sort();
     if sort.is_empty() {
-        sort = collection.server_sort();
+        sort = shown.server_sort();
     }
     let [narrow, widest] = theme.widths.column;
-    let laid = collection.laid();
+    let laid = shown.laid();
     laid.shown_columns()
         .iter()
         .map(|column| {
@@ -769,7 +774,7 @@ impl AppView {
         let form = collection.looks.json.form;
         let rows = (collection.revision(), collection.loads());
         let mut seen = self.seen(tab, rows, pane, form, cx);
-        if matches!(way, Way::Table | Way::Cards) {
+        if matches!(way, Way::Table | Way::Cards | Way::Panel(_)) {
             seen.arrangement = collection.laid().arrangement();
         }
         if way == Way::Tree {
@@ -788,8 +793,8 @@ impl AppView {
             let name = tr!("Documents of {collection}", collection = pane.spot.id());
             match way {
                 Way::Table | Way::Cards => {
-                    let columns = table_columns(collection, &show, &theme);
-                    let documents = Rc::new(Documents::new(collection, show));
+                    let columns = table_columns(collection.own_table(), &show, &theme);
+                    let documents = Rc::new(Documents::new(collection.own_table(), show));
                     let selected = collection.selected().clone();
                     let all = collection.is_all_selected();
                     let held = Held::Documents(documents.clone());
@@ -971,7 +976,7 @@ impl AppView {
                 };
                 table.set_columns(columns, cx);
                 // The state knows which rows of the table are selected.
-                let mut places = table.places(way != Way::Table);
+                let mut places = table.places(!matches!(held, Held::Documents(_)));
                 places.steady = kept.seen.loads == seen.loads
                     && table.taken().is_none_or(|taken| {
                         let taken: BTreeSet<usize> = taken.collect();
@@ -1001,6 +1006,9 @@ impl AppView {
                 }
                 Way::Tree => table.tree().peeks(),
                 Way::Json => table.lines().numbered(),
+                Way::Panel(_) if matches!(held, Held::Documents(_)) => {
+                    table.numbered().movable().expands().peeks()
+                }
                 Way::Panel(_) => table.list().peeks(),
             }
         });
@@ -1371,7 +1379,7 @@ impl AppView {
             Event::SortToo(column) => self.sort_by(tab, way, (column, true), window, cx),
             Event::Resized(column, width) => {
                 let width = width / Theme::of(cx).scale;
-                if way == Way::Table {
+                if self.table_place(tab, way).is_some() {
                     self.arrange(
                         tab,
                         column,
@@ -1384,7 +1392,7 @@ impl AppView {
                 }
             }
             Event::Fits(column) => {
-                if way == Way::Table {
+                if self.table_place(tab, way).is_some() {
                     self.arrange(tab, column, |key| Arrange::Width(key, None), window, cx);
                 } else if way == Way::Tree {
                     self.set_name_width(tab, column, None, window, cx);
@@ -1402,8 +1410,8 @@ impl AppView {
                 }
             }
             Event::Selected => {
-                if way == Way::Table {
-                    self.take_selection(tab, cx);
+                if let Some(place) = self.table_place(tab, way) {
+                    self.take_selection(tab, way, &place, cx);
                     self.settle(window, cx);
                 } else if let Some(pane) = self.panes.get_mut(&tab)
                     && let Some(kept) = pane.kept.get_mut(&way)
@@ -1414,7 +1422,7 @@ impl AppView {
             }
             Event::Block => cx.notify(),
             // Only the lists of the panels have it, which took it above.
-            Event::Chosen(_) => {}
+            Event::Chosen(_) | Event::Turned(_) => {}
             Event::Opened { row, column } => {
                 let cell = (*row, column.as_ref());
                 // On the name of a reference, what it refers to is opened.
@@ -1450,10 +1458,29 @@ impl AppView {
         }
     }
 
-    /// Tells the state which rows are selected. The active one is the one the details show.
-    fn take_selection(&mut self, tab: TabId, cx: &Context<Self>) {
-        let Some(Surface::Grid(table)) = self.pane(tab).and_then(|pane| pane.surface(Way::Table))
-        else {
+    /// The collection whose documents `way` shows as a table or as cards; none in another view.
+    pub(super) fn table_place(&self, tab: TabId, way: Way) -> Option<Spot> {
+        match way {
+            // Also before they are drawn, as when a window becomes too narrow for the table.
+            Way::Table | Way::Cards => Some(self.front.firestore.collection(tab)?.spot().clone()),
+            Way::Panel(level) => match self.pane(tab)?.held(way)? {
+                Held::Documents(_) => self.listed_in(tab, level),
+                _ => None,
+            },
+            Way::Tree | Way::Json => None,
+        }
+    }
+
+    /// Tells the state which rows are selected in the table of `place`. The active one is the one
+    /// the details show.
+    pub(super) fn take_selection(
+        &mut self,
+        tab: TabId,
+        way: Way,
+        place: &Spot,
+        cx: &Context<Self>,
+    ) {
+        let Some(Surface::Grid(table)) = self.pane(tab).and_then(|pane| pane.surface(way)) else {
             return;
         };
         let table = table.read(cx);
@@ -1461,8 +1488,10 @@ impl AppView {
         // Of a block, the details stay with the row where it was begun.
         let block = table.block();
         let active = table.active().row;
-        if let Some(collection) = self.front.firestore.collection_mut(tab) {
-            let order = collection.order();
+        if let Some(collection) = self.front.firestore.collection_mut(tab)
+            && let Some(shown) = collection.table_of(place)
+        {
+            let order = shown.order();
             let begun = block.and_then(|block| order.row_at(block.begins()));
             let current = active
                 .and_then(|place| order.row_at(place))
@@ -1472,7 +1501,7 @@ impl AppView {
                     selected.max_by_key(|row| order.place_of(*row))
                 })
                 .or(begun);
-            collection.select_rows(selected, current, all);
+            collection.select_in(place, selected, current, all);
         }
     }
 
@@ -1667,20 +1696,20 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(collection) = self
-            .front
-            .firestore
-            .collection_mut(tab)
-            .filter(|_| way == Way::Table)
-        else {
+        let place = self.table_place(tab, way);
+        let collection = self.front.firestore.collection_mut(tab);
+        let Some((place, collection)) = place.zip(collection) else {
             return;
         };
-        if !collection.is_whole() {
+        let Some(table) = collection.table_of(&place) else {
+            return;
+        };
+        if !collection.is_whole_in(&place) {
             let at = self.header_place(tab, cx);
             self.data_menu(tab, way, None, column, at, window, cx);
             return;
         }
-        let sort = collection.sort();
+        let sort = table.sort();
         let sorted = sort.iter().find(|(sorted, _)| *sorted == **column);
         // Alone, the click begins an order of this column, whatever others there were.
         let next = match sorted.filter(|_| adds || sort.len() == 1) {
@@ -1688,12 +1717,15 @@ impl AppView {
             Some((_, false)) => Some(true),
             Some((_, true)) => None,
         };
-        let refused = (collection.why_not_sorted_too()).filter(|_| adds && sorted.is_none());
-        if adds {
-            collection.sort_loaded_too(column, next);
+        let refused = table
+            .why_not_sorted_too()
+            .filter(|_| adds && sorted.is_none());
+        let by = if adds {
+            Sort::Too(column, next)
         } else {
-            collection.sort_loaded(next.map(|down| (column.as_ref(), down)));
-        }
+            Sort::By(next.map(|down| (column.as_ref(), down)))
+        };
+        collection.sort_in(&place, by);
         self.settle(window, cx);
         if let Some(refused) = refused {
             self.say_briefly(refused, window, cx);

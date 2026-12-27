@@ -427,6 +427,8 @@ enum For {
 pub(super) struct Everything {
     pub tab: TabId,
     /// The collection that the tab showed.
+    pub of: Spot,
+    /// That collection, or the one below it whose documents a panel showed.
     pub at: Spot,
     /// Why nothing is done with everything, once there was a reason.
     pub why: Option<String>,

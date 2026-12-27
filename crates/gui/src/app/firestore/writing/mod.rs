@@ -15,7 +15,7 @@ use std::rc::Rc;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView, Sighting};
+use firecraft_ui_core::app::front::firestore::collection::{DataView, Sighting};
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
 use firecraft_ui_core::app::front::firestore::edit::Edit;
 use firecraft_ui_core::app::front::firestore::many::{Among, too_many};
@@ -33,7 +33,7 @@ use gpui::{AnyElement, Context, Entity, Focusable as _, Subscription, Window, di
 pub(in crate::app) use self::dialogs::Inputs;
 use super::super::AppView;
 use super::super::offers::{Deed, Does, Offer};
-use super::super::parts::{banner, failure, id_of, loading, say, short, tone};
+use super::super::parts::{banner, failure, id_of, loading, say, short, short_name, tone};
 use super::document::near_words;
 use super::meant::{Across, Meant};
 use super::panes::{Surface, Way};
@@ -988,10 +988,8 @@ impl AppView {
                 _ => tr!("A change of them is under way."),
             })
         };
-        let collection = self.front.firestore.collection(tab);
-        let not_all = collection
-            .filter(|_| among.is_everything())
-            .and_then(Collection::why_not_all);
+        let not_all = among.is_everything();
+        let not_all = not_all.then(|| self.why_not_all_of(tab, &all)).flatten();
         let mut offers: Vec<Offer> = Vec::new();
         if let Some(spot) = one {
             let document = self.name_away(tab, &spot);
@@ -1029,7 +1027,15 @@ impl AppView {
         if several {
             offers.extend(self.field_offer(tab, among, (count, &all, left_out), None, false));
         }
-        let delete = if several {
+        let place = self.chosen_in(tab, &all).filter(|_| several);
+        let delete = if let Some(place) = place {
+            tr!(
+                one: "Delete {count} document of {collection}…",
+                other: "Delete {count} documents of {collection}…",
+                count = count,
+                collection = place
+            )
+        } else if several {
             tr!(
                 one: "Delete {count} document…",
                 other: "Delete {count} documents…",
@@ -1105,12 +1111,8 @@ impl AppView {
         };
         let writing = &self.front.firestore.writing;
         let busy = all.iter().any(|spot| writing.is_changing(spot));
-        let not_all = self
-            .front
-            .firestore
-            .collection(tab)
-            .filter(|_| among.is_everything())
-            .and_then(Collection::why_not_all);
+        let not_all = among.is_everything();
+        let not_all = not_all.then(|| self.why_not_all_of(tab, all)).flatten();
         let deed = WriteDeed::Delete(tab, all.clone(), *among, *left_out);
         let delete = delete(vec![read(Reading::Write(deed))])
             .unless(self.why_not_written(first))
@@ -1146,21 +1148,21 @@ impl AppView {
         }
     }
 
-    /// The documents that are selected in the table of `tab`, in the order they are shown, without
-    /// the paths at which there is none. The state says which: a table that is not in front still
-    /// shows the rows as they were when it was.
-    pub(super) fn selected_spots(&self, tab: TabId) -> Vec<Spot> {
-        let Some(collection) = self.front.firestore.collection(tab) else {
-            return Vec::new();
-        };
-        let selected = collection.selected().iter().copied();
-        let mut selected: Vec<(usize, usize)> = selected
-            .filter(|at| !collection.missing().contains(at))
-            .filter_map(|at| Some((collection.order().place_of(at)?, at)))
-            .collect();
-        selected.sort_unstable();
-        let spots = selected.into_iter();
-        spots.filter_map(|(_, at)| collection.spot_of(at)).collect()
+    /// The path of the collection that `documents` are of, where they were chosen in a panel: what
+    /// is offered for several of them names it, since other panels have a selection too.
+    pub(super) fn chosen_in(&self, tab: TabId, documents: &[Spot]) -> Option<String> {
+        let collection = self.front.firestore.collection(tab)?;
+        let place = collection.place_of_all(documents);
+        let beside_others = collection.looks.view == DataView::Panels;
+        let named = beside_others || place != *collection.spot();
+        named.then(|| place.path().map(short_name)).flatten()
+    }
+
+    /// Why nothing is done with `documents`, which stand for everything that is loaded where they
+    /// were chosen (SEC-061).
+    pub(super) fn why_not_all_of(&self, tab: TabId, documents: &[Spot]) -> Option<String> {
+        let collection = self.front.firestore.collection(tab)?;
+        collection.why_not_all_in(&collection.place_of_all(documents))
     }
 
     /// What the palette offers for the documents of the tab in front, besides what its menus do.

@@ -26,6 +26,7 @@ use super::super::running::{LargeRead, Reader, Running};
 use super::super::spot::{Spot, SpotKind};
 use super::super::versions::Version;
 use super::super::words::Sought;
+use super::sheet::Sheet;
 use crate::app::view::ErrorReport;
 use crate::data_views::list::List;
 use crate::data_views::rows::{DataRow, Mark, More};
@@ -50,6 +51,20 @@ struct Documents {
     gone: HashMap<String, Timestamp>,
     /// How many arrived that cannot be read here (SEC-061).
     unread: u64,
+    /// Their table, once a panel shows them, and what it was not told yet.
+    sheet: Option<Box<Sheet>>,
+    news: News,
+}
+
+/// What happened to documents since their table was told.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum News {
+    #[default]
+    None,
+    /// More came after them.
+    More,
+    /// Some are others.
+    Changed,
 }
 
 enum Asked {
@@ -102,6 +117,8 @@ pub(super) struct Below {
     awaited: Vec<String>,
     /// Those that wait for the answer to a large read.
     asking: Vec<String>,
+    /// Those whose documents have a table.
+    sheets: Vec<String>,
 }
 
 impl Documents {
@@ -128,11 +145,25 @@ impl Documents {
             self.gone.remove(&row.id);
         }
         self.rows.replace(at, Arc::new(row));
+        self.news = News::Changed;
     }
 
     fn push(&mut self, row: DataRow) {
         self.places.insert(row.id.clone(), self.rows.len());
         self.rows.push(Arc::new(row));
+        if self.news == News::None {
+            self.news = News::More;
+        }
+    }
+
+    /// Tells their table what happened.
+    fn tell(&mut self) {
+        if let Some(sheet) = &mut self.sheet {
+            let news = std::mem::take(&mut self.news);
+            if news != News::None {
+                sheet.follow(&self.rows, news == News::Changed);
+            }
+        }
     }
 
     fn find(&self, id: &str) -> Option<&Arc<DataRow>> {
@@ -690,6 +721,74 @@ impl Below {
         let branches = &self.branches;
         self.awaited.retain(|path| branches.contains_key(path));
         self.asking.retain(|path| branches.contains_key(path));
+        self.sheets.retain(|path| branches.contains_key(path));
+    }
+
+    /// Has a table for the documents of the collection at `path`, `new` where there is none.
+    /// Whether that is so.
+    pub(super) fn open_sheet(&mut self, path: &str, new: impl FnOnce() -> Sheet) -> bool {
+        let Some(Listing::Documents(documents)) = self
+            .branches
+            .get_mut(path)
+            .map(|branch| &mut branch.listing)
+        else {
+            return false;
+        };
+        if documents.sheet.is_some() {
+            return false;
+        }
+        documents.sheet = Some(Box::new(new()));
+        documents.news = News::Changed;
+        documents.tell();
+        self.sheets.push(path.to_owned());
+        true
+    }
+
+    /// Tells the tables what happened to their documents.
+    pub(super) fn tell_sheets(&mut self) {
+        for path in &self.sheets {
+            if let Some(Listing::Documents(documents)) = self
+                .branches
+                .get_mut(path)
+                .map(|branch| &mut branch.listing)
+            {
+                documents.tell();
+            }
+        }
+    }
+
+    /// Does `with` to every table.
+    pub(super) fn each_sheet(&mut self, mut with: impl FnMut(&mut Sheet)) {
+        for path in &self.sheets {
+            if let Some(Listing::Documents(documents)) = self
+                .branches
+                .get_mut(path)
+                .map(|branch| &mut branch.listing)
+                && let Some(sheet) = &mut documents.sheet
+            {
+                with(sheet);
+            }
+        }
+    }
+
+    /// Counts what changed of the tables.
+    pub(super) fn sheet_state(&self) -> u64 {
+        let sheets = self.sheets.iter().filter_map(|path| self.sheet(path));
+        sheets.fold(0, |state, sheet| state.wrapping_add(sheet.state()))
+    }
+
+    pub(super) fn sheet(&self, path: &str) -> Option<&Sheet> {
+        match &self.branches.get(path)?.listing {
+            Listing::Documents(documents) => documents.sheet.as_deref(),
+            Listing::Groups(_) => None,
+        }
+    }
+
+    pub(super) fn sheet_mut(&mut self, path: &str) -> Option<&mut Sheet> {
+        match &mut self.branches.get_mut(path)?.listing {
+            Listing::Documents(documents) => documents.sheet.as_deref_mut(),
+            Listing::Groups(_) => None,
+        }
     }
 
     /// The large read that waits for an answer, and the place it would read.

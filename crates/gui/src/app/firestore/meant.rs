@@ -108,8 +108,12 @@ impl AppView {
             Surface::Grid(table) => {
                 let table = table.read(cx);
                 let row = row.or(table.pointed());
-                let (selected, left_out) = if way == Way::Table {
-                    (self.selected_spots(tab), collection.selected_missing())
+                let place = self.table_place(tab, way);
+                let shown = place.and_then(|place| collection.table_of(&place));
+                let (selected, left_out) = if let Some(shown) = shown {
+                    // The state says which: a table that is not in front still shows the rows as
+                    // they were when it was.
+                    shown.documents(Some(shown.selected()))
                 } else {
                     let there = held.documents_among(table.selected());
                     let gone = held.missing_among(table.selected());
@@ -150,8 +154,11 @@ impl AppView {
         // of the table without what is selected there.
         let among = match way {
             Way::Table | Way::Cards => collection.among(&all),
+            Way::Panel(_) => self
+                .table_place(tab, way)
+                .map_or(Among::Picked, |place| collection.among_in(&place, &all)),
             Way::Tree | Way::Json if all_at_once => Among::AllSelected,
-            Way::Tree | Way::Json | Way::Panel(_) => Among::Picked,
+            Way::Tree | Way::Json => Among::Picked,
         };
         let one = match all.as_slice() {
             [one] => Some(one.clone()),

@@ -8,7 +8,7 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::{FieldPath, Value};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::Collection;
+use firecraft_ui_core::app::front::firestore::collection::{Collection, Sort, TableView};
 use firecraft_ui_core::app::front::firestore::many::{Among, Doing, Wish};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::writing::WriteDeed;
@@ -123,8 +123,7 @@ impl AppView {
             None => self
                 .front
                 .firestore
-                .collection(tab)?
-                .laid()
+                .laid_in_use(tab)?
                 .shown_columns()
                 .iter()
                 .map(|column| column.name())
@@ -337,8 +336,10 @@ impl AppView {
             }
             (Way::Tree, Some(row)) => self.node_offers(tab, row, meant, cx),
             (Way::Json, Some(row)) => self.line_offers(tab, row),
-            (Way::Panel(level), Some(row)) => self.line_offers_in(tab, level, row, meant),
-            (Way::Table, None) => self.header_offers(tab, column, cx),
+            (Way::Panel(level), Some(row)) => {
+                self.line_offers_in(tab, level, (row, column), meant, cx)
+            }
+            (Way::Table | Way::Panel(_), None) => self.header_offers(tab, column, cx),
             _ => Vec::new(),
         };
         if offers.is_empty() {
@@ -384,7 +385,7 @@ impl AppView {
             (Some(Way::Tree), Some(row)) => self.node_offers(tab, row, meant.clone(), cx),
             (Some(Way::Json), Some(row)) => self.line_offers(tab, row),
             (Some(Way::Panel(level)), Some(row)) => {
-                self.line_offers_in(tab, level, row, meant.clone())
+                self.line_offers_in(tab, level, (row, &column), meant.clone(), cx)
             }
             _ => Vec::new(),
         };
@@ -408,7 +409,7 @@ impl AppView {
             }
             offers.extend(self.change_offers(tab, meant));
         }
-        if way == Some(Way::Table) {
+        if self.arranged_in(tab).is_some() && way != Some(Way::Cards) {
             let header = self.header_offers(tab, &column, cx);
             offers.extend(self.column_offer(tab, &column, header));
         }
@@ -422,7 +423,7 @@ impl AppView {
         column: &str,
         offers: Vec<Offer>,
     ) -> Option<Offer> {
-        let laid = self.front.firestore.laid(tab)?;
+        let laid = self.front.firestore.laid_in_use(tab)?;
         let columns = laid.shown_columns();
         let name = columns.iter().find(|it| it.name() == column);
         let name = name.map_or_else(|| column.to_owned(), |it| short(&laid.label(it)));
@@ -463,17 +464,18 @@ impl AppView {
     /// those of other columns with them (UX-217).
     fn copy_column_offer(&self, tab: TabId, column: &str, cx: &App) -> Option<Offer> {
         let label = tr!("Copy values of the column…");
+        let way = self.current_way(tab)?;
         let state = self.front.firestore.collection(tab)?;
-        let (rows, everything) = match (self.block_in(tab, cx), self.pane(tab)?.surface(Way::Table))
-        {
+        let (rows, everything) = match (self.block_in(tab, cx), self.pane(tab)?.surface(way)) {
             (Some((_, cells)), _) => (cells.rows, false),
             (None, Some(Surface::Grid(table))) => {
-                (table.read(cx).selected_places(), state.is_all_selected())
+                let table = table.read(cx);
+                (table.selected_places(), table.is_all_selected())
             }
             _ => return None,
         };
         let none = rows.is_empty().then(|| tr!("No row is selected."));
-        let pointed = self.pointed(tab, Way::Table, rows.first().copied().unwrap_or(0))?;
+        let pointed = self.pointed(tab, way, rows.first().copied().unwrap_or(0))?;
         let chosen = vec![column.to_owned()];
         let wanted = self.wanted_columns(pointed, rows, chosen, everything);
         let not_all = state.why_not_all().filter(|_| everything);
@@ -482,15 +484,19 @@ impl AppView {
     }
 
     fn header_offers(&self, tab: TabId, column: &str, cx: &App) -> Vec<Offer> {
-        let Some(collection) = self.front.firestore.collection(tab) else {
+        let collection = self.front.firestore.collection(tab);
+        let place = self.arranged_in(tab);
+        let Some((collection, place)) = collection.zip(place) else {
             return Vec::new();
         };
-        let mut offers = Self::order_offers(tab, collection, column);
-        offers.extend(self.server_order_offer(tab, collection, column));
+        let mut offers = Self::order_offers(tab, collection, &place, column);
+        // The query is of the documents of the tab.
+        if place == *collection.spot() {
+            offers.extend(self.server_order_offer(tab, collection, column));
+        }
         offers.extend(self.layout_offers(tab, column));
-        if let Some(Held::Documents(documents)) =
-            self.pane(tab).and_then(|pane| pane.held(Way::Table))
-        {
+        let way = self.current_way(tab);
+        if let Some(Held::Documents(documents)) = self.pane(tab).and_then(|pane| pane.held(way?)) {
             offers.push(Offer::Line);
             // What is known besides the fields has no path.
             if !matches!(documents.key(column), Some(ColumnKey::Metadata(_))) {
@@ -533,16 +539,19 @@ impl AppView {
 
     /// Sorting the loaded rows by `column` alone, or after the columns that order them already
     /// (UX-202).
-    fn order_offers(tab: TabId, collection: &Collection, column: &str) -> Vec<Offer> {
-        let sort = collection.sort();
+    fn order_offers(tab: TabId, collection: &Collection, place: &Spot, column: &str) -> Vec<Offer> {
+        let Some(table) = collection.table_of(place) else {
+            return Vec::new();
+        };
+        let sort = table.sort();
         let sorted = sort.iter().find(|(sorted, _)| sorted == column);
         let sorted = sorted.map(|(_, down)| *down);
-        let all = collection.is_whole();
-        let change = |change: fn(&mut Collection, &str, bool), down: bool| {
-            let column = column.to_owned();
+        let all = collection.is_whole_in(place);
+        let change = |by: for<'a> fn(&'a str, bool) -> Sort<'a>, down: bool| {
+            let (column, place) = (column.to_owned(), place.clone());
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if let Some(collection) = this.front.firestore.collection_mut(tab) {
-                    change(collection, &column, down);
+                    collection.sort_in(&place, by(&column, down));
                 }
                 this.settle(window, cx);
             }
@@ -557,7 +566,7 @@ impl AppView {
                 (false, false) => tr!("Sort loaded rows only, rising"),
                 (true, false) => tr!("Sort loaded rows only, falling"),
             };
-            let alone = change(|it, name, down| it.sort_loaded(Some((name, down))), down);
+            let alone = change(|name, down| Sort::By(Some((name, down))), down);
             let now = now(down).filter(|_| sort.len() == 1);
             offers.push(Deed::does(label, icon(down), alone).unless(now).into());
         }
@@ -570,19 +579,19 @@ impl AppView {
                     (false, false) => tr!("Sort loaded rows only by this column too, rising"),
                     (true, false) => tr!("Sort loaded rows only by this column too, falling"),
                 };
-                let too = change(|it, name, down| it.sort_loaded_too(name, Some(down)), down);
-                let full = collection.why_not_sorted_too().filter(|_| sorted.is_none());
+                let too = change(|name, down| Sort::Too(name, Some(down)), down);
+                let full = table.why_not_sorted_too().filter(|_| sorted.is_none());
                 let deed = Deed::does(label, icon(down), too);
                 offers.push(deed.unless(now(down)).unless(full).into());
             }
             if sorted.is_some() {
-                let out = change(|it, name, _| it.sort_loaded_too(name, None), false);
+                let out = change(|name, _| Sort::Too(name, None), false);
                 let label = tr!("Take this column out of the order");
                 offers.push(Deed::does(label, None, out).into());
             }
         }
         if !sort.is_empty() {
-            let back = change(|it, _, _| it.sort_loaded(None), false);
+            let back = change(|_, _| Sort::By(None), false);
             offers.push(Deed::does(tr!("Back to the order as read"), None, back).into());
         }
         offers
@@ -932,6 +941,21 @@ impl AppView {
         if !missing {
             offers.extend(Self::copy_document_offers(&pointed, &name));
         }
+        offers.extend(self.row_copies(tab, way, (row, column), &pointed, cx));
+        offers
+    }
+
+    /// Copying the selected rows where `row` is one of them, or else that row alone.
+    pub(super) fn row_copies(
+        &self,
+        tab: TabId,
+        way: Way,
+        (row, column): (usize, &str),
+        pointed: &Pointed,
+        cx: &App,
+    ) -> Vec<Offer> {
+        let mut offers = Vec::new();
+        let pane = self.pane(tab);
         let selected = match pane.and_then(|pane| pane.surface(way)) {
             Some(Surface::Grid(table)) => table.read(cx).selected_places(),
             _ => BTreeSet::new(),
@@ -943,11 +967,15 @@ impl AppView {
             BTreeSet::from([row])
         };
         let count = rows.len();
-        let state = self.front.firestore.collection(tab);
-        let not_all = state
-            .and_then(Collection::why_not_selected)
-            .filter(|_| way == Way::Table && selects);
-        let everything = selects && state.is_some_and(Collection::is_all_selected);
+        let collection = self.front.firestore.collection(tab);
+        let place = self.table_place(tab, way);
+        let everything = collection.zip(place).filter(|(collection, place)| {
+            let table = collection.table_of(place);
+            selects && table.is_some_and(TableView::is_all_selected)
+        });
+        let not_all = everything.as_ref();
+        let not_all = not_all.and_then(|(collection, place)| collection.why_not_all_in(place));
+        let everything = everything.is_some();
         let copies = [
             (tr!("Tab-separated text"), Form::Tabs),
             (tr!("Typed JSON"), Form::Typed),
@@ -983,7 +1011,7 @@ impl AppView {
             count = rows.len()
         );
         let not_all = not_all.filter(|_| everything);
-        let wanted = self.wanted_columns(pointed, rows, chosen, everything);
+        let wanted = self.wanted_columns(pointed.clone(), rows, chosen, everything);
         offers.push(
             self.copy_columns_offer(label, wanted)
                 .unless(not_all)

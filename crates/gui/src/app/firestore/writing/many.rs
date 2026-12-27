@@ -7,7 +7,7 @@ use std::rc::Rc;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{FieldPath, Kind};
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::Collection;
+use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
 use firecraft_ui_core::app::front::firestore::many::{
     Among, Block, Doing, Many, Part, Skip, Wish, left_out_words, too_many,
 };
@@ -26,7 +26,7 @@ use gpui::{
 
 use super::super::super::AppView;
 use super::super::super::offers::{Deed, Offer};
-use super::super::super::parts::{banner, failure, loading, say};
+use super::super::super::parts::{banner, failure, loading, say, short_name};
 use super::super::query::inputs::source;
 use super::super::tab::read;
 use super::dialogs::{NAMED, answers, listed};
@@ -208,6 +208,14 @@ pub(super) fn question_words(doing: Doing, count: usize) -> String {
     }
 }
 
+/// That all documents are of the collection at `path`, which is below a document.
+pub(super) fn all_of(path: &str) -> String {
+    tr!(
+        "All are of the collection {collection}.",
+        collection = short_name(path)
+    )
+}
+
 /// The title of the dialog, and which documents it is about.
 pub(super) fn words(many: &Many) -> (String, String, Tone) {
     let title = match many.doing {
@@ -240,6 +248,10 @@ pub(super) fn words(many: &Many) -> (String, String, Tone) {
                     sent before you agree below.",
             count = count
         ),
+    };
+    let about = match many.below() {
+        Some(place) if count > 1 => format!("{about} {}", all_of(&place)),
+        _ => about,
     };
     let about = match left_out_words(many.without_document) {
         Some(left_out) => format!("{about} {left_out}"),
@@ -760,11 +772,10 @@ impl AppView {
     ) -> Option<Offer> {
         let first = spots.first()?;
         let writing = &self.front.firestore.writing;
-        let collection = self.front.firestore.collection(tab);
         // What stands for everything leaves out no document in silence (SEC-061).
-        let not_all = collection
-            .filter(|_| among.is_everything())
-            .and_then(Collection::why_not_all);
+        let not_all = among.is_everything();
+        let not_all = not_all.then(|| self.why_not_all_of(tab, spots)).flatten();
+        let place = self.chosen_in(tab, spots);
         let too_many = too_many(count);
         // What cannot be chosen names no documents.
         let named = if too_many.is_some() { &[] } else { spots };
@@ -801,6 +812,18 @@ impl AppView {
                 other: "At each of the {count} selected paths",
                 count = count
             ),
+            Among::Picked | Among::AllSelected if place.is_some() => tr!(
+                one: "In the {count} selected document of {collection}",
+                other: "In the {count} selected documents of {collection}",
+                count = count,
+                collection = place.unwrap_or_default()
+            ),
+            Among::Loaded if place.is_some() => tr!(
+                one: "In the {count} loaded document of {collection}",
+                other: "In the {count} loaded documents of {collection}",
+                count = count,
+                collection = place.unwrap_or_default()
+            ),
             Among::Picked | Among::AllSelected => tr!(
                 one: "In the {count} selected document",
                 other: "In the {count} selected documents",
@@ -825,13 +848,22 @@ impl AppView {
         Some(deed.inner(inner).into())
     }
 
-    /// How many documents are loaded in `tab`, without the paths at which there is none, and
-    /// where they are, in the order they are shown; only the first when they are too many to be
-    /// changed in one step.
+    /// How many documents are loaded in `tab`, in the panels in the one in use, without the paths at
+    /// which there is none, and where they are, in the order they are shown; only the first when
+    /// they are too many to be changed in one step.
     pub(in crate::app::firestore) fn loaded_spots(&self, tab: TabId) -> (usize, Vec<Spot>) {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return (0, Vec::new());
         };
+        if collection.looks.view == DataView::Panels {
+            let table = collection.table_in_use();
+            let (mut spots, _) = table.map_or_else(Default::default, |it| it.documents(None));
+            let count = spots.len();
+            if too_many(count).is_some() {
+                spots.truncate(1);
+            }
+            return (count, spots);
+        }
         let count = collection.documents_shown();
         let named = if too_many(count).is_some() { 1 } else { count };
         let order = collection.order().iter();

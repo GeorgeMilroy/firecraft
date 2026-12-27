@@ -321,7 +321,7 @@ impl AppView {
                 self.change_settings(|it| it.record_preview = preview, window, cx);
             }
             Of::Tab(tab) => {
-                let how = Reading::Arrange(tab, Arrange::Preview(preview));
+                let how = Reading::Arrange(tab, None, Arrange::Preview(preview));
                 self.perform(Action::Firestore(how), window, cx);
             }
         }

@@ -239,7 +239,7 @@ impl AppView {
             return;
         }
         if self.front.firestore.collection(tab).is_some() {
-            let arrange = Reading::Arrange(tab, Arrange::NameWidth(width));
+            let arrange = Reading::Arrange(tab, None, Arrange::NameWidth(width));
             self.perform(Action::Firestore(arrange), window, cx);
             return;
         }

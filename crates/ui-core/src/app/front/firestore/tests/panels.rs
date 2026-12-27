@@ -760,6 +760,10 @@ mod the_panels_of_a_tab {
         let shown = panels(&mut rig, tab).shown_panels();
         let unread: Vec<_> = shown.panels.iter().map(|panel| panel.unread).collect();
         assert_eq!(unread, [0, 0, 1]);
+        // It is said of the panel in use.
+        panels(&mut rig, tab).focus_panel(2);
         assert!(panels(&mut rig, tab).why_not_all().is_some());
+        panels(&mut rig, tab).focus_panel(0);
+        assert!(panels(&mut rig, tab).why_not_all().is_none());
     }
 }

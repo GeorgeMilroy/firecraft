@@ -60,7 +60,7 @@ use firecraft_model::firestore::{DatabaseName, Edition, Map};
 use firecraft_ports::LocalTimeFormat;
 
 use self::asking::{Asking, Then, ids_in, place_of};
-use self::collection::{Answered, Arranges, Collection, DataView, Kept, Laid, TreeDeed};
+use self::collection::{Answered, Arranges, Collection, DataView, Item, Kept, Laid, TreeDeed};
 use self::columns::{Arrange, Layouts};
 use self::counting::Counts;
 use self::databases::Databases;
@@ -159,8 +159,9 @@ pub enum Reading {
     RunFilter(TabId),
     /// Adds the order by a column, downwards when true, to the query, and runs it (UX-103).
     SortOnServer(TabId, Vec<SortKey>),
-    /// Arranges the columns of a tab's table. Reads no document (UX-101).
-    Arrange(TabId, Arrange),
+    /// Arranges the columns of the table of a collection in a tab, or without one of the table of
+    /// the tab. Reads no document (UX-101).
+    Arrange(TabId, Option<Spot>, Arrange),
     /// What is asked of the saved views. Reads no document (UX-213).
     Views(ViewDeed),
     /// Has the counts, sums and averages of the query calculated.
@@ -974,6 +975,34 @@ impl Firestore {
         self.collection(tab).map(Collection::laid).or_else(several)
     }
 
+    /// The columns of the table that is in use in `tab`: in the panels that of the one in use, and
+    /// none when that holds no documents.
+    #[must_use]
+    pub fn laid_in_use(&self, tab: TabId) -> Option<Laid<'_>> {
+        match self.collection(tab) {
+            Some(collection) => Some(collection.table_in_use()?.laid()),
+            None => self.laid(tab),
+        }
+    }
+
+    /// The columns of the table of the collection at `spot` in `tab`; without one of the table of
+    /// the tab.
+    fn laid_at(&self, tab: TabId, spot: Option<&Spot>) -> Option<Laid<'_>> {
+        match spot {
+            Some(spot) => Some(self.collection(tab)?.table_of(spot)?.laid()),
+            None => self.laid(tab),
+        }
+    }
+
+    fn arranges_at(&mut self, tab: TabId, spot: Option<&Spot>) -> Option<&mut dyn Arranges> {
+        let own = self.collection(tab).map(Collection::spot);
+        let Some(spot) = spot.filter(|spot| Some(*spot) != own) else {
+            return self.arranges(tab);
+        };
+        let sheet = self.collection_mut(tab)?.sheet_mut(spot.path()?)?;
+        Some(sheet)
+    }
+
     fn arranges(&mut self, tab: TabId) -> Option<&mut dyn Arranges> {
         if let Some(several) = self.results.get_mut(&tab) {
             return Some(several);
@@ -986,24 +1015,51 @@ impl Firestore {
 
     /// Gives every table the layout of its pattern, and has remembered what the user changed.
     fn lay_out(&mut self, engine: &Reader) {
-        let collections = self.tabs.values_mut().filter_map(|content| match content {
-            Content::Collection(collection) => Some(&mut **collection as &mut dyn Arranges),
-            Content::Document(_) => None,
-        });
-        let results = self.results.values_mut().filter(|it| it.is_loaded());
-        let tables = collections.chain(results.map(|it| it as &mut dyn Arranges));
-        let tables: Vec<_> = tables.filter_map(|it| Some((it.pattern()?, it))).collect();
-        let used = tables.iter().map(|(of, _)| of.clone()).collect();
+        let mut used = HashSet::new();
+        for content in self.tabs.values_mut() {
+            if let Content::Collection(collection) = content {
+                collection.open_sheets();
+                collection.each_table(|table| used.extend(table.pattern()));
+            }
+        }
+        let results = self.results.values().filter(|it| it.is_loaded());
+        used.extend(results.filter_map(Arranges::pattern));
         for failed in self.layouts.follow(engine, used) {
             self.writing.warn(failed);
         }
-        for (pattern, table) in tables {
-            if let Some((version, layout)) = self.layouts.get(&pattern)
+        self.lay_as_known();
+    }
+
+    /// Gives every table the layout of its pattern, as far as that is known.
+    fn lay_as_known(&mut self) {
+        let layouts = &self.layouts;
+        let mut lay = |table: &mut dyn Arranges| {
+            if let Some(pattern) = table.pattern()
+                && let Some((version, layout)) = layouts.get(&pattern)
                 && table.lacks_layout(&pattern, version)
             {
                 table.take_layout(pattern, version, layout.cloned());
             }
+        };
+        for content in self.tabs.values_mut() {
+            if let Content::Collection(collection) = content {
+                collection.each_table(&mut lay);
+            }
         }
+        for result in self.results.values_mut().filter(|it| it.is_loaded()) {
+            lay(result);
+        }
+    }
+
+    /// Chooses `item` in a panel of `tab` ([`Collection::choose_in_panel`]). The panel after it is
+    /// laid out as its collection is remembered.
+    pub fn choose_in_panel(&mut self, tab: TabId, level: usize, item: Option<Item>) -> bool {
+        let Some(collection) = self.collection_mut(tab) else {
+            return false;
+        };
+        let asks = collection.choose_in_panel(level, item);
+        self.lay_as_known();
+        asks
     }
 
     // ----- the saved views ----------------------------------------------------------------------
@@ -1589,14 +1645,14 @@ impl Firestore {
                     self.begin(engine, Then::Run(tab));
                 }
             }
-            Reading::Arrange(tab, how) => {
-                if let Some(laid) = self.laid(tab)
+            Reading::Arrange(tab, spot, how) => {
+                if let Some(laid) = self.laid_at(tab, spot.as_ref())
                     && let Some(change) = laid.arranged_as(how)
                 {
                     // The columns of a saved view are the tab's own (UX-101), and those of rows of
                     // several patterns.
                     let own = laid.is_own();
-                    let Some(table) = self.arranges(tab) else {
+                    let Some(table) = self.arranges_at(tab, spot.as_ref()) else {
                         return false;
                     };
                     table.be_settled();
@@ -1728,11 +1784,11 @@ impl Firestore {
             Reading::Write(deed) => {
                 // An offer that was made for everything stays one, whatever is selected by now.
                 let all_of = match &deed {
-                    WriteDeed::Delete(tab, _, among, _) => Some((*tab, *among)),
-                    WriteDeed::ChangeMany(tab, wish) => Some((*tab, wish.among)),
+                    WriteDeed::Delete(tab, spots, among, _) => Some((*tab, *among, spots)),
+                    WriteDeed::ChangeMany(tab, wish) => Some((*tab, wish.among, &wish.spots)),
                     _ => None,
                 };
-                let all_of = all_of.filter(|(_, among)| among.is_everything());
+                let all_of = all_of.filter(|(_, among, _)| among.is_everything());
                 if all_of.is_some() || matches!(deed, WriteDeed::Answer(..)) {
                     // What has arrived decides, though it was not drawn yet (SEC-061).
                     if self.take_in(engine) {
@@ -1740,7 +1796,7 @@ impl Firestore {
                     }
                     self.judge_everything();
                 }
-                let all = all_of.and_then(|(tab, _)| self.loaded(tab));
+                let all = all_of.and_then(|(tab, _, spots)| self.loaded(tab, spots));
                 if all_of.is_some() && all.is_none() {
                     // Without its result it cannot be judged.
                     self.writing.say(Status::Warning, writing::not_shown());
@@ -1858,20 +1914,27 @@ impl Firestore {
         }
     }
 
-    /// Everything that `tab` holds, and what is said of that now.
-    fn loaded(&self, tab: TabId) -> Option<Everything> {
+    /// Everything that `tab` holds of the collection that `documents` were chosen in, and what is
+    /// said of that now.
+    fn loaded(&self, tab: TabId, documents: &[Spot]) -> Option<Everything> {
         let collection = self.collection(tab)?;
+        let at = collection.place_of_all(documents);
         Some(Everything {
             tab,
-            at: collection.spot().clone(),
-            why: collection.why_not_all(),
+            why: collection.why_not_all_in(&at),
+            of: collection.spot().clone(),
+            at,
         })
     }
 
     /// What to know before `question` deletes documents of a table that hides some of their fields.
     #[must_use]
     pub fn hidden_note(&self, question: &writing::Question) -> Option<String> {
-        let hidden = self.laid(question.deletes_in()?)?.hidden_columns();
+        let tab = question.deletes_in()?;
+        let place = self
+            .collection(tab)
+            .map(|collection| collection.place_of_paths(&question.paths));
+        let hidden = self.laid_at(tab, place.as_ref())?.hidden_columns();
         (hidden > 0).then(|| {
             tr!(
                 one: "The field in the {count} column that is hidden here is deleted too.",
@@ -1887,8 +1950,8 @@ impl Firestore {
         let mut writing = std::mem::take(&mut self.writing);
         writing.judge(|all| {
             let collection = self.collection(all.tab);
-            let collection = collection.filter(|it| *it.spot() == all.at);
-            collection.and_then(Collection::why_not_all)
+            let collection = collection.filter(|it| *it.spot() == all.of);
+            collection.and_then(|it| it.why_not_all_in(&all.at))
         });
         self.writing = writing;
     }
@@ -2442,6 +2505,7 @@ mod tests {
     mod several_filtered;
     mod several_followed;
     mod several_returned;
+    mod sheets;
     mod sorting;
     mod tabs;
     mod unread;
@@ -3706,6 +3770,7 @@ mod tests {
         let key = ColumnKey::Field(FieldPath::of(SECRET).unwrap());
         rig.read(Reading::Arrange(
             first,
+            None,
             Arrange::Width(key.clone(), Some(90.0)),
         ));
         let action = Action::Firestore(Reading::Open(rig.root().at(&path)));
@@ -3715,7 +3780,10 @@ mod tests {
             format!("{:?}", rig.front.firestore.listed(&rig.root())),
             format!("{:?}", rig.front.firestore.collection(first).unwrap().looks),
             format!("{action:?}"),
-            format!("{:?}", Reading::Arrange(first, Arrange::Hide(key, true))),
+            format!(
+                "{:?}",
+                Reading::Arrange(first, None, Arrange::Hide(key, true))
+            ),
         ];
         for form in forms {
             assert!(!form.contains(SECRET), "{form}");

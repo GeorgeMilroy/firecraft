@@ -524,8 +524,10 @@ pub enum Event {
     Block,
     /// Enter, F2 or a double click on this cell: open or edit it.
     Opened { row: usize, column: SharedString },
-    /// A press or Space on this row of a [list](Table::list).
+    /// A press on this row of a [list](Table::list).
     Chosen(usize),
+    /// Space on this row of a list, or a press with Ctrl or Command: choose it, or not any more.
+    Turned(usize),
     /// The mark at the end of a value that does not fit was pressed: show it whole.
     Expand { row: usize, column: SharedString },
     /// Shift+Space on this cell, or a press on it with Alt (Option on macOS): show the row, or
@@ -863,6 +865,8 @@ pub struct Table {
     data: bool,
     /// Lines are drawn between its rows and its columns.
     ruled: bool,
+    /// Another table is in use beside it.
+    muted: bool,
     /// Across and down.
     offset: (f64, f64),
     active: Place,
@@ -928,6 +932,7 @@ impl Table {
             pressed_once: None,
             data: false,
             ruled: true,
+            muted: false,
             offset: (0.0, 0.0),
             active: Place {
                 row: Some(0),
@@ -1028,7 +1033,7 @@ impl Table {
     }
 
     /// Shows a list to choose one row from, without a header. A press and Space tell the view of the
-    /// row with [`Event::Chosen`], and the view says which one is chosen, with
+    /// row with [`Event::Chosen`] and [`Event::Turned`], and the view says which one is chosen, with
     /// [`Self::set_selection`]. Left and Right are the view's.
     #[must_use]
     pub fn list(mut self) -> Self {
@@ -1046,6 +1051,14 @@ impl Table {
     pub fn data(mut self) -> Self {
         self.data = true;
         self
+    }
+
+    /// Whether what is selected is drawn as that of a table that nothing is done with now.
+    pub fn set_muted(&mut self, muted: bool, cx: &mut Context<Self>) {
+        if self.muted != muted {
+            self.muted = muted;
+            cx.notify();
+        }
     }
 
     /// Whether lines are drawn between the rows and the columns (UX-212).
@@ -1904,7 +1917,7 @@ impl Table {
             ("space", Some(row)) if shift && self.peeks => {
                 cx.emit(Event::Peek { row, column: id });
             }
-            ("space", Some(row)) if self.list => cx.emit(Event::Chosen(row)),
+            ("space", Some(row)) if self.list => cx.emit(Event::Turned(row)),
             ("space", Some(row)) if shift => self.select_range(row, cx),
             ("space", Some(row)) => self.toggle(row, cx),
             ("enter" | "f2", Some(row)) => cx.emit(Event::Opened { row, column: id }),
@@ -2025,7 +2038,11 @@ impl Table {
                     column: self.column_id(column),
                 });
             } else if event.click_count == 1 {
-                cx.emit(Event::Chosen(row));
+                cx.emit(if keys::command(held) {
+                    Event::Turned(row)
+                } else {
+                    Event::Chosen(row)
+                });
             }
             return;
         }
@@ -2635,7 +2652,9 @@ impl Draw<'_> {
                 el.border_b(theme.hairline).border_color(c.border)
             })
             .map(|el| {
-                if selected {
+                if selected && self.table.muted {
+                    el.bg(c.hover)
+                } else if selected {
                     el.bg(c.selected)
                 } else {
                     el.hover(move |style| style.bg(c.hover))
@@ -2670,7 +2689,11 @@ impl Draw<'_> {
                         .top_0()
                         .bottom_0()
                         .w(theme.stripe)
-                        .bg(c.accent),
+                        .bg(if self.table.muted {
+                            c.text_muted
+                        } else {
+                            c.accent
+                        }),
                 )
             })
     }

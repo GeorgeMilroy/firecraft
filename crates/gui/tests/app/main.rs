@@ -75,6 +75,7 @@ mod several_columns;
 mod several_filtered;
 mod several_finding;
 mod several_totals;
+mod sheets;
 mod shell;
 mod showing;
 mod standing;

@@ -92,6 +92,11 @@ impl Links {
         if ![wire!("http"), wire!("https")].contains(&url.scheme()) || url.host_str().is_none() {
             return;
         }
+        // What is opened is longer than what was found where its letters have to be encoded.
+        if is_long_link(url.as_str()) {
+            self.problem = Some(said(long_link_words()));
+            return;
+        }
         self.last = self.last.wrapping_add(1);
         self.problem = None;
         self.asked = Some(Asked::new(self.last, url, text));
@@ -276,5 +281,20 @@ mod tests {
             links.ask(&text);
             assert!(links.asked().is_none() && links.problem.is_none());
         }
+    }
+
+    #[test]
+    fn an_address_that_grows_too_long_as_it_is_opened_is_refused_too() {
+        covers!("SEC-032");
+        let of = |count: usize| format!("https://example.com/{}", "\u{3042}".repeat(count));
+        let mut links = Links::default();
+        links.ask(&of(400));
+        assert!(links.asked().is_some() && links.problem.is_none());
+        links.leave();
+        let text = of(4_000);
+        assert!(text.chars().count() < LINK_CHARACTERS);
+        links.ask(&text);
+        assert!(links.asked().is_none());
+        assert_eq!(links.problem.unwrap().message, long_link_words());
     }
 }

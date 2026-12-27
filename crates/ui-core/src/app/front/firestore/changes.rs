@@ -104,6 +104,11 @@ impl Changes {
         self.bytes = 0;
     }
 
+    /// One of them is not known: what is read from here on is read as it is now.
+    pub(super) const fn lose(&mut self) {
+        self.lost = true;
+    }
+
     /// Those of the documents that `rows` are of, by their places. The rows are told apart by their
     /// ID first, without the path of each being made.
     pub(super) fn among<'a>(

@@ -721,7 +721,9 @@ impl Firestore {
             Now::Gone(was) => (None, was),
             Now::Read => {
                 let shown = self.tabs.values().any(|content| match content {
-                    Content::Collection(collection) => collection.knows(&spot, &path),
+                    Content::Collection(collection) => {
+                        collection.knows(&spot, &path) || collection.awaits(&spot)
+                    }
                     Content::Document(document) => *document.spot() == spot,
                 });
                 let shown = shown || self.results.values().any(|it| it.knows(&spot));
@@ -733,6 +735,14 @@ impl Firestore {
                         this,
                         path,
                     });
+                }
+                return;
+            }
+            Now::Unread => {
+                for content in self.tabs.values_mut() {
+                    if let Content::Collection(collection) = content {
+                        collection.lost(&spot);
+                    }
                 }
                 return;
             }

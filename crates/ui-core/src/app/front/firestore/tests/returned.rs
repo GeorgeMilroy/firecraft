@@ -14,6 +14,7 @@ mod a_later_page {
     use crate::app::front::firestore::writing::{Answer, WriteDeed};
     use crate::data_views::editors::Draft;
     use crate::data_views::rows::Mark;
+    use crate::status::Status;
     use crate::tokens::data::REMEMBERED_CHANGES;
 
     /// What a row says: its ID, its number and its mark.
@@ -405,5 +406,64 @@ mod a_later_page {
             assert!(rig.row_in(tab, "u0062-new").is_none());
         }
         assert_eq!(rig.ids(tab).len(), 150);
+    }
+
+    /// Saves `n` of u0061 while its page is out. The answer of the save is lost, and another client
+    /// adds a field right after it, so that what the document is now must be read: as the last of
+    /// the requests that are `answered`, or in vain when it is one more.
+    fn saved_while_out(answered: Option<usize>) -> (Rig, TabId) {
+        let (mut rig, tab) = two_pages();
+        let edit = rig.edit(tab, &rig.root().at("users/u0061"));
+        rig.types(edit, "n", whole("7777"));
+        rig.read(Reading::PreviousInTab(tab));
+        let theirs = json!({"n": {"integerValue": "7777"}, "more": {"booleanValue": true}});
+        *rig.network.lost.lock().unwrap() = Some(true);
+        *rig.network.between.lock().unwrap() = Some((String::from("users/u0061"), theirs));
+        if let Some(answered) = answered {
+            rig.refuse_after(answered);
+        }
+        rig.send(edit);
+        rig.wait();
+        assert_eq!(
+            rig.held("users/u0061").unwrap()["n"]["integerValue"],
+            "7777"
+        );
+        (rig, tab)
+    }
+
+    #[test]
+    fn a_change_whose_outcome_had_to_be_read_is_on_the_page_that_was_out() {
+        covers!("FS-205", "FS-044");
+        let (mut rig, tab) = saved_while_out(None);
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(
+            number(rig.row_in(tab, "u0061")),
+            Some(Value::Integer(7_777))
+        );
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        let mut rows = collection.rows().iter();
+        let row = rows.find(|row| row.id == "u0061").unwrap();
+        assert!(
+            row.fields.get("more").is_some(),
+            "as the other client left it"
+        );
+        assert!(collection.read_times().unwrap().1.is_none());
+    }
+
+    #[test]
+    fn a_change_whose_outcome_could_not_be_read_has_the_next_page_read_now() {
+        covers!("FS-205", "FS-011");
+        // The save, sent again, and the look at what became of it are answered.
+        let (mut rig, tab) = saved_while_out(Some(3));
+        let warned = rig.news();
+        assert!(warned.iter().any(|it| it.status == Status::Warning));
+        rig.answer_all();
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(
+            number(rig.row_in(tab, "u0061")),
+            Some(Value::Integer(7_777))
+        );
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert!(collection.read_times().unwrap().1.is_some());
     }
 }

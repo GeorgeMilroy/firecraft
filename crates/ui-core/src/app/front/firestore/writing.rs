@@ -853,8 +853,10 @@ pub(super) enum Now {
     /// It is not there, with when the version that was deleted was written, as far as that is known.
     /// What is read of a later one is another document.
     Gone(Option<Timestamp>),
-    /// It was changed and is read once where it is shown.
+    /// It was changed and is read once where it is shown, or can still come as it was.
     Read,
+    /// That did not succeed: nobody knows what it is.
+    Unread,
 }
 
 pub(super) struct Landed {
@@ -2873,20 +2875,22 @@ impl Writing {
             } = what;
             ended = true;
             let now = result.map(|output| version_in(&output, &this));
-            if let Ok(Ok(now)) = now {
-                self.landed.push(Landed {
-                    spot,
-                    to,
-                    this,
-                    path,
-                    now: now.map_or(Now::Gone(None), Now::Is),
-                });
+            let now = if let Ok(Ok(now)) = now {
+                now.map_or(Now::Gone(None), Now::Is)
             } else {
                 self.say(
                     Status::Warning,
                     tr!("The change was made, but a document could not be read again. Refresh to see it."),
                 );
-            }
+                Now::Unread
+            };
+            self.landed.push(Landed {
+                spot,
+                to,
+                this,
+                path,
+                now,
+            });
         }
         while self.reading.len() < READ_AGAIN_AT_A_TIME
             && let Some(what) = self.to_read.pop_front()

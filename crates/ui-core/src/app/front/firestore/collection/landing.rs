@@ -153,6 +153,27 @@ impl Collection {
             && (of_group || above == Some(&self.spot))
     }
 
+    /// Whether the document at `spot`, which is not shown, can come with a page that was, or is to
+    /// be, read before it was changed.
+    pub(in crate::app::front::firestore) fn awaits(&self, spot: &Spot) -> bool {
+        self.may_hold(spot) && (self.running.is_some() || self.shown.remembers())
+    }
+
+    /// The document at `spot` was changed, and what it is now could not be read: the pages that
+    /// follow are read as it is now.
+    pub(in crate::app::front::firestore) fn lost(&mut self, spot: &Spot) {
+        if !self.awaits(spot) {
+            return;
+        }
+        if let Some(coming) = &mut self.coming {
+            coming.changes.lose();
+        }
+        self.shown.changes.lose();
+        if self.running.is_none() {
+            self.shown.settle_changes();
+        }
+    }
+
     fn put_in_place(
         &mut self,
         at: Option<usize>,

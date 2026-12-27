@@ -146,6 +146,9 @@ pub enum Reading {
     PreviousInTab(TabId),
     /// Loads what is below the documents in the tree of a tab, or stops that (UX-110, UX-208).
     Tree(TabId, TreeDeed),
+    /// Loads what comes next in the panel at this level of a tab: its first page, one more, or the
+    /// one that did not come (UX-214). [`TreeDeed::Stop`] stops it.
+    Panel(TabId, usize),
     /// Asks once more for a read that was refused, stopped or not agreed to.
     Again(TabId),
     Stop(TabId),
@@ -1536,6 +1539,11 @@ impl Firestore {
                     self.writing.say(Status::Info, said);
                 }
             }
+            Reading::Panel(tab, level) => {
+                if let Some(collection) = self.collection_mut(tab) {
+                    collection.load_panel(&of_tab(tab), level);
+                }
+            }
             Reading::Again(tab) => match self.tabs.get_mut(&tab) {
                 Some(Content::Collection(collection)) => collection.again(&of_tab(tab)),
                 _ => self.refresh(engine, workspace, tab),
@@ -2408,6 +2416,7 @@ mod tests {
     mod many;
     mod marked;
     mod metadata;
+    mod panels;
     mod pasting;
     mod peeking;
     mod placed;

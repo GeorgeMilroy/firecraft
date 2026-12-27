@@ -284,6 +284,12 @@ tables! {
             "firestore.documents.list",
         ]),
         Reading::Tree(..) => In("of_tree"),
+        // The first panel goes on with the documents of the tab.
+        Reading::Panel(..) => Commands(&[
+            "firestore.collections.list",
+            "firestore.documents.list",
+            "firestore.documents.query",
+        ]),
         Reading::PreviousInTab(_) => InterfaceOnly(SHOWS),
         Reading::Run(_)
         | Reading::RunFilter(_)

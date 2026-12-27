@@ -10,6 +10,7 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::Edition;
 
 use super::arranged::Arranges as _;
+use super::panels::Panels;
 use super::{Collection, Kept, Outlook, Source};
 use crate::app::front::firestore::columns::pattern;
 use crate::app::front::firestore::query::local::Together;
@@ -75,6 +76,8 @@ impl Collection {
         self.looks.as_table = looked.as_table;
         self.looks.previews = looked.previews;
         self.looks.section = looked.section;
+        self.panels = Panels::at(&looked.panels);
+        self.redraw_tree();
         self.arranged.forget_own();
         self.lay(looked.columns);
         self.sort_by(looked.sort);

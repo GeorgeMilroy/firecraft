@@ -212,6 +212,7 @@ ways! {
         Reading::MoreInTab(_) => In("reading"),
         Reading::ShowMissing(..) => In("reading"),
         Reading::Tree(..) => Carries("of_tree"),
+        Reading::Panel(..) => In("panels"),
         Reading::PreviousInTab(_) => In("reading"),
         Reading::Run(_) => In("query"),
         Reading::RunFilter(_) => In("query"),

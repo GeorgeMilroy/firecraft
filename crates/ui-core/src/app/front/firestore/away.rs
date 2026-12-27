@@ -91,6 +91,7 @@ impl Firestore {
             | Reading::Refresh(tab)
             | Reading::MoreInTab(tab)
             | Reading::Tree(tab, TreeDeed::Load(_) | TreeDeed::GoOn(true))
+            | Reading::Panel(tab, _)
             | Reading::ShowMissing(tab, _)
             | Reading::Run(tab)
             | Reading::RunFilter(tab)

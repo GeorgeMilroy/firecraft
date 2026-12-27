@@ -191,6 +191,7 @@ const fn name_of(view: DataView) -> &'static str {
         DataView::Table => wire!("table"),
         DataView::Tree => wire!("tree"),
         DataView::Json => wire!("json"),
+        DataView::Panels => wire!("panels"),
     }
 }
 
@@ -311,6 +312,7 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
             .into_iter()
             .find(|section| own(DETAILS) == Some(name_of_section(*section)))
             .unwrap_or_default(),
+        panels: Arc::default(),
         sort: sort_from(&state.sort),
         columns: with_tree(from_json(&state.columns), preview.as_ref()).filter(is_arranged),
         saved: None,
@@ -547,6 +549,7 @@ fn without_rows(looked: &Outlook) -> Arc<Outlook> {
         as_table: looked.as_table,
         previews: looked.previews,
         section: looked.section,
+        panels: Arc::clone(&looked.panels),
     })
 }
 

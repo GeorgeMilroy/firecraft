@@ -658,6 +658,8 @@ mod a_connection_that_cannot_be_read {
                 Reading::Calculate(tab),
                 Reading::CountShown(tab),
                 Reading::ChooseTargets(tab),
+                Reading::Panel(tab, 0),
+                Reading::Panel(tab, 1),
                 Reading::ShowMissing(tab, true),
                 Reading::Count(users.clone()),
                 Reading::Open(users.at("teams")),

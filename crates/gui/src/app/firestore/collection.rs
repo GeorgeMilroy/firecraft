@@ -41,6 +41,7 @@ const fn icon_of(view: DataView) -> Icon {
         DataView::Table => Icon::Table,
         DataView::Tree => Icon::ListTree,
         DataView::Json => Icon::Braces,
+        DataView::Panels => Icon::Columns2,
     }
 }
 
@@ -49,6 +50,7 @@ const fn id_of(view: DataView) -> &'static str {
         DataView::Table => "table",
         DataView::Tree => "tree",
         DataView::Json => "json",
+        DataView::Panels => "panels",
     }
 }
 

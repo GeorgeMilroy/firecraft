@@ -370,13 +370,26 @@ impl Branch {
         }
     }
 
-    /// What the tree shows of it at `node`.
-    fn show(&self, node: &NodePath, into: &mut LoadedChildren) {
-        let ending = match &self.failed {
+    /// What stands after what is listed.
+    fn ending(&self) -> Option<Tail> {
+        match &self.failed {
             _ if self.running.is_some() || self.asks.is_some() => Some(Tail::Loading),
             Some(why) => Some(Tail::Failed(why.clone())),
             None => self.next.is_some().then_some(Tail::More),
-        };
+        }
+    }
+
+    /// How many documents arrived here that cannot be read (SEC-061).
+    const fn unread(&self) -> u64 {
+        match &self.listing {
+            Listing::Documents(documents) => documents.unread,
+            Listing::Groups(_) => 0,
+        }
+    }
+
+    /// What the tree shows of it at `node`.
+    fn show(&self, node: &NodePath, into: &mut LoadedChildren) {
+        let ending = self.ending();
         if !self.read {
             match ending {
                 Some(Tail::Loading) => into.set(node.clone(), Lazy::Loading),
@@ -430,7 +443,7 @@ pub(super) fn tops_of<'a>(paths: impl Iterator<Item = &'a str>) -> Tops<'a> {
 }
 
 /// Why something was not loaded, in one line.
-fn said(report: &ErrorReport) -> String {
+pub(super) fn said(report: &ErrorReport) -> String {
     let why = report.next_step.trim_end_matches('.');
     if why.is_empty() {
         tr!("the request was refused")
@@ -470,6 +483,15 @@ impl Below {
     /// Whether everything directly below `path` was loaded.
     pub(super) fn is_whole(&self, path: &str) -> bool {
         self.branches.get(path).is_some_and(Branch::is_whole)
+    }
+
+    /// Whether a page was answered below `path`, what stands after what is listed there, and how
+    /// many documents of it cannot be read.
+    pub(super) fn standing(&self, path: &str) -> (bool, Option<Tail>, u64) {
+        let branch = self.branches.get(path);
+        branch.map_or((false, None, 0), |branch| {
+            (branch.read, branch.ending(), branch.unread())
+        })
     }
 
     /// How many are listed directly below `path`.
@@ -696,10 +718,7 @@ impl Below {
 
     /// How many documents arrived that cannot be read here (SEC-061).
     pub(super) fn unread(&self) -> u64 {
-        let unread = self.branches.values().map(|branch| match &branch.listing {
-            Listing::Documents(documents) => documents.unread,
-            Listing::Groups(_) => 0,
-        });
+        let unread = self.branches.values().map(Branch::unread);
         unread.fold(0, u64::saturating_add)
     }
 

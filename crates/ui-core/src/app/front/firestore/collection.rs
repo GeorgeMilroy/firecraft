@@ -7,6 +7,7 @@ mod below;
 mod expanding;
 mod landing;
 mod loaded;
+mod panels;
 mod viewed;
 
 use std::cell::RefCell;
@@ -38,6 +39,10 @@ pub use self::expanding::{Expansion, TreeDeed};
 pub(super) use self::loaded::Tally;
 use self::loaded::{Lens, Loaded};
 pub use self::loaded::{Ordered, Rows};
+use self::panels::Panels;
+pub use self::panels::{
+    Item, Panel, PanelItem, PanelOf, PanelPath, PanelView, PanelsSeen, ShownPanels,
+};
 use super::counting::counted;
 use super::document::Section;
 use super::halted::Halted;
@@ -73,9 +78,12 @@ pub enum DataView {
     Table,
     Tree,
     Json,
+    /// A path in adjacent panels (UX-214).
+    Panels,
 }
 
 impl DataView {
+    /// Those that the interface offers.
     pub const ALL: [Self; 3] = [Self::Table, Self::Tree, Self::Json];
 
     #[must_use]
@@ -84,6 +92,7 @@ impl DataView {
             Self::Table => tr!("Table"),
             Self::Tree => tr!("Tree"),
             Self::Json => tr!("JSON"),
+            Self::Panels => tr!("Panels"),
         }
     }
 }
@@ -373,6 +382,8 @@ pub(super) struct Outlook {
     pub sort: Vec<SortKey>,
     /// The layout of the columns, when the user arranged them.
     pub columns: Option<ColumnLayout>,
+    /// What is chosen in the panels (UX-214).
+    pub panels: Arc<PanelPath>,
     /// The name of the saved view that is applied (UX-213). The columns are the tab's own then.
     pub saved: Option<Arc<str>>,
 }
@@ -387,6 +398,8 @@ pub(super) struct Kept {
     by: Source,
     runs: Runs,
     looked: Arc<Outlook>,
+    /// With the filters of the panels, which `looked` has not.
+    panels: Panels,
     details: Option<bool>,
 }
 
@@ -477,6 +490,7 @@ pub struct Collection {
     expanding: Option<Expanding>,
     /// Counts the changes of what is below the documents.
     tree_revision: u64,
+    panels: Panels,
     /// More of a page is there than was taken in.
     behind: bool,
     /// Rows that others took the place of, which are let go a part at a time.
@@ -552,6 +566,7 @@ impl Kept {
             opened,
             by,
             runs,
+            panels: Panels::at(&looked.panels),
             looked,
             details: None,
         }
@@ -583,6 +598,7 @@ impl Kept {
             by: by.unwrap_or_else(|| plain_at(spot)),
             // They were of the old place.
             runs: Runs::default(),
+            panels: self.panels.without_filters(),
             ..self
         }
     }
@@ -810,6 +826,7 @@ impl Collection {
         collection.looks.previews = looked.previews;
         collection.looks.section = looked.section;
         collection.looks.details = kept.details;
+        collection.panels = kept.panels;
         let plain = collection.plain();
         let same = again || kept.by == plain;
         let by = if again { kept.by } else { plain.clone() };
@@ -833,7 +850,7 @@ impl Collection {
         let details = self.looks.details;
         let looked = self.outlook();
         let looks = details == Some(true) || looked != Outlook::default();
-        let filters = !self.filter.is_empty();
+        let filters = !self.filter.is_empty() || self.panels.are_filtered();
         let anything = by != self.plain() || !self.builder.is_blank() || looks || filters;
         anything.then(|| Kept {
             builder: self.builder.clone(),
@@ -842,6 +859,7 @@ impl Collection {
             by,
             runs: self.runs.clone(),
             looked: Arc::new(looked),
+            panels: self.panels.clone(),
             details,
         })
     }
@@ -860,6 +878,7 @@ impl Collection {
                 Vec::new()
             },
             columns: self.arranged.layout(),
+            panels: Arc::clone(self.panel_path()),
             saved: self.laid().saved_view().map(Arc::from),
         }
     }
@@ -1017,6 +1036,7 @@ impl Collection {
             below: Below::default(),
             expanding: None,
             tree_revision: 0,
+            panels: Panels::default(),
             behind: false,
             leaving: Rows::default(),
         }
@@ -2351,9 +2371,9 @@ impl Collection {
     /// that the user picked goes on.
     #[must_use]
     pub fn why_not_all(&self) -> Option<String> {
-        // Only the tree shows what is below the documents.
+        // Only the tree and the panels show what is below the documents.
         let below = match self.looks.view {
-            DataView::Tree => self.below.unread(),
+            DataView::Tree | DataView::Panels => self.below.unread(),
             DataView::Table | DataView::Json => 0,
         };
         not_all(self.unread().saturating_add(below))

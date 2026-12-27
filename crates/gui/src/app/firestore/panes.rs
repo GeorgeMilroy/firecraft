@@ -588,7 +588,8 @@ impl AppView {
             {
                 Way::Cards
             }
-            DataView::Table => Way::Table,
+            // The panels are not drawn yet, and nothing here offers them.
+            DataView::Table | DataView::Panels => Way::Table,
             DataView::Tree => Way::Tree,
             DataView::Json => Way::Json,
         }

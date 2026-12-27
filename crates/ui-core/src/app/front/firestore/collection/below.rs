@@ -313,7 +313,7 @@ impl Branch {
                 id: id.to_owned(),
                 path: path.clone(),
                 now: now.cloned(),
-                was: was.max(held),
+                was,
             });
         }
         self.read && self.put(id, path, now)

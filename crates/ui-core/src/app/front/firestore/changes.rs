@@ -22,7 +22,8 @@ pub(super) struct Change {
     pub path: DocumentPath,
     /// None when the document was deleted. All that remember a version have the same one.
     pub now: Option<Arc<Version>>,
-    /// When the version that was deleted was written.
+    /// When the version that was deleted was written; none when that is not known, which is then no
+    /// earlier version that a row shows.
     pub was: Option<Timestamp>,
 }
 
@@ -78,15 +79,12 @@ impl Changes {
         self.all.get(spot)
     }
 
-    pub(super) fn note(&mut self, spot: &Spot, mut change: Change) {
+    pub(super) fn note(&mut self, spot: &Spot, change: Change) {
         if let Some(before) = self.all.get(spot) {
             let known = before.now.as_ref().map(|now| now.updated).max(before.was);
             // It is said late: a later one is known.
             if is_late(known, change.now.as_deref(), change.was) {
                 return;
-            }
-            if change.now.is_none() {
-                change.was = change.was.max(known);
             }
         }
         self.bytes = self.bytes.saturating_add(change.bytes());

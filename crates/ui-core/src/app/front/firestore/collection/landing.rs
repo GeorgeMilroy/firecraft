@@ -130,7 +130,6 @@ impl Collection {
         if is_late(held, now.map(|now| &**now), was) {
             return;
         }
-        let was = was.max(held);
         let change = || Change {
             path: path.clone(),
             now: now.cloned(),

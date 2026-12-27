@@ -718,6 +718,34 @@ mod what_is_below_a_document {
     }
 
     #[test]
+    fn that_is_found_gone_is_so_in_whatever_version_a_page_on_its_way_has_it() {
+        covers!("FS-205", "FS-012");
+        for noted in [false, true] {
+            let (mut rig, tab) = ada(1);
+            let of_bo = rig.shows(tab).rows().get(1).unwrap();
+            let mut shown = Version::of_row(of_bo).unwrap();
+            {
+                let mut documents = rig.network.documents.lock().unwrap();
+                let fields = json!({"n": {"integerValue": "4"}});
+                documents.change("(default)", "users/bo", fields);
+            }
+            rig.ask(Reading::Refresh(tab));
+            rig.spawner.run_until_stalled();
+            if noted {
+                // The page is known to come after this one.
+                shown.created = None;
+                rig.lands("(default)", "users/bo", Now::Is(shown));
+            }
+            // Nobody knows which version it was that went.
+            rig.lands("(default)", "users/bo", Now::Gone(None));
+            rig.settle();
+            let row = rig.shows(tab).rows().get(1).unwrap();
+            assert_eq!(row.fields.get("n"), Some(&Value::Integer(4)));
+            assert!(row.is_deleted(), "{noted}");
+        }
+    }
+
+    #[test]
     fn is_not_given_for_a_later_row_that_holds_some_of_its_fields() {
         covers!("FS-205", "FS-140");
         let (mut rig, tab) = apart(false);

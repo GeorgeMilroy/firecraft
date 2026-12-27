@@ -273,6 +273,72 @@ mod a_later_page_of_a_target {
     }
 
     #[test]
+    fn goes_on_after_a_refused_refresh_where_what_stayed_of_it_ends() {
+        covers!("FS-012", "FS-205", "FS-011");
+        for (answered, stops) in [(0, false), (1, false), (0, true)] {
+            let (mut rig, _, result) = results(45);
+            rig.read(Reading::MoreOf(result, 0));
+            rig.read(Reading::MoreOf(result, 1));
+            sets(&mut rig, "a0002", 2_222);
+            sets(&mut rig, "a0022", 7_777);
+            deletes(&mut rig, "a0023");
+            rig.act(Action::ShowTab(result));
+            let shown = |rig: &Rig| [0, 1].map(|at| rows_in(rig, result, at));
+            let before = shown(&rig);
+            if stops {
+                rig.ask(Reading::Refresh(result));
+                rig.ask(Reading::Stop(result));
+                rig.settle();
+            } else {
+                rig.refuse_after(answered);
+                rig.read(Reading::Refresh(result));
+                rig.answer_all();
+            }
+            assert_eq!(shown(&rig), before, "{answered} {stops}");
+            let several = rig.front.firestore.several(result).unwrap();
+            assert_eq!(several.changes_kept(0), 3);
+            if !stops {
+                for line in several.lines() {
+                    let halted = line.halted.as_ref().unwrap();
+                    assert!(line.is_before() && line.has_next());
+                    assert_eq!(halted.why, Why::Refused);
+                    assert!(halted.report.message.contains("not read again"));
+                }
+                assert_eq!(several.counted(), (0, 2));
+            }
+            rig.read(Reading::MoreOf(result, 0));
+            rig.read(Reading::MoreOf(result, 1));
+            let rows = rows_in(&rig, result, 0);
+            assert_eq!((rows.len(), &rows[..20]), (30, &before[0][..]));
+            assert_eq!(rows[22].1, whole(7_777));
+            assert_eq!(rows[23].2, Some(Mark::Deleted));
+            assert_eq!(rows_in(&rig, result, 1), untouched(30));
+        }
+    }
+
+    #[test]
+    fn stays_when_it_alone_is_refused() {
+        covers!("FS-012");
+        let (mut rig, _, result) = results(25);
+        // One of them is answered, its first page being all that is asked of it.
+        rig.refuse_after(1);
+        rig.read(Reading::Refresh(result));
+        rig.answer_all();
+        let several = rig.front.firestore.several(result).unwrap();
+        let before: Vec<bool> = several.lines().iter().map(Line::is_before).collect();
+        assert_eq!(before.iter().filter(|it| **it).count(), 1);
+        let refused = before.iter().position(|it| *it).unwrap();
+        assert!(several.lines()[refused].halted.is_some());
+        assert!(several.lines()[1 - refused].halted.is_none());
+        assert_eq!(rows_in(&rig, result, 0).len(), 10);
+        assert_eq!(rows_in(&rig, result, 1), untouched(10));
+        rig.read(Reading::ReadTarget(result, refused));
+        let several = rig.front.firestore.several(result).unwrap();
+        let clean = |line: &Line| !line.is_before() && line.halted.is_none();
+        assert!(several.lines().iter().all(clean));
+    }
+
+    #[test]
     fn of_a_query_says_what_it_finds_no_more_and_leaves_what_is_new_to_the_server() {
         covers!("FS-205", "FS-011");
         let (mut rig, tab) = alike(35);

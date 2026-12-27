@@ -245,6 +245,33 @@ fn a_target_whose_pages_are_of_two_times_says_both() {
     assert_eq!(of_two(&mut stage), [false, true]);
 }
 
+/// A target whose refresh is refused keeps its rows, says so, and goes on from where they end.
+#[test]
+fn a_target_whose_refresh_is_refused_keeps_its_rows_and_can_be_loaded_further() {
+    covers!(UI: "FS-211");
+    let rig = peopled();
+    rig.network.emulated(|firestore| {
+        for age in 50..62 {
+            let fields = json!({"age": {"integerValue": age.to_string()}});
+            firestore.put("(default)", &format!("users/more{age}"), fields);
+        }
+    });
+    rig.set("behavior.firestore_page_size", 10);
+    let mut stage = result(&rig);
+    let shown = ids(&mut stage);
+    rig.network
+        .emulated(|firestore| firestore.mood = Mood::Refuses);
+    rig.click(&mut stage, "Button", "Refresh");
+    assert_eq!(ids(&mut stage), shown);
+    assert!(says(&mut stage, "10 documents loaded, not read again"));
+    assert!(says(&mut stage, "This target was not read again"));
+    rig.network
+        .emulated(|firestore| firestore.mood = Mood::Answers);
+    let more = format!("Load more from {LOCAL} / users");
+    rig.click(&mut stage, "Button", &more);
+    assert!(says(&mut stage, "14 documents loaded"));
+}
+
 /// The lists of a narrow window and of what was closed name it no less than its tab does.
 #[test]
 fn a_result_of_two_connections_is_listed_as_that() {

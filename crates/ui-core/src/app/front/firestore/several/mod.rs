@@ -145,6 +145,8 @@ enum Kept {
     Left,
     /// Its connection could not be read.
     Away,
+    /// It was refused, stopped, or not read to its end.
+    Refused,
 }
 
 impl Line {
@@ -524,7 +526,7 @@ impl Body {
     }
 
     /// Takes over from `before`, the same targets, those that were not read again: their connections
-    /// cannot be read, or another one was read alone.
+    /// cannot be read, another one was read alone, or they were refused or stopped (FS-012).
     fn keep_away(&mut self, before: &mut Self) {
         let mut keeps = false;
         // The rows of `before` stay where they are, whatever is taken of its lines.
@@ -536,7 +538,12 @@ impl Body {
             };
             let (first, count) = (from, old.shown);
             from = from.saturating_add(count);
-            if line.kept.is_none() && (line.away.is_none() || line.read) {
+            let stays = match line.kept {
+                None => line.away.is_some() && !line.read,
+                Some(Kept::Refused) => old.read || old.shown > 0,
+                Some(Kept::Left | Kept::Away) => true,
+            };
+            if !stays {
                 continue;
             }
             let taken = std::mem::replace(old, Line::new(old.goal.clone()));
@@ -546,9 +553,11 @@ impl Body {
                 line.before = line.read;
                 // Why it was not read is said beside what stays.
                 if let Some(mut halted) = come.halted {
-                    if line.read {
-                        halted.report.message = not_again();
-                    }
+                    halted.report.message = if line.read {
+                        not_again()
+                    } else {
+                        line.missing()
+                    };
                     line.halted = Some(halted);
                 }
             }
@@ -1488,9 +1497,13 @@ impl Several {
             }
             line.not_read = target.not_read;
             if let Some(page) = target.page {
+                let error = page.error.as_ref().map(|error| error.code);
+                let is_whole = error.is_none_or(|it| it == wire!("firestore.next_page_unknown"));
+                line.kept = (!is_whole).then_some(Kept::Refused);
                 line.take_page(page);
             } else if let Some(error) = target.error {
-                line.kept = (error.code == UNKNOWN.as_str()).then_some(Kept::Away);
+                let is_away = error.code == UNKNOWN.as_str();
+                line.kept = Some(if is_away { Kept::Away } else { Kept::Refused });
                 line.refuse(&error.source, refusal_of(&error));
             }
         }
@@ -1498,6 +1511,9 @@ impl Several {
         self.confirmed = None;
         for line in &mut body.lines {
             // A target that the answer does not name was not read.
+            if line.awaited || line.not_read {
+                line.kept = Some(Kept::Refused);
+            }
             line.stop();
         }
         for at in 0..body.lines.len() {

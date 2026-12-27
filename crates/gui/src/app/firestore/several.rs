@@ -1577,7 +1577,9 @@ impl AppView {
         } else {
             Reading::MoreOf(tab, at)
         };
-        let more = line.has_next() && line.halted.is_none() && !several.is_running();
+        // What stays of one that was not read again can be gone on from where it ends.
+        let can_go_on = line.halted.is_none() || line.is_before();
+        let more = line.has_next() && can_go_on && !several.is_running();
         let more = more.then(|| {
             Button::new(
                 ("load-more", at),

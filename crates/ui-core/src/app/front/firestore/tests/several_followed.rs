@@ -327,7 +327,7 @@ mod a_result {
     }
 
     #[test]
-    fn has_a_later_page_refused_with_what_came_before_it() {
+    fn has_a_later_page_refused_and_keeps_what_was_there() {
         covers!("FS-012");
         let (mut rig, tab) = two(25, 0);
         let result = rig.run_on(tab, &[DEFAULT, "other"]);
@@ -337,13 +337,25 @@ mod a_result {
         rig.refuse_after(1);
         rig.read(Reading::Refresh(result));
         let line = &rig.result().lines()[0];
-        assert_eq!((line.loaded(), line.halted.is_some()), (10, true));
+        assert_eq!((line.loaded(), line.is_before()), (20, true));
         assert_eq!(line.halted.as_ref().unwrap().why, Why::Refused);
         rig.answer_all();
-        rig.read(Reading::MoreOf(result, 0));
-        assert!(rig.result().lines()[0].halted.is_none());
+        rig.read(Reading::ReadTarget(result, 0));
+        let line = &rig.result().lines()[0];
+        assert!(line.halted.is_none() && !line.is_before());
         let rows = rig.rows_of();
         assert_eq!((rows.len(), &*rows[10], &*rows[19]), (20, "a0010", "a0019"));
+        // One of which nothing was read before keeps what came of it.
+        rig.act(Action::DuplicateTab(result));
+        let again = rig.front();
+        rig.mood(Mood::Breaks(5));
+        rig.read(Reading::Load(again));
+        rig.mood(Mood::Answers);
+        assert_eq!(rig.result().lines()[0].loaded(), 5);
+        rig.refuse_after(0);
+        rig.read(Reading::Refresh(again));
+        let line = &rig.result().lines()[0];
+        assert_eq!((line.loaded(), line.halted.is_some()), (5, true));
     }
 
     #[test]
@@ -545,9 +557,9 @@ mod a_result {
         for round in 0..3 {
             rig.refuse_after(1);
             rig.read(Reading::Refresh(result));
-            assert_eq!(rig.result().lines()[0].loaded(), 10, "{round}");
+            assert_eq!(rig.result().lines()[0].loaded(), 20, "{round}");
             rig.answer_all();
-            rig.read(Reading::MoreOf(result, 0));
+            rig.read(Reading::ReadTarget(result, 0));
             assert_eq!(rig.rows_of().len(), 20, "{round}");
             rig.read(Reading::Refresh(result));
             assert_eq!(rig.rows_of().len(), 20, "{round}");

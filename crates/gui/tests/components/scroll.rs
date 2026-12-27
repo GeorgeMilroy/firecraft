@@ -231,3 +231,31 @@ fn an_area_stays_where_it_is_scrolled_to_at_every_scale() {
         }
     }
 }
+
+/// Another text is shown from its beginning in its own area. The focus is elsewhere, so that the
+/// area around that one stays where it is.
+#[test]
+fn a_text_that_is_put_in_moves_no_area_but_its_own() {
+    covers!(UI: "UX-085", "FS-221");
+    for down in [0.0, -2_600.0] {
+        let mut stage = far(1.0, 2_800.0, 600);
+        stage.change(|far, _, _| far.inner.set_offset(gpui::point(px(0.0), px(-900.0))));
+        stage.press("tab");
+        stage.scroll((350.0, 20.0), (0.0, down));
+        stage.settle();
+        let outer = |stage: &mut Stage<Far>| at(stage, |far| far.outer.clone());
+        let before = outer(&mut stage);
+        assert!((before - down).abs() < 1.0, "{before}");
+        stage.change(|far, _, cx| {
+            let text = vec!["other"; 500].join("\n");
+            far.field.update(cx, |field, cx| field.set(text, cx));
+        });
+        stage.settle();
+        stage.settle();
+        let after = outer(&mut stage);
+        assert!((after - before).abs() < 1.0, "{after} {before}");
+        let inner = at(&mut stage, |far| far.inner.clone());
+        // The label above the text may stay out of view.
+        assert!(inner > -30.0, "{inner}");
+    }
+}

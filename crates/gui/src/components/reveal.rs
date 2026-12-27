@@ -17,13 +17,21 @@ pub(crate) struct Ring {
     pub asked: Option<(EntityId, usize)>,
 }
 
-/// Where the focus ring is in this frame, as far as the frame is laid out.
+/// What is to be seen of the content of an area.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Seen {
+    /// Where the focus ring is in this frame, as far as the frame is laid out.
+    pub ring: Option<Ring>,
+    /// What the area shows once. It has not the focus, so that no area around this one follows it.
+    pub once: Option<Bounds<Pixels>>,
+}
+
 #[derive(Default)]
-struct SeenNow(Option<Ring>);
+struct SeenNow(Seen);
 
 impl Global for SeenNow {}
 
-fn seen(cx: &mut App) -> &mut Option<Ring> {
+fn seen(cx: &mut App) -> &mut Seen {
     &mut cx.default_global::<SeenNow>().0
 }
 
@@ -32,7 +40,7 @@ pub(crate) fn mark() -> impl IntoElement {
     canvas(
         |bounds, _, cx| {
             let asked = None;
-            *seen(cx) = Some(Ring { bounds, asked });
+            seen(cx).ring = Some(Ring { bounds, asked });
         },
         |_, (), _, _| (),
     )
@@ -43,24 +51,32 @@ pub(crate) fn mark() -> impl IntoElement {
 /// Says that `bounds` is the row of the caret of `field`, which was `asked` for so many times.
 pub(crate) fn at(bounds: Bounds<Pixels>, field: EntityId, asked: usize, cx: &mut App) {
     let asked = Some((field, asked));
-    *seen(cx) = Some(Ring { bounds, asked });
+    seen(cx).ring = Some(Ring { bounds, asked });
 }
 
-/// What an area keeps while its content is laid out: the ring drawn before it.
-pub(crate) fn begin(cx: &mut App) -> Option<Ring> {
-    seen(cx).take()
+/// Has the area that this is drawn in show `bounds` in this frame.
+pub(crate) fn once(bounds: Bounds<Pixels>, cx: &mut App) {
+    seen(cx).once = Some(bounds);
 }
 
-/// The ring in the area's content, if it is there. `before` is what [`begin`] gave.
-pub(crate) fn end(before: Option<Ring>, cx: &mut App) -> Option<Ring> {
-    let inside = seen(cx).take();
-    *seen(cx) = inside.or(before);
+/// What an area keeps while its content is laid out: what was seen before it.
+pub(crate) fn begin(cx: &mut App) -> Seen {
+    std::mem::take(seen(cx))
+}
+
+/// What is to be seen of the area's content. `before` is what [`begin`] gave.
+pub(crate) fn end(before: Seen, cx: &mut App) -> Seen {
+    let inside = std::mem::take(seen(cx));
+    *seen(cx) = Seen {
+        ring: inside.ring.or(before.ring),
+        once: before.once,
+    };
     inside
 }
 
 /// Says that the area moves the ring in it by `by`, which an area around it is to go by.
 pub(crate) fn moved(by: Point<Pixels>, cx: &mut App) {
-    if let Some(ring) = seen(cx) {
+    if let Some(ring) = &mut seen(cx).ring {
         let at = ring.bounds.origin;
         let sum = |at: Pixels, by: Pixels| px(f32::from(at) + f32::from(by));
         ring.bounds.origin = point(sum(at.x, by.x), sum(at.y, by.y));

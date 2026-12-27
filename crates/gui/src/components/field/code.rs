@@ -1103,13 +1103,19 @@ impl Element for Lines {
                 .then(|| (point(px(left + end), down(row)), shape(hint, &[run])))
         });
         let hints = behind.collect();
-        if field.begins || field.focus.is_focused(window) {
+        let focused = field.focus.is_focused(window);
+        if focused || field.begins {
             // Where it is along its row is seen to here, and not known while the row is out of view.
             let row = Bounds::new(
                 point(bounds.left(), down(head_row.number)),
                 size(px(caret_width), px(high)),
             );
-            reveal::at(row, self.0.entity_id(), field.asked, cx);
+            if focused {
+                let asked = field.asked;
+                reveal::at(row, self.0.entity_id(), asked, cx);
+            } else {
+                reveal::once(row, cx);
+            }
         }
         Some(Prepared {
             first,

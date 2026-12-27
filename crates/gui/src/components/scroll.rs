@@ -366,7 +366,7 @@ impl RenderOnce for ScrollArea {
         let kept = window.use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| Kept {
             handle: ScrollHandle::new(),
             most: Point::default(),
-            before: None,
+            before: reveal::Seen::default(),
             ring: None,
         });
         let handle = self.handle.unwrap_or_else(|| kept.read(cx).handle.clone());
@@ -415,10 +415,10 @@ impl RenderOnce for ScrollArea {
                     .child(self.content),
             )
             .child(hidden(Box::new(move |window, cx| {
-                let before = kept.update(cx, |kept, _| kept.before.take());
-                let ring = reveal::end(before, cx);
-                let by = kept.update(cx, |kept, _| kept.settle(ring, &measured, margin, window));
-                if ring.is_some() {
+                let before = kept.update(cx, |kept, _| std::mem::take(&mut kept.before));
+                let seen = reveal::end(before, cx);
+                let by = kept.update(cx, |kept, _| kept.settle(seen, &measured, margin, window));
+                if seen.ring.is_some() {
                     reveal::moved(by, cx);
                 }
             })))
@@ -434,7 +434,7 @@ struct Kept {
     /// The furthest it could scroll in the last frame.
     most: Point<Pixels>,
     /// See [`reveal::begin`].
-    before: Option<reveal::Ring>,
+    before: reveal::Seen,
     /// Where the focus ring was in the content, so that the area scrolls to it when it moves
     /// and not again when the user scrolls away from it.
     ring: Option<reveal::Ring>,
@@ -446,14 +446,14 @@ impl Kept {
     /// far it scrolls.
     fn settle(
         &mut self,
-        ring: Option<reveal::Ring>,
+        seen: reveal::Seen,
         handle: &ScrollHandle,
         margin: f32,
         window: &Window,
     ) -> Point<Pixels> {
         let now = handle.offset();
         let view = handle.bounds();
-        let in_content = ring.map(|ring| {
+        let in_content = seen.ring.map(|ring| {
             let along = |axis: Axis| {
                 let from = axis.start(&ring.bounds) - axis.start(&view);
                 px(narrow(from - axis.of(now)))
@@ -465,10 +465,10 @@ impl Kept {
         let mut again = self.most != handle.max_offset();
         self.most = handle.max_offset();
         let mut to = now;
-        let mut wanted = None;
+        let mut wanted = seen.once;
         if has_moved(self.ring, in_content, window.scale_factor()) {
             self.ring = in_content;
-            wanted = ring.map(|ring| ring.bounds);
+            wanted = wanted.or(seen.ring.map(|ring| ring.bounds));
         }
         if let Some(wanted) = wanted {
             let by = |axis: Axis| {

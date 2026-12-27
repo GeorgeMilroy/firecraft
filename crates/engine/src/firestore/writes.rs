@@ -411,6 +411,9 @@ pub struct WrittenDocument {
     /// Its new update time, which the next edit gives back; `None` for a deleted one, and with
     /// `read_again`.
     pub update_time: Option<String>,
+    /// For a deleted one, when it was not there: every version written until then is gone, and what
+    /// is read of a later one is another document.
+    pub gone_at: Option<String>,
     /// The change was made, and the document has to be read before it is edited again: when the
     /// outcome was settled, somebody else had changed it since, so that it is not what the caller
     /// holds (JOB-260).
@@ -447,6 +450,9 @@ impl WriteOutput {
 pub struct Differing {
     /// Both versions of each.
     pub versions: Vec<Versions>,
+    /// When those without a version `now` were not there, by the server's time; none when it did not
+    /// say, or all of them are there.
+    pub gone_at: Option<String>,
 }
 
 /// Both versions of a document (FS-088, UX-114).
@@ -513,9 +519,20 @@ pub(crate) fn versions(
 
 /// Gives the caller both versions, and returns `error` to end with. A caller that cancelled reads
 /// nothing more.
-pub(crate) async fn differ(context: &Context, versions: Vec<Versions>, error: Error) -> Error {
+pub(crate) async fn differ(
+    context: &Context,
+    (versions, gone_at): (Vec<Versions>, Option<Timestamp>),
+    error: Error,
+) -> Error {
     if !versions.is_empty() {
-        let _ = context.partial_result(&Differing { versions }).await;
+        let _ = context
+            .partial_result(&Differing {
+                gone_at: gone_at
+                    .filter(|_| versions.iter().any(|one| one.now.is_none()))
+                    .map(Timestamp::format_rfc3339),
+                versions,
+            })
+            .await;
     }
     error
 }
@@ -771,12 +788,21 @@ fn counted_under(paths: &[DocumentPath]) -> PathKey {
     }
 }
 
-/// Reads `paths`, in their order, `None` for each that does not exist, and counts it (FS-140).
+/// Documents as they were just read.
+#[derive(Default)]
+pub(crate) struct ReadNow {
+    /// In the order of their paths, `None` for each that does not exist.
+    pub(crate) documents: Vec<Option<Document>>,
+    /// When those that do not exist were not there, by the server's time.
+    pub(crate) gone_at: Option<Timestamp>,
+}
+
+/// Reads `paths` and counts it (FS-140).
 pub(crate) async fn read(
     reach: &Reach,
     database: &FirestoreDatabase,
     paths: &[DocumentPath],
-) -> Result<Vec<Option<Document>>, Error> {
+) -> Result<ReadNow, Error> {
     try_read(reach, database, paths)
         .await
         .map_err(|error| Reach::failed(&error))
@@ -787,9 +813,9 @@ async fn try_read(
     reach: &Reach,
     database: &FirestoreDatabase,
     paths: &[DocumentPath],
-) -> Result<Vec<Option<Document>>, Box<FirestoreError>> {
+) -> Result<ReadNow, Box<FirestoreError>> {
     if paths.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ReadNow::default());
     }
     let id = database.name().database();
     let under = counted_under(paths);
@@ -804,8 +830,8 @@ async fn try_read(
     if got.is_ok() || counts != Counts::default() {
         reach.report(id, under, &counts);
     }
+    let got = got.map_err(Box::new)?;
     let mut found: BTreeMap<String, Document> = got
-        .map_err(Box::new)?
         .entries
         .into_iter()
         .filter_map(|entry| match entry {
@@ -813,10 +839,13 @@ async fn try_read(
             Entry::Missing(_) => None,
         })
         .collect();
-    Ok(paths
-        .iter()
-        .map(|path| found.remove(&path.format()))
-        .collect())
+    Ok(ReadNow {
+        documents: paths
+            .iter()
+            .map(|path| found.remove(&path.format()))
+            .collect(),
+        gone_at: got.missed_at,
+    })
 }
 
 /// The documents of `wanted` that the caller did not give, read now, in their order.
@@ -824,7 +853,7 @@ async fn read_wanted(
     reach: &Reach,
     database: &FirestoreDatabase,
     wanted: &[Wanted],
-) -> Result<Vec<Option<Document>>, Box<FirestoreError>> {
+) -> Result<ReadNow, Box<FirestoreError>> {
     let paths: Vec<DocumentPath> = wanted
         .iter()
         .filter(|one| one.loaded.is_none())
@@ -1006,9 +1035,10 @@ async fn in_version(
     context: &Context,
     database: &FirestoreDatabase,
     wanted: Vec<Wanted>,
-    read: Vec<Option<Document>>,
+    read: ReadNow,
 ) -> Result<Vec<Document>, Error> {
-    let mut read = read.into_iter();
+    let gone_at = read.gone_at;
+    let mut read = read.documents.into_iter();
     let mut documents = Vec::with_capacity(wanted.len());
     let mut changed = Vec::new();
     for one in wanted {
@@ -1031,7 +1061,7 @@ async fn in_version(
     if missing > 0 {
         error = error.with_fact(MISSING, missing);
     }
-    Err(differ(context, changed, error).await)
+    Err(differ(context, (changed, gone_at), error).await)
 }
 
 /// Checks the document a write leaves (FS-093): every rule broken, at most 100 of them named with
@@ -1250,10 +1280,14 @@ struct Ended {
     outcome: Outcome,
     counts: Counts,
     versions: Vec<Versions>,
+    /// When those of them that are not there were not.
+    gone_at: Option<Timestamp>,
 }
 
 struct Applied {
     update_times: Vec<Option<Timestamp>>,
+    /// When the documents it deleted were not there.
+    gone_at: Option<Timestamp>,
     settled: bool,
 }
 
@@ -1404,6 +1438,7 @@ pub(crate) async fn send(
                 ..Counts::default()
             },
             versions: Vec::new(),
+            gone_at: None,
         },
     };
     if ended.counts != Counts::default() {
@@ -1418,7 +1453,7 @@ pub(crate) async fn send(
         Ok(applied) => applied,
         Err(error) => {
             let error = super::look_up::with_entry(error, number);
-            return Err(differ(context, ended.versions, error).await);
+            return Err(differ(context, (ended.versions, ended.gone_at), error).await);
         }
     };
     Ok(WriteOutput {
@@ -1429,6 +1464,10 @@ pub(crate) async fn send(
             .zip(items)
             .map(|((path, time), item)| WrittenDocument {
                 path,
+                gone_at: applied
+                    .gone_at
+                    .filter(|_| matches!(item.change, Change::Delete))
+                    .map(Timestamp::format_rfc3339),
                 read_again: time.is_none() && !matches!(item.change, Change::Delete),
                 update_time: time.map(Timestamp::format_rfc3339),
             })
@@ -1570,7 +1609,7 @@ async fn settle(
 ) -> Ended {
     let name = database.name();
     let paths: Vec<DocumentPath> = plan.items.iter().map(|item| item.path.clone()).collect();
-    let failed = |error: Error, counts: Counts, versions: Vec<Versions>| Ended {
+    let failed = |error: Error, counts: Counts, versions: Vec<Versions>, gone_at| Ended {
         outcome: if error.category() == Category::Cancelled {
             Outcome::Cancelled
         } else {
@@ -1582,6 +1621,7 @@ async fn settle(
         result: Err(error),
         counts,
         versions,
+        gone_at,
     };
     match outcome {
         CommitOutcome::Applied(committed) => Ended {
@@ -1589,9 +1629,11 @@ async fn settle(
             counts: committed.counts,
             result: Ok(Applied {
                 update_times: committed.update_times,
+                gone_at: Some(committed.commit_time),
                 settled: false,
             }),
             versions: Vec::new(),
+            gone_at: None,
         },
         CommitOutcome::NotApplied(error, counts) => {
             let refused = Reach::failed(&error);
@@ -1601,15 +1643,15 @@ async fn settle(
                     Category::Conflict | Category::NotFound | Category::InvalidInput
                 );
             if !may_differ || context.is_cancelled() {
-                return failed(refused, counts, Vec::new());
+                return failed(refused, counts, Vec::new(), None);
             }
             let Ok(now) = read(reach, database, &paths).await else {
-                return failed(refused, counts, Vec::new());
+                return failed(refused, counts, Vec::new(), None);
             };
             let changed: Vec<(&Item, Option<Document>)> = plan
                 .items
                 .iter()
-                .zip(now)
+                .zip(now.documents)
                 .filter(|(item, now)| match (item.version(), now) {
                     (None, None) => false,
                     (Some(version), Some(now)) => now.update_time != Some(version),
@@ -1617,26 +1659,31 @@ async fn settle(
                 })
                 .collect();
             if changed.is_empty() {
-                return failed(refused, counts, Vec::new());
+                return failed(refused, counts, Vec::new(), None);
             }
             let (error, versions) = conflict(plan, &changed, name);
-            failed(error, counts, versions)
+            failed(error, counts, versions, now.gone_at)
         }
         CommitOutcome::Unknown(error, counts) => {
             let cause = error.error();
-            let unknown = |versions: Vec<Versions>, error: Error| Ended {
+            let unknown = |versions: Vec<Versions>, gone_at, error: Error| Ended {
                 result: Err(error),
                 outcome: Outcome::Unknown,
                 counts,
                 versions,
+                gone_at,
             };
             let not_known = Error::new(unsent_category(&cause), OUTCOME_UNKNOWN)
                 .with_fact(text!("cause"), cause.code().text());
             if context.is_cancelled() {
-                return unknown(Vec::new(), not_known);
+                return unknown(Vec::new(), None, not_known);
             }
-            let Ok(now) = read(reach, database, &paths).await else {
-                return unknown(Vec::new(), not_known);
+            let Ok(ReadNow {
+                documents: now,
+                gone_at,
+            }) = read(reach, database, &paths).await
+            else {
+                return unknown(Vec::new(), None, not_known);
             };
             let states: Vec<State> = plan
                 .items
@@ -1677,14 +1724,16 @@ async fn settle(
                                     .and_then(|now| now.update_time)
                             })
                             .collect(),
+                        gone_at,
                         settled: true,
                     }),
                     versions: Vec::new(),
+                    gone_at: None,
                 };
             }
             // Without a before-image an item in another state is unknown (JOB-260).
             if !captured {
-                return unknown(Vec::new(), not_known);
+                return unknown(Vec::new(), None, not_known);
             }
             if states.iter().all(|state| *state == State::Before) {
                 let error = Error::new(unsent_category(&cause), NOT_APPLIED)
@@ -1693,7 +1742,7 @@ async fn settle(
                     failed: count(plan.items.len()),
                     ..Counts::default()
                 };
-                return failed(error, counts, Vec::new());
+                return failed(error, counts, Vec::new(), None);
             }
             let changed: Vec<(&Item, Option<Document>)> = plan
                 .items
@@ -1704,7 +1753,7 @@ async fn settle(
                 .map(|(pair, _)| pair)
                 .collect();
             let (error, versions) = conflict(plan, &changed, name);
-            unknown(versions, error.with_fact(text!("settled"), true))
+            unknown(versions, gone_at, error.with_fact(text!("settled"), true))
         }
     }
 }

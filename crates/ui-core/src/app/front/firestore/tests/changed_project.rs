@@ -6,7 +6,7 @@ mod a_connection_that_leads_elsewhere {
     use firecraft_engine::commands::settings::{
         Choice, ConnectionChoice, Export, ExportParams, FileSection, Import, ImportParams,
     };
-    use firecraft_model::firestore::DocumentPath;
+    use firecraft_model::firestore::{DocumentPath, Timestamp};
     use firecraft_testkit::covers;
     use serde_json::{Value as Json, json};
 
@@ -445,7 +445,7 @@ mod a_connection_that_leads_elsewhere {
             to,
             this: old.clone(),
             path: DocumentPath::from_text(ONE).unwrap(),
-            now: Now::Gone(None),
+            now: Now::Gone(Timestamp::parse_rfc3339("2026-12-22T00:00:00Z").ok()),
         };
         rig.front.firestore.land(deleted(before));
         assert_eq!(

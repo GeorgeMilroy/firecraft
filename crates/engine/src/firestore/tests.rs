@@ -972,6 +972,7 @@ fn a_document_is_read_by_batch_get_and_a_missing_one_is_answered_as_missing() {
     assert_eq!(found["missing"], false);
     assert_eq!(found["path"], "users/alice");
     assert_eq!(found["document"]["data"], json!({"name": "Alice"}));
+    assert_eq!(found["gone_at"], Value::Null);
 
     rig.firestore.answer(
         &at,
@@ -984,6 +985,8 @@ fn a_document_is_read_by_batch_get_and_a_missing_one_is_answered_as_missing() {
     );
     assert_eq!(missing["missing"], true);
     assert_eq!(missing["document"], Value::Null);
+    let at = missing["gone_at"].as_str().unwrap();
+    assert!(at.starts_with("2026-12-21T00:00:00"));
 
     // The name goes in the body, never in the address (FS-306).
     let sent = rig.firestore.data_sent();

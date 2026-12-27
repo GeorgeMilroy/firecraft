@@ -46,6 +46,8 @@ struct Documents {
     places: HashMap<String, usize>,
     /// How many of them were deleted since.
     deleted: usize,
+    /// When those were not there, by their IDs.
+    gone: HashMap<String, Timestamp>,
     /// How many arrived that cannot be read here (SEC-061).
     unread: u64,
 }
@@ -61,7 +63,8 @@ struct Patch {
     id: String,
     path: DocumentPath,
     now: Option<Version>,
-    was: Option<Timestamp>,
+    /// As that of a [`Change`](super::super::changes::Change).
+    gone: Option<Timestamp>,
 }
 
 /// What is known below one document or collection.
@@ -102,14 +105,15 @@ pub(super) struct Below {
 }
 
 impl Documents {
-    /// Takes in a document of a page, unless a newer version of it is there.
+    /// Takes in a document of a page, unless a newer version of it is there, or it was found gone
+    /// after that was written.
     fn take(&mut self, row: DataRow) {
         let Some(at) = self.places.get(&row.id).copied() else {
             self.push(row);
             return;
         };
         let newer = self.rows.get(at).is_none_or(|held| {
-            !held.is_deleted() && rows::changed_at(&row) > rows::changed_at(held)
+            rows::changed_at(&row) > rows::changed_at(held).max(self.gone.get(&row.id).copied())
         });
         if newer {
             self.replace(at, row);
@@ -120,6 +124,9 @@ impl Documents {
         let was = self.rows.get(at).is_some_and(|row| row.is_deleted());
         let deleted = self.deleted.saturating_sub(usize::from(was));
         self.deleted = deleted.saturating_add(usize::from(row.is_deleted()));
+        if !row.is_deleted() {
+            self.gone.remove(&row.id);
+        }
         self.rows.replace(at, Arc::new(row));
     }
 
@@ -293,19 +300,19 @@ impl Branch {
         }
     }
 
-    /// The document `id` is `now`, or was deleted. Whether anything changed.
+    /// The document `id` is `now`, or was not there at `gone`. Whether anything changed.
     fn landed(
         &mut self,
         id: &str,
         path: &DocumentPath,
         now: Option<&Version>,
-        was: Option<Timestamp>,
+        gone: Option<Timestamp>,
     ) -> bool {
         let Listing::Documents(documents) = &self.listing else {
             return false;
         };
         let held = documents.find(id).and_then(|row| rows::changed_at(row));
-        if is_late(held, now, was) {
+        if is_late(held, now, gone) {
             return false;
         }
         if self.running.is_some() {
@@ -313,13 +320,19 @@ impl Branch {
                 id: id.to_owned(),
                 path: path.clone(),
                 now: now.cloned(),
-                was,
+                gone,
             });
         }
-        self.read && self.put(id, path, now)
+        self.read && self.put(id, path, now, gone)
     }
 
-    fn put(&mut self, id: &str, path: &DocumentPath, now: Option<&Version>) -> bool {
+    fn put(
+        &mut self,
+        id: &str,
+        path: &DocumentPath,
+        now: Option<&Version>,
+        gone: Option<Timestamp>,
+    ) -> bool {
         let Listing::Documents(documents) = &mut self.listing else {
             return false;
         };
@@ -338,6 +351,10 @@ impl Branch {
                     ..DataRow::clone(row)
                 };
                 documents.replace(at, row);
+                let gone = gone.max(documents.gone.get(id).copied());
+                documents
+                    .gone
+                    .extend(gone.map(|gone| (id.to_owned(), gone)));
                 true
             }
             // It may come with the next page.
@@ -360,13 +377,13 @@ impl Branch {
         let old = match (&patch.now, held) {
             (Some(now), Some(held)) => held < now.updated,
             // Deleted: what was written since is another document.
-            (None, Some(held)) => patch.was.is_none_or(|was| held <= was),
+            (None, Some(held)) => patch.gone.is_some_and(|gone| held <= gone),
             // It was read before it was created.
             (Some(_), None) => true,
             (None, None) => false,
         };
         if old && self.read {
-            self.put(&patch.id, &patch.path, patch.now.as_ref());
+            self.put(&patch.id, &patch.path, patch.now.as_ref(), patch.gone);
         }
     }
 
@@ -782,9 +799,17 @@ mod a_document_that_a_later_page_brings_again {
             ..ada(2, 20)
         };
         documents.replace(0, gone);
+        // It was not there at 25: what is of before is gone, whichever version it is.
+        documents
+            .gone
+            .insert("ada".into(), Timestamp::new(25, 0).unwrap());
         documents.take(ada(2, 20));
-        documents.take(ada(3, 30));
+        documents.take(ada(3, 25));
         assert_eq!(held(&documents), (1, 2, true, 1));
+        // One that was written later is there.
+        documents.take(ada(3, 30));
+        assert_eq!(held(&documents), (1, 3, false, 0));
+        assert!(documents.gone.is_empty());
         documents.replace(0, ada(4, 40));
         assert_eq!(held(&documents), (1, 4, false, 0));
     }

@@ -1574,7 +1574,8 @@ mod a_change {
         rig.spawner.run_until_stalled();
         let path = firecraft_model::firestore::DocumentPath::from_text("users/u0000").unwrap();
         let of = rig.front.firestore.collection_mut(tab).unwrap();
-        of.landed(&spot, &path, None, None);
+        let missed = firecraft_model::firestore::Timestamp::parse_rfc3339("2026-12-22T00:00:00Z");
+        of.landed(&spot, &path, None, missed.ok());
         assert_eq!(rig.there(tab), ["u0001"]);
         rig.settle();
         assert_eq!(rig.there(tab), ["u0001"]);

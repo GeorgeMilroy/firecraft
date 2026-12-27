@@ -157,7 +157,8 @@ mod a_result {
         rig.spawner.run_until_stalled();
         let spot = rig.root().at("orders/a0001");
         let several = rig.front.firestore.results.get_mut(&result).unwrap();
-        several.landed(&spot, &path("a0001"), None, None);
+        let missed = firecraft_model::firestore::Timestamp::parse_rfc3339("2026-12-22T00:00:00Z");
+        several.landed(&spot, &path("a0001"), None, missed.ok());
         several.settle_landed();
         assert_eq!((rig.rows_of().len(), rig.result().marks().deleted), (6, 2));
         rig.settle();

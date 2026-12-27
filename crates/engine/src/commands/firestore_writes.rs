@@ -544,7 +544,7 @@ impl Command for DuplicateDocument {
                 },
             )?;
             let found = read(&reach, &database, std::slice::from_ref(&source)).await?;
-            let Some(document) = found.into_iter().flatten().next() else {
+            let Some(document) = found.documents.into_iter().flatten().next() else {
                 return Err(Error::new(Category::NotFound, DOCUMENT_NOT_FOUND));
             };
             check(&context, &reach, &database, &path, &document.fields).await?;

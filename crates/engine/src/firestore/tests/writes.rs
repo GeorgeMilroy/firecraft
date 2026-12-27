@@ -434,6 +434,7 @@ fn an_edit_of_a_document_that_changed_is_refused_with_both_versions() {
     let versions = &done.partials[0]["versions"][0];
     assert_eq!(versions["before"]["data"]["age"], 40);
     assert_eq!(versions["now"]["data"]["nick"], "Bobby");
+    assert_eq!(done.partials[0]["gone_at"], Value::Null);
     assert_eq!(raced.fields("users/alice"), Some(bob()));
     assert_eq!(raced.commits().len(), 1, "a refused edit is not sent again");
     assert_eq!(raced.log()[0]["outcome"], "failed");
@@ -447,6 +448,7 @@ fn an_edit_of_a_document_that_changed_is_refused_with_both_versions() {
     let done = gone.change(UPDATE, &params, None);
     is(&done, "firestore.document_changed");
     assert_eq!(done.partials[0]["versions"][0]["now"], Value::Null);
+    assert!(done.partials[0]["gone_at"].is_string());
     assert_eq!(gone.fields("users/alice"), None);
 }
 
@@ -641,6 +643,9 @@ fn a_deletion_names_its_document_and_says_what_stays() {
         done.ok()["change"]["documents"][0]["update_time"],
         Value::Null
     );
+    // Every version of it that was written until then is gone.
+    let gone = &done.ok()["change"]["documents"][0]["gone_at"];
+    assert!(gone.as_str().unwrap() > params["update_time"].as_str().unwrap());
     assert_eq!(project.fields("users/alice"), None);
     assert!(project.fields("users/alice/pets/rex").is_some());
     let paths = &project.rig.meter()["connections"][0]["resources"][0]["paths"];

@@ -50,10 +50,8 @@ struct News<'a> {
     spot: &'a Spot,
     path: &'a DocumentPath,
     now: Option<&'a Arc<Version>>,
-    /// When the version that was deleted was written, as far as that or a row says it.
-    was: Option<Timestamp>,
-    /// The same, as far as the deletion itself says it.
-    went: Option<Timestamp>,
+    /// When it was not there, for one that was deleted, as far as that is known.
+    gone: Option<Timestamp>,
 }
 
 impl Line {
@@ -111,15 +109,6 @@ impl Body {
         rows.position(|row| path.ends_with(row.id.as_str()) && goal.spot_of(row) == *spot)
     }
 
-    /// When the latest version of the document at `spot` that is shown was written.
-    fn written_at(&self, spot: &Spot) -> Option<Timestamp> {
-        let places = (0..self.lines.len())
-            .filter_map(|at| Some(self.start(at).saturating_add(self.place_in(at, spot)?)));
-        places
-            .filter_map(|row| changed_at(self.rows.get(row)?))
-            .max()
-    }
-
     /// Where a document that the target `at` did not bring belongs among its own: among the names
     /// of a collection that is shown whole.
     fn place_for(&self, at: usize, path: &DocumentPath, judge: &Judge) -> Option<usize> {
@@ -168,7 +157,7 @@ impl Body {
             let row = row.map(|place| self.start(at).saturating_add(place));
             let held = row.and_then(|row| self.rows.get(row));
             let read = held.and_then(|held| changed_at(held));
-            if is_late(read, news.now.map(|now| &**now), news.went) {
+            if is_late(read, news.now.map(|now| &**now), news.gone) {
                 continue;
             }
             let place = match (row, news.now) {
@@ -183,7 +172,7 @@ impl Body {
                 Change {
                     path: news.path.clone(),
                     now: news.now.cloned(),
-                    was: news.was.max(read).filter(|_| news.now.is_none()),
+                    gone: news.gone.filter(|_| news.now.is_none()),
                 },
             );
             let new = match (news.now, held) {
@@ -309,30 +298,24 @@ impl Several {
         }
     }
 
-    /// The document at `spot` is `now`, or is not there any more: the version that was written at
-    /// `was`, when that is known, was deleted. What that does to the columns is taken in by
-    /// [`Several::settle_landed`], once for all that came together.
+    /// The document at `spot` is `now`, or was not there at `gone`, so far as that is known.
+    /// What that does to the columns is taken in by [`Several::settle_landed`], once for all that
+    /// came together.
     pub(in crate::app::front::firestore) fn landed(
         &mut self,
         spot: &Spot,
         path: &DocumentPath,
         now: Option<&Arc<Version>>,
-        was: Option<Timestamp>,
+        gone: Option<Timestamp>,
     ) {
         let Some(judge) = self.plan.as_deref().map(Judge::of) else {
             return;
         };
-        // What is shown tells the refresh on its way, which has nothing of it yet, which version
-        // went.
-        let went = was.filter(|_| now.is_none());
-        let shown = || self.shown.written_at(spot).filter(|_| now.is_none());
-        let was = went.or_else(shown);
         let news = News {
             spot,
             path,
             now,
-            was,
-            went,
+            gone,
         };
         for body in [Some(&mut self.shown), self.coming.as_mut()] {
             self.recounts |= body.is_some_and(|body| body.landed(&news, &judge));

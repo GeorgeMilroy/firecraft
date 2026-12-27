@@ -747,9 +747,13 @@ impl Firestore {
         if self.leads.get(&spot.connection) != Some(&to) {
             return;
         }
-        let (now, was) = match now {
+        let (now, gone) = match now {
             Now::Is(version) => (Some(Arc::new(version)), None),
-            Now::Gone(was) => (None, was),
+            // When it was missed is not known: the document that a view holds stays there. One that
+            // is hidden though it exists is worse than one that is shown and gone, which every
+            // change of it finds out.
+            Now::Gone(None) => return,
+            Now::Gone(gone) => (None, gone),
             Now::Read => {
                 let shown = self.tabs.values().any(|content| match content {
                     Content::Collection(collection) => {
@@ -788,16 +792,16 @@ impl Firestore {
         for content in self.tabs.values_mut() {
             match content {
                 Content::Collection(collection) => {
-                    collection.landed(&spot, &path, now.as_ref(), was);
+                    collection.landed(&spot, &path, now.as_ref(), gone);
                 }
                 Content::Document(document) if *document.spot() == spot => {
-                    document.landed(&path, now.as_deref(), was);
+                    document.landed(&path, now.as_deref(), gone);
                 }
                 Content::Document(_) => {}
             }
         }
         for result in self.results.values_mut() {
-            result.landed(&spot, &path, now.as_ref(), was);
+            result.landed(&spot, &path, now.as_ref(), gone);
         }
         let peeked = self.peek.as_mut().and_then(Peek::document_mut);
         // One that waits for the user to have it read goes on waiting.
@@ -805,7 +809,7 @@ impl Firestore {
             && *peeked.spot() == spot
             && (peeked.found().is_some() || peeked.is_loading())
         {
-            peeked.landed(&path, now.as_deref(), was);
+            peeked.landed(&path, now.as_deref(), gone);
         }
         for listed in self.listed.values_mut() {
             listed.landed(&spot, now.is_some());

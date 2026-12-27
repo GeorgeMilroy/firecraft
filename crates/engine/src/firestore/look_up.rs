@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use firecraft_clients::firestore::FirestoreDatabase;
-use firecraft_model::firestore::{DatabaseName, Document, DocumentPath, FieldPath, Map, Value};
+use firecraft_model::firestore::{
+    DatabaseName, Document, DocumentPath, FieldPath, Map, Timestamp, Value,
+};
 use firecraft_model::json::{self, Limits};
 use firecraft_model::typed_json::{HashRule, decode};
 use firecraft_model::{Category, Error, ErrorCode, StaticText, text};
@@ -47,6 +49,8 @@ pub(crate) struct Found {
     pub(crate) entry: Option<(ActivityEntry, BTreeSet<u64>)>,
     /// The documents, in the entry's order; none when nothing was read.
     pub(crate) documents: Vec<LookedUp>,
+    /// When those that are not there were not.
+    pub(crate) gone_at: Option<Timestamp>,
     /// Whether the change was made: as the documents tell it, or the log where it knows for good.
     pub(crate) made: Option<bool>,
     /// The entry was given its outcome by this.
@@ -255,6 +259,7 @@ pub(crate) async fn look_up(
                 open: undone.then_some(Open::Undone),
                 entry: Some((entry, after.undone)),
                 documents: Vec::new(),
+                gone_at: None,
                 settled: false,
             });
         }
@@ -278,7 +283,7 @@ pub(crate) async fn look_up(
     let now = read(reach, database, &paths).await?;
     let documents: Vec<LookedUp> = recorded
         .iter()
-        .zip(now)
+        .zip(now.documents)
         .map(|(one, now)| LookedUp {
             path: one.path.clone(),
             state: one.state(rule, now.as_ref(), database.name()),
@@ -296,6 +301,7 @@ pub(crate) async fn look_up(
     Ok(Found {
         entry: end.entry,
         documents,
+        gone_at: now.gone_at,
         made: end.made,
         settled: end.settled,
         open: end.open,

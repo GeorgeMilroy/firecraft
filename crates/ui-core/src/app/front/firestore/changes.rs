@@ -22,19 +22,23 @@ pub(super) struct Change {
     pub path: DocumentPath,
     /// None when the document was deleted. All that remember a version have the same one.
     pub now: Option<Arc<Version>>,
-    /// When the version that was deleted was written; none when that is not known, which is then no
-    /// earlier version that a row shows.
-    pub was: Option<Timestamp>,
+    /// When it was not there, for one that was deleted: every version written until then is gone,
+    /// and a later one is another document. None when that is not known, which says nothing.
+    pub gone: Option<Timestamp>,
 }
 
 /// Whether a change says less than the row that was `held`: one that was read before what changed
-/// the document last, or a deletion of the version `was` before the row's.
+/// the document last, or a document that was not there at `gone`, before the row's was written.
+///
+/// The later read decides, and the time that a version was written at tells which that is: it was
+/// there from then until it was read. So one that was missing after that was read before it was
+/// missed, and one that was missing before that was read after it, whatever came first.
 pub(super) fn is_late(
     held: Option<Timestamp>,
     now: Option<&Version>,
-    was: Option<Timestamp>,
+    gone: Option<Timestamp>,
 ) -> bool {
-    let of = now.map_or(was, |now| Some(now.updated));
+    let of = now.map_or(gone, |now| Some(now.updated));
     held.zip(of).is_some_and(|(held, of)| held > of)
 }
 
@@ -50,7 +54,7 @@ impl Change {
         match (&self.now, written(row)) {
             (Some(now), Some(held)) => held < now.updated,
             // What was written since is another document.
-            (None, Some(held)) => !row.is_deleted() && self.was.is_none_or(|was| held <= was),
+            (None, Some(held)) => !row.is_deleted() && self.gone.is_some_and(|gone| held <= gone),
             (_, None) => false,
         }
     }
@@ -81,9 +85,9 @@ impl Changes {
 
     pub(super) fn note(&mut self, spot: &Spot, change: Change) {
         if let Some(before) = self.all.get(spot) {
-            let known = before.now.as_ref().map(|now| now.updated).max(before.was);
+            let known = before.now.as_ref().map(|now| now.updated).max(before.gone);
             // It is said late: a later one is known.
-            if is_late(known, change.now.as_deref(), change.was) {
+            if is_late(known, change.now.as_deref(), change.gone) {
                 return;
             }
         }

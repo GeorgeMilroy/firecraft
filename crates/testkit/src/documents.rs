@@ -529,7 +529,7 @@ impl Documents {
         };
         let answer = match verb {
             "listCollectionIds" => place.collections(parent, &body),
-            "batchGet" => place.get(&body),
+            "batchGet" => place.get(&body, time),
             "runQuery" | "runAggregationQuery" => match place.asked(parent, &body) {
                 Some(query) if verb == "runQuery" => place.query(&query, time),
                 Some(query) => place.aggregate(&query, &body),
@@ -653,7 +653,8 @@ impl Place<'_> {
         answer
     }
 
-    fn get(&self, body: &Value) -> Value {
+    fn get(&self, body: &Value, time: Option<&str>) -> Value {
+        let read = time.map_or_else(|| self.held.latest(), str::to_owned);
         let fields: BTreeMap<&str, &Value> = self.documents().collect();
         let start = format!("{}/documents/", self.name);
         let asked = body.get("documents").and_then(Value::as_array);
@@ -665,9 +666,9 @@ impl Place<'_> {
                 let path = name.strip_prefix(&start).unwrap_or(name);
                 match fields.get(path) {
                     Some(fields) => {
-                        json!({"found": self.written(path, fields), "readTime": READ})
+                        json!({"found": self.written(path, fields), "readTime": read})
                     }
-                    None => json!({"missing": name, "readTime": READ}),
+                    None => json!({"missing": name, "readTime": read}),
                 }
             })
             .collect()

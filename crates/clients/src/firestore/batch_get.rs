@@ -50,6 +50,9 @@ pub struct BatchGot {
     pub entries: Vec<Entry>,
     /// The latest `readTime` of the answer's messages.
     pub read_time: Option<Timestamp>,
+    /// Until when none of the missing documents was there: the earliest `readTime` of the messages
+    /// that name one; none when one of these gives none.
+    pub missed_at: Option<Timestamp>,
     /// One read per document found, one estimated read per document missing, those received by an
     /// attempt that broke off and was retried included.
     pub counts: Counts,
@@ -139,6 +142,7 @@ pub(crate) async fn batch_get_within(
         return Ok(BatchGot {
             entries: Vec::new(),
             read_time: None,
+            missed_at: None,
             counts: Counts::default(),
         });
     }
@@ -157,6 +161,14 @@ pub(crate) async fn batch_get_within(
     }
 }
 
+/// The read times of an answer's messages.
+#[derive(Default)]
+struct Times {
+    latest: Option<Timestamp>,
+    /// The earliest of those that name a missing document, once there is one.
+    missed: Option<Option<Timestamp>>,
+}
+
 /// Where the reading of a `batchGet` answer stands.
 struct Reading<'a> {
     database: &'a FirestoreDatabase,
@@ -165,7 +177,7 @@ struct Reading<'a> {
     answered: BTreeMap<&'a DocumentPath, Entry>,
     /// The entries in the order they arrived, for an answer that ends with an error.
     arrived: Vec<&'a DocumentPath>,
-    read_time: Option<Timestamp>,
+    times: Times,
     counts: Counts,
     /// What the attempts that broke off received.
     before: Counts,
@@ -198,7 +210,7 @@ impl ChunkSink for Reading<'_> {
         self.counts = Counts::default();
         self.answered.clear();
         self.arrived.clear();
-        self.read_time = None;
+        self.times = Times::default();
         self.stream = new_stream(self.limit);
         true
     }
@@ -224,7 +236,7 @@ impl<'a> Reading<'a> {
             asked: paths.iter().collect(),
             answered: BTreeMap::new(),
             arrived: Vec::new(),
-            read_time: None,
+            times: Times::default(),
             counts: Counts::default(),
             before: Counts::default(),
             limit,
@@ -247,14 +259,14 @@ impl<'a> Reading<'a> {
             asked,
             answered,
             arrived,
-            read_time,
+            times,
             counts,
             stream,
             ..
         } = self;
         let mut each = |index: usize, message: json::Value| {
             read_message(
-                index, &message, database, asked, answered, arrived, read_time, counts,
+                index, &message, database, asked, answered, arrived, times, counts,
             )
         };
         match stream.feed(chunk, &mut each) {
@@ -295,7 +307,8 @@ impl<'a> Reading<'a> {
         }
         Ok(BatchGot {
             entries,
-            read_time: self.read_time,
+            read_time: self.times.latest,
+            missed_at: self.times.missed.flatten(),
             counts: self.total(),
         })
     }
@@ -315,7 +328,7 @@ fn read_message<'a>(
     asked: &BTreeSet<&'a DocumentPath>,
     answered: &mut BTreeMap<&'a DocumentPath, Entry>,
     arrived: &mut Vec<&'a DocumentPath>,
-    read_time: &mut Option<Timestamp>,
+    times: &mut Times,
     counts: &mut Counts,
 ) -> Result<(), FirestoreError> {
     let request = Request::FirestoreBatchGet;
@@ -332,7 +345,7 @@ fn read_message<'a>(
     } else if message.get("missing").is_some() {
         counts.estimated_reads = counts.estimated_reads.saturating_add(1);
     }
-    let mut entry = None;
+    let (mut entry, mut read_at) = (None, None);
     for (name, value) in members {
         let read = match name.as_str() {
             "found" => {
@@ -354,7 +367,8 @@ fn read_message<'a>(
             "readTime" => {
                 let time = read_timestamp(value)
                     .ok_or_else(|| unreadable(request, text!("read_time_invalid"), place()))?;
-                *read_time = Some(read_time.map_or(time, |kept| kept.max(time)));
+                read_at = Some(time);
+                times.latest = times.latest.max(read_at);
                 continue;
             }
             // A transaction's, which a read without one never receives, and any member Google
@@ -377,6 +391,10 @@ fn read_message<'a>(
     };
     if answered.contains_key(key) {
         return Err(unreadable(request, text!("name_repeated"), place()));
+    }
+    if matches!(entry, Entry::Missing(_)) {
+        let earliest = |kept: Option<Timestamp>| kept.zip(read_at).map(|(a, b)| a.min(b));
+        times.missed = Some(times.missed.map_or(read_at, earliest));
     }
     answered.insert(key, entry);
     arrived.push(key);

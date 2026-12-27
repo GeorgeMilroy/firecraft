@@ -615,6 +615,9 @@ pub struct LookUpOutput {
     /// Its documents as they are now, each read once; none when the entry cannot tell anything, or
     /// its outcome is known: nothing is read then.
     pub documents: Vec<LookedUpView>,
+    /// When those that are not there were not, by the server's time: every version written until
+    /// then is gone. None when all are there, or it did not say.
+    pub gone_at: Option<String>,
     /// Whether the change was made: by the documents as they were just read, or by the log where
     /// nothing was read or it knows for good. None where neither tells, whatever outcome the entry
     /// was given earlier.
@@ -701,6 +704,7 @@ impl Command for LookUp {
             });
             Ok(LookUpOutput {
                 change,
+                gone_at: found.gone_at.map(Timestamp::format_rfc3339),
                 documents: found
                     .documents
                     .into_iter()

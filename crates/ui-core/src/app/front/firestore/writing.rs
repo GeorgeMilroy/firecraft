@@ -859,8 +859,8 @@ impl Sheet {
 #[derive(Clone)]
 pub(super) enum Now {
     Is(Version),
-    /// It is not there, with when the version that was deleted was written, as far as that is known.
-    /// What is read of a later one is another document.
+    /// It was not there at that time, as far as it is known, which says nothing otherwise. A version
+    /// that was written later is another document.
     Gone(Option<Timestamp>),
     /// It was changed and is read once where it is shown, or can still come as it was.
     Read,
@@ -2896,9 +2896,9 @@ impl Writing {
                 path,
             } = what;
             ended = true;
-            let now = result.map(|output| version_in(&output, &this));
-            let now = if let Ok(Ok(now)) = now {
-                now.map_or(Now::Gone(None), Now::Is)
+            let now = result.map(|output| (version_in(&output, &this), output.gone_at));
+            let now = if let Ok((Ok(now), gone)) = now {
+                now.map_or_else(|| Now::Gone(check::time_of(gone.as_ref())), Now::Is)
             } else {
                 self.say(
                     Status::Warning,
@@ -3051,7 +3051,12 @@ impl Writing {
             let Some(edit) = self.edit_mut(number) else {
                 continue;
             };
-            let Checked { told, now, output } = match result {
+            let Checked {
+                told,
+                now,
+                gone,
+                output,
+            } = match result {
                 Ok(checked) => checked,
                 Err(error) => {
                     if let Some(error) = error {
@@ -3107,7 +3112,7 @@ impl Writing {
                 to,
                 this,
                 path,
-                now: now.map_or(Now::Gone(None), Now::Is),
+                now: now.map_or(Now::Gone(gone), Now::Is),
             });
         }
         ended
@@ -3171,7 +3176,12 @@ impl Writing {
         let Some(making) = self.making_of(number) else {
             return true;
         };
-        let Checked { told, now, output } = match result {
+        let Checked {
+            told,
+            now,
+            gone,
+            output,
+        } = match result {
             Ok(checked) => checked,
             Err(error) => {
                 if let Some(error) = error {
@@ -3232,7 +3242,7 @@ impl Writing {
                 to,
                 this,
                 path,
-                now: now.map_or(Now::Gone(None), Now::Is),
+                now: now.map_or(Now::Gone(gone), Now::Is),
             });
         }
         true
@@ -3352,9 +3362,10 @@ impl Writing {
             by,
             ..
         } = change;
+        let gone = check::time_of(output.gone_at.as_ref());
         for document in &output.documents {
             let now = check::version_of(document, &this);
-            let now = now.map_or(Now::Read, |now| now.map_or(Now::Gone(None), Now::Is));
+            let now = now.map_or(Now::Read, |now| now.map_or(Now::Gone(gone), Now::Is));
             self.land(&target, &this, &document.path, now);
         }
         if output.documents.is_empty() {
@@ -3450,8 +3461,10 @@ impl Writing {
             let now = match (time, &call) {
                 // It is another version by now, whose time this change does not know.
                 _ if written.read_again => Now::Read,
-                // What an undo deletes was shown to every tab before, or is what the change left.
-                (None, _) => Now::Gone(call.deleted(&written.path)),
+                (None, _) => {
+                    let gone = check::time_of(written.gone_at.as_ref());
+                    Now::Gone(gone.or_else(|| call.deleted(&written.path)))
+                }
                 (Some(Ok(updated)), Call::Create(_, fields)) => Now::Is(Version {
                     fields: fields.clone(),
                     // The result of a write does not say it (FS-205).
@@ -3606,7 +3619,7 @@ impl Writing {
         }
         // What the documents are now came with the refusal, and costs no other read.
         for both in &differing {
-            let now = both.now.clone().map_or(Now::Gone(None), Now::Is);
+            let now = both.now.clone().map_or(Now::Gone(both.gone), Now::Is);
             self.land(&change.target, &change.this, &both.path, now);
         }
         let code = error.code();
@@ -3713,7 +3726,9 @@ impl Writing {
             }
             For::Alone if code == DOCUMENT_DELETED => {
                 for path in change.paths.clone() {
-                    self.land(&change.target, &change.this, &path, Now::Gone(None));
+                    // The version that was to be deleted was not there any more.
+                    let gone = Now::Gone(change.call.deleted(&path));
+                    self.land(&change.target, &change.this, &path, gone);
                 }
                 self.say(
                     Status::Info,

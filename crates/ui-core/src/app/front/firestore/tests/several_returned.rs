@@ -402,6 +402,8 @@ mod a_later_page_of_a_target {
                 updated,
             });
             let several = rig.front.firestore.results.get_mut(&result).unwrap();
+            // Read once more, and not there.
+            let missed = Some(updated);
             for (id, now) in [
                 ("a0012", Some(&version)),
                 ("a0013", None),
@@ -410,7 +412,7 @@ mod a_later_page_of_a_target {
                 let path = format!("orders/{id}");
                 let spot = Spot::database(&rig.connection, DEFAULT).at(&path);
                 let path = DocumentPath::from_text(&path).unwrap();
-                several.landed(&spot, &path, now, None);
+                several.landed(&spot, &path, now, missed);
             }
             several.settle_landed();
             rig.settle();
@@ -460,8 +462,9 @@ mod a_later_page_of_a_target {
         let spot = order(&rig, "a0001");
         let path = DocumentPath::from_text("orders/a0001").unwrap();
         let several = rig.front.firestore.results.get_mut(&result).unwrap();
-        // An earlier read says that it was not there, and not since when.
-        several.landed(&spot, &path, None, None);
+        // A read that was made before it was written says that it was not there then.
+        let missed = Timestamp::parse_rfc3339("2026-12-21T10:00:00Z").ok();
+        several.landed(&spot, &path, None, missed);
         several.settle_landed();
         assert_eq!(
             row_in(&rig, result, 0, "a0001").unwrap().2,

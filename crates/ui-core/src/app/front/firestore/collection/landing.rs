@@ -110,30 +110,29 @@ impl Collection {
                 .is_some_and(|path| self.below.knows(path))
     }
 
-    /// The document at `spot` is `now`, or is not there any more: the version that was written at
-    /// `was`, when that is known, was deleted. It can be a later one than the row held.
+    /// The document at `spot` is `now`, or was not there at `gone`, so far as that is known.
     pub(in crate::app::front::firestore) fn landed(
         &mut self,
         spot: &Spot,
         path: &DocumentPath,
         now: Option<&Arc<Version>>,
-        was: Option<Timestamp>,
+        gone: Option<Timestamp>,
     ) {
         if self.path_here(spot).is_some()
-            && self.below.landed(spot, path, now.map(|now| &**now), was)
+            && self.below.landed(spot, path, now.map(|now| &**now), gone)
         {
             self.redraw_tree();
         }
         let at = self.row_with(spot);
         let held = at.and_then(|at| self.shown.rows.get(at));
         let held = held.and_then(|row| written(row));
-        if is_late(held, now.map(|now| &**now), was) {
+        if is_late(held, now.map(|now| &**now), gone) {
             return;
         }
         let change = || Change {
             path: path.clone(),
             now: now.cloned(),
-            was: was.filter(|_| now.is_none()),
+            gone: gone.filter(|_| now.is_none()),
         };
         if self.may_hold(spot) {
             if let Some(coming) = &mut self.coming {

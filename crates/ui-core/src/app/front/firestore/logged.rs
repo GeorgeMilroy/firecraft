@@ -336,6 +336,7 @@ impl Looking {
             return (true, Some(output));
         };
         let base = Spot::database(&self.logged.connection, &self.logged.database);
+        let gone = check::time_of(output.gone_at.as_ref());
         for document in &output.documents {
             let now = check::version_of(document, &self.this);
             if let (Some(path), Ok(now)) = (DocumentPath::from_text(&document.path), now) {
@@ -344,7 +345,7 @@ impl Looking {
                     to: today.to().clone(),
                     this: self.this.clone(),
                     path,
-                    now: now.map_or(Now::Gone(None), Now::Is),
+                    now: now.map_or(Now::Gone(gone), Now::Is),
                 });
             }
         }

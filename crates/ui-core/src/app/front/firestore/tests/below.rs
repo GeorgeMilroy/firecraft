@@ -465,7 +465,7 @@ mod what_is_below_a_document {
         let of = DocumentPath::from_text(spot.path().unwrap()).unwrap();
         let collection = rig.front.firestore.collection_mut(tab).unwrap();
         collection.landed(&spot, &of, Some(&std::sync::Arc::new(now)), None);
-        collection.landed(&gone, &path, None, None);
+        collection.landed(&gone, &path, None, Some(time(LATER)));
         rig.settle();
         assert_eq!(rig.listed_at(tab, "0/orders"), "o00 o01 (o02) o03 o04");
         assert_eq!(rig.n_at(tab, "0/orders", 1), 9);
@@ -717,31 +717,79 @@ mod what_is_below_a_document {
         assert_eq!(row.fields.get("n"), Some(&Value::Integer(5)));
     }
 
+    /// `users/bo` as another client writes it at [`WRITTEN`], and the read of `asked` on its way that
+    /// finds that; then a read that did not find it at `missed`. Whether it is there at the end, of
+    /// the rows of `tab` and of the tab `alone`.
+    fn missed(
+        rig: &mut Rig,
+        asked: Reading,
+        missed: Option<&str>,
+        (tab, alone): (TabId, TabId),
+    ) -> [bool; 2] {
+        let fields = json!({"n": {"integerValue": "4"}});
+        let documents = std::sync::Arc::clone(&rig.network.documents);
+        documents
+            .lock()
+            .unwrap()
+            .change("(default)", "users/bo", fields);
+        rig.ask(asked);
+        rig.spawner.run_until_stalled();
+        rig.lands("(default)", "users/bo", Now::Gone(missed.map(time)));
+        rig.settle();
+        [
+            !rig.shows(tab).rows().get(1).unwrap().is_deleted(),
+            rig.front.firestore.document(alone).unwrap().row().is_some(),
+        ]
+    }
+
+    /// When the first change of another client is made.
+    const WRITTEN: &str = "2026-12-21T10:00:01.000001Z";
+    const BEFORE: &str = "2026-12-21T10:00:00Z";
+
     #[test]
-    fn that_is_found_gone_is_so_in_whatever_version_a_page_on_its_way_has_it() {
+    fn that_was_missed_is_there_when_a_later_read_finds_it() {
         covers!("FS-205", "FS-012");
-        for noted in [false, true] {
+        for (at, there) in [
+            (None, true),
+            (Some(BEFORE), true),
+            (Some(WRITTEN), false),
+            (Some(LATER), false),
+        ] {
+            for of_rows in [true, false] {
+                let (mut rig, tab) = ada(1);
+                rig.read(Reading::OpenInNewTab(rig.root().at("users/bo")));
+                let alone = rig.front.firestore_tab().unwrap().0;
+                let asked = Reading::Refresh(if of_rows { tab } else { alone });
+                let [rows, tab_of_it] = missed(&mut rig, asked, at, (tab, alone));
+                let found = if of_rows { rows } else { tab_of_it };
+                assert_eq!(found, there, "{at:?} {of_rows}");
+                // What was read before it was written anew is of the one that is gone.
+                let other = if of_rows { tab_of_it } else { rows };
+                assert_eq!(other, at.is_none(), "{at:?} {of_rows}");
+            }
+        }
+    }
+
+    #[test]
+    fn that_was_missed_is_there_when_a_later_page_below_holds_it() {
+        covers!("FS-205", "FS-012");
+        for (at, listed) in [
+            (None, "o00"),
+            (Some(BEFORE), "o00"),
+            (Some(WRITTEN), "(o00)"),
+            (Some(LATER), "(o00)"),
+        ] {
             let (mut rig, tab) = ada(1);
-            let of_bo = rig.shows(tab).rows().get(1).unwrap();
-            let mut shown = Version::of_row(of_bo).unwrap();
-            {
-                let mut documents = rig.network.documents.lock().unwrap();
-                let fields = json!({"n": {"integerValue": "4"}});
-                documents.change("(default)", "users/bo", fields);
-            }
-            rig.ask(Reading::Refresh(tab));
+            rig.load(tab, "0");
+            let path = "users/ada/orders/o00";
+            let documents = std::sync::Arc::clone(&rig.network.documents);
+            let fields = json!({"n": {"integerValue": "4"}});
+            documents.lock().unwrap().change("(default)", path, fields);
+            rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
             rig.spawner.run_until_stalled();
-            if noted {
-                // The page is known to come after this one.
-                shown.created = None;
-                rig.lands("(default)", "users/bo", Now::Is(shown));
-            }
-            // Nobody knows which version it was that went.
-            rig.lands("(default)", "users/bo", Now::Gone(None));
+            rig.lands("(default)", path, Now::Gone(at.map(time)));
             rig.settle();
-            let row = rig.shows(tab).rows().get(1).unwrap();
-            assert_eq!(row.fields.get("n"), Some(&Value::Integer(4)));
-            assert!(row.is_deleted(), "{noted}");
+            assert_eq!(rig.listed_at(tab, "0/orders"), listed, "{at:?}");
         }
     }
 
@@ -811,7 +859,7 @@ mod what_is_below_a_document {
             let spot = rig.root().at("c/a/c/x");
             let path = DocumentPath::from_text("c/a/c/x").unwrap();
             let collection = rig.front.firestore.collection_mut(tab).unwrap();
-            collection.landed(&spot, &path, None, None);
+            collection.landed(&spot, &path, None, Some(time(LATER)));
             rig.settle();
             assert_eq!(at_both(&rig, tab), [None; 4], "{rows_first}");
 

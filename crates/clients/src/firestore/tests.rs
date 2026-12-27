@@ -536,6 +536,11 @@ fn a_batch_read_answers_in_the_order_asked_with_missing_documents_as_missing() {
         got.read_time,
         Timestamp::parse_rfc3339("2026-12-19T10:00:02Z").ok()
     );
+    // Of the missing one alone, which could have been written until the other was read.
+    assert_eq!(
+        got.missed_at,
+        Timestamp::parse_rfc3339("2026-12-19T10:00:01Z").ok()
+    );
     // A name asked twice is sent once (KC-494).
     assert_eq!(
         body(&rig.sent()[0]),

@@ -9,7 +9,7 @@ use firecraft_engine::commands::firestore::GetOutput;
 use firecraft_engine::firestore::undo;
 use firecraft_i18n::tr;
 use firecraft_model::Error;
-use firecraft_model::firestore::DatabaseName;
+use firecraft_model::firestore::{DatabaseName, Timestamp};
 
 use super::rows;
 use super::running::{LargeRead, Reader, Running};
@@ -49,6 +49,11 @@ pub(super) fn version_of(read: &LookedUpView, this: &DatabaseName) -> Result<Opt
     };
     let document = rows::document(&json.to_string(), this).ok_or(())?;
     Version::of(document).map(|(_, it)| Some(it)).ok_or(())
+}
+
+/// The time `at`, as the engine writes it.
+pub(super) fn time_of(at: Option<&String>) -> Option<Timestamp> {
+    Timestamp::parse_rfc3339(at?).ok()
 }
 
 /// That the log does not hold what was found, and why; none when it does or has nothing to hold.
@@ -128,6 +133,8 @@ pub(super) struct Checked {
     /// What the log says: made, not made, or neither.
     pub told: Told,
     pub now: Option<Version>,
+    /// When it was not there, where it is not.
+    pub gone: Option<Timestamp>,
     /// What the log found; none when it holds no such entry, or none that can be read.
     pub output: Option<LookUpOutput>,
 }
@@ -184,6 +191,7 @@ impl Check {
                         Ok(now) => Ok(Checked {
                             told,
                             now,
+                            gone: time_of(output.gone_at.as_ref()),
                             output: Some(output),
                         }),
                         Err(()) => Err(None),
@@ -203,9 +211,15 @@ impl Check {
                     Some(false) => Told::NotMade,
                     None => Told::Nothing,
                 };
-                Some(match result.map(|output| version_in(&output, this)) {
-                    Ok(Ok(now)) => Ok(Checked { told, now, output }),
-                    Ok(Err(())) => Err(None),
+                let read = result.map(|read| (version_in(&read, this), read.gone_at));
+                Some(match read {
+                    Ok((Ok(now), gone)) => Ok(Checked {
+                        told,
+                        now,
+                        gone: time_of(gone.as_ref()),
+                        output,
+                    }),
+                    Ok((Err(()), _)) => Err(None),
                     Err(error) => Err(Some(error)),
                 })
             }

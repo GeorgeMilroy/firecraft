@@ -15,7 +15,7 @@ use firecraft_clients::firestore::{
     batch_get_watched, list_collection_ids, list_databases, list_watched,
 };
 use firecraft_i18n::key;
-use firecraft_model::firestore::{CollectionPath, DatabaseName, Document};
+use firecraft_model::firestore::{CollectionPath, DatabaseName, Document, Timestamp};
 use firecraft_model::json;
 use firecraft_model::{Confirm, Effect, Error, RunsAs, Scope, StaticText, Undo, text};
 use firecraft_ports::BoxFuture;
@@ -604,6 +604,9 @@ pub struct GetOutput {
     /// No document exists at the path: "No document at this path" (FS-007). Its subcollections
     /// are listed with `firestore.collections.list`.
     pub missing: bool,
+    /// When there was none, by the server's time: every version written until then is gone, and what
+    /// is read of a later one is another document. None when there is one, or it did not say.
+    pub gone_at: Option<String>,
 }
 
 /// `firestore.documents.get` (FS-007, FS-306): always by `batchGet`.
@@ -670,6 +673,7 @@ impl Command for GetDocument {
             Ok(GetOutput {
                 path: path.format(),
                 missing: document.is_none(),
+                gone_at: got.missed_at.map(Timestamp::format_rfc3339),
                 document,
             })
         })

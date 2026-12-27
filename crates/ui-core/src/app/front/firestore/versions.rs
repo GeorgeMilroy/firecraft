@@ -118,6 +118,8 @@ pub struct Both {
     pub now: Option<Version>,
     /// Why undoing cannot put it back, whatever the user decides.
     pub fixed: Option<Fixed>,
+    /// When there was none, where there is none `now`, as far as that is known.
+    pub gone: Option<Timestamp>,
     /// How what the user decided stands to the version there is now.
     pub decision: Decision,
     /// Others changed it since, so that undoing needs a decision. When none did, the same undo
@@ -179,11 +181,15 @@ pub(super) fn said_in(part: &str, this: &DatabaseName) -> Option<Said> {
             let document = rows::document(&write(json, Style::Compact), this)?;
             Version::of(document).map(|(_, version)| version)
         };
+        let gone = text(&json, wire!("gone_at"));
+        let gone = gone.and_then(|at| Timestamp::parse_rfc3339(at).ok());
         let all = versions.iter().filter_map(|json| {
+            let now = version(json, wire!("now"));
             Some(Both {
                 path: text(json, wire!("path"))?.to_owned(),
                 before: version(json, wire!("before")),
-                now: version(json, wire!("now")),
+                gone: gone.filter(|_| now.is_none()),
+                now,
                 fixed: member(json, wire!("not_restorable")).and_then(|why| match why {
                     Json::Null => None,
                     Json::String(why) if why == wire!("parent_not_a_map") => Some(Fixed::NoMap),

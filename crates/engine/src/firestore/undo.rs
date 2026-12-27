@@ -749,7 +749,7 @@ pub(crate) async fn run(
     let now = read(reach, database, &paths).await?;
     let mut items = Vec::new();
     let mut conflicts: Vec<Versions> = Vec::new();
-    for (one, now) in restoring.recorded.iter().zip(now) {
+    for (one, now) in restoring.recorded.iter().zip(now.documents) {
         let judgement = restoring.judge(one, now.as_ref(), database.name());
         if judgement.conflicts() {
             conflicts.push(Restoring::versions(
@@ -764,7 +764,7 @@ pub(crate) async fn run(
     }
     if !conflicts.is_empty() {
         let error = conflict(&conflicts);
-        return Err(differ(context, conflicts, error).await);
+        return Err(differ(context, (conflicts, now.gone_at), error).await);
     }
     if items.is_empty() {
         return Ok(Undone::NothingToUndo);

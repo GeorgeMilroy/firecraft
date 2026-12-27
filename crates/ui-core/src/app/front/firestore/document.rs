@@ -64,6 +64,8 @@ pub struct Document {
     found: Option<Found>,
     halted: Option<Halted>,
     running: Option<Running<GetOutput>>,
+    /// When it was not there last, as far as that is known.
+    gone: Option<Timestamp>,
     /// The read on its way, or the last one, is a refresh.
     refreshed: bool,
     revision: u64,
@@ -125,6 +127,7 @@ impl Document {
             found,
             halted: None,
             running: None,
+            gone: None,
             refreshed: false,
             revision: 0,
             loads: 0,
@@ -204,7 +207,14 @@ impl Document {
         };
         self.revision = self.revision.wrapping_add(1);
         self.loads = self.loads.wrapping_add(1);
-        match output.document {
+        let read = output
+            .document
+            .map(|json| rows::document(&json.to_string(), &self.this));
+        let read = read.map(|read| read.map(|document| rows::row(document, false, None)));
+        // What was read before it was found gone is not there any more.
+        let is_gone = |row: &DataRow| rows::changed_at(row).is_some_and(|at| Some(at) <= self.gone);
+        let read = read.filter(|read| !read.as_ref().is_some_and(is_gone));
+        match read {
             None => {
                 let gone = matches!(
                     self.found,
@@ -218,10 +228,8 @@ impl Document {
                 };
                 self.open.clear();
             }
-            Some(json) => match rows::document(&json.to_string(), &self.this) {
-                Some(document) => {
-                    self.found = Some(Found::Document(rows::row(document, false, None)))
-                }
+            Some(row) => match row {
+                Some(row) => self.found = Some(Found::Document(row)),
                 None => {
                     self.halted = Some(Halted {
                         why: Why::Refused,
@@ -237,18 +245,22 @@ impl Document {
         }
     }
 
-    /// It is `now`, or is not there any more: FireCraft changed it, or read it for another view.
-    /// A read that began before would bring what it was. `was` is as for the rows of a collection.
+    /// It is `now`, or was not there at `gone`: FireCraft changed it, or read it for another view.
+    /// A read that began before would bring what it was; whether it was made before a document was
+    /// missed shows once it ends.
     pub(super) fn landed(
         &mut self,
         path: &DocumentPath,
         now: Option<&Version>,
-        was: Option<Timestamp>,
+        gone: Option<Timestamp>,
     ) {
-        if is_late(self.row().and_then(rows::changed_at), now, was) {
+        if is_late(self.row().and_then(rows::changed_at), now, gone) {
             return;
         }
-        self.running = None;
+        if now.is_some() {
+            self.running = None;
+        }
+        self.gone = gone.filter(|_| now.is_none()).max(self.gone);
         self.halted = None;
         self.revision = self.revision.wrapping_add(1);
         match now {

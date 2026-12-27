@@ -40,6 +40,7 @@ fn found(change: Option<EntryView>, made: Option<bool>) -> LookUpOutput {
     LookUpOutput {
         change,
         documents: Vec::new(),
+        gone_at: None,
         made,
         settled: false,
         open: None,

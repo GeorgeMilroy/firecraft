@@ -306,10 +306,12 @@ pub(super) fn failure(
         let said: Vec<&str> = parts.iter().map(|(part, ..)| part.as_str()).collect();
         said.join(between)
     };
-    let copy = CopyButton::new("copy-details", tr!("Copy details"), all("\n"));
+    // Without a code there is nothing to report, and the message can be selected.
+    let copy = (!report.detail.is_empty())
+        .then(|| CopyButton::new("copy-details", tr!("Copy details"), all("\n")));
     let actions = actions
         .into_iter()
-        .chain([copy.into_any_element()])
+        .chain(copy.map(IntoElement::into_any_element))
         .collect();
     let drawn = parts
         .iter()

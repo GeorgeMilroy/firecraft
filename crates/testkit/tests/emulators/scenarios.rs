@@ -202,9 +202,14 @@ fn a_query_the_builder_refuses() {
         assert!(run.description.contains(part), "{}", run.description);
     }
     play.press_on(&run);
+    play.keys("secondary-enter");
     assert!(play.sent().is_empty(), "{:?}", play.sent());
     play.click("Button", "Remove 11");
     assert!(!play.node("Button", "Run").disabled, "10 values are enough");
+    // The same key runs what is not refused.
+    play.keys("secondary-enter");
+    assert_eq!(play.calls(), ["runQuery"]);
+    play.forget_sent();
     play.click("Button", "Add group");
     play.types("total");
     play.keys("escape");
@@ -217,6 +222,7 @@ fn a_query_the_builder_refuses() {
     let refused = "not-in cannot be used in a query with an OR group.";
     assert!(run.disabled && run.description.contains(refused), "{run:?}");
     play.press_on(&run);
+    play.keys("secondary-enter");
     assert!(play.sent().is_empty(), "{:?}", play.sent());
     play.end();
 }

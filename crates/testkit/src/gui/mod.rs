@@ -23,10 +23,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use firecraft_gui::components::drawn;
 use firecraft_gui::keys;
 use firecraft_gui::theme::{Appearance, Density, Mode, Pointer, Theme};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths,
+    AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
     FileDropEvent, HeadlessAppContext, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
     PlatformInput, Point, Render, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
@@ -39,6 +40,9 @@ pub use tree::{Node, Tree};
 
 /// The most tab stops a walk follows before it is taken to have no end.
 const MOST_STOPS: usize = 1_000;
+/// How much of a focus ring may be cut off, in points, with the ring still counting as seen: its
+/// line is two points wide on each side.
+const RING_CUT: f32 = 3.0;
 
 /// How a view is mounted.
 #[derive(Clone, Copy, Debug)]
@@ -393,6 +397,31 @@ impl<V: Render + 'static> Stage<V> {
         });
         self.cx.run_until_parked();
         self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+    }
+
+    /// The part of each focus ring of the last frame that can be seen, as left, top, right and
+    /// bottom, in points. One that is cut off, in part or in whole, is not among them.
+    pub fn rings(&mut self) -> Vec<[f32; 4]> {
+        // The frame is drawn anew, so that the rings are those that are there now.
+        let extent = self.cx.update(|window, cx| {
+            let _ = drawn::take(cx);
+            window.refresh();
+            window.viewport_size()
+        });
+        self.cx.run_until_parked();
+        let rings = self.cx.update(|_, cx| drawn::take(cx));
+        let whole = |it: &drawn::Drawn| {
+            let shown = it.seen.intersect(&Bounds::new(Point::default(), extent));
+            // A ring that is larger than what it scrolls in cannot be seen whole.
+            let is_whole = |all: Pixels, seen: Pixels| f32::from(all) - f32::from(seen) < RING_CUT;
+            is_whole(it.ring.size.width, shown.size.width)
+                && is_whole(it.ring.size.height, shown.size.height)
+        };
+        let edges = |it: drawn::Drawn| {
+            let (from, to) = (it.ring.origin, it.ring.bottom_right());
+            [from.x, from.y, to.x, to.y].map(f32::from)
+        };
+        rings.into_iter().filter(whole).map(edges).collect()
     }
 
     /// Holds `key` down without releasing it.

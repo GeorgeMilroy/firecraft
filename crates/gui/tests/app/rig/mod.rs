@@ -12,7 +12,7 @@
 )]
 
 #[path = "../../../../ui-core/tests/parity/mod.rs"]
-mod parity;
+pub mod parity;
 
 pub mod browser;
 pub mod key;
@@ -60,7 +60,7 @@ use firecraft_ports::{
 };
 use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::app::System;
-use firecraft_ui_core::app::front::Host;
+use firecraft_ui_core::app::front::{Action, Host};
 use firecraft_ui_core::appearance::Motion;
 
 use self::browser::Browser;
@@ -276,6 +276,8 @@ pub struct Rig {
     own: RefCell<Vec<Range<usize>>>,
     /// What the button of a dialog sends, not an action.
     of_dialogs: RefCell<Vec<&'static str>>,
+    /// What was done and what was sent since the last call of [`Rig::take_heard`].
+    heard: RefCell<(Vec<Action>, Vec<&'static str>)>,
     pub engine: Engine,
     pub system: System,
     /// Where the page was served from, in a browser.
@@ -358,6 +360,7 @@ impl Rig {
             log,
             own: RefCell::default(),
             of_dialogs: RefCell::default(),
+            heard: RefCell::default(),
             engine,
             system: System {
                 motion: Some(Motion::Reduced),
@@ -682,14 +685,18 @@ impl Rig {
         let asked = stage.read(|view| view.front().take_performed());
         let own = self.own.take();
         let of_dialogs = self.of_dialogs.take();
-        let sent: Vec<&str> = (self.log.records().iter().enumerate())
+        let sent: Vec<&'static str> = (self.log.records().iter().enumerate())
             .filter(|(at, _)| !own.iter().any(|own| own.contains(at)))
             .filter(|(_, record)| record.message().as_str() == "command started")
             .filter_map(|(_, record)| record.command())
             .map(|id| id.as_str())
-            .filter(|id| !of_dialogs.contains(id))
             .collect();
         self.log.clear();
+        let mut heard = self.heard.borrow_mut();
+        heard.0.extend(asked.iter().cloned());
+        heard.1.extend(&sent);
+        drop(heard);
+        let sent = sent.into_iter().filter(|id| !of_dialogs.contains(id));
         if !asked.is_empty() {
             let unnamed = parity::unnamed(&asked, sent);
             assert_eq!(
@@ -703,6 +710,12 @@ impl Rig {
     /// The next settling also does what the button of a dialog asked for: `command`.
     pub fn by_a_dialog(&self, command: &'static str) {
         self.of_dialogs.borrow_mut().push(command);
+    }
+
+    /// The actions that were asked for since the last call, and the commands that were sent, those
+    /// of the buttons of dialogs among them.
+    pub fn take_heard(&self) -> (Vec<Action>, Vec<&'static str>) {
+        self.heard.take()
     }
 
     /// Runs `work`, whose commands are the test's own.

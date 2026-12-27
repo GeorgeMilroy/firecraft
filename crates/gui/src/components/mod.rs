@@ -27,6 +27,8 @@ pub(crate) mod paste;
 pub mod paths;
 pub(crate) mod popup;
 mod reveal;
+#[cfg(feature = "probe")]
+pub use reveal::drawn;
 pub mod scroll;
 pub mod select;
 pub mod selectable;
@@ -138,8 +140,10 @@ pub(crate) fn inner_ring(theme: &Theme, radius: Pixels) -> Div {
 
 fn inset_ring(theme: &Theme, inset: f32, radius: f32) -> Div {
     let inset = gpui::px(inset);
-    div()
-        .absolute()
+    let ring = div();
+    #[cfg(feature = "probe")]
+    let ring = ring.child(reveal::drawn::note());
+    ring.absolute()
         .top(inset)
         .right(inset)
         .bottom(inset)

@@ -106,6 +106,43 @@ pub(crate) fn shift(from: f32, to: f32, low: f32, high: f32, margin: f32) -> f32
     }
 }
 
+/// The rings that a frame drew, for the tests alone, which ask whether the focus is seen.
+#[cfg(feature = "probe")]
+pub mod drawn {
+    use gpui::prelude::*;
+    use gpui::{App, Bounds, Global, IntoElement, Pixels, canvas};
+
+    /// Where a ring was drawn, and the part of it that nothing it scrolls in cuts off.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Drawn {
+        pub ring: Bounds<Pixels>,
+        pub seen: Bounds<Pixels>,
+    }
+
+    #[derive(Default)]
+    struct Rings(Vec<Drawn>);
+
+    impl Global for Rings {}
+
+    /// The rings since the last call.
+    pub fn take(cx: &mut App) -> Vec<Drawn> {
+        std::mem::take(&mut cx.default_global::<Rings>().0)
+    }
+
+    /// Goes into a ring and notes that it was painted.
+    pub(crate) fn note() -> impl IntoElement {
+        canvas(
+            |_, _, _| (),
+            |ring, (), window, cx| {
+                let seen = ring.intersect(&window.content_mask().bounds);
+                cx.default_global::<Rings>().0.push(Drawn { ring, seen });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::shift;

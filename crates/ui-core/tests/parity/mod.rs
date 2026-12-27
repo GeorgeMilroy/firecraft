@@ -443,7 +443,7 @@ pub fn table(name: &str) -> &'static Table {
 
 /// The commands that the row of `action` names. Where the action does not say which of a table it
 /// is about, those of the whole table.
-fn commands_of(action: &Action) -> Vec<&'static str> {
+pub fn commands_of(action: &Action) -> Vec<&'static str> {
     let row = of_actions(action);
     let row = match (row, action) {
         (In(_), Action::AskPassphrase(deed)) => of_passphrases(deed),

@@ -156,7 +156,9 @@ pub enum Action {
     CloseTab(TabId),
     CloseOtherTabs(TabId),
     CloseTabsToTheRight(TabId),
-    /// Closes these tabs, which were named when it was asked.
+    /// What [`Action::CloseOtherTabs`] and [`Action::CloseTabsToTheRight`] become once their tabs
+    /// are counted, so that an answer that comes later is about those tabs and no others. No
+    /// control asks for it.
     CloseTabs(Vec<TabId>),
     /// Opens a tab for the database in front, which reads nothing.
     NewTab,

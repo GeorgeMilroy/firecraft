@@ -15,7 +15,7 @@ mod a_later_page {
     use crate::data_views::editors::Draft;
     use crate::data_views::rows::Mark;
     use crate::status::Status;
-    use crate::tokens::data::REMEMBERED_CHANGES;
+    use crate::tokens::data::{REMEMBERED_CHANGE_BYTES, REMEMBERED_CHANGES};
 
     /// What a row says: its ID, its number and its mark.
     type Shown = (String, Option<Value>, Option<Mark>);
@@ -501,5 +501,49 @@ mod a_later_page {
         let asked = rig.network.counted_at.lock().unwrap().clone();
         let times = [Some(first), None, None, None];
         assert_eq!(asked, times);
+    }
+
+    #[test]
+    fn after_larger_changes_than_are_kept_the_next_page_is_read_now_and_both_times_are_said() {
+        covers!("FS-205", "FS-011");
+        let (mut rig, tab) = two_pages();
+        rig.deletes(tab, "u0060");
+        rig.sets(tab, "u0061", "7777");
+        let updated = {
+            let documents = rig.network.documents.lock().unwrap();
+            documents.update_time("(default)", "users/u0061").unwrap()
+        };
+        let size = 1_000_000;
+        let version = Version {
+            fields: [(String::from("t"), Value::String("x".repeat(size)))]
+                .into_iter()
+                .collect(),
+            created: None,
+            updated: firecraft_model::firestore::Timestamp::parse_rfc3339(&updated).unwrap(),
+        };
+        let root = rig.root();
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        // The same document again and again is remembered once.
+        let fit = REMEMBERED_CHANGE_BYTES / size;
+        for at in (0..fit).chain([0; 20]) {
+            let path = format!("users/z{at}");
+            let spot = root.at(&path);
+            let path = DocumentPath::from_text(&path).unwrap();
+            collection.landed(&spot, &path, Some(&version), None);
+        }
+        assert_eq!(collection.changes_kept(), fit + 2);
+        // One more is too much, though they are few.
+        let path = DocumentPath::from_text("users/zz").unwrap();
+        collection.landed(&root.at("users/zz"), &path, Some(&version), None);
+        assert_eq!(collection.changes_kept(), 0);
+        rig.there_and_back(tab, 1);
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        let (last, first) = collection.read_times().unwrap();
+        assert!(first.is_some_and(|first| first != last));
+        assert!(rig.row_in(tab, "u0060").is_none());
+        assert_eq!(
+            number(rig.row_in(tab, "u0061")),
+            Some(Value::Integer(7_777))
+        );
     }
 }

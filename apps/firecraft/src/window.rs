@@ -34,7 +34,9 @@ use firecraft_platform_native::{
 use firecraft_ports::Clock;
 use firecraft_ui_core::app::data::filter_label;
 use firecraft_ui_core::app::front::Host;
-use firecraft_ui_core::app::window::{FIRST, Frame, Kept, SMALLEST, Screen, kept, name, place};
+use firecraft_ui_core::app::window::{
+    FIRST, Frame, Kept, SMALLEST, Screen, around, kept, name, place,
+};
 use gpui::prelude::*;
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, Pixels, PlatformDisplay, QuitMode,
@@ -203,10 +205,11 @@ fn options(mode: Mode, last: Option<&Kept>, cx: &App) -> WindowOptions {
 
 /// `display` as the interface judges it.
 fn screen(display: &dyn PlatformDisplay) -> Screen {
-    Screen {
-        name: display.uuid().ok().map(|name| name.to_string()),
-        free: frame(display.visible_bounds()),
-    }
+    Screen::new(
+        display.uuid().ok().map(|name| name.to_string()),
+        frame(display.visible_bounds()),
+        around(cfg!(windows)),
+    )
 }
 
 fn frame(bounds: Bounds<Pixels>) -> Frame {
@@ -359,7 +362,7 @@ mod tests {
     use firecraft_platform_native::{Start, SystemClock, TokioSpawner, begin};
     use firecraft_ports::{Clock as _, Logger, RingBufferSink};
     use firecraft_testkit::{TempDir, covers};
-    use firecraft_ui_core::app::window::{Frame, Kept};
+    use firecraft_ui_core::app::window::{Frame, Kept, around};
     use gpui::{AppContext as _, DisplayId, Empty, TestAppContext, WindowBounds, px, size};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -534,8 +537,9 @@ mod tests {
         cx.run_until_parked();
         cx.quit();
         let kept = memory.last().unwrap();
+        let [beside, above] = around(cfg!(windows));
         let was = Frame {
-            at: [100.0, 80.0],
+            at: [100.0 - beside, 80.0 - above],
             size: [1_000.0, 650.0],
         };
         assert_eq!((kept.frame, kept.maximized), (was, false));
@@ -569,7 +573,9 @@ mod tests {
         };
         let there = cx.update(|cx| options(Mode::Window, Some(&last), cx));
         assert_eq!(there.display_id, Some(second));
-        let was = gpui::bounds(gpui::point(px(10.0), px(20.0)), size(px(800.0), px(500.0)));
+        let [beside, above] = around(cfg!(windows));
+        let at = gpui::point(px(10.0 + beside), px(20.0 + above));
+        let was = gpui::bounds(at, size(px(800.0), px(500.0)));
         assert_eq!(there.window_bounds, Some(WindowBounds::Maximized(was)));
         cx.simulate_display_removed(second);
         let main = cx.update(|cx| cx.primary_display().unwrap().id());

@@ -3,7 +3,7 @@
 
 use firecraft_i18n::tr;
 
-use crate::tokens::breakpoint;
+use crate::tokens::{breakpoint, desktop_window};
 
 /// The smallest window, in points, at an interface scale of 100% (UX-042): the narrowest layout,
 /// and as low as it still shows its bars and several rows.
@@ -33,8 +33,39 @@ pub struct Frame {
 pub struct Screen {
     /// What the system calls it from one start to the next, when it has a name.
     pub name: Option<String>,
-    /// What a window can use of it, without the system's own bars.
+    /// The places a window can be given on it: without the system's own bars, and without what
+    /// the system adds around the window.
     pub free: Frame,
+}
+
+impl Screen {
+    /// The screen `name`, which has `visible` for windows, where the system adds `around` on each
+    /// side of the place that a window is given.
+    #[must_use]
+    pub fn new(name: Option<String>, visible: Frame, around: [f32; 2]) -> Self {
+        let ([x, y], [width, height], [beside, above]) = (visible.at, visible.size, around);
+        Self {
+            name,
+            free: Frame {
+                at: [x + beside, y + above],
+                size: [
+                    (width - beside - beside).max(0.0),
+                    (height - above - above).max(0.0),
+                ],
+            },
+        }
+    }
+}
+
+/// What the system adds on each side of the place that a window is given: its title bar and its
+/// borders on Windows. A Mac counts them as part of the window.
+#[must_use]
+pub const fn around(windows: bool) -> [f32; 2] {
+    if windows {
+        desktop_window::AROUND_ON_WINDOWS
+    } else {
+        [0.0; 2]
+    }
 }
 
 /// Where the window was, as it is kept from one start to the next (UX-368).
@@ -137,7 +168,7 @@ impl MenuWord {
 
 #[cfg(test)]
 mod tests {
-    use super::{FIRST, Frame, Kept, MenuWord, SMALLEST, Screen, kept, name, place};
+    use super::{FIRST, Frame, Kept, MenuWord, SMALLEST, Screen, around, kept, name, place};
     use firecraft_testkit::covers;
 
     fn frame(x: f32, y: f32, width: f32, height: f32) -> Frame {
@@ -246,6 +277,34 @@ mod tests {
         let small = [screen("small", frame(0.0, 0.0, 800.0, 500.0))];
         let placed = place(None, &small, 0).unwrap();
         assert_eq!(placed.frame, frame(0.0, 0.0, 800.0, 500.0));
+    }
+
+    /// The title bar can be reached: what Windows adds around the window is on the screen too.
+    #[test]
+    fn the_title_bar_and_the_borders_are_on_the_screen() {
+        covers!("UX-367");
+        // 1366 by 768 at 125 %, with a taskbar of 48 points.
+        let visible = frame(0.0, 0.0, 1_092.8, 566.4);
+        let [beside, above] = around(true);
+        let screens = [Screen::new(None, visible, around(true))];
+        let was = Kept {
+            screen: None,
+            frame: frame(-50.0, -50.0, 3_000.0, 3_000.0),
+            maximized: false,
+        };
+        for kept in [None, Some(&was)] {
+            let Frame { at, size } = place(kept, &screens, 0).unwrap().frame;
+            assert!(at[0] - beside >= 0.0 && at[1] - above >= 0.0, "{at:?}");
+            assert!(
+                at[0] + size[0] + beside <= 1_092.8 + 0.01,
+                "{at:?} {size:?}"
+            );
+            assert!(at[1] + size[1] + above <= 566.4 + 0.01, "{at:?} {size:?}");
+        }
+        // Half of the 48 pixels that the title bar and the borders have at 125 %, in points.
+        assert!(above >= 48.0 / 2.0 / 1.25);
+        assert_eq!(around(false), [0.0, 0.0]);
+        assert_eq!(Screen::new(None, visible, around(false)).free, visible);
     }
 
     #[test]

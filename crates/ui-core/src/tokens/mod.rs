@@ -249,6 +249,14 @@ pub mod breakpoint {
     pub const SHORTEST: f32 = 320.0;
 }
 
+/// The window on the screen of a desktop.
+pub mod desktop_window {
+    /// What the title bar and the borders of Windows take around the place that a window is given,
+    /// on the left and the right each, and above and below it each, in points: the toolkit puts
+    /// half of their width and of their height, 16 by 39 points in all, on either side.
+    pub const AROUND_ON_WINDOWS: [f32; 2] = [8.0, 20.0];
+}
+
 /// The application shell's regions (spec 006, section 3), in points.
 pub mod shell {
     /// The top bar's height.

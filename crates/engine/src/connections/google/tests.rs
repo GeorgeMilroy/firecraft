@@ -116,6 +116,8 @@ struct GoogleState {
     ends_grants: bool,
     /// Renewals are answered only once the gate is released.
     holds_renewals: bool,
+    /// What the services of a project answer waits for the gate too.
+    holds_services: bool,
     /// Renewals with this client secret are answered `invalid_client`: the client was deleted
     /// or its secret reset in Google Cloud.
     refused_secret: Option<String>,
@@ -207,6 +209,7 @@ impl Google {
                 rotates: false,
                 ends_grants: false,
                 holds_renewals: false,
+                holds_services: false,
                 refused_secret: None,
                 revoke: Revoke::Confirms,
                 projects: vec![String::from("demo-project"), String::from("demo-other")],
@@ -221,9 +224,13 @@ impl Google {
         }
     }
 
-    /// Whether `request` is a renewal that waits for the gate.
+    /// Whether `request` is one that waits for the gate.
     fn holds(&self, request: &HttpRequest) -> bool {
-        self.state.lock().unwrap().holds_renewals
+        let state = self.state.lock().unwrap();
+        if request.url().host_str() != Some("oauth2.googleapis.com") {
+            return state.holds_services;
+        }
+        state.holds_renewals
             && request.url().path() == "/token"
             && String::from_utf8_lossy(request.body()).contains("grant_type=refresh_token")
     }
@@ -2650,6 +2657,91 @@ fn the_account_that_a_file_names_is_not_taken_for_the_one_before() {
     assert_eq!(only(&rig)["credential"], json!(account));
 }
 
+/// A request that the connection sent before a file replaced it can be answered afterwards. It is no
+/// use of what the file brought, whose account stays a claim: neither when the answer comes after
+/// the import, nor when the answer came before it and only the write of the use comes after.
+#[test]
+fn a_use_of_the_account_before_is_none_of_an_imported_connection() {
+    covers!("CON-101", "LOC-041", "SEC-009");
+    for command in ["connections.test", "firestore.databases.list", "the write"] {
+        let rig = rig();
+        rig.set_client();
+        rig.google
+            .set(|google| google.granted = scopes_of(&SignInService::ALL));
+        let account = rig.keep_account();
+        let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+        let asked = json!({ "connection": shop });
+        let shop = shop.as_str().unwrap();
+        rig.google.set(|google| {
+            google.sub = OTHER_SUB.to_owned();
+            google.email = OTHER_ADDRESS.to_owned();
+        });
+        let other = rig.keep_account();
+        // More than an hour after the last write, so that a use is written.
+        rig.clock.advance(Duration::from_secs(2 * 60 * 60));
+        let brought = replacing(&rig, shop, &json!({ "principal": OTHER_ADDRESS }));
+        if command == "the write" {
+            let net = rig.engine.local().net();
+            let held = block_on(net.slot.as_ref().unwrap().lock());
+            let mut importing = rig.start("settings.import", &brought, None);
+            rig.spawner.run_until_stalled();
+            let id = firecraft_store::records::RecordId::parse(shop).unwrap();
+            let credential = net.uses.now(&id);
+            net.uses.used(&id, credential, net.clock.now_utc());
+            rig.spawner.run_until_stalled();
+            assert!(!importing.is_ended(), "both wait for the store");
+            drop(held);
+            rig.spawner.run_until_stalled();
+            block_on(importing.outcome()).unwrap().unwrap();
+        } else {
+            rig.google.set(|google| google.holds_services = true);
+            let mut running = rig.start(command, &asked, None);
+            rig.spawner.run_until_stalled();
+            assert!(!running.is_ended(), "{command} waits for its answer");
+            rig.run("settings.import", &brought).unwrap();
+            rig.google.gate.release();
+            rig.spawner.run_until_stalled();
+            assert!(block_on(running.outcome()).is_some());
+        }
+        assert_eq!(only(&rig)["last_used"], Value::Null, "{command}");
+        let rig = rig.restarted();
+        assert_eq!(only(&rig)["last_used"], Value::Null, "{command}");
+        let sent = rig.google.received().len();
+        let params = give(shop, &other);
+        let checked = rig.run("connections.check_credential", &params).unwrap();
+        assert_eq!(checked["claimed"]["shown"], OTHER_ADDRESS, "{command}");
+        let refused = rig.run("connections.set_credential", &params);
+        assert_eq!(code(refused), CONFIRMATION_REQUIRED.as_str(), "{command}");
+        assert_eq!(rig.google.received().len(), sent);
+    }
+}
+
+/// The same for a pasted token, of which nothing is saved: the test of the project it led to is not
+/// kept for the project that a file brought meanwhile.
+#[test]
+fn a_test_of_the_token_before_is_none_of_an_imported_connection() {
+    covers!("LOC-041", "SEC-009");
+    let rig = rig();
+    let token = json!({
+        "token": "a-token-made-for-this-test", "project_id": "demo-project",
+        "environment": "staging",
+    });
+    let added = rig.run("connections.add_access_token", &token).unwrap();
+    let id = added["connection"]["id"].as_str().unwrap();
+    rig.google.set(|google| google.holds_services = true);
+    let mut running = rig.start("connections.test", &json!({ "connection": id }), None);
+    rig.spawner.run_until_stalled();
+    assert!(!running.is_ended(), "it waits for its answer");
+    turned(&rig, id, &json!({ "projectId": "demo-third" }));
+    rig.google.gate.release();
+    rig.spawner.run_until_stalled();
+    block_on(running.outcome()).unwrap().unwrap();
+    let now = only(&rig);
+    assert_eq!(now["project_id"], "demo-third");
+    assert_eq!(now["last_test"], Value::Null);
+    assert_eq!(now["last_used"], Value::Null);
+}
+
 /// An account that cannot reach the project of the connection is not kept, and the refusal says why.
 #[test]
 fn an_account_that_cannot_reach_the_project_is_not_given() {
@@ -2852,6 +2944,12 @@ fn an_account_whose_sign_out_began_during_its_test_is_not_given() {
 
 /// Imports the connection `id` over the one there is, with `change`.
 fn turned(rig: &Rig, id: &str, change: &Value) {
+    let params = replacing(rig, id, change);
+    rig.run("settings.import", &params).unwrap();
+}
+
+/// What `settings.import` takes to bring the connection `id` over itself, with `change`.
+fn replacing(rig: &Rig, id: &str, change: &Value) -> Value {
     let file = rig
         .run("settings.export", &json!({ "sections": ["connections"] }))
         .unwrap();
@@ -2862,13 +2960,9 @@ fn turned(rig: &Rig, id: &str, change: &Value) {
     one.extend(change.as_object().unwrap().clone());
     let confirmed = ["environment", "credential", "hosts"];
     let confirmed = confirmed.map(|what| format!("connection:{id}:{what}"));
-    rig.run(
-        "settings.import",
-        &json!({
-            "contents": file.to_string(), "sections": ["connections"], "apply": true,
-            "confirmed": confirmed,
-            "connections": [{ "id": id, "choice": "replace" }],
-        }),
-    )
-    .unwrap();
+    json!({
+        "contents": file.to_string(), "sections": ["connections"], "apply": true,
+        "confirmed": confirmed,
+        "connections": [{ "id": id, "choice": "replace" }],
+    })
 }

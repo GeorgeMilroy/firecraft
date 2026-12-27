@@ -67,14 +67,14 @@ impl Command for Test {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
             // The store is not held while the probes run.
-            let held = {
+            let net = context.local().net();
+            let (held, used) = {
                 let mut slot = open(&context).await?;
-                meant(&context, &mut slot, &id)?
+                (meant(&context, &mut slot, &id)?, net.uses.now(&id))
             };
             if !usable(held.holding) {
                 return Err(Error::new(Category::InvalidInput, NOT_READY));
             }
-            let net = context.local().net();
             // The test renews a Google account's token, which may change the account's state
             // (CON-130).
             let account = match &held.record.credential {
@@ -99,7 +99,8 @@ impl Command for Test {
                 let (store, keeper, book) = slot.connections()?;
                 match book.entries.get_mut(&id) {
                     Some(now)
-                        if now.record.credential == held.record.credential
+                        if net.uses.is(&id, used)
+                            && now.record.credential == held.record.credential
                             && now.record.method == held.record.method =>
                     {
                         now.last_test = Some(LastTest {

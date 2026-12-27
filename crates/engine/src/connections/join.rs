@@ -123,23 +123,29 @@ impl HttpClient for Joined {
                 .and_then(scope_need)
                 .ok_or_else(|| Error::new(Category::InvalidInput, UNKNOWN_SERVICE))?;
             let scopes = scopes_for(need, self.access);
-            let response = self
-                .gate
-                .send(self.driver.send(
-                    &*self.http,
-                    &self.connection,
-                    scopes,
-                    self.quota.attached(),
-                    &self.scope,
-                    request,
-                ))
-                .await?;
-            // The credential went with a request that was answered: a use. Held at once and
-            // written later, so that the request never waits for the store.
-            if let Some(uses) = &self.uses {
-                uses.note(&self.connection);
-            }
-            Ok(response)
+            let sent = async {
+                // Read once the request has its place and before the driver takes its token.
+                let uses = self.uses.as_ref();
+                let used = uses.map(|uses| (uses, uses.uses.now(&self.connection)));
+                let response = self
+                    .driver
+                    .send(
+                        &*self.http,
+                        &self.connection,
+                        scopes,
+                        self.quota.attached(),
+                        &self.scope,
+                        request,
+                    )
+                    .await?;
+                // The credential went with a request that was answered: a use. Held at once and
+                // written later, so that the request never waits for the store.
+                if let Some((uses, credential)) = used {
+                    uses.note(&self.connection, credential);
+                }
+                Ok(response)
+            };
+            self.gate.send(sent).await
         })
     }
 }

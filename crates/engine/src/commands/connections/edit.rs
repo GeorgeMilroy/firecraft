@@ -376,13 +376,13 @@ impl Command for SetCredential {
             let next_token = pasted.is_some() && held.record.method == Method::PastedToken;
             // A new source starts with an empty cache: no token of the old credential is used
             // again (CON-101).
-            if !next_token {
-                net.uses.forget(&id);
-            }
             let holding = if next_token {
                 held.holding
             } else {
-                net.attach(&record, credential.as_ref().map(|(_, record)| record))
+                let holding = net.attach(&record, credential.as_ref().map(|(_, record)| record));
+                // After the new source is in place (see `connections/uses.rs`).
+                net.uses.forget(&id);
+                holding
             };
             let holding = match pasted {
                 Some(token) => {

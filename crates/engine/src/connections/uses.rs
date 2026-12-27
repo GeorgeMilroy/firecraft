@@ -13,8 +13,17 @@
 //!
 //! The hour is counted from the last write, or from the time a record read from the store holds,
 //! so that a restart does not write again sooner.
+//!
+//! A use is of the credential its request was sent with. A request can be answered after its
+//! connection was given another credential, or was replaced by one that has none and never used
+//! any (LOC-041): its use is then dropped, in memory and before the write, since the record would
+//! say of the new credential what was true of the old one (CON-101). [`Uses::now`] gives what a
+//! request is told apart by, and [`Uses::forget`] ends it. What replaces a credential changes the
+//! token driver's source first and calls [`Uses::forget`] then, so that no request goes with the
+//! old source as a use of the new one.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -27,8 +36,14 @@ use crate::local::{AsyncLock, Slot};
 /// How often, at most, the last use of a connection is written to the store while it is used.
 pub const WRITE_EVERY: Duration = Duration::from_secs(60 * 60);
 
-#[derive(Clone, Copy, Debug, Default)]
+/// The credential that a connection has at a time, as its uses are told apart by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Credential(u64);
+
+#[derive(Clone, Copy, Debug)]
 struct Entry {
+    /// Which credential the uses are of.
+    credential: Credential,
     /// The last use seen in this run.
     last: Option<UtcTime>,
     /// The last use written to the store, or read from it.
@@ -41,6 +56,8 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Uses {
     entries: Mutex<BTreeMap<RecordId, Entry>>,
+    /// The number of the next [`Credential`]: none is given twice in a run.
+    next: AtomicU64,
     /// Where the writes go and what runs them: set once the engine has its store slot.
     writer: Mutex<Option<Writer>>,
 }
@@ -74,6 +91,30 @@ impl Uses {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Changes the entry of `id`, which is made when there is none.
+    fn with<T>(&self, id: &RecordId, change: impl FnOnce(&mut Entry) -> T) -> T {
+        let mut entries = self.entries();
+        change(entries.entry(id.clone()).or_insert_with(|| Entry {
+            credential: Credential(self.next.fetch_add(1, Ordering::Relaxed)),
+            last: None,
+            written: None,
+            writing: false,
+        }))
+    }
+
+    /// The credential that `id` has now, for a request that is about to be sent.
+    pub(crate) fn now(&self, id: &RecordId) -> Credential {
+        self.with(id, |entry| entry.credential)
+    }
+
+    /// Whether `id` still has `credential`.
+    pub(crate) fn is(&self, id: &RecordId, credential: Credential) -> bool {
+        let entries = self.entries();
+        entries
+            .get(id)
+            .is_some_and(|entry| entry.credential == credential)
+    }
+
     /// Gives the writes their store slot, their spawner and their logger.
     pub(crate) fn set_writer(
         &self,
@@ -90,18 +131,18 @@ impl Uses {
 
     /// The connection `id` was read from the store with the last use `stored`.
     pub(crate) fn loaded(&self, id: &RecordId, stored: Option<UtcTime>) {
-        let mut entries = self.entries();
-        let entry = entries.entry(id.clone()).or_default();
-        entry.written = later(entry.written, stored);
-        entry.last = later(entry.last, stored);
+        self.with(id, |entry| {
+            entry.written = later(entry.written, stored);
+            entry.last = later(entry.last, stored);
+        });
     }
 
     /// The last use of `id` written to the store just now, by a command that holds it.
     pub(crate) fn written(&self, id: &RecordId, at: UtcTime) {
-        let mut entries = self.entries();
-        let entry = entries.entry(id.clone()).or_default();
-        entry.written = later(entry.written, Some(at));
-        entry.last = later(entry.last, Some(at));
+        self.with(id, |entry| {
+            entry.written = later(entry.written, Some(at));
+            entry.last = later(entry.last, Some(at));
+        });
     }
 
     /// The last use of `id` seen in this run or read from the store.
@@ -109,14 +150,16 @@ impl Uses {
         self.entries().get(id).and_then(|entry| entry.last)
     }
 
-    /// Forgets `id`: the connection went, or its credential was replaced.
+    /// Forgets `id`: the connection went, or its credential was replaced. A use of the credential
+    /// it had that is told later is dropped.
     pub(crate) fn forget(&self, id: &RecordId) {
         self.entries().remove(id);
     }
 
-    /// `id` was used at `at`: held at once, and written on a task of its own when the last write
-    /// is an hour old or more. Never waits for the store.
-    pub(crate) fn used(self: &Arc<Self>, id: &RecordId, at: UtcTime) {
+    /// `id` was used at `at` with `credential`: held at once, and written on a task of its own when
+    /// the last write is an hour old or more; dropped when it has another by now. Never waits for
+    /// the store.
+    pub(crate) fn used(self: &Arc<Self>, id: &RecordId, credential: Credential, at: UtcTime) {
         let writer = self
             .writer
             .lock()
@@ -124,7 +167,12 @@ impl Uses {
             .clone();
         {
             let mut entries = self.entries();
-            let entry = entries.entry(id.clone()).or_default();
+            let Some(entry) = entries
+                .get_mut(id)
+                .filter(|entry| entry.credential == credential)
+            else {
+                return;
+            };
             entry.last = later(entry.last, Some(at));
             if writer.is_none() || entry.writing || !due(entry.written, at) {
                 return;
@@ -138,22 +186,24 @@ impl Uses {
         let task_id = id.clone();
         let task_writer = writer.clone();
         let task = Box::pin(async move {
-            let result = write(&task_writer.slot, &task_id, at).await;
-            uses.finished(&task_id);
+            let result = write(&uses, &task_writer.slot, &task_id, credential, at).await;
+            uses.finished(&task_id, credential);
             if let (Err(error), Some(logger)) = (result, &task_writer.logger) {
                 log_failure(logger, &error);
             }
         });
         if let Err(error) = writer.spawner.spawn(task) {
-            self.finished(id);
+            self.finished(id, credential);
             if let Some(logger) = &writer.logger {
                 log_failure(logger, &error);
             }
         }
     }
 
-    fn finished(&self, id: &RecordId) {
-        if let Some(entry) = self.entries().get_mut(id) {
+    fn finished(&self, id: &RecordId, credential: Credential) {
+        let mut entries = self.entries();
+        let entry = entries.get_mut(id);
+        if let Some(entry) = entry.filter(|entry| entry.credential == credential) {
             entry.writing = false;
         }
     }
@@ -175,9 +225,9 @@ impl UseNote {
         }
     }
 
-    /// `id` sent a request now.
-    pub(crate) fn note(&self, id: &RecordId) {
-        self.uses.used(id, self.clock.now_utc());
+    /// `id` was answered now a request that it sent with `credential`.
+    pub(crate) fn note(&self, id: &RecordId, credential: Credential) {
+        self.uses.used(id, credential, self.clock.now_utc());
     }
 }
 
@@ -198,10 +248,20 @@ fn log_failure(logger: &Logger, error: &Error) {
     );
 }
 
-/// Writes `at` as the last use of the connection `id`, unless the record holds a later one or the
-/// connection went.
-async fn write(slot: &Arc<AsyncLock<Slot>>, id: &RecordId, at: UtcTime) -> Result<(), Error> {
+/// Writes `at` as the last use of the connection `id`, unless the record holds a later one, or the
+/// connection went or has no longer the `credential` that was used. A credential is replaced only
+/// by who holds the slot, so it stays the same until the write has ended.
+async fn write(
+    uses: &Uses,
+    slot: &Arc<AsyncLock<Slot>>,
+    id: &RecordId,
+    credential: Credential,
+    at: UtcTime,
+) -> Result<(), Error> {
     let mut slot = slot.lock().await;
+    if !uses.is(id, credential) {
+        return Ok(());
+    }
     let Ok((store, keeper, book)) = slot.connections() else {
         // The store closed, or its connections were forgotten: nothing to write to.
         return Ok(());
@@ -231,10 +291,31 @@ mod tests {
         reason = "test code; the times are small and fixed"
     )]
 
+    use std::sync::Arc;
+
     use firecraft_model::UtcTime;
+    use firecraft_store::records::RecordId;
     use firecraft_testkit::covers;
 
-    use super::{WRITE_EVERY, due};
+    use super::{Uses, WRITE_EVERY, due};
+
+    #[test]
+    fn a_use_of_the_credential_before_is_none_of_the_next_one() {
+        covers!("SEC-009");
+        let at = |millis: i64| Some(UtcTime::from_millis_since_epoch(millis));
+        let uses = Arc::new(Uses::default());
+        let id = RecordId::parse("33333333-0000-4000-8000-000000000001").unwrap();
+        let before = uses.now(&id);
+        uses.used(&id, before, at(1).unwrap());
+        assert_eq!(uses.last(&id), at(1));
+        uses.forget(&id);
+        let next = uses.now(&id);
+        uses.used(&id, before, at(3).unwrap());
+        assert_eq!(uses.last(&id), None);
+        uses.used(&id, next, at(2).unwrap());
+        uses.used(&id, before, at(3).unwrap());
+        assert_eq!(uses.last(&id), at(2));
+    }
 
     #[test]
     fn a_use_is_due_an_hour_after_the_last_write() {

@@ -155,9 +155,11 @@ mod the_panels_of_a_tab {
             title: None,
             pinned: false,
         });
-        let panes = Panes::Pane {
-            tabs: tabs.collect(),
-        };
+        opens(rig, tabs.collect())
+    }
+
+    fn opens(rig: &Rig, tabs: Vec<Tab>) -> (Rig, Vec<TabId>) {
+        let panes = Panes::Pane { tabs };
         let session = SessionView {
             panes,
             focused: None,
@@ -270,6 +272,15 @@ mod the_panels_of_a_tab {
         assert!(!stopped.ends_with("+loading"), "{stopped}");
         rig.read(Reading::Panel(tab, 2));
         assert!(last(&rig, tab).ends_with("o10 o11"));
+
+        // Where not even the first page came, that is what is asked for once more.
+        rig.mood(Mood::Refuses);
+        rig.read(Reading::OpenInNewTab(rig.root().at("users/ada/notes")));
+        let notes = rig.front.firestore_tab().unwrap().0;
+        assert_eq!(shown(&rig, notes), ["unasked +failed"]);
+        rig.mood(Mood::Answers);
+        rig.read(Reading::Panel(notes, 0));
+        assert_eq!(shown(&rig, notes), ["first"]);
     }
 
     #[test]
@@ -449,6 +460,15 @@ mod the_panels_of_a_tab {
         // It is saved as it was.
         again.settle();
         assert_eq!(saved(&again), saved(&rig));
+
+        // Also in a tab whose query is not in the history any more.
+        let mut left = saved(&rig).into_iter();
+        let mut gone = left.find(|tab| tab.path == "users").unwrap();
+        gone.query = Some(99);
+        let (mut again, tabs) = opens(&rig, vec![gone]);
+        again.act(Action::ShowTab(tabs[0]));
+        again.read(Reading::Load(tabs[0]));
+        assert_eq!(shown(&again, tabs[0]), path);
     }
 
     #[test]

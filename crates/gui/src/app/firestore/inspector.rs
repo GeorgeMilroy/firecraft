@@ -5,10 +5,10 @@
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
-use firecraft_ui_core::app::front::Front;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::document::{Section, size_of};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
+use firecraft_ui_core::app::front::{Action, Front};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::shell::Which;
 use firecraft_ui_core::app::workspace::model::TabId;
@@ -314,6 +314,7 @@ impl AppView {
             collection.looks.view = Default::default();
         }
         self.show_details(tab, !open, window, cx);
+        self.perform(Action::ToggleInspector, window, cx);
     }
 
     /// Whether the tab in front is one that has an inspector.

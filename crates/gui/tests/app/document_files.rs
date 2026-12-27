@@ -6,7 +6,7 @@ use firecraft_ports::fakes::{FakeFileSink, FakeFileSource};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Stage};
 use gpui::{Modifiers, MouseButton};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::editing::{beside, editing, types};
 use crate::firestore::{DEFAULT, collection, menu_of, stocked};
@@ -16,11 +16,16 @@ use crate::pictures::pictures;
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, has, says};
 use crate::several::{asks_where, confirm, peopled, result};
+use crate::typed_json::{paste, typing};
 
 const FILES: &str = "Save to a file or load from one";
 const LOAD: &str = "Load the document from a file…";
 
 fn file(name: &str) -> FakeFileSource {
+    file_of(&json!({"name": name}))
+}
+
+fn file_of(data: &Value) -> FakeFileSource {
     let text = json!({
         "firecraft": "export",
         "formatVersion": 1,
@@ -28,7 +33,7 @@ fn file(name: &str) -> FakeFileSource {
         "documents": [{
             "path": "users/someone",
             "updateTime": "2025-01-02T03:04:05Z",
-            "data": {"name": name},
+            "data": data,
         }],
     });
     FakeFileSource::new("mine.json", text.to_string().into_bytes())
@@ -99,6 +104,111 @@ fn a_file_is_loaded_into_the_editor_and_says_what_of_it_is_not_used() {
     rig.click(&mut stage, "Button", "Save…");
     assert!(has(&mut stage, "Dialog", "Save ada?"));
     assert_eq!(rig.network.commits(), 0);
+}
+
+/// How many points of the text in view are drawn in another color than its ground.
+fn ink(stage: &mut Stage<AppView>) -> usize {
+    let text = stage.node("MultilineTextInput", "Fields as Typed JSON");
+    let [left, top, right, bottom] = text.bounds.expect("it is drawn");
+    let picture = stage.picture();
+    let inside = |place: u32, from: f32, to: f32| {
+        let place = place as f32;
+        place > from + 12.0 && place < to - 12.0
+    };
+    // Below the bar of the editor, which stands over the text that is scrolled.
+    let above = stage.node("Toolbar", "Typed JSON").bounds;
+    let top = top.max(above.expect("it is drawn")[3]);
+    // And above the foot of the window, below which a long text goes on.
+    let bottom = bottom.min(1_500.0);
+    let points = picture.enumerate_pixels();
+    let points = points.filter(|(x, y, _)| inside(*x, left, right) && inside(*y, top, bottom));
+    let mut colors = std::collections::HashMap::<_, usize>::new();
+    for (.., color) in points {
+        let count = colors.entry(*color).or_default();
+        *count = count.saturating_add(1);
+    }
+    let all: usize = colors.values().sum();
+    all.saturating_sub(colors.values().copied().max().unwrap_or_default())
+}
+
+/// The editor with `text`, scrolled to its end.
+fn at_the_end_of(rig: &Rig, text: &str) -> Stage<AppView> {
+    let mut stage = typing(rig);
+    paste(&mut stage, text);
+    rig.settle(&mut stage);
+    stage.press("ctrl-end");
+    rig.settle(&mut stage);
+    stage
+}
+
+/// A text that is scrolled across, and one that is scrolled down.
+fn scrolled_texts() -> [String; 2] {
+    let lines: Vec<String> = (0..600).map(|number| format!("  {number}")).collect();
+    [
+        format!("{{\"s\":\"{}\"}}", "word ".repeat(2_000)),
+        format!("{{\"numbers\": [\n{}\n]}}", lines.join(",\n")),
+    ]
+}
+
+/// Wherever the text that was there was scrolled to, a file is shown from its beginning, as in an
+/// editor that was not scrolled.
+#[test]
+fn a_file_is_shown_from_its_beginning_wherever_the_text_before_it_was_scrolled_to() {
+    covers!(UI: "FS-221");
+    let numbers: Vec<usize> = (0..600).collect();
+    for data in [
+        json!({"name": "x".repeat(33_000)}),
+        json!({"others": numbers}),
+        json!({"a": "word ".repeat(1_000), "others": numbers}),
+        json!({"name": "short"}),
+    ] {
+        let of = |before: &str| {
+            let rig = stocked();
+            let mut stage = at_the_end_of(&rig, before);
+            rig.picker.choose_files(vec![file_of(&data)]);
+            rig.click(&mut stage, "Button", FILES);
+            rig.click(&mut stage, "MenuItem", LOAD);
+            rig.click(&mut stage, "Button", "Replace it");
+            ink(&mut stage)
+        };
+        let wanted = of("{}");
+        assert!(wanted > 200, "{wanted}");
+        for before in scrolled_texts() {
+            let ink = of(&before);
+            assert_eq!(ink, wanted, "{:.20} after {before:.20}", data.to_string());
+        }
+    }
+}
+
+/// What a key or a button puts in the place of a text that is scrolled is in view.
+#[test]
+fn a_text_that_is_written_again_or_undone_is_in_view() {
+    covers!(UI: "UX-216");
+    for before in scrolled_texts() {
+        let rig = stocked();
+        let mut stage = at_the_end_of(&rig, &before);
+        let seen = |stage: &mut Stage<AppView>, what: &str| {
+            let ink = ink(stage);
+            assert!(ink > 200, "{what} after {before:.20} shows {ink} points");
+        };
+        seen(&mut stage, "the text");
+        rig.click(&mut stage, "Button", "Format");
+        seen(&mut stage, "Format");
+        rig.press(&mut stage, "ctrl-z");
+        seen(&mut stage, "undo");
+        rig.press(&mut stage, "ctrl-y");
+        seen(&mut stage, "redo");
+        rig.press(&mut stage, "ctrl-z");
+        for form in ["Fields", "JSON"] {
+            let tree = stage.tree();
+            let forms = tree.all("RadioButton").filter(|node| node.name == form);
+            let left = |node: &&Node| node.bounds.map_or(0.0, |it| it[0]);
+            let form = forms.max_by(|a, b| left(a).total_cmp(&left(b)));
+            stage.click(&form.expect("the editor has both").clone());
+            rig.settle(&mut stage);
+        }
+        seen(&mut stage, "the other form and back");
+    }
 }
 
 #[test]

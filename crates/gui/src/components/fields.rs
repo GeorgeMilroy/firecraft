@@ -397,6 +397,8 @@ impl FieldsEditor {
         self.column.update(cx, |column, _| column.forget());
         if form == Form::Json && self.json.read(cx).value() != text {
             self.json.update(cx, |json, cx| json.set(text, cx));
+            // Another text is read from its beginning.
+            self.scroll.set_offset(gpui::Point::default());
             self.renew_hints(cx);
         }
         self.judge_json(cx);

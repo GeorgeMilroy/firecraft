@@ -468,6 +468,7 @@ impl TextField {
         self.revealed = false;
         self.refused = None;
         self.history = History::default();
+        self.scrolled = 0.0;
         cx.notify();
     }
 

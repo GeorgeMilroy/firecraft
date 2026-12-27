@@ -998,7 +998,7 @@ impl Element for Lines {
             .map(|line| f32::from(line.width))
             .fold(0.0, f32::max);
         let scrolled = match along {
-            Some(_) if empty || columns.is_some() => 0.0,
+            _ if empty || columns.is_some() => 0.0,
             Some(along) => field
                 .scrolled
                 .min(along)

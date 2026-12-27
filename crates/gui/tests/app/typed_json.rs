@@ -15,7 +15,7 @@ use crate::say::{assert_says, enabled, has, says};
 
 const TEXT: &str = "Fields as Typed JSON";
 
-fn typing(rig: &Rig) -> Stage<AppView> {
+pub fn typing(rig: &Rig) -> Stage<AppView> {
     let mut stage = beside(rig, "ada");
     rig.click(&mut stage, "Button", "Edit");
     let tree = stage.tree();

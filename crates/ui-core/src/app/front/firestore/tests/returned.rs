@@ -466,4 +466,40 @@ mod a_later_page {
         let collection = rig.front.firestore.collection(tab).unwrap();
         assert!(collection.read_times().unwrap().1.is_some());
     }
+
+    #[test]
+    fn the_count_beside_the_rows_is_of_the_time_of_the_pages_that_follow() {
+        covers!("FS-011", "FS-010");
+        let (mut rig, tab) = two_pages();
+        let first = {
+            let collection = rig.front.firestore.collection(tab).unwrap();
+            collection.read_times().unwrap().0.to_owned()
+        };
+        rig.adds(tab, "u0062-new");
+        let version = Version {
+            fields: Default::default(),
+            created: None,
+            updated: firecraft_model::firestore::Timestamp::parse_rfc3339(&first).unwrap(),
+        };
+        let root = rig.root();
+        rig.read(Reading::CountShown(tab));
+        for at in 0..REMEMBERED_CHANGES {
+            let path = format!("users/z{at:05}");
+            let spot = root.at(&path);
+            let path = DocumentPath::from_text(&path).unwrap();
+            let collection = rig.front.firestore.collection_mut(tab).unwrap();
+            collection.landed(&spot, &path, Some(&version), None);
+        }
+        rig.read(Reading::CountShown(tab));
+        assert_eq!(rig.collection(tab).totals().counted(), Some("121"));
+        // The same when one that was refused is taken again.
+        rig.mood(Mood::Invalid);
+        rig.read(Reading::CountShown(tab));
+        rig.mood(Mood::Answers);
+        rig.read(Reading::CalculateAgain(tab));
+        assert_eq!(rig.collection(tab).totals().counted(), Some("121"));
+        let asked = rig.network.counted_at.lock().unwrap().clone();
+        let times = [Some(first), None, None, None];
+        assert_eq!(asked, times);
+    }
 }

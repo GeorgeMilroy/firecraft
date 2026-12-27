@@ -1045,7 +1045,8 @@ impl Collection {
 
     /// Counts the documents of what is shown, or of the whole collection while nothing is (FS-010).
     /// That is no run of the query. The pages of a query are read at the time of its first one, and
-    /// so is their count, so that it is of the rows it stands beside (FS-011).
+    /// so is their count, so that it is of the rows it stands beside (FS-011): both are of now once
+    /// more was changed than is remembered.
     pub(super) fn count_shown(&mut self, engine: &Reader) {
         let plain = self.plain();
         let ((Source::Query(asked), _) | (Source::Listing, Source::Query(asked))) =
@@ -1055,7 +1056,7 @@ impl Collection {
         };
         let asks = (counted(&asked.query), asked.answers.clone());
         self.totals
-            .count(engine, &self.spot, asks, self.shown.first_read_time.clone());
+            .count(engine, &self.spot, asks, self.shown.time_of_pages());
     }
 
     /// The count of the written query, with the answers it has, when nothing at all is wrong with
@@ -1116,7 +1117,7 @@ impl Collection {
     pub(super) fn calculate_again(&mut self, engine: &Reader) {
         // A count belongs to the rows only while it is of their query.
         let beside = !self.totals.are_a_run() && self.totals_are_of_the_rows();
-        let read_time = self.shown.first_read_time.clone().filter(|_| beside);
+        let read_time = self.shown.time_of_pages().filter(|_| beside);
         let record = self.totals.again(engine, &self.spot, read_time);
         self.calculates(record);
     }

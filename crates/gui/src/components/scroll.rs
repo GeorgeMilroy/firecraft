@@ -417,7 +417,10 @@ impl RenderOnce for ScrollArea {
             .child(hidden(Box::new(move |window, cx| {
                 let before = kept.update(cx, |kept, _| kept.before.take());
                 let ring = reveal::end(before, cx);
-                kept.update(cx, |kept, _| kept.settle(ring, &measured, margin, window));
+                let by = kept.update(cx, |kept, _| kept.settle(ring, &measured, margin, window));
+                if ring.is_some() {
+                    reveal::moved(by, cx);
+                }
             })))
             .children(bars)
     }
@@ -439,69 +442,83 @@ struct Kept {
 
 impl Kept {
     /// Scrolls to a ring that has moved, and asks for one more frame when the bars, which are
-    /// drawn from what the last frame measured, or the offset are not right in this one.
+    /// drawn from what the last frame measured, or the offset are not right in this one. Says how
+    /// far it scrolls.
     fn settle(
         &mut self,
         ring: Option<reveal::Ring>,
         handle: &ScrollHandle,
         margin: f32,
         window: &Window,
-    ) {
+    ) -> Point<Pixels> {
         let now = handle.offset();
-        let ring_in_content = ring.map(|(ring, place)| {
-            let along = |axis: Axis| px(narrow(axis.of(ring.origin) - axis.of(now)));
+        let view = handle.bounds();
+        let in_content = ring.map(|ring| {
+            let along = |axis: Axis| {
+                let from = axis.start(&ring.bounds) - axis.start(&view);
+                px(narrow(from - axis.of(now)))
+            };
             let at = point(along(Axis::Across), along(Axis::Down));
-            (Bounds::new(at, ring.size), place)
+            let bounds = Bounds::new(at, ring.bounds.size);
+            reveal::Ring { bounds, ..ring }
         });
         let mut again = self.most != handle.max_offset();
         self.most = handle.max_offset();
-        if has_moved(self.ring, ring_in_content) {
-            self.ring = ring_in_content;
-            if let Some((ring, _)) = ring {
-                let view = handle.bounds();
-                let by = |axis: Axis| {
-                    let (low, from) = (axis.start(&view), axis.start(&ring));
-                    let (high, to) = (low + axis.length(&view), from + axis.length(&ring));
-                    let most = axis.of(handle.max_offset()).abs();
-                    let moved = f64::from(reveal::shift(
-                        narrow(from),
-                        narrow(to),
-                        narrow(low),
-                        narrow(high),
-                        margin,
-                    ));
-                    px(narrow((axis.of(now) + moved).clamp(-most, 0.0)))
-                };
-                let to = point(by(Axis::Across), by(Axis::Down));
-                if to != now {
-                    handle.set_offset(to);
-                    again = true;
-                }
+        let mut to = now;
+        let mut wanted = None;
+        if has_moved(self.ring, in_content, window.scale_factor()) {
+            self.ring = in_content;
+            wanted = ring.map(|ring| ring.bounds);
+        }
+        if let Some(wanted) = wanted {
+            let by = |axis: Axis| {
+                let (low, from) = (axis.start(&view), axis.start(&wanted));
+                let (high, to) = (low + axis.length(&view), from + axis.length(&wanted));
+                let most = axis.of(handle.max_offset()).abs();
+                let moved = f64::from(reveal::shift(
+                    narrow(from),
+                    narrow(to),
+                    narrow(low),
+                    narrow(high),
+                    margin,
+                ));
+                px(narrow((axis.of(now) + moved).clamp(-most, 0.0)))
+            };
+            to = point(by(Axis::Across), by(Axis::Down));
+            if to != now {
+                handle.set_offset(to);
+                again = true;
             }
         }
         if again {
             window.on_next_frame(|window, _| window.refresh());
         }
+        let by = |axis: Axis| px(narrow(axis.of(to) - axis.of(now)));
+        point(by(Axis::Across), by(Axis::Down))
     }
 }
 
-/// Whether the ring is elsewhere than it was. Where it is in the content is counted from where the
-/// content is scrolled to, so that it comes out a hair different at every place.
-fn has_moved(before: Option<reveal::Ring>, now: Option<reveal::Ring>) -> bool {
-    const HAIR: f32 = 0.5;
-    let (Some((before, was)), Some((now, is))) = (before, now) else {
+/// Whether another ring is to be seen than before, or the same caret was asked for again.
+///
+/// Where a control is in the content is only known to about two pixels of the screen: the content
+/// is placed at whole ones, in the area and in each area around it, and the offsets are not whole.
+fn has_moved(before: Option<reveal::Ring>, now: Option<reveal::Ring>, scale: f32) -> bool {
+    const PIXELS: f32 = 2.1;
+    let (Some(before), Some(now)) = (before, now) else {
         return before.is_some() || now.is_some();
     };
+    if before.asked.is_some() || now.asked.is_some() {
+        return before.asked != now.asked;
+    }
+    let (before, now) = (before.bounds, now.bounds);
     let ends = [
         (before.left(), now.left()),
         (before.top(), now.top()),
         (before.right(), now.right()),
         (before.bottom(), now.bottom()),
     ];
-    was != is
-        || ends
-            .iter()
-            .any(|(before, now)| (f32::from(*before) - f32::from(*now)).abs() > HAIR)
+    ends.iter()
+        .any(|(before, now)| (f32::from(*before) - f32::from(*now)).abs() * scale > PIXELS)
 }
 
 #[allow(

@@ -1,11 +1,14 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use firecraft_gui::components::button::Button;
+use firecraft_gui::components::field::{Breaks, TextField};
 use firecraft_gui::components::scroll::{Axis, Extent, ScrollArea, ScrollBar};
+use firecraft_gui::keys;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::Setup;
+use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
-use gpui::{div, px};
+use gpui::{Context, Entity, ScrollHandle, Window, div, px};
 
 use crate::scene;
 
@@ -87,4 +90,144 @@ fn an_area_has_a_bar_only_where_it_overflows() {
     assert_eq!(bars((100.0, 400.0)), ["Down"]);
     assert_eq!(bars((400.0, 400.0)), ["Down", "Across"]);
     assert!(bars((100.0, 100.0)).is_empty());
+}
+
+/// Two buttons, and far below them an area with a text in it, in an area in the middle of the
+/// window.
+struct Far {
+    outer: ScrollHandle,
+    inner: ScrollHandle,
+    field: Entity<TextField>,
+    /// How much is between the buttons and the text.
+    between: f32,
+}
+
+impl Render for Far {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let names = || ["Down".into(), "Across".into()];
+        let text = ScrollArea::new("inner", names(), self.field.clone()).handle(self.inner.clone());
+        let content = div()
+            .w(px(250.0))
+            .child(Button::new("one", "One"))
+            .child(Button::new("two", "Two"))
+            .child(div().h(px(self.between)))
+            .child(div().h(px(300.0)).child(text))
+            .child(div().h(px(3_000.0)));
+        let area = ScrollArea::new("outer", names(), content).handle(self.outer.clone());
+        keys::root(
+            div()
+                .size_full()
+                .flex()
+                .justify_center()
+                .child(div().w(px(300.0)).h(px(400.0)).child(area)),
+        )
+    }
+}
+
+fn far(scale: f32, between: f32, lines: usize) -> Stage<Far> {
+    let text = vec!["  1234,"; lines].join("\n");
+    let mut stage = Setup::new(700.0, 400.0)
+        .scale(scale)
+        .mount(|window, cx| Far {
+            outer: ScrollHandle::new(),
+            inner: ScrollHandle::new(),
+            field: cx.new(|cx| {
+                TextField::new("Text", Breaks::Kept, window, cx)
+                    .code(None, 100_000_000)
+                    .text(text)
+            }),
+            between,
+        });
+    stage.settle();
+    stage
+}
+
+fn at(stage: &mut Stage<Far>, handle: impl Fn(&Far) -> ScrollHandle) -> f32 {
+    f32::from(stage.read(|far| handle(far).offset().y))
+}
+
+/// Scrolls an area without the pointer, which leaves the ring of the focus where it is.
+fn go(stage: &mut Stage<Far>, handle: impl Fn(&Far) -> ScrollHandle, by: f32) {
+    stage.change(|far, _, cx| {
+        let handle = handle(far);
+        let at = handle.offset();
+        handle.set_offset(gpui::point(at.x, px(f32::from(at.y) + by)));
+        cx.notify();
+    });
+    stage.settle();
+}
+
+/// Says whether an area that is scrolled goes that far and stays there, also when the window is
+/// made narrower, which moves the area in it.
+fn stays(
+    stage: &mut Stage<Far>,
+    handle: impl Fn(&Far) -> ScrollHandle + Copy,
+    by: f32,
+    wheel: bool,
+) -> bool {
+    let before = at(stage, handle);
+    if wheel {
+        stage.scroll((350.0, 200.0), (0.0, by));
+    } else {
+        go(stage, handle, by);
+    }
+    stage.settle();
+    let after = at(stage, handle);
+    stage.resize(633.0, 400.0);
+    stage.settle();
+    stage.settle();
+    let narrow = at(stage, handle);
+    stage.resize(700.0, 400.0);
+    stage.settle();
+    stage.settle();
+    let is = |place: f32| (place - before - by).abs() < 1.0;
+    is(after) && is(narrow) && is(at(stage, handle))
+}
+
+const SCALES: [f32; 3] = [1.0, 1.25, 1.5];
+const PARTS: [f32; 7] = [10.0, 10.2, 10.4, 10.5, 10.6, 10.75, 10.9];
+
+/// An offset is seldom whole, and the content is drawn at whole pixels of the screen. A text
+/// stays where it is scrolled to all the same, however long it is.
+#[test]
+fn a_text_stays_where_it_is_scrolled_to_at_every_scale() {
+    covers!(UI: "UX-085", "UX-216");
+    for scale in SCALES {
+        for lines in [600, 50_000, 150_000] {
+            let mut stage = far(scale, 0.0, lines);
+            stage.press("tab tab tab ctrl-end up up up up up up up home");
+            stage.settle();
+            // The area around the text is as far as it was needed for it.
+            for part in PARTS {
+                go(&mut stage, |far| far.inner.clone(), part);
+                stage.press("right");
+                stage.settle();
+                for (by, wheel) in [(1_200.1, false), (1_200.6, true)] {
+                    let stays = stays(&mut stage, |far| far.inner.clone(), by, wheel);
+                    assert!(stays, "{part} {by} of {lines} at {scale}");
+                }
+                stage.press("left");
+                stage.settle();
+            }
+        }
+    }
+}
+
+/// So does what a control with the focus is in.
+#[test]
+fn an_area_stays_where_it_is_scrolled_to_at_every_scale() {
+    covers!(UI: "UX-085", "UX-121");
+    for scale in SCALES {
+        for part in PARTS {
+            let mut stage = far(scale, 3_000.0, 1);
+            stage.press("tab");
+            go(&mut stage, |far| far.outer.clone(), -part);
+            stage.press("tab");
+            stage.settle();
+            for by in [-1_200.1, -1_200.6] {
+                let stays = stays(&mut stage, |far| far.outer.clone(), by, false);
+                assert!(stays, "{part} {by} at {scale}");
+            }
+        }
+    }
 }

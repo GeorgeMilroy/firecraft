@@ -282,6 +282,7 @@ impl TextField {
             code.columns = None;
             code.drawn = (0, Vec::new());
             self.scrolled = 0.0;
+            self.ask_for_caret();
             cx.notify();
         }
     }
@@ -1108,7 +1109,7 @@ impl Element for Lines {
                 point(bounds.left(), down(head_row.number)),
                 size(px(caret_width), px(high)),
             );
-            reveal::at(row, field.asked, cx);
+            reveal::at(row, self.0.entity_id(), field.asked, cx);
         }
         Some(Prepared {
             first,

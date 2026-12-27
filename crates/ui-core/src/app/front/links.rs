@@ -265,8 +265,16 @@ mod tests {
             "{why}"
         );
         // What is no web address is none at any length.
-        let mut links = Links::default();
-        links.ask(&format!("javascript:{}", "a".repeat(LINK_CHARACTERS)));
-        assert!(links.asked().is_none() && links.problem.is_none());
+        let long = "a".repeat(LINK_CHARACTERS);
+        for text in [
+            format!("javascript:{long}"),
+            format!("https://example.com/ is where it stands: {long}"),
+            format!("https://example.com/{long}\u{202e}"),
+            format!("https:///{long}"),
+        ] {
+            let mut links = Links::default();
+            links.ask(&text);
+            assert!(links.asked().is_none() && links.problem.is_none());
+        }
     }
 }

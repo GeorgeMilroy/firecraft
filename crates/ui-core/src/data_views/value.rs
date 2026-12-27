@@ -491,16 +491,23 @@ fn is_simple_script(character: char) -> bool {
 /// stands for one: what stood there is not known. One that [`is_long_link`] is none.
 #[must_use]
 pub fn link(text: &str) -> Option<&str> {
-    let rest = after_scheme(text)?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let is_clean = |c: char| !c.is_whitespace() && !must_escape(c) && c != MARK;
-    (!host.is_empty() && is_short(text) && text.chars().all(is_clean)).then_some(text)
+    (is_short(text) && is_address(text)).then_some(text)
 }
 
-/// Whether `text` begins as a web address and is longer than one that is opened (SEC-032).
+/// Whether `text` is a web address as [`link`] has it, but longer than one that is opened
+/// (SEC-032).
 #[must_use]
 pub fn is_long_link(text: &str) -> bool {
-    after_scheme(text).is_some() && !is_short(text)
+    !is_short(text) && is_address(text)
+}
+
+fn is_address(text: &str) -> bool {
+    let Some(rest) = after_scheme(text) else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let is_clean = |c: char| !c.is_whitespace() && !must_escape(c) && c != MARK;
+    !host.is_empty() && text.chars().all(is_clean)
 }
 
 /// Why the address of [`is_long_link`] is not opened.

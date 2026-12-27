@@ -27,11 +27,11 @@ use firecraft_gui::components::drawn;
 use firecraft_gui::keys;
 use firecraft_gui::theme::{Appearance, Density, Mode, Pointer, Theme};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, ExternalPaths,
-    FileDropEvent, HeadlessAppContext, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
-    PlatformInput, Point, Render, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
-    VisualTestContext, Window, point, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem, Context, Empty, Entity,
+    ExternalPaths, FileDropEvent, HeadlessAppContext, IntoElement, KeyDownEvent, KeyUpEvent,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    OperatingSystem, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent,
+    TestAppContext, TestDispatcher, VisualTestContext, Window, point, px, size,
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use image::RgbaImage;
@@ -245,10 +245,32 @@ impl<V: Render + 'static> Stage<V> {
     }
 
     /// Goes to another window and comes back to this one.
+    ///
+    /// # Panics
+    /// The other window cannot be opened, or does not come to the front.
     pub fn go_away_and_back(&mut self) {
-        self.cx.deactivate_window();
+        // Another window of the same app takes the front; the test context cannot send this one
+        // behind, since it does not know the headless app's platform.
+        let other: AnyWindowHandle = self
+            .headless
+            .open_window(size(px(10.0), px(10.0)), |_, cx| cx.new(|_| Empty))
+            .unwrap_or_else(|error| panic!("cannot open another window: {error:#}"))
+            .into();
+        let brings_forward = |cx: &mut VisualTestContext, window: AnyWindowHandle| {
+            cx.update_window(window, |_, window, _| window.activate_window())
+                .unwrap_or_else(|error| panic!("the window is gone: {error:#}"));
+        };
+        let is_in_front =
+            |cx: &mut VisualTestContext| cx.update(|window, _| window.is_window_active());
+        brings_forward(&mut self.cx, other);
         self.settle();
-        self.cx.update(|window, _| window.activate_window());
+        assert!(!is_in_front(&mut self.cx), "the other window is in front");
+        brings_forward(&mut self.cx, self.window);
+        self.settle();
+        assert!(is_in_front(&mut self.cx), "this window is in front again");
+        self.cx
+            .update_window(other, |_, window, _| window.remove_window())
+            .unwrap_or_else(|error| panic!("the window is gone: {error:#}"));
         self.settle();
     }
 

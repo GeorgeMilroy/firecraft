@@ -8,7 +8,7 @@
 
 mod statement;
 
-use firecraft_engine::connections::view::{ConnectionView, Tag};
+use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
 use firecraft_engine::settings::SettingChange;
 use firecraft_engine::{CONFIRMATION_REQUIRED, LeadsTo, StatedChange};
 use firecraft_i18n::tr;
@@ -71,15 +71,92 @@ pub fn shows(asked: &ConnectionView, now: &ConnectionView) -> bool {
     now.name == asked.name && now.environment == asked.environment
 }
 
-/// The saved connections as far as what a removal does depends on them: which there are, what they
-/// are called, their environment tags, which credential each uses and where it leads. Once they are
-/// others, an open question about a removal is asked anew.
+/// What the open questions about a removal are about: a connection, the credential of one, and an
+/// account by its ID.
+#[derive(Clone, Copy, Default)]
+pub struct Asked<'a> {
+    pub removal: Option<&'a ConnectionView>,
+    pub credential: Option<&'a ConnectionView>,
+    pub account: Option<&'a str>,
+}
+
+impl Asked<'_> {
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        self.removal.is_none() && self.credential.is_none() && self.account.is_none()
+    }
+
+    /// Whether the question shows the connection `view`, or would if it were asked now.
+    fn shows(self, view: &ConnectionView) -> bool {
+        let shares = |of: &ConnectionView| {
+            // Which connections hold the same pasted token only the engine knows.
+            let pasted = MethodName::PastedToken;
+            let is_same = of.credential.is_some() && of.credential == view.credential;
+            of.id == view.id || is_same || (of.method == pasted && view.method == pasted)
+        };
+        self.removal.is_some_and(|of| of.id == view.id)
+            || self.credential.is_some_and(shares)
+            || (self.account.is_some() && self.account == view.credential.as_deref())
+    }
+
+    /// Whether the question says for how many other connections the key stays saved (SEC-076), which
+    /// each connection with a key can change.
+    fn counts(self, view: &ConnectionView) -> bool {
+        let key = MethodName::ServiceAccountKey;
+        let mut asked = self.removal.into_iter().chain(self.credential);
+        view.method == key && asked.any(|of| of.method == key)
+    }
+}
+
+/// What the open questions about a removal say, as far as the list tells it. Once it is something
+/// else they are asked anew, and not for a change that they neither show nor count.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Said {
+    /// The questions, by what each is about.
+    about: [Option<String>; 3],
+    /// Whether some connection cannot be read, which can keep a key saved (LOC-015).
+    misses_some: bool,
+    /// The connections that they show, by ID, name, tag, credential and place.
+    shown: Standing,
+    /// The others that they count, by ID and credential.
+    counted: Vec<(String, Option<String>)>,
+}
+
+impl Said {
+    #[must_use]
+    pub fn of(asked: Asked<'_>, listed: &[ConnectionView], misses_some: bool) -> Self {
+        let id = |view: &ConnectionView| view.id.clone();
+        let (shown, others): (Vec<_>, Vec<_>) = listed.iter().partition(|view| asked.shows(view));
+        let counted = others.into_iter().filter(|view| asked.counts(view));
+        Self {
+            about: [
+                asked.removal.map(id),
+                asked.credential.map(id),
+                asked.account.map(str::to_owned),
+            ],
+            misses_some,
+            shown: Standing::of(shown),
+            counted: counted
+                .map(|view| (view.id.clone(), view.credential.clone()))
+                .collect(),
+        }
+    }
+
+    /// Whether the same questions say something else `now`.
+    #[must_use]
+    pub fn is_other(&self, now: &Self) -> bool {
+        self.about == now.about && self != now
+    }
+}
+
+/// Connections as far as what a change of a credential does depends on them: which there are, what
+/// they are called, their environment tags, which credential each uses and where it leads.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Standing(Vec<(String, String, Tag, Option<String>, LeadsTo)>);
 
 impl Standing {
     #[must_use]
-    pub fn of(listed: &[ConnectionView]) -> Self {
+    pub fn of<'a>(listed: impl IntoIterator<Item = &'a ConnectionView>) -> Self {
         let one = |view: &ConnectionView| {
             let credential = view.credential.clone();
             (
@@ -90,7 +167,7 @@ impl Standing {
                 LeadsTo::of(view),
             )
         };
-        Self(listed.iter().map(one).collect())
+        Self(listed.into_iter().map(one).collect())
     }
 }
 

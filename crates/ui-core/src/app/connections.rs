@@ -1304,6 +1304,84 @@ mod tests {
         assert!(listed.known("c1").is_none());
     }
 
+    /// An open question about a removal is asked anew for what it shows or counts, and for nothing
+    /// else.
+    #[test]
+    fn a_question_about_a_removal_says_nothing_of_connections_it_does_not_concern() {
+        use crate::app::confirming::{Asked, Said};
+        firecraft_testkit::covers!("CON-054", "CON-109", "CON-106", "SEC-076");
+        let key = MethodName::ServiceAccountKey;
+        let list = [
+            ("shop", key, Some("k1")),
+            ("copy", key, Some("k1")),
+            ("other", key, Some("k2")),
+            ("local", MethodName::Emulator, None),
+            ("signed", MethodName::GoogleSignIn, Some("a1")),
+            ("pasted", MethodName::PastedToken, None),
+            ("pasted too", MethodName::PastedToken, None),
+        ]
+        .map(|(id, method, credential)| ConnectionView {
+            id: id.to_owned(),
+            environment: Tag::Development,
+            ..of(id, method, credential, None)
+        });
+        let view = |id: &str| list.iter().find(|view| view.id == id);
+        let removal = |id| Asked {
+            removal: view(id),
+            ..Asked::default()
+        };
+        let credential = |id| Asked {
+            credential: view(id),
+            ..Asked::default()
+        };
+        let account = Asked {
+            account: Some("a1"),
+            ..Asked::default()
+        };
+        // Each question, whose tag and name matter to it, and whose credential.
+        for (asked, shows, counts) in [
+            (removal("shop"), vec!["shop"], vec!["shop", "copy", "other"]),
+            (removal("local"), vec!["local"], vec!["local"]),
+            (
+                credential("shop"),
+                vec!["shop", "copy"],
+                vec!["shop", "copy", "other"],
+            ),
+            (
+                credential("pasted"),
+                vec!["pasted", "pasted too"],
+                vec!["pasted", "pasted too"],
+            ),
+            (account, vec!["signed"], vec!["signed"]),
+        ] {
+            let before = Said::of(asked, &list, false);
+            assert!(before.is_other(&Said::of(asked, &list, true)));
+            for at in 0..list.len() {
+                let id = list[at].id.as_str();
+                let with = |change: fn(&mut ConnectionView)| {
+                    let mut now = list.clone();
+                    change(&mut now[at]);
+                    before.is_other(&Said::of(asked, &now, false))
+                };
+                let is_shown = shows.contains(&id);
+                assert_eq!(
+                    with(|it| it.environment = Tag::Production),
+                    is_shown,
+                    "{id}"
+                );
+                assert_eq!(with(|it| it.name.push('2')), is_shown, "{id}");
+                let is_counted = counts.contains(&id);
+                assert_eq!(
+                    with(|it| it.credential = Some("k9".to_owned())),
+                    is_counted,
+                    "{id}"
+                );
+            }
+            // Another question is no change of this one.
+            assert!(!before.is_other(&Said::of(removal("other"), &list, false)));
+        }
+    }
+
     #[test]
     fn one_that_was_removed_is_not_known_though_another_cannot_be_read() {
         firecraft_testkit::covers!("LOC-015", "CON-136");

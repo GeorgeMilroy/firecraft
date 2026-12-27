@@ -3,7 +3,7 @@
 //! (LOC-041, SEC-110, SEC-131). Databases of two projects have the same names.
 
 use firecraft_engine::commands::connections::{
-    AddResource, AddResourceParams, Duplicate, DuplicateParams, SetReadOnlyMark,
+    AddResource, AddResourceParams, Duplicate, DuplicateParams, SetCredential, SetReadOnlyMark,
     SetReadOnlyMarkParams,
 };
 use firecraft_engine::connections::view::{ResourceKindName, Tag};
@@ -348,6 +348,64 @@ fn a_key_with_a_connection_that_cannot_be_read_goes_only_with_those_named() {
             assert_says(&mut stage, "is not what you were shown any more");
         }
     }
+}
+
+/// A question about a removal stays as it is, with the focus where it was, when a connection changes
+/// that it neither shows nor counts.
+#[test]
+fn a_question_is_left_alone_when_another_connection_changes() {
+    covers!(UI: "SEC-051", "CON-054", "CON-109", "CON-106");
+    for (what, answer) in [
+        ("Remove", "Remove connection"),
+        (
+            "Remove key and its connections",
+            "Remove key and its connections",
+        ),
+        ("Sign out", "Sign out"),
+    ] {
+        let rig = marked();
+        let mut stage = rig.mount(window(1_280.0, 1_600.0));
+        if what == "Sign out" {
+            rig.click(&mut stage, "Button", what);
+        } else {
+            offer(&rig, &mut stage, what);
+        }
+        rig.read(&mut stage);
+        walk_to(&mut stage, answer);
+        let other = json!({"name": "Renamed", "environment": "development"});
+        changed(&rig, "Shop, staging", &other);
+        rig.settle(&mut stage);
+        let tree = stage.tree();
+        assert_eq!(tree.focused().unwrap().name, answer, "{what}");
+        let before = (rig.connections().len(), rig.accounts().len());
+        rig.press(&mut stage, "enter");
+        let after = (rig.connections().len(), rig.accounts().len());
+        assert_ne!(after, before, "{what} is answered at once");
+    }
+}
+
+/// The question about a key goes by the key that its connection uses now, which is what decides
+/// afterwards whether another change concerns it.
+#[test]
+fn a_question_about_a_key_that_took_the_place_of_another_is_then_left_alone_too() {
+    covers!(UI: "SEC-051", "CON-109");
+    let answer = "Remove key and its connections";
+    let rig = marked();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    offer(&rig, &mut stage, answer);
+    let of = rig.connections().into_iter().find(|it| it.name == SHOP);
+    let key = json!({"connection": of.unwrap().id, "key": key_file(OTHER_ACCOUNT, 2)});
+    let key = serde_json::from_value(key).unwrap();
+    rig.call_confirming::<SetCredential>(key, SHOP).unwrap();
+    copied(&rig, SHOP, "Second", Tag::Development);
+    rig.settle(&mut stage);
+    assert!(in_dialog(&mut stage, "Second"), "it is asked anew");
+    rig.read(&mut stage);
+    walk_to(&mut stage, answer);
+    let other = json!({"name": "Renamed", "environment": "development"});
+    changed(&rig, "Shop, staging", &other);
+    rig.settle(&mut stage);
+    assert_eq!(stage.tree().focused().unwrap().name, answer);
 }
 
 /// An account with one connection, whose name is given.

@@ -68,7 +68,7 @@ use self::usage::{Usage, UsageDeed};
 use self::vault::Vault;
 use super::add::methods::Method;
 use super::capability::{Browser, NotCanonical};
-use super::confirming::Standing;
+use super::confirming::Said;
 use super::connections::{self, Connections, Mixed};
 use super::emulators::Emulators;
 use super::following::ended;
@@ -286,7 +286,7 @@ pub struct Front {
     /// The read-only marks of databases, and those added by hand.
     pub marking: marking::Marking,
     /// The saved connections as the open questions about a removal were asked of them.
-    standing: Option<Standing>,
+    said: Option<Said>,
     /// How often an open question about a connection was asked anew, since the connection is not
     /// what it showed: the interface then puts the question again from its beginning.
     pub asked_anew: u64,
@@ -376,7 +376,7 @@ impl Front {
             home: Home::default(),
             editing: Editing::default(),
             marking: marking::Marking::default(),
-            standing: None,
+            said: None,
             asked_anew: 0,
             saving: saving::Saving::default(),
             emulators: Emulators::default(),

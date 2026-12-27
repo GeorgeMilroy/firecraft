@@ -3,13 +3,14 @@
 
 use firecraft_gui::app::AppView;
 use firecraft_ports::PlatformKind;
+use firecraft_ports::fakes::FakeFileSink;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use firecraft_testkit::gui::tree::Node;
 use serde_json::json;
 
-use crate::editing::{beside, select};
-use crate::firestore::{DEFAULT, collection, shop, stocked, tabs};
+use crate::editing::{beside, part, select, types};
+use crate::firestore::{DEFAULT, collection, menu_of, shop, stocked, tabs};
 use crate::pictures::{everywhere, pictures_with_room};
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, has, says};
@@ -197,6 +198,63 @@ fn the_details_are_as_wide_as_the_user_made_them_also_after_a_restart() {
     again.settle(&mut stage);
     again.click(&mut stage, "Button", "Load");
     assert!((width(&mut stage) - kept).abs() < 1.0, "{kept}");
+}
+
+/// A page that comes again is read as the collection was before the user's change. Nothing that is
+/// made of a row shows the document as it was then: the details, a file, and the editor.
+#[test]
+fn a_page_that_comes_again_shows_a_document_everywhere_as_the_user_changed_it() {
+    covers!(UI: "FS-027", "FS-205", "FS-221");
+    let rig = stocked();
+    rig.set("behavior.firestore_page_size", 10);
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(&rig, &mut stage, "orders");
+    rig.click(&mut stage, "Button", "Details");
+    rig.click(&mut stage, "Button", "Load more");
+    select(&rig, &mut stage, "0012");
+    show(&rig, &mut stage, "Metadata");
+    // As the test server writes the time of a document that nobody changed.
+    let unchanged = "2026-12-20T09:15:42.120934Z";
+    assert_says(&mut stage, unchanged);
+    show(&rig, &mut stage, "JSON");
+    let line = |number: &str| format!("\"number\": {number}");
+    assert_says(&mut stage, &line("12"));
+
+    // Changed in a tab of its own, while the details of the other keep the place of its row.
+    menu_of(&rig, &mut stage, "GridCell", "0012");
+    rig.click(&mut stage, "MenuItem", "Open in a new tab");
+    rig.click(&mut stage, "Tab", "0012");
+    rig.click(&mut stage, "Button", "Edit");
+    types(&rig, &mut stage, "number", "Value", "777");
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    rig.click(&mut stage, "Tab", "orders");
+    assert_says(&mut stage, &line("777"));
+
+    let sent = rig.network.sent().len();
+    rig.click(&mut stage, "Button", "Previous");
+    assert!(!says(&mut stage, &line("777")));
+    rig.click(&mut stage, "Button", "Load more");
+    assert_eq!(
+        rig.network.sent().len(),
+        sent.saturating_add(1),
+        "one page is read"
+    );
+    select(&rig, &mut stage, "0012");
+    assert_says(&mut stage, &line("777"));
+    assert!(!says(&mut stage, &line("12")));
+    show(&rig, &mut stage, "Metadata");
+    assert!(!says(&mut stage, unchanged));
+    show(&rig, &mut stage, "Fields");
+    let (sink, contents) = FakeFileSink::new();
+    rig.picker.choose_save(Some(sink));
+    menu_of(&rig, &mut stage, "GridCell", "0012");
+    rig.click(&mut stage, "MenuItem", "Save the document to a file…");
+    let saved = String::from_utf8(contents.get().expect("a file was written")).unwrap();
+    assert!(saved.contains(&line("777")), "{saved}");
+    rig.click(&mut stage, "Button", "Edit");
+    let value = part(&mut stage, "number", "TextInput", "Value").value;
+    assert_eq!(value, "777");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use firecraft_gui::components::button::Button;
 use firecraft_gui::components::field::{Breaks, TextField};
@@ -7,6 +8,7 @@ use firecraft_gui::components::scroll::{Axis, Extent, ScrollArea, ScrollBar};
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_ui_core::data_views::json::Hint;
 use gpui::prelude::*;
 use gpui::{Context, Entity, ScrollHandle, Window, div, point, px};
 
@@ -357,4 +359,184 @@ fn going_to_another_field_shows_it() {
     // The caret is in its first row.
     let [_, top, ..] = field.bounds.expect("it is drawn");
     assert!((0.0..380.0).contains(&top), "{field:?}");
+}
+
+/// A text in an area that is as large as what a notice above it leaves of the window.
+struct Filling {
+    area: ScrollHandle,
+    field: Entity<TextField>,
+    notice: f32,
+}
+
+impl Render for Filling {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let names = ["Down".into(), "Across".into()];
+        let area = ScrollArea::new("area", names, self.field.clone())
+            .handle(self.area.clone())
+            .down_only();
+        keys::root(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_none().h(px(self.notice)))
+                .child(area),
+        )
+    }
+}
+
+const LONG: usize = 400;
+const SHORT: usize = 60;
+
+fn filling(zoom: f32) -> Stage<Filling> {
+    let mut lines = vec!["word word word word word word word word word word"; LONG];
+    lines.extend([" 1,"; SHORT]);
+    let text = lines.join("\n");
+    let mut stage = Setup::new(700.0, 400.0)
+        .zoom(zoom)
+        .mount(|window, cx| Filling {
+            area: ScrollHandle::new(),
+            field: cx.new(|cx| {
+                TextField::new("Text", Breaks::Kept, window, cx)
+                    .code(None, 100_000)
+                    .text(text)
+            }),
+            notice: 0.0,
+        });
+    stage.settle();
+    stage
+}
+
+type Change = fn(&mut Stage<Filling>);
+
+/// What moves the rows of a text or the edges of its area, one after the other.
+const CHANGES: [(&str, Change); 8] = [
+    ("a lower window", |stage| stage.resize(700.0, 200.0)),
+    ("a higher window", |stage| stage.resize(700.0, 400.0)),
+    ("a notice", |stage| {
+        stage.change(|page, _, cx| {
+            page.notice = 150.0;
+            cx.notify();
+        });
+    }),
+    ("wrapping", |stage| wrap(stage, true)),
+    ("a narrow window", |stage| stage.resize(300.0, 400.0)),
+    ("hints", |stage| {
+        let hint = |line| Hint {
+            line,
+            end: 0,
+            said: "said of this line, in a row of its own".into(),
+        };
+        let hints: Vec<Hint> = (0..LONG).map(hint).collect();
+        stage.change(|page, _, cx| {
+            page.field
+                .update(cx, |field, cx| field.set_hints(hints, cx));
+        });
+    }),
+    ("a wide window", |stage| stage.resize(700.0, 400.0)),
+    ("no wrapping", |stage| wrap(stage, false)),
+];
+
+fn wrap(stage: &mut Stage<Filling>, wrap: bool) {
+    stage.change(|page, _, cx| {
+        page.field.update(cx, |field, cx| field.set_wrap(wrap, cx));
+    });
+}
+
+/// A caret that is seen is seen after every change of the layout too, whatever moves its row.
+#[test]
+fn a_caret_in_view_stays_in_view_when_the_layout_changes() {
+    covers!(UI: "UX-085", "UX-216");
+    let mut stage = filling(1.0);
+    let height = stage.node("MultilineTextInput", "Text").height();
+    let row = height / (LONG + SHORT) as f32;
+    stage.press("tab ctrl-end");
+    for _ in 0..SHORT - 10 {
+        stage.press("up");
+    }
+    // It is near the lower edge.
+    for _ in 0..25 {
+        stage.press("down");
+    }
+    let below = (SHORT - 10 - 25) as f32;
+    // How far the row of the caret is from the upper and the lower edge of the area.
+    let room = |stage: &mut Stage<Filling>| {
+        let node = stage.node("MultilineTextInput", "Text");
+        let [.., bottom] = node.bounds.expect("it is drawn");
+        let to = bottom - below * row;
+        let area = stage.read(|page| page.area.bounds());
+        let (top, bottom) = (f32::from(area.top()), f32::from(area.bottom()));
+        (to - row - top, bottom - to)
+    };
+    let (_, under) = room(&mut stage);
+    assert!((0.0..60.0).contains(&under), "{under}");
+    for (what, change) in CHANGES {
+        let was = stage.node("MultilineTextInput", "Text").height();
+        change(&mut stage);
+        stage.settle();
+        stage.settle();
+        let (over, under) = room(&mut stage);
+        assert!(over > -1.0 && under > -1.0, "{what}: {over} {under}");
+        let higher = stage.node("MultilineTextInput", "Text").height() - was;
+        let rows = ["a narrow window", "hints"].contains(&what);
+        assert!(!rows || higher > 1_000.0, "{what}: {higher}");
+    }
+}
+
+/// A text that the user has scrolled away from the caret is left there by the same changes.
+#[test]
+fn a_text_that_is_scrolled_away_stays_away_when_the_layout_changes() {
+    covers!(UI: "UX-085", "UX-216");
+    let mut stage = filling(1.0);
+    stage.press("tab ctrl-end");
+    stage.settle();
+    stage.scroll((350.0, 100.0), (0.0, 5_000.3));
+    stage.settle();
+    let at = |stage: &mut Stage<Filling>| f32::from(stage.read(|page| page.area.offset().y));
+    let before = at(&mut stage);
+    for (what, change) in CHANGES {
+        change(&mut stage);
+        stage.settle();
+        stage.settle();
+        let after = at(&mut stage);
+        assert!((after - before).abs() < 0.1, "{what}: {before} {after}");
+    }
+    // What the user does in the same moment counts, and not the layout.
+    stage.press("right");
+    stage.settle();
+    let before = at(&mut stage);
+    stage.change(|page, _, cx| {
+        let at = page.area.offset();
+        page.area
+            .set_offset(point(at.x, px(f32::from(at.y) + 2_000.0)));
+        page.notice = 0.0;
+        cx.notify();
+    });
+    stage.settle();
+    stage.settle();
+    let after = at(&mut stage);
+    assert!((after - before - 2_000.0).abs() < 0.1, "{before} {after}");
+}
+
+/// An area that is too low for the caret and what is left free around it shows the start of the
+/// row, and does not look for a better place frame after frame.
+#[test]
+fn an_area_that_is_too_low_for_the_caret_comes_to_rest() {
+    covers!(UI: "UX-085", "UX-216");
+    for zoom in [1.0, 1.1, 1.25] {
+        let mut stage = filling(zoom);
+        stage.press("tab ctrl-end up up up up up up up up up up up up");
+        stage.settle();
+        // The caret blinks, and nothing else is drawn.
+        let second = Duration::from_secs(2);
+        stage.wait(second);
+        let blinking = stage.wait(second);
+        for height in [40.0, 30.0, 24.0] {
+            stage.resize(700.0, height);
+            stage.settle();
+            stage.wait(second);
+            let drawn = stage.wait(second);
+            assert!(drawn <= blinking, "{drawn} {blinking} at {height}, {zoom}");
+        }
+    }
 }

@@ -15,6 +15,8 @@ pub(crate) struct Ring {
     /// whatever is done at it, and by nothing else. A control is brought there when it is at
     /// another place than the one before.
     pub asked: Option<(EntityId, usize)>,
+    /// It lies in an area within this one, which sees to it that a caret stays in view.
+    pub inner: bool,
 }
 
 /// What is to be seen of the content of an area.
@@ -39,8 +41,11 @@ fn seen(cx: &mut App) -> &mut Seen {
 pub(crate) fn mark() -> impl IntoElement {
     canvas(
         |bounds, _, cx| {
-            let asked = None;
-            seen(cx).ring = Some(Ring { bounds, asked });
+            seen(cx).ring = Some(Ring {
+                bounds,
+                asked: None,
+                inner: false,
+            });
         },
         |_, (), _, _| (),
     )
@@ -50,8 +55,11 @@ pub(crate) fn mark() -> impl IntoElement {
 
 /// Says that `bounds` is the row of the caret of `field`, which was `asked` for so many times.
 pub(crate) fn at(bounds: Bounds<Pixels>, field: EntityId, asked: usize, cx: &mut App) {
-    let asked = Some((field, asked));
-    seen(cx).ring = Some(Ring { bounds, asked });
+    seen(cx).ring = Some(Ring {
+        bounds,
+        asked: Some((field, asked)),
+        inner: false,
+    });
 }
 
 /// Has the area that this is drawn in show `bounds` in this frame.
@@ -67,8 +75,12 @@ pub(crate) fn begin(cx: &mut App) -> Seen {
 /// What is to be seen of the area's content. `before` is what [`begin`] gave.
 pub(crate) fn end(before: Seen, cx: &mut App) -> Seen {
     let inside = std::mem::take(seen(cx));
+    let passed_on = inside.ring.map(|ring| Ring {
+        inner: true,
+        ..ring
+    });
     *seen(cx) = Seen {
-        ring: inside.ring.or(before.ring),
+        ring: passed_on.or(before.ring),
         once: before.once,
     };
     inside

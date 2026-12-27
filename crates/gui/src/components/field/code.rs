@@ -282,7 +282,6 @@ impl TextField {
             code.columns = None;
             code.drawn = (0, Vec::new());
             self.scrolled = 0.0;
-            self.ask_for_caret();
             cx.notify();
         }
     }

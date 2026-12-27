@@ -605,3 +605,91 @@ fn a_document_that_opens_takes_typing_formatting_and_snippets_up_to_the_same_lim
     assert!(holds(&mut stage).starts_with("{\"at\": {\"$timestamp\""));
     assert!(!says(&mut stage, "It cannot be saved"));
 }
+
+/// How far the row of the caret is from the upper and the lower edge of what is seen of the text.
+/// The caret is in the last row but `below`, each of which is `row` high.
+fn room(stage: &mut Stage<AppView>, below: f32, row: f32) -> (f32, f32) {
+    let [.., end] = stage
+        .node("MultilineTextInput", TEXT)
+        .bounds
+        .expect("it is drawn");
+    let [_, top, _, bottom] = stage
+        .node("ScrollBar", "Fields")
+        .bounds
+        .expect("the text is longer than the window");
+    let to = end - below * row;
+    (to - row - top, bottom - to)
+}
+
+/// The caret is seen on whatever moves the rows of a long text: the interface scale, the wrapping
+/// of long lines, and the height of the window.
+#[test]
+fn the_caret_of_a_long_text_is_seen_when_the_layout_changes() {
+    covers!(UI: "UX-216", "UX-085");
+    const LINES: usize = 600;
+    const BELOW: usize = 40;
+    for wraps in [false, true] {
+        let rig = stocked();
+        let mut stage = in_its_tab(&rig);
+        rig.click(&mut stage, "RadioButton", "JSON");
+        let mut lines = Vec::new();
+        for at in 1..LINES - 1 {
+            // Those after the caret take one row in any case.
+            let long = if at < LINES - BELOW - 40 { at % 60 } else { 1 };
+            lines.push(format!("\"k{at}\": \"{}\"", "word ".repeat(long)));
+        }
+        let text = format!("{{\n{}\n}}", lines.join(",\n"));
+        rig.adapt(&mut stage, window(1_280.0, 800.0));
+        let height = |stage: &mut Stage<AppView>| stage.node("MultilineTextInput", TEXT).height();
+        paste(&mut stage, &["1"; LINES].join("\n"));
+        rig.settle(&mut stage);
+        let row = height(&mut stage) / LINES as f32;
+        rig.set("appearance.scale_percent", 125);
+        rig.settle(&mut stage);
+        let larger = height(&mut stage) / LINES as f32;
+        rig.set("appearance.scale_percent", 100);
+        rig.settle(&mut stage);
+        // The next text is put in at a click into the first row.
+        rig.press(&mut stage, "ctrl-home");
+        if wraps {
+            rig.click(&mut stage, "Button", "Wrap lines");
+        }
+        paste(&mut stage, &text);
+        rig.settle(&mut stage);
+        rig.press(&mut stage, "ctrl-end");
+        for _ in 0..BELOW + 35 {
+            stage.press("up");
+        }
+        for _ in 0..35 {
+            stage.press("down");
+        }
+        let sees = |stage: &mut Stage<AppView>, what: &str, row: f32| {
+            let (over, under) = room(stage, BELOW as f32, row);
+            assert!(
+                over > -2.0 && under > -2.0,
+                "{what} {wraps}: {over} {under}"
+            );
+        };
+        sees(&mut stage, "at first", row);
+        let was = height(&mut stage);
+        for what in ["no side bar", "the side bar"] {
+            // What is shown beside the tabs is kept, which no button of the test asked for.
+            rig.by_a_dialog("settings.set");
+            rig.press(&mut stage, "ctrl-b");
+            sees(&mut stage, what, row);
+            let same = (height(&mut stage) - was).abs() < 1.0;
+            assert_eq!(same, !wraps || what == "the side bar", "{what}");
+        }
+        rig.adapt(&mut stage, window(1_280.0, 600.0));
+        rig.settle(&mut stage);
+        sees(&mut stage, "a lower window", row);
+        rig.adapt(&mut stage, window(1_280.0, 800.0));
+        rig.settle(&mut stage);
+        rig.set("appearance.scale_percent", 125);
+        rig.settle(&mut stage);
+        sees(&mut stage, "125%", larger);
+        rig.set("appearance.scale_percent", 100);
+        rig.settle(&mut stage);
+        sees(&mut stage, "100%", row);
+    }
+}

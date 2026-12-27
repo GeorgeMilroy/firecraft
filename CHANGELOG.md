@@ -1063,7 +1063,8 @@ All notable changes to FireCraft are recorded here. The format follows
   seconds with each key.
 - A text of several lines stays where it is scrolled to, wherever the caret stands, at every scale of
   the screen and when the window gets another size. It went back to the caret at once. Any key that
-  moves the caret or changes the text brings the caret back into view.
+  moves the caret or changes the text brings the caret back into view. A caret that is in view stays
+  in view when the window, the interface scale or the wrapping of long lines changes.
 - A document that is loaded from a file, or a query that is put in the place of one written as JSON,
   is shown from its beginning. A long line was not shown at all where the text before it was
   scrolled sideways.

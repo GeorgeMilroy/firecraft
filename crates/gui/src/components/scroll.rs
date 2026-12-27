@@ -368,6 +368,7 @@ impl RenderOnce for ScrollArea {
             most: Point::default(),
             before: reveal::Seen::default(),
             ring: None,
+            shown_at: None,
         });
         let handle = self.handle.unwrap_or_else(|| kept.read(cx).handle.clone());
         let bars: Vec<AnyElement> = [Axis::Down, Axis::Across]
@@ -438,12 +439,15 @@ struct Kept {
     /// Where the focus ring was in the content, so that the area scrolls to it when it moves
     /// and not again when the user scrolls away from it.
     ring: Option<reveal::Ring>,
+    /// The offset at which the last frame left the caret in view. When the caret is out of view at
+    /// the same offset, the layout has moved it and not the user.
+    shown_at: Option<Point<Pixels>>,
 }
 
 impl Kept {
-    /// Scrolls to a ring that has moved, and asks for one more frame when the bars, which are
-    /// drawn from what the last frame measured, or the offset are not right in this one. Says how
-    /// far it scrolls.
+    /// Scrolls to a ring that has moved, or to a caret that the layout took out of view, and asks
+    /// for one more frame when the bars, which are drawn from what the last frame measured, or the
+    /// offset are not right in this one. Says how far it scrolls.
     fn settle(
         &mut self,
         seen: reveal::Seen,
@@ -466,10 +470,29 @@ impl Kept {
         self.most = handle.max_offset();
         let mut to = now;
         let mut wanted = seen.once;
-        if has_moved(self.ring, in_content, window.scale_factor()) {
+        let scale = window.scale_factor();
+        let moved = has_moved(self.ring, in_content, scale);
+        // GPUI itself scrolls back when there is less to scroll through than before.
+        let most = handle.max_offset();
+        let kept = self.shown_at.is_some_and(|at| {
+            let within = |axis: Axis| axis.of(at).clamp(-axis.of(most).abs(), 0.0);
+            [Axis::Across, Axis::Down]
+                .into_iter()
+                .all(|axis| (within(axis) - axis.of(now)).abs() < 0.01)
+        });
+        let caret = seen
+            .ring
+            .filter(|ring| ring.asked.is_some() && !ring.inner)
+            .map(|ring| ring.bounds);
+        let lost = kept && caret.is_some_and(|caret| is_lost(&caret, &view, margin, scale));
+        if moved {
             self.ring = in_content;
+        }
+        if moved || lost {
             wanted = wanted.or(seen.ring.map(|ring| ring.bounds));
         }
+        let shown = seen.once.is_none()
+            && caret.is_some_and(|caret| moved || kept || is_within(&caret, &view));
         if let Some(wanted) = wanted {
             let by = |axis: Axis| {
                 let (low, from) = (axis.start(&view), axis.start(&wanted));
@@ -490,6 +513,7 @@ impl Kept {
                 again = true;
             }
         }
+        self.shown_at = shown.then_some(to);
         if again {
             window.on_next_frame(|window, _| window.refresh());
         }
@@ -498,12 +522,31 @@ impl Kept {
     }
 }
 
-/// Whether another ring is to be seen than before, or the same caret was asked for again.
-///
-/// Where a control is in the content is only known to about two pixels of the screen: the content
+/// Whether all of `bounds` lies in `view`.
+fn is_within(bounds: &Bounds<Pixels>, view: &Bounds<Pixels>) -> bool {
+    bounds.left() >= view.left()
+        && bounds.right() <= view.right()
+        && bounds.top() >= view.top()
+        && bounds.bottom() <= view.bottom()
+}
+
+/// Whether a caret that was in `view` is out of it by more than rounding makes of it. In a view
+/// that is too small for the caret and the `margin`, it is enough that its start is there.
+fn is_lost(caret: &Bounds<Pixels>, view: &Bounds<Pixels>, margin: f32, scale: f32) -> bool {
+    let (margin, room) = (f64::from(margin), f64::from(PIXELS / scale));
+    [Axis::Across, Axis::Down].into_iter().any(|axis| {
+        let from = axis.start(caret) - axis.start(view);
+        let over = from + axis.length(caret) - axis.length(view);
+        from < -room || (over > room && from > margin + room)
+    })
+}
+
+/// Where something is in the content is only known to about two pixels of the screen: the content
 /// is placed at whole ones, in the area and in each area around it, and the offsets are not whole.
+const PIXELS: f32 = 2.1;
+
+/// Whether another ring is to be seen than before, or the same caret was asked for again.
 fn has_moved(before: Option<reveal::Ring>, now: Option<reveal::Ring>, scale: f32) -> bool {
-    const PIXELS: f32 = 2.1;
     let (Some(before), Some(now)) = (before, now) else {
         return before.is_some() || now.is_some();
     };

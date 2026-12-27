@@ -7,13 +7,17 @@
 use gpui::prelude::*;
 use gpui::{App, Bounds, Global, IntoElement, Pixels, canvas};
 
+/// What is to be kept in view: where it is, and at which place of its text a caret stands. A caret
+/// that goes on in its own row is brought into view again, and one that is scrolled away from not.
+pub(crate) type Ring = (Bounds<Pixels>, usize);
+
 /// Where the focus ring is in this frame, as far as the frame is laid out.
 #[derive(Default)]
-struct RingAt(Option<Bounds<Pixels>>);
+struct RingAt(Option<Ring>);
 
 impl Global for RingAt {}
 
-fn swap(new: Option<Bounds<Pixels>>, cx: &mut App) -> Option<Bounds<Pixels>> {
+fn swap(new: Option<Ring>, cx: &mut App) -> Option<Ring> {
     std::mem::replace(&mut cx.default_global::<RingAt>().0, new)
 }
 
@@ -21,7 +25,7 @@ fn swap(new: Option<Bounds<Pixels>>, cx: &mut App) -> Option<Bounds<Pixels>> {
 pub(crate) fn mark() -> impl IntoElement {
     canvas(
         |bounds, _, cx| {
-            swap(Some(bounds), cx);
+            swap(Some((bounds, 0)), cx);
         },
         |_, (), _, _| (),
     )
@@ -29,18 +33,19 @@ pub(crate) fn mark() -> impl IntoElement {
     .inset_0()
 }
 
-/// Says that `bounds` is what is to be kept in view, as a caret is.
-pub(crate) fn at(bounds: Bounds<Pixels>, cx: &mut App) {
-    swap(Some(bounds), cx);
+/// Says that `bounds` is what is to be kept in view, as the row of a caret is that stands at
+/// `place` in its text.
+pub(crate) fn at(bounds: Bounds<Pixels>, place: usize, cx: &mut App) {
+    swap(Some((bounds, place)), cx);
 }
 
 /// What an area keeps while its content is laid out: the ring drawn before it.
-pub(crate) fn begin(cx: &mut App) -> Option<Bounds<Pixels>> {
+pub(crate) fn begin(cx: &mut App) -> Option<Ring> {
     swap(None, cx)
 }
 
 /// The ring in the area's content, if it is there. `before` is what [`begin`] gave.
-pub(crate) fn end(before: Option<Bounds<Pixels>>, cx: &mut App) -> Option<Bounds<Pixels>> {
+pub(crate) fn end(before: Option<Ring>, cx: &mut App) -> Option<Ring> {
     let inside = swap(None, cx);
     swap(inside.or(before), cx);
     inside

@@ -1004,7 +1004,8 @@ impl Element for Lines {
                 .min(along)
                 .max(along + caret_width - width)
                 .clamp(0.0, (widest + caret_width - width).max(0.0)),
-            None => field.scrolled,
+            // The caret is out of view, and what is in view is not all at its left.
+            None => field.scrolled.min((widest + caret_width - width).max(0.0)),
         };
         let left = f32::from(bounds.left()) - scrolled;
         let down = |row: usize| px(top + float(row) * high);
@@ -1055,7 +1056,9 @@ impl Element for Lines {
         });
         let hints = behind.collect();
         if field.focus.is_focused(window) {
-            reveal::at(caret_at, cx);
+            // Where it is along its row is seen to here, and not known while the row is out of view.
+            let row = Bounds::new(point(bounds.left(), down(head_row.number)), caret_at.size);
+            reveal::at(row, head, cx);
         }
         Some(Prepared {
             first,

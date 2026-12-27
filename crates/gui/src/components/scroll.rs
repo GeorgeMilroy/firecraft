@@ -431,10 +431,10 @@ struct Kept {
     /// The furthest it could scroll in the last frame.
     most: Point<Pixels>,
     /// See [`reveal::begin`].
-    before: Option<Bounds<Pixels>>,
+    before: Option<reveal::Ring>,
     /// Where the focus ring was in the content, so that the area scrolls to it when it moves
     /// and not again when the user scrolls away from it.
-    ring: Option<Bounds<Pixels>>,
+    ring: Option<reveal::Ring>,
 }
 
 impl Kept {
@@ -442,21 +442,22 @@ impl Kept {
     /// drawn from what the last frame measured, or the offset are not right in this one.
     fn settle(
         &mut self,
-        ring: Option<Bounds<Pixels>>,
+        ring: Option<reveal::Ring>,
         handle: &ScrollHandle,
         margin: f32,
         window: &Window,
     ) {
         let now = handle.offset();
-        let ring_in_content = ring.map(|ring| {
+        let ring_in_content = ring.map(|(ring, place)| {
             let along = |axis: Axis| px(narrow(axis.of(ring.origin) - axis.of(now)));
-            Bounds::new(point(along(Axis::Across), along(Axis::Down)), ring.size)
+            let at = point(along(Axis::Across), along(Axis::Down));
+            (Bounds::new(at, ring.size), place)
         });
         let mut again = self.most != handle.max_offset();
         self.most = handle.max_offset();
         if self.ring != ring_in_content {
             self.ring = ring_in_content;
-            if let Some(ring) = ring {
+            if let Some((ring, _)) = ring {
                 let view = handle.bounds();
                 let by = |axis: Axis| {
                     let (low, from) = (axis.start(&view), axis.start(&ring));

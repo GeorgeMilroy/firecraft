@@ -396,8 +396,13 @@ fn delete_and_undo() {
     let before = play.held("orders/o2");
     play.open_database();
     play.go_to("orders");
+    play.forget_sent();
     play.act("o2", "Delete the document…");
     assert!(play.has("AlertDialog", "Delete o2?"));
+    // What lies below it is asked for first, and one ID is enough to know.
+    let sent = play.sent();
+    assert_eq!(play.calls(), ["listCollectionIds"]);
+    assert_eq!(sent[0].body["pageSize"], 1, "{sent:?}");
     assert!(!play.says("It has collections below it"));
     play.click("Button", "Delete the document");
     assert!(play.held("orders/o2").is_none());

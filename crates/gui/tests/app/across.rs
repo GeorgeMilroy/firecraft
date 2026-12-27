@@ -423,6 +423,16 @@ fn a_document_that_stands_twice_in_a_group_is_one_document() {
     assert_eq!(selected(&mut stage).len(), 2);
     let one = "Delete document at 1 selected path…";
     assert_eq!(deletions(&rig, &mut stage), [one]);
+    act(&rig, &mut stage, "two", one);
+    rig.click(&mut stage, "Button", "Delete the document");
+    assert!(held(&rig, "team/one/team/two").is_none());
+    // Deleted it is one that is left out, not two.
+    select(&rig, &mut stage, "two");
+    add(&rig, &mut stage, "team/one/team/two");
+    add(&rig, &mut stage, "team/one");
+    assert_eq!(selected(&mut stage).len(), 3);
+    act(&rig, &mut stage, "team/one", one);
+    assert_says(&mut stage, ONE_LEFT_OUT);
 }
 
 #[test]

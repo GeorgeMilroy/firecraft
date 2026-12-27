@@ -19,7 +19,7 @@ use crate::data_views::editors::{
 };
 use crate::data_views::json::{EditContext, check, fields_text, rule_text};
 use crate::data_views::value::inert;
-use crate::tokens::data::LARGE_VALUE_BYTES;
+use crate::tokens::data::CHECKED_BYTES;
 use crate::wire;
 
 /// How the fields are typed.
@@ -283,7 +283,7 @@ impl Drafts {
     pub fn set_text(&mut self, text: String) {
         if self.text != text {
             self.text = text;
-            if self.text.len() > LARGE_VALUE_BYTES {
+            if self.text.len() > CHECKED_BYTES {
                 self.stale.set(true);
             } else {
                 self.judge();

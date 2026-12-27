@@ -428,6 +428,15 @@ fn a_large_text_is_judged_after_a_pause_and_a_small_one_with_every_key() {
     let mut stage = with_flags(&rig, 10);
     stage.enter("#");
     assert!(is_invalid(&mut stage));
+
+    // A text of a quarter of a mebibyte is a large one: checking it takes most of a key's time.
+    for (size, at_once) in [(240 * 1_024, true), (260 * 1_024, false)] {
+        paste(&mut stage, &in_one_line(size));
+        stage.advance(CHECK_PAUSE);
+        assert!(!is_invalid(&mut stage));
+        stage.enter("#");
+        assert_eq!(is_invalid(&mut stage), at_once, "{size}");
+    }
 }
 
 /// The caret stays in view wherever a key takes it, in a window that is 1,600 points high.

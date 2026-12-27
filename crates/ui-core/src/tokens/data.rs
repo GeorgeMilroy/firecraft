@@ -19,8 +19,10 @@ pub const LARGE_VALUE_BYTES: usize = 1_024 * 1_024;
 /// The longest web address that is opened from data, in characters (SEC-032): a question shows all
 /// of it, and what is longer nobody reads, nor does every browser take it.
 pub const LINK_CHARACTERS: usize = 4_096;
-/// How long the user pauses before a text above [`LARGE_VALUE_BYTES`] is checked while it is
-/// typed: a smaller one is checked with every key.
+/// The largest text that is checked with every key while it is typed: with dense JSON of this size
+/// a key still takes less than 100 ms.
+pub const CHECKED_BYTES: usize = 256 * 1_024;
+/// How long the user pauses before a text above [`CHECKED_BYTES`] is checked.
 pub const CHECK_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
 /// The most field columns a table creates from the loaded rows (FS-022).
 pub const FIELD_COLUMNS: usize = 500;

@@ -5,12 +5,12 @@ use std::time::Duration;
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
-use firecraft_testkit::gui::{Node, Stage};
+use firecraft_testkit::gui::{Node, Setup, Stage};
 use serde_json::json;
 
 use crate::editing::{beside, has, held, is_unsaved, others_set, part, select, wait};
 use crate::firestore::{collection, menu_of, says, stocked};
-use crate::pictures::{ending, everywhere, first, pictures};
+use crate::pictures::{everywhere, first, pictures, pictures_with_room};
 use crate::querying::last;
 use crate::rig::Rig;
 use crate::say::fill;
@@ -338,14 +338,15 @@ fn a_cell_out_of_view_whose_save_has_no_answer_is_said_to_be_unsettled() {
     }
 }
 
+/// Rows are cards in the narrowest window, which has no cells.
+fn with_cells() -> Vec<Setup> {
+    let mut setups = everywhere();
+    setups.retain(|setup| setup.width > 360.0);
+    setups
+}
+
 fn everywhere_out_of_view(rig: &Rig, stage: &mut Stage<AppView>) {
-    for setup in everywhere() {
-        // Rows are cards in the narrowest window, which has no cells.
-        if setup.width > 360.0 {
-            rig.adapt(stage, setup);
-            stage.matches(&format!("edit-cell-out-of-view-{}", ending(setup)));
-        }
-    }
+    pictures_with_room(rig, stage, "edit-cell-out-of-view", &with_cells());
     rig.adapt(stage, first());
 }
 
@@ -465,11 +466,5 @@ fn pictures_of_a_cell() {
     stage.press("ctrl-a");
     stage.enter("forty");
     rig.settle(&mut stage);
-    for setup in everywhere() {
-        // Rows are cards in the narrowest window, which has no cells.
-        if setup.width > 360.0 {
-            rig.adapt(&mut stage, setup);
-            stage.matches(&format!("edit-cell-{}", ending(setup)));
-        }
-    }
+    pictures_with_room(&rig, &mut stage, "edit-cell", &with_cells());
 }

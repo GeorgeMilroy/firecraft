@@ -13,7 +13,7 @@ use firecraft_testkit::gui::{Setup, Stage};
 use serde_json::json;
 
 use crate::elsewhere::{changed, turned};
-use crate::pictures::{ending, everywhere, is_brief};
+use crate::pictures::{everywhere, is_brief, picture};
 use crate::rig::browser::Browsing;
 use crate::rig::key::{key_file, key_file_in};
 use crate::rig::network::Answer;
@@ -1199,9 +1199,8 @@ fn pictures() {
     covers!(UI: "UX-046");
     let first = window(1_280.0, 900.0);
     each_step(first, &everywhere(), |name, setup, stage| {
-        // The first step stands for the dialog in every window. The others differ in content.
         if name == "methods" || is_brief(setup) {
-            stage.matches(&format!("add-{name}-{}", ending(setup)));
+            picture(stage, &format!("add-{name}"), setup, is_brief(setup));
         }
     });
 }

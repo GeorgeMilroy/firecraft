@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::editing::{beside, select};
 use crate::firestore::{DEFAULT, collection, shop, stocked, tabs};
-use crate::pictures::{ending, everywhere};
+use crate::pictures::{everywhere, pictures_with_room};
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, has, says};
 
@@ -35,13 +35,9 @@ fn show(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
 
 /// The pictures of a window that has room for the details.
 pub fn drawn(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
-    for setup in everywhere() {
-        let ending = ending(setup);
-        if ["light-1280", "dark-1280", "light-800"].contains(&ending.as_str()) {
-            rig.adapt(stage, setup);
-            stage.matches(&format!("{name}-{ending}"));
-        }
-    }
+    let mut setups = everywhere();
+    setups.retain(|setup| [800.0, 1_280.0].contains(&setup.width));
+    pictures_with_room(rig, stage, name, &setups);
 }
 
 fn width(stage: &mut Stage<AppView>) -> f64 {

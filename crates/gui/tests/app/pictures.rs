@@ -20,6 +20,43 @@ const SIZES: [(f32, f32); 4] = [
 ];
 const MODES: [(Mode, &str); 2] = [(Mode::Dark, "dark"), (Mode::Light, "light")];
 
+/// The screens that have a picture in every window of [`everywhere`]; the others have the two of
+/// [`is_brief`] (UX-046). Every picture costs room in the repository each time it is drawn again.
+/// [`pictures`] still shows every screen in every window, and draws it there.
+const IN_EVERY_WINDOW: [&str; 23] = [
+    // The main screens: Home, each view of the workspace, Settings, and a dialog with a form.
+    // Every section of Settings has the same frame. So have all dialogs: a page of its own in the
+    // narrowest window and the same box in all others.
+    "home",
+    "overview",
+    "firestore-database",
+    "firestore-table",
+    "firestore-tree",
+    "firestore-json",
+    "firestore-document",
+    "targets-result",
+    "activity",
+    "usage",
+    "settings-appearance",
+    "dialog-settings",
+    // What stands beside the rows in a wide window is elsewhere in a narrow one: the details, the
+    // editor in them, and the entry of a change.
+    "firestore-details",
+    "edit-details",
+    "activity-entry",
+    // Panes are one behind the other, beside each other with cards, or with tables.
+    "panes",
+    "panes-four",
+    // The parts of a line go below each other step by step, not at one width alone.
+    "edit-document",
+    "query-builder",
+    "query-between",
+    "query-start-after",
+    // The width decides how much is shown and how much is behind "More" or "...".
+    "query-chips",
+    "path-deep",
+];
+
 /// Every window in both themes.
 pub fn everywhere() -> Vec<Setup> {
     MODES
@@ -43,19 +80,65 @@ pub fn ending(setup: Setup) -> String {
     format!("{theme}-{}", setup.width)
 }
 
-/// Takes a picture of what `stage` shows in every window, or in the two of [`is_brief`].
+/// Shows what `stage` shows in every window, or in the two of [`is_brief`], and takes a picture of
+/// it in those that `name` has one in.
 pub fn pictures(rig: &Rig, stage: &mut Stage<AppView>, name: &str, brief: bool) {
+    let whole = IN_EVERY_WINDOW.contains(&name);
+    assert!(!(brief && whole), "{name} is not shown in every window");
     for setup in everywhere() {
         if !brief || is_brief(setup) {
             rig.adapt(stage, setup);
-            stage.matches(&format!("{name}-{}", ending(setup)));
+            picture(stage, name, setup, whole || is_brief(setup));
         }
+    }
+}
+
+/// The same where a window has to be at least 800 points wide to show it: the narrower of the two
+/// windows with a picture is the one of that width.
+pub fn pictures_with_room(rig: &Rig, stage: &mut Stage<AppView>, name: &str, setups: &[Setup]) {
+    for setup in setups {
+        rig.adapt(stage, *setup);
+        let narrow = setup.mode == Mode::Dark && (setup.width - SIZES[1].0).abs() < 1.0;
+        let common = setup.mode == Mode::Light && is_brief(*setup);
+        picture(stage, name, *setup, narrow || common);
+    }
+}
+
+/// Compares what `stage` shows with its picture where it `is_kept`. Elsewhere it is only drawn,
+/// which fails for what the renderer cannot draw.
+pub fn picture(stage: &mut Stage<AppView>, name: &str, setup: Setup, is_kept: bool) {
+    if is_kept {
+        stage.matches(&format!("{name}-{}", ending(setup)));
+    } else {
+        stage.picture();
     }
 }
 
 /// The window the pictures are led up to in.
 pub fn first() -> Setup {
     Setup::new(1_280.0, 800.0)
+}
+
+/// A full set of pictures that is left over shows here, and a name in the list without one.
+#[test]
+fn the_screens_with_a_picture_in_every_window_are_those_listed() {
+    covers!(UI: "UX-046");
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots");
+    let files: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let has = |name: &str, setup: Setup| files.contains(&format!("{name}-{}.png", ending(setup)));
+    let widest = Setup::new(SIZES[3].0, SIZES[3].1).mode(Mode::Dark);
+    let last = format!("-{}.png", ending(widest));
+    let mut whole: Vec<&str> = (files.iter())
+        .filter_map(|file| file.strip_suffix(&last))
+        .filter(|name| everywhere().into_iter().all(|setup| has(name, setup)))
+        .collect();
+    whole.sort_unstable();
+    let mut listed = IN_EVERY_WINDOW;
+    listed.sort_unstable();
+    assert_eq!(whole, listed);
 }
 
 /// A device with a few projects of every kind.

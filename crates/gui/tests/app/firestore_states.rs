@@ -319,6 +319,21 @@ fn a_copied_name_is_the_name_and_not_what_is_drawn() {
 #[test]
 fn the_question_before_a_large_read_says_what_it_is_about() {
     covers!(UI: "PRD-015");
+    // The digits of a large count are grouped as everywhere.
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        for number in 0..1_100 {
+            firestore.put(DEFAULT, &format!("logs/{number:04}"), json!({}));
+        }
+    });
+    rig.set("behavior.firestore_page_size", 1_000);
+    rig.set("safety.large_read_items", 1_050);
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "logs");
+    rig.click(&mut stage, "Button", "Load more");
+    crate::say::assert_says(&mut stage, "Read so far: 1,000");
+    drop(stage);
+
     let rig = stocked();
     rig.network.emulated(|firestore| {
         for number in 0..90 {

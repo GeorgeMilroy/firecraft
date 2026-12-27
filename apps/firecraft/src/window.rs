@@ -35,7 +35,7 @@ use firecraft_ports::Clock;
 use firecraft_ui_core::app::data::filter_label;
 use firecraft_ui_core::app::front::Host;
 use firecraft_ui_core::app::window::{
-    FIRST, Frame, Kept, SMALLEST, Screen, around, kept, name, place,
+    FIRST, Frame, Kept, SMALLEST, Screen, around, is_seen, kept, name, place,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -220,26 +220,52 @@ fn frame(bounds: Bounds<Pixels>) -> Frame {
     }
 }
 
-/// What is to be kept of the place of `window`. One that fills a whole screen opens again as the
-/// window that it was before.
-fn place_of(window: &Window, cx: &App) -> Option<Kept> {
-    let bounds = window.window_bounds();
-    let maximized = matches!(bounds, WindowBounds::Maximized(_));
-    let display = window.display(cx)?;
-    Some(kept(
-        frame(bounds.get_bounds()),
-        maximized,
-        &screen(display.as_ref()),
-    ))
+/// What the system says of the window's place.
+struct Said {
+    /// Its place when it is neither maximized nor minimized, and whether it is maximized.
+    bounds: WindowBounds,
+    /// Where it is now.
+    seen: Frame,
+    /// The screens that are there, whole.
+    screens: Vec<Frame>,
+    /// The one it is on.
+    screen: Option<Screen>,
+}
+
+impl Said {
+    fn of(window: &Window, cx: &App) -> Self {
+        let screens = cx.displays();
+        Self {
+            bounds: window.window_bounds(),
+            seen: frame(window.bounds()),
+            screens: screens.iter().map(|it| frame(it.bounds())).collect(),
+            screen: window.display(cx).map(|it| screen(it.as_ref())),
+        }
+    }
+
+    /// Has `now` say what is to be kept of it. One that fills a whole screen opens again as the
+    /// window that it was before. While the window is minimized `now` stays as it is: it comes
+    /// back as it was, and Windows does not say then that it was maximized.
+    fn note(&self, now: &RefCell<Option<Kept>>) {
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        if is_seen(self.seen, &self.screens) {
+            let maximized = matches!(self.bounds, WindowBounds::Maximized(_));
+            now.replace(Some(kept(
+                frame(self.bounds.get_bounds()),
+                maximized,
+                screen,
+            )));
+        }
+    }
 }
 
 /// Has `now` say the place of `window`, wherever it goes and whatever its size becomes.
 fn follow<T: 'static>(now: Rc<RefCell<Option<Kept>>>, window: &mut Window, cx: &mut Context<T>) {
-    now.replace(place_of(window, cx));
-    cx.observe_window_bounds(window, move |_, window, cx| {
-        now.replace(place_of(window, cx));
-    })
-    .detach();
+    Said::of(window, cx).note(&now);
+    cx.observe_window_bounds(window, move |_, window, cx| Said::of(window, cx).note(&now))
+        .detach();
 }
 
 /// Opens the window over the engine, and in the self-test runs that.
@@ -354,7 +380,8 @@ fn renderer(backend: &str, software: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Last, Memory, NO_APP, Place, bring_forward, follow, options, renderer, screen, supervise,
+        Last, Memory, NO_APP, Place, Said, bring_forward, follow, options, renderer, screen,
+        supervise,
     };
     use firecraft_host::closing::Closing;
     use firecraft_host::command_line::Mode;
@@ -362,7 +389,7 @@ mod tests {
     use firecraft_platform_native::{Start, SystemClock, TokioSpawner, begin};
     use firecraft_ports::{Clock as _, Logger, RingBufferSink};
     use firecraft_testkit::{TempDir, covers};
-    use firecraft_ui_core::app::window::{Frame, Kept, around};
+    use firecraft_ui_core::app::window::{Frame, Kept, Screen, around};
     use gpui::{AppContext as _, DisplayId, Empty, TestAppContext, WindowBounds, px, size};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
@@ -554,6 +581,37 @@ mod tests {
         let again = cx.update(|cx| options(Mode::Window, Some(&last), cx));
         let there = gpui::bounds(moved.origin, size(px(1_000.0), px(650.0)));
         assert_eq!(again.window_bounds, Some(WindowBounds::Windowed(there)));
+    }
+
+    /// Windows moves a window that is minimized far off every screen and says of it that it is not
+    /// maximized. Closed from the taskbar it opens again as it was before that.
+    #[test]
+    fn a_maximized_window_that_is_minimized_and_closed_opens_maximized_again() {
+        covers!("UX-367");
+        let whole = Frame {
+            at: [0.0, 0.0],
+            size: [1_920.0, 1_080.0],
+        };
+        let was = gpui::bounds(gpui::point(px(100.0), px(80.0)), size(px(900.0), px(600.0)));
+        let said = |bounds, at| Said {
+            bounds,
+            seen: Frame {
+                at,
+                size: whole.size,
+            },
+            screens: vec![whole],
+            screen: Some(Screen::new(Some(String::from("main")), whole, [0.0; 2])),
+        };
+        let now = RefCell::default();
+        said(WindowBounds::Maximized(was), [0.0, 0.0]).note(&now);
+        let before = now.borrow().clone().unwrap();
+        assert!(before.maximized);
+        said(WindowBounds::Windowed(was), [-32_000.0, -32_000.0]).note(&now);
+        assert_eq!(now.borrow().as_ref(), Some(&before));
+        // Back on a screen and no larger than it was, it is no longer maximized.
+        said(WindowBounds::Windowed(was), [100.0, 80.0]).note(&now);
+        let after = now.borrow().clone().unwrap();
+        assert!(!after.maximized && after.frame == before.frame);
     }
 
     #[test]

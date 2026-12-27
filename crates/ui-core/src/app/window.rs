@@ -68,6 +68,18 @@ pub const fn around(windows: bool) -> [f32; 2] {
     }
 }
 
+/// Whether any of `window` lies on one of `screens`. One that is minimized does not on Windows,
+/// which puts it far away from all of them and does not say of it then whether it was maximized.
+#[must_use]
+pub fn is_seen(window: Frame, screens: &[Frame]) -> bool {
+    let [left, top] = window.at;
+    let [width, height] = window.size;
+    screens.iter().any(|screen| {
+        let ([x, y], [wide, high]) = (screen.at, screen.size);
+        left < x + wide && x < left + width && top < y + high && y < top + height
+    })
+}
+
 /// Where the window was, as it is kept from one start to the next (UX-368).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
@@ -168,7 +180,9 @@ impl MenuWord {
 
 #[cfg(test)]
 mod tests {
-    use super::{FIRST, Frame, Kept, MenuWord, SMALLEST, Screen, around, kept, name, place};
+    use super::{
+        FIRST, Frame, Kept, MenuWord, SMALLEST, Screen, around, is_seen, kept, name, place,
+    };
     use firecraft_testkit::covers;
 
     fn frame(x: f32, y: f32, width: f32, height: f32) -> Frame {
@@ -305,6 +319,21 @@ mod tests {
         assert!(above >= 48.0 / 2.0 / 1.25);
         assert_eq!(around(false), [0.0, 0.0]);
         assert_eq!(Screen::new(None, visible, around(false)).free, visible);
+    }
+
+    #[test]
+    fn a_window_that_was_put_away_is_on_no_screen() {
+        covers!("UX-367");
+        let screens = two().map(|screen| screen.free);
+        assert!(is_seen(frame(100.0, 100.0, 800.0, 500.0), &screens));
+        // Moved almost beyond an edge, and across two screens.
+        assert!(is_seen(frame(1_900.0, 1_000.0, 800.0, 500.0), &screens));
+        assert!(is_seen(frame(-400.0, 100.0, 800.0, 500.0), &screens));
+        for scale in [1.0, 1.25, 2.0] {
+            let away = -32_000.0 / scale;
+            assert!(!is_seen(frame(away, away, 800.0, 500.0), &screens));
+        }
+        assert!(!is_seen(frame(0.0, 0.0, 800.0, 500.0), &[]));
     }
 
     #[test]

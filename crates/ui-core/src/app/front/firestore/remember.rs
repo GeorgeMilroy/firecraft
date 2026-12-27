@@ -21,7 +21,7 @@ use firecraft_model::firestore::query::{Answers, Query, read_query};
 use firecraft_model::json::{Style, Value as Json, write};
 
 use super::asking::place_of;
-use super::collection::{DataView, Entry, Kept, Outlook, Standing};
+use super::collection::{DataView, Entry, Kept, Outlook, PanelPath, Standing};
 use super::columns::{from_json, is_arranged, kept, put_tree, sort_from, sort_json, with_tree};
 use super::document::{Document, Section};
 use super::library::answers_of;
@@ -175,6 +175,9 @@ impl Stood {
 /// Whether a view previews maps and arrays, among what a tab keeps of its own.
 const PREVIEWS: &str = wire!("previews");
 
+/// What is chosen in the panels, among the same.
+const PANELS: &str = wire!("panels");
+
 /// What the details panel shows, among the same.
 const DETAILS: &str = wire!("details");
 
@@ -251,6 +254,11 @@ fn view_noted(present: Option<&Arc<str>>, looked: &Outlook, stood: Stood) -> Opt
         let section = name_of_section(looked.section).to_owned();
         own.push((DETAILS.to_owned(), Json::String(section)));
     }
+    if before.panels != looked.panels {
+        own.retain(|(name, _)| name != PANELS);
+        let path = looked.panels.to_text();
+        own.extend(path.map(|path| (PANELS.to_owned(), Json::String(path))));
+    }
     let tree = |looked: &Outlook| {
         let columns = looked.columns.as_ref();
         columns.map_or((None, None), |it| (it.preview.clone(), it.name_width))
@@ -289,7 +297,7 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
     let Some(state) = state.and_then(view_split) else {
         return Default::default();
     };
-    let view = DataView::ALL
+    let view = DataView::KEPT
         .into_iter()
         .find(|view| name_of(*view) == state.view_kind)
         .unwrap_or_default();
@@ -312,7 +320,9 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
             .into_iter()
             .find(|section| own(DETAILS) == Some(name_of_section(*section)))
             .unwrap_or_default(),
-        panels: Arc::default(),
+        panels: own(PANELS)
+            .map(|path| Arc::new(PanelPath::from_text(path)))
+            .unwrap_or_default(),
         sort: sort_from(&state.sort),
         columns: with_tree(from_json(&state.columns), preview.as_ref()).filter(is_arranged),
         saved: None,

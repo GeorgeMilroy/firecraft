@@ -3,11 +3,15 @@
 
 #[cfg(test)]
 mod the_panels_of_a_tab {
+    use firecraft_engine::commands::view_state::{Service, ViewState};
+    use firecraft_engine::commands::workspace_session::{
+        Get, GetParams, Panes, Save, SaveParams, SessionView, Tab,
+    };
     use firecraft_testkit::covers;
     use serde_json::json;
 
     use super::super::super::collection::{
-        Collection, DataView, Item, PanelItem, PanelOf, TreeDeed,
+        Collection, DataView, Item, PanelItem, PanelOf, PanelView, TreeDeed,
     };
     use super::super::super::many::Among;
     use super::super::super::writing::{Answer, New, WriteDeed};
@@ -16,6 +20,7 @@ mod the_panels_of_a_tab {
     use crate::app::front::Action;
     use crate::app::workspace::model::TabId;
     use crate::data_views::tree_nodes::Tail;
+    use crate::tokens::data::PANEL_PATH_BYTES;
 
     fn document(id: &str) -> Item {
         Item::Document(id.to_owned())
@@ -120,6 +125,52 @@ mod the_panels_of_a_tab {
         making.set_id(id.to_owned());
         rig.answer_sheet(Answer::Yes);
         rig.agree();
+    }
+
+    fn saved(rig: &Rig) -> Vec<Tab> {
+        match rig.call::<Get>(GetParams {}).session.unwrap().panes {
+            Panes::Pane { tabs } => tabs,
+            Panes::Split { .. } => panic!("there are two panes"),
+        }
+    }
+
+    /// The session holds `views` of `users`, one in each tab, and the app is started again.
+    fn begins_with(rig: &Rig, views: impl IntoIterator<Item = ViewState>) -> (Rig, Vec<TabId>) {
+        let tabs = views.into_iter().map(|view| Tab {
+            connection: rig.connection.clone(),
+            database: Some(String::from("(default)")),
+            service: Service::Firestore,
+            tab_type: String::from("firestore.collection"),
+            path: String::from("users"),
+            page_size: None,
+            query: None,
+            view: Some(view),
+            saved_view: None,
+            title: None,
+            pinned: false,
+        });
+        let panes = Panes::Pane {
+            tabs: tabs.collect(),
+        };
+        let session = SessionView {
+            panes,
+            focused: None,
+        };
+        let _ = rig.call::<Save>(SaveParams { session });
+        let again = rig.started_again();
+        let tabs = again.front.workspace.tabs().into_iter();
+        let tabs = tabs.map(|tab| tab.id()).collect();
+        (again, tabs)
+    }
+
+    fn view_with(kind: &str, preview: String) -> ViewState {
+        ViewState {
+            view_kind: kind.to_owned(),
+            columns: String::from("[]"),
+            sort: String::from("[]"),
+            filter: None,
+            preview,
+        }
     }
 
     #[test]
@@ -347,6 +398,157 @@ mod the_panels_of_a_tab {
         goes(&mut rig, tab, &[document("c/a"), group("c"), document("b")]);
         assert_eq!(shown(&rig, tab)[2..], ["b*", "lines n"]);
         assert_eq!(rig.sent(), 4, "what is below it was there already");
+    }
+
+    #[test]
+    fn come_back_where_they_were_and_read_nothing_by_themselves() {
+        covers!("UX-024");
+        let (mut rig, tab) = ada(3);
+        let into = [document("ada"), field("m"), field("in"), Item::Index(1)];
+        goes(&mut rig, tab, &into);
+        let path = ["ada* bo", "notes orders m* n", "in*", "0 1*", "deep"];
+        assert_eq!(shown(&rig, tab), path);
+        assert_eq!(rig.sent(), 1, "values are there with their document");
+        // What holds nothing has no panel of its own.
+        goes(&mut rig, tab, &into[..3]);
+        panels(&mut rig, tab).choose_in_panel(3, Some(Item::Index(0)));
+        assert_eq!(shown(&rig, tab).len(), 4);
+        goes(&mut rig, tab, &into);
+        panels(&mut rig, tab).view_panel(1, PanelView::Json);
+        panels(&mut rig, tab).view_panel(9, PanelView::Json);
+        panels(&mut rig, tab).focus_panel(2);
+        panels(&mut rig, tab).filter_panel(0, "typed");
+        rig.settle();
+
+        let mut again = rig.started_again();
+        let session = serde_json::to_string(&saved(&again)).unwrap();
+        assert!(session.contains("ada"));
+        assert!(!session.contains("typed"), "{session}");
+        let tab = again.front.firestore_tab().unwrap().0;
+        assert_eq!(again.asked(), Vec::<String>::new());
+        again.forget();
+        again.read(Reading::Load(tab));
+        assert_eq!(
+            again.asked().len(),
+            1,
+            "the first page, and nothing below it"
+        );
+        let path = ["ada* bo", "m* n unasked", "in*", "0 1*", "deep"];
+        assert_eq!(shown(&again, tab), path);
+        let collection = panels(&mut again, tab);
+        assert_eq!(collection.looks.view, DataView::Panels);
+        assert_eq!(collection.shown_panels().focused, 2);
+        let views = [0, 1, 2].map(|level| collection.panel_path().view(level));
+        assert_eq!(views, [PanelView::List, PanelView::Json, PanelView::List]);
+        // It is saved as it was.
+        again.settle();
+        assert_eq!(saved(&again), saved(&rig));
+    }
+
+    #[test]
+    fn open_from_a_session_that_knows_nothing_of_them_or_holds_damage() {
+        covers!("UX-024", "SEC-091");
+        let (rig, _) = ada(1);
+        let with = |path: &str| json!({"cards": "table", "panels": path}).to_string();
+        let known = r#"["document","ada"],["collection","orders"]"#;
+        let long = "x".repeat(PANEL_PATH_BYTES);
+        let paths = [
+            // What a later version may add ends the path there.
+            (
+                format!(
+                    r#"{{"path":[{known},["shelf","x"],["document","o00"]],"views":["json","board"],"focus":"9"}}"#
+                ),
+                2,
+            ),
+            (format!(r#"{{"path":[{known},7]}}"#), 2),
+            (format!(r#"{{"path":[{known},["document"]]}}"#), 2),
+            // Steps that do not follow each other, or are more than one.
+            (String::from(r#"{"path":[["collection","orders"]]}"#), 0),
+            (
+                String::from(r#"{"path":[["document","ada"],["collection","a/b"]]}"#),
+                1,
+            ),
+            (format!(r#"{{"path":[{known},["document","o00/x/y"]]}}"#), 2),
+            (
+                String::from(r#"{"path":[["document","ada"],["field","m"],["index","-1"]]}"#),
+                2,
+            ),
+            (String::new(), 0),
+            (String::from("[7"), 0),
+            ("[".repeat(9_000), 0),
+            (format!(r#"{{"path":[{known}],"more":"{long}"}}"#), 0),
+        ];
+        let mut views = vec![
+            view_with("table", String::new()),
+            view_with("tree", String::from(r#"{"cards":"table"}"#)),
+            view_with("board", with(&paths[0].0)),
+        ];
+        views.extend(
+            paths
+                .iter()
+                .map(|(path, _)| view_with("panels", with(path))),
+        );
+        let (mut again, tabs) = begins_with(&rig, views.clone());
+        assert_eq!(tabs.len(), views.len(), "a tab is lost");
+        for tab in &tabs {
+            again.act(Action::ShowTab(*tab));
+            again.read(Reading::Load(*tab));
+            assert_eq!(again.ids(*tab), ["ada", "bo"]);
+        }
+        let steps = |rig: &mut Rig, tab| {
+            let path = panels(rig, tab).panel_path().clone();
+            (0..).take_while(|at| path.chosen(*at).is_some()).count()
+        };
+        assert_eq!(steps(&mut again, tabs[0]), 0);
+        assert_eq!(steps(&mut again, tabs[1]), 0);
+        for (tab, (path, count)) in tabs[3..].iter().zip(&paths) {
+            let short: String = path.chars().take(90).collect();
+            assert_eq!(steps(&mut again, *tab), *count, "{short}");
+            assert_eq!(panels(&mut again, *tab).looks.view, DataView::Panels);
+        }
+        let first = panels(&mut again, tabs[3]);
+        let views_of = [0, 1].map(|level| first.panel_path().view(level));
+        assert_eq!(views_of, [PanelView::Json, PanelView::List]);
+        assert_eq!(first.shown_panels().focused, 2);
+        // Nothing of it is saved as something else before the user changes it.
+        again.act(Action::PinTab(tabs[0]));
+        let kept: Vec<_> = saved(&again).into_iter().map(|tab| tab.view).collect();
+        assert_eq!(
+            kept[2..],
+            views[2..].iter().cloned().map(Some).collect::<Vec<_>>()
+        );
+        // No name of the project is in what is written for debugging.
+        let path = panels(&mut again, tabs[3]).panel_path().clone();
+        let said = format!("{path:?} {:?}", document("ada"));
+        assert!(!said.contains("ada") && !said.contains("orders"), "{said}");
+    }
+
+    #[test]
+    fn are_kept_as_far_as_there_is_room_for_a_long_path() {
+        covers!("UX-024");
+        let (mut rig, _) = ada(0);
+        let name = |at: usize| format!("{at:02}{}", "n".repeat(1_200));
+        let deepest = json!({"mapValue": {"fields": {"end": {"nullValue": null}}}});
+        let value = (1..18).rev().fold(
+            deepest,
+            |value, at| json!({"mapValue": {"fields": {name(at): value}}}),
+        );
+        rig.put("deep/one", json!({name(0): value}));
+        let tab = rig.open("deep");
+        panels(&mut rig, tab).looks.view = DataView::Panels;
+        let mut into = vec![document("one")];
+        into.extend((0..18).map(|at| field(&name(at))));
+        goes(&mut rig, tab, &into);
+        assert_eq!(last(&rig, tab), "end");
+        rig.settle();
+        let mut again = rig.started_again();
+        let tab = again.front.firestore_tab().unwrap().0;
+        again.read(Reading::Load(tab));
+        let count = shown(&again, tab).len();
+        assert!((10..=15).contains(&count), "{count}");
+        let shown = panels(&mut again, tab).shown_panels();
+        assert_eq!(shown.focused, count - 1);
+        assert!(!matches!(shown.panels[count - 1].of, PanelOf::Absent));
     }
 
     #[test]

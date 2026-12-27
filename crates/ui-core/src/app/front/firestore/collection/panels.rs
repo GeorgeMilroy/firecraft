@@ -11,7 +11,9 @@
 use std::sync::Arc;
 
 use firecraft_model::firestore::Value;
+use firecraft_model::json::{Limits, Style, Value as Json, read, write};
 
+use super::super::query::index::{member, text};
 use super::super::running::Reader;
 use super::super::spot::Spot;
 use super::Collection;
@@ -19,6 +21,7 @@ use super::below::said;
 use crate::data_views::find::matches;
 use crate::data_views::rows::{DataRow, More};
 use crate::data_views::tree_nodes::Tail;
+use crate::tokens::data::{PANEL_PATH_BYTES, PANELS_JSON_DEPTH};
 use crate::wire;
 
 /// What can be chosen in a panel, by its name there.
@@ -57,6 +60,33 @@ impl Item {
             Self::Index(at) => at.to_string(),
         }
     }
+
+    fn named(kind: &str, name: &str) -> Option<Self> {
+        // A name that is more than one part of a path would lead elsewhere than it says.
+        let part = || Some(name.to_owned()).filter(|it| !it.is_empty() && !it.contains('/'));
+        if kind == wire!("document") {
+            (!name.is_empty()).then(|| Self::Document(name.to_owned()))
+        } else if kind == wire!("collection") {
+            part().map(Self::Collection)
+        } else if kind == wire!("field") {
+            Some(Self::Field(name.to_owned()))
+        } else if kind == wire!("index") {
+            name.parse().ok().map(Self::Index)
+        } else {
+            None
+        }
+    }
+
+    /// Whether it can be chosen in the panel that `above` leads to; none is the first panel.
+    fn follows(&self, above: Option<&Self>) -> bool {
+        match (above, self) {
+            (None, Self::Document(_))
+            | (Some(Self::Document(_)), Self::Collection(_) | Self::Field(_))
+            | (Some(Self::Field(_) | Self::Index(_)), Self::Field(_) | Self::Index(_)) => true,
+            (Some(Self::Collection(_)), Self::Document(id)) => !id.contains('/'),
+            _ => false,
+        }
+    }
 }
 
 /// How a panel shows what it holds.
@@ -72,9 +102,23 @@ pub enum PanelView {
 
 impl PanelView {
     pub const ALL: [Self; 4] = [Self::List, Self::Table, Self::Tree, Self::Json];
+
+    const fn kind(self) -> &'static str {
+        match self {
+            Self::List => wire!("list"),
+            Self::Table => wire!("table"),
+            Self::Tree => wire!("tree"),
+            Self::Json => wire!("json"),
+        }
+    }
 }
 
-/// What of the panels is the tab's own. The filters are not in it: they hold what was typed.
+const PATH: &str = wire!("path");
+const VIEWS: &str = wire!("views");
+const FOCUS: &str = wire!("focus");
+
+/// What of the panels is kept with the tab for the next start (UX-024). The filters are not: they
+/// hold what was typed.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct PanelPath {
     /// What is chosen in each panel, from the first on.
@@ -130,6 +174,82 @@ impl PanelPath {
             *there = view;
         }
         self.trim();
+    }
+
+    /// The path as text; none when there is nothing to keep. A path that is too long is kept as
+    /// far as there is room: it would take the room of the rest of the tab.
+    pub(in crate::app::front::firestore) fn to_text(&self) -> Option<String> {
+        if *self == Self::default() {
+            return None;
+        }
+        let mut kept = self.clone();
+        loop {
+            let text = kept.written();
+            if text.len() <= PANEL_PATH_BYTES {
+                return Some(text);
+            }
+            let last = kept.chosen.len().checked_sub(1)?;
+            kept.end_at(last);
+        }
+    }
+
+    fn written(&self) -> String {
+        let string = |text: &str| Json::String(text.to_owned());
+        let path = self.chosen.iter();
+        let path = path.map(|item| Json::Array(vec![string(item.kind()), string(&item.name())]));
+        let views = self.views.iter().map(|view| string(view.kind()));
+        let members = [
+            (PATH, Json::Array(path.collect())),
+            (VIEWS, Json::Array(views.collect())),
+            (FOCUS, string(&self.focus.to_string())),
+        ];
+        let members = members.map(|(name, value)| (name.to_owned(), value));
+        write(&Json::Object(members.into()), Style::Compact)
+    }
+
+    /// What [`Self::to_text`] wrote. A path is taken as far as this build knows it, and what is
+    /// not of that form is no path.
+    pub(in crate::app::front::firestore) fn from_text(kept: &str) -> Self {
+        let limits = Limits {
+            max_bytes: PANEL_PATH_BYTES,
+            max_depth: PANELS_JSON_DEPTH,
+        };
+        let Ok(kept) = read(kept.as_bytes(), limits) else {
+            return Self::default();
+        };
+        let list = |name: &str| match member(&kept, name) {
+            Some(Json::Array(items)) => items.as_slice(),
+            _ => &[],
+        };
+        let mut chosen: Vec<Item> = Vec::new();
+        for step in list(PATH) {
+            let Json::Array(step) = step else {
+                break;
+            };
+            let [Json::String(kind), Json::String(name)] = step.as_slice() else {
+                break;
+            };
+            let item = Item::named(kind, name).filter(|item| item.follows(chosen.last()));
+            let Some(item) = item else {
+                break;
+            };
+            chosen.push(item);
+        }
+        let view_of = |view: &Json| match view {
+            Json::String(kind) => PanelView::ALL.into_iter().find(|it| it.kind() == kind),
+            _ => None,
+        };
+        let views = list(VIEWS).iter();
+        let views = views.map(|view| view_of(view).unwrap_or_default());
+        let panels = chosen.len().saturating_add(1);
+        let focus = text(&kept, FOCUS).and_then(|focus| focus.parse().ok());
+        let mut path = Self {
+            views: views.take(panels).collect(),
+            focus: focus.unwrap_or(0_usize).min(chosen.len()),
+            chosen,
+        };
+        path.trim();
+        path
     }
 }
 

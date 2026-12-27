@@ -35,6 +35,10 @@ pub const COLUMNS_LISTED: usize = 100;
 pub const COLUMNS_SEARCHED: usize = 8;
 /// How deep the JSON of a remembered column layout is: a list of columns.
 pub const LAYOUT_JSON_DEPTH: usize = 2;
+/// How deep the JSON of the path of a panel view is, a list of steps, and the most bytes of it that
+/// are kept with a tab (UX-024).
+pub const PANELS_JSON_DEPTH: usize = 3;
+pub const PANEL_PATH_BYTES: usize = 16_384;
 /// The most cells one paste may fill (UX-206).
 pub const PASTE_CELLS: usize = 1_000;
 /// The longest text one paste may bring (UX-206): what one commit writes at most on Standard, 8 MiB

@@ -82,6 +82,12 @@ pub enum NotGiven {
     NotGranted,
     /// Google refused; the test says for each service what is missing (CON-103).
     Refused,
+    /// The account's sign-in can no longer be used, such as when its grant has ended: the user signs
+    /// in with it again (CON-130).
+    SignInEnded,
+    /// Google refused the account's OAuth client, or the client is no longer kept: the user supplies
+    /// it again (CON-133).
+    ClientRefused,
     /// There was no usable answer.
     Failed,
 }
@@ -95,6 +101,8 @@ impl NotGiven {
             Self::ProjectUnknown => (Category::NotFound, text!("project_unknown")),
             Self::NotGranted => (Category::Permission, text!("not_granted")),
             Self::Refused => (Category::Permission, text!("refused")),
+            Self::SignInEnded => (Category::Auth, text!("sign_in_ended")),
+            Self::ClientRefused => (Category::Auth, text!("client_refused")),
             Self::Failed => (Category::Network, text!("failed")),
         };
         Error::new(category, PROJECT_NOT_REACHED).with_fact(text!("reason"), reason)

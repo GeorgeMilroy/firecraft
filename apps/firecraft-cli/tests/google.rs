@@ -1048,7 +1048,7 @@ fn an_answer_the_decision_does_not_offer_is_refused_naming_those_it_offers() {
 /// proves nothing, also when it is the same one (LOC-041, CON-101, CON-106).
 #[test]
 fn a_connection_without_an_account_is_given_one() {
-    covers!(E: "CON-101", "CON-106");
+    covers!(E: "CON-101", "CON-106", "CON-130");
     let google = Google::start();
     let machine = machine_with_client("google-give-account", &google);
     let account = keep_account(&machine, &google, &["firestore"]);
@@ -1107,6 +1107,27 @@ fn a_connection_without_an_account_is_given_one() {
     for probe in probes {
         google.apis.answer(probe, ProbeAnswer::Success);
     }
+    // A sign-in that Google ended is told as one, and not as a project out of reach (CON-130).
+    for (answer, reason) in [
+        (RefreshAnswer::InvalidGrant, "sign_in_ended"),
+        (RefreshAnswer::InvalidClient, "client_refused"),
+    ] {
+        google.oauth.sign_in().answer_refreshes_with(answer);
+        let run = machine.run("connections.set_credential", &params, Some(name));
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        let refused = serde_json::from_slice::<Value>(&run.stderr).unwrap()["error"].clone();
+        let code = &refused["code"];
+        assert_eq!(code, "connections.project_not_reached", "{refused}");
+        assert_eq!(refused["category"], "auth", "{refused}");
+        assert_eq!(fact(&refused, "reason"), Some(&json!(reason)), "{refused}");
+        let told: Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(told["not_given"], reason, "{told}");
+        assert!(machine.connections()[0]["credential"].is_null());
+    }
+    google
+        .oauth
+        .sign_in()
+        .answer_refreshes_with(RefreshAnswer::Token);
     let given = machine.confirmed("connections.set_credential", &params, name);
     assert_eq!(given["connection"]["credential"], json!(account), "{given}");
     assert_eq!(given["connection"]["environment"], "staging", "{given}");

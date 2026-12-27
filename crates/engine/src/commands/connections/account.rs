@@ -16,9 +16,9 @@ use super::edit::{NotGiven, SetCredentialOutput, judged};
 use super::{meant, open, run_test, shown, usable};
 use crate::command::Context;
 use crate::commands::google::announce_account;
-use crate::connections::google::NO_SUCH_ACCOUNT;
+use crate::connections::google::{NEXT_SUPPLY_CLIENT, NO_SUCH_ACCOUNT, next_of};
 use crate::connections::view::{
-    HAS_CREDENTIAL, LastTest, NOT_READY, Outcome, TestReport, WRONG_KIND,
+    HAS_CREDENTIAL, LastTest, NOT_READY, Outcome, TestReport, WRONG_KIND, record_access,
 };
 use crate::connections::{Held, Holding, Net};
 use crate::firestore::writes::connection_changed;
@@ -94,12 +94,13 @@ impl Drop for Tried<'_> {
     }
 }
 
-/// Tests the project of `record` with the account of `credential`.
+/// Tests the project of `record` with the account of `credential`: what the test found, and what the
+/// account itself needs when no token could be had for it (CON-130).
 async fn tested(
     context: &Context,
     record: &ConnectionRecord,
     credential: &CredentialRecord,
-) -> Result<LastTest, Error> {
+) -> Result<(LastTest, Option<Error>), Error> {
     let net = context.local().net();
     let random = context.local().random()?;
     let mut tried = Tried {
@@ -111,15 +112,16 @@ async fn tested(
         return Err(Error::new(Category::InvalidInput, NOT_READY));
     }
     let test = run_test(net, &tried.record, false).await?;
-    Ok(LastTest {
-        at: net.clock.now_utc(),
-        test,
-    })
+    // Read before the entry goes: only the driver tells a refused renewal from no answer.
+    let access = record_access(&tried.record);
+    let attention = net.needs_attention(&tried.record.id, access);
+    let at = net.clock.now_utc();
+    Ok((LastTest { at, test }, attention))
 }
 
-/// Why the account of `test` is not kept: Google does not know the project for it, or none of the
-/// project's services let it in.
-fn refusal(test: &TestReport) -> Option<NotGiven> {
+/// Why the account of `test` is not kept: Google does not know the project for it, the account needs
+/// its user first, as `attention` says, or none of the project's services let it in.
+fn refusal(test: &TestReport, attention: Option<&Error>) -> Option<NotGiven> {
     let found = |wanted: &[Outcome]| {
         let mut services = test.services.iter();
         services.any(|service| wanted.contains(&service.outcome))
@@ -128,10 +130,16 @@ fn refusal(test: &TestReport) -> Option<NotGiven> {
         None
     } else if test.project_unknown {
         Some(NotGiven::ProjectUnknown)
+    } else if let Some(next) = attention.and_then(next_of) {
+        Some(if next == NEXT_SUPPLY_CLIENT.as_str() {
+            NotGiven::ClientRefused
+        } else {
+            NotGiven::SignInEnded
+        })
     } else if found(&[Outcome::Refused]) {
         Some(NotGiven::Refused)
     } else if found(&[Outcome::Failed]) {
-        // No answer at all, or no token: what is wrong is the network or the account.
+        // No usable answer, or no token for a reason that may pass.
         Some(NotGiven::Failed)
     } else {
         Some(NotGiven::NotGranted)
@@ -162,7 +170,7 @@ pub(super) async fn give(
     .await;
     // The test may have changed the account's state, which its other connections show.
     announce_account(context, account);
-    let tested = tested?;
+    let (tested, attention) = tested?;
 
     let mut slot = open(context).await?;
     let held = meant(context, &mut slot, id)?;
@@ -174,7 +182,7 @@ pub(super) async fn give(
         return Err(connection_changed());
     }
     let credential = sign_in(context, &mut slot, account).await?;
-    if let Some(reason) = refusal(&tested.test) {
+    if let Some(reason) = refusal(&tested.test, attention.as_ref()) {
         return Ok(SetCredentialOutput {
             connection: shown(context, &held),
             kept_for_unreadable: false,

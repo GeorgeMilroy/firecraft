@@ -62,6 +62,16 @@ pub fn not_given(reason: NotGiven, address: &str, view: &ConnectionView) -> Stri
             address = address,
             project = project
         ),
+        NotGiven::SignInEnded => tr!(
+            "FireCraft can no longer use the sign-in of {address}, so no service could be tested. \
+             Sign in with this account again.",
+            address = address
+        ),
+        NotGiven::ClientRefused => tr!(
+            "Google refused the OAuth client of {address}, or the client is no longer on this \
+             device. Supply the client again, at the account on Home.",
+            address = address
+        ),
         NotGiven::Failed => tr!(
             "The project {project} could not be reached with {address}.",
             project = project,

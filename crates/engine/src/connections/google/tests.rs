@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use firecraft_auth::google::SignInService;
-use firecraft_model::{Error, UtcTime};
+use firecraft_model::{Category, Error, UtcTime};
 use firecraft_ports::fakes::{
     FakeClock, FakeLogSink, FakeRandom, FakeSigner, FakeSpawner, block_on,
 };
@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 use super::GooglePorts;
 use crate::commands;
+use crate::commands::connections::edit::NotGiven;
 use crate::connections::NetworkPorts;
 use crate::connections::view::Tag;
 use crate::invocation::Event;
@@ -128,6 +129,8 @@ struct GoogleState {
     issued: u32,
     /// The status every service of a project answers with.
     services_answer: u16,
+    /// Nothing is answered.
+    unreachable: bool,
     /// Whether every API of a project is disabled.
     disabled: bool,
     received: Vec<Received>,
@@ -216,6 +219,7 @@ impl Google {
                 display_name: String::from("Name"),
                 issued: 0,
                 services_answer: 200,
+                unreachable: false,
                 disabled: false,
                 received: Vec::new(),
             })),
@@ -358,6 +362,10 @@ impl HttpClient for Google {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
         match firecraft_ports::http::admit(&EgressPolicy::fixed(), &request) {
             Err(error) => Box::pin(async move { Err(error) }),
+            Ok(_) if self.state.lock().unwrap().unreachable => {
+                let code = firecraft_model::error_code!("network.connect");
+                Box::pin(async move { Err(Error::new(Category::Network, code)) })
+            }
             Ok(_) => {
                 let held = self.holds(&request).then(|| self.gate.wait());
                 match self.answer(&request) {
@@ -2767,6 +2775,43 @@ fn an_account_that_cannot_reach_the_project_is_not_given() {
         assert_eq!(answer["test"]["services"].as_array().unwrap().len(), 4);
         assert_eq!(only(&rig), before, "{reason}");
         assert_eq!(rig.accounts()[0]["connections"], json!([]));
+    }
+}
+
+/// An account whose sign-in Google ended, or whose client it refused, needs its user and not another
+/// try: the answer tells the two apart, and from no answer (CON-130).
+#[test]
+fn an_account_that_needs_its_user_is_not_told_as_out_of_reach() {
+    covers!("CON-101", "CON-130");
+    let ended = "auth.google.renewal.grant_ended";
+    let client = "auth.google.renewal.client_refused";
+    for (what, reason, category, said) in [
+        ("grant", "sign_in_ended", Category::Auth, ended),
+        ("client", "client_refused", Category::Auth, client),
+        ("answer", "failed", Category::Network, "network.connect"),
+    ] {
+        let rig = rig();
+        let shop = stranded(&rig);
+        let account = rig.keep_account();
+        rig.google.set(|google| match what {
+            "grant" => google.ends_grants = true,
+            "client" => google.refused_secret = Some(CLIENT_SECRET.to_owned()),
+            _ => google.unreachable = true,
+        });
+        let rig = rig.restarted();
+        let before = only(&rig);
+        let answer = rig
+            .run("connections.set_credential", &give(&shop, &account))
+            .unwrap();
+        assert_eq!(answer["not_given"], reason, "{answer}");
+        for service in answer["test"]["services"].as_array().unwrap() {
+            assert_eq!(service["code"], said, "{service}");
+        }
+        let why: NotGiven = serde_json::from_value(answer["not_given"].clone()).unwrap();
+        let error = why.to_error();
+        assert_eq!(error.category(), category);
+        assert_eq!(error.fact("reason").unwrap().to_string(), reason);
+        assert_eq!(only(&rig), before);
     }
 }
 

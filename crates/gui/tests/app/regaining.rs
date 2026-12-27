@@ -177,6 +177,11 @@ fn an_account_that_cannot_reach_the_project_leaves_the_connection_as_it_is() {
             "No usable answer",
         ),
         (
+            Answer::RefuseTokens,
+            "Sign in with this account again.",
+            "auth.google.renewal.grant_ended",
+        ),
+        (
             Answer::Refused,
             REFUSED,
             "the permission firebase.projects.list is missing",
@@ -200,6 +205,29 @@ fn an_account_that_cannot_reach_the_project_leaves_the_connection_as_it_is() {
     rig.network.answer(Answer::Reachable);
     rig.click(&mut stage, "Button", GIVE);
     assert_says(&mut stage, "Shop uses the new credential.");
+}
+
+/// An account whose sign-in Google ended signs in again from the same dialog, and is given then.
+#[test]
+fn an_account_whose_sign_in_ended_signs_in_again_and_is_given() {
+    covers!(UI: "CON-101", "CON-130");
+    let rig = Rig::open();
+    let mut stage = stranded(&rig);
+    opens(&rig, &mut stage);
+    signs_in(&rig, &mut stage, ADDRESS);
+    rig.network.answer(Answer::RefuseTokens);
+    rig.click(&mut stage, "Button", GIVE);
+    assert_says(&mut stage, "Sign in with this account again.");
+    assert!(!says(&mut stage, "could not be reached"));
+    rig.network.answer(Answer::Reachable);
+    rig.network.signs_in(ADDRESS, &[DATA]);
+    rig.click(&mut stage, "Button", ANOTHER);
+    rig.click(&mut stage, "Button", "Continue");
+    rig.click(&mut stage, "Button", "Continue in your browser");
+    assert_says(&mut stage, &format!("Google account for {SHOP}"));
+    rig.click(&mut stage, "Button", GIVE);
+    assert_says(&mut stage, "Shop uses the new credential.");
+    assert_eq!(rig.accounts().len(), 1);
 }
 
 /// The account is chosen for the connection as it is shown: with another tag or name it is chosen

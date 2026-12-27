@@ -570,7 +570,8 @@ impl AppView {
             return None;
         }
         Some(Meant {
-            left_out: selected.len().saturating_sub(all.len()),
+            // Nothing is changed from a result, so that nothing says how many a change leaves out.
+            left_out: 0,
             one: match all.as_slice() {
                 [one] => Some(one.clone()),
                 _ => pointed,

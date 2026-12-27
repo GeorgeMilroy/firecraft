@@ -1044,8 +1044,8 @@ fn an_answer_the_decision_does_not_offer_is_refused_naming_those_it_offers() {
 }
 
 /// A connection that came from a file has no account. The CLI gives it one that is signed in, by the
-/// account's ID, once the user says so; another account than the file names is confirmed with the
-/// connection's name first (LOC-041, CON-101, CON-106).
+/// account's ID, once the user confirmed it with the connection's name: which account the file names
+/// proves nothing, also when it is the same one (LOC-041, CON-101, CON-106).
 #[test]
 fn a_connection_without_an_account_is_given_one() {
     covers!(E: "CON-101", "CON-106");
@@ -1073,8 +1073,15 @@ fn a_connection_without_an_account_is_given_one() {
 
     let params = json!({ "connection": before["id"], "account": account });
     let checked = machine.ok("connections.check_credential", &params);
-    assert_eq!(checked["asks_confirmation"], false, "{checked}");
-    let given = machine.ok("connections.set_credential", &params);
+    assert_eq!(checked["principals"], "old_unknown", "{checked}");
+    assert_eq!(checked["claimed"]["shown"], EMAIL, "{checked}");
+    let refused = machine.fails("connections.set_credential", &params);
+    assert_eq!(
+        refused["code"], "command.confirmation_required",
+        "{refused}"
+    );
+    let name = before["name"].as_str().unwrap();
+    let given = machine.confirmed("connections.set_credential", &params, name);
     assert_eq!(given["connection"]["credential"], json!(account), "{given}");
     assert_eq!(given["connection"]["environment"], "staging", "{given}");
     assert!(given["test"]["services"].is_array(), "{given}");

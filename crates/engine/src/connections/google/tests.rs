@@ -2610,6 +2610,32 @@ fn another_account_than_before_is_confirmed_first() {
     assert_eq!(settings_of(&now), settings_of(&before));
 }
 
+/// What a file says of the account before proves nothing: a file that names the user's own account is
+/// asked about like any other, and the question tells what it claims.
+#[test]
+fn the_account_that_a_file_names_is_not_taken_for_the_one_before() {
+    covers!("CON-101", "LOC-041");
+    let rig = rig();
+    let shop = stranded(&rig);
+    let account = rig.keep_account();
+    let params = give(&shop, &account);
+    let checks = || rig.run("connections.check_credential", &params).unwrap();
+    assert_eq!(checks()["claimed"], Value::Null, "it was used here");
+    turned(&rig, &shop, &json!({ "principal": OTHER_ADDRESS }));
+    turned(&rig, &shop, &json!({ "principal": ADDRESS }));
+    let checked = checks();
+    assert_eq!(checked["principals"], "old_unknown");
+    assert_eq!(checked["old"]["address"], Value::Null);
+    assert_eq!(checked["claimed"]["shown"], ADDRESS);
+    let sent = rig.google.received().len();
+    let refused = rig.run("connections.set_credential", &params);
+    assert_eq!(code(refused), CONFIRMATION_REQUIRED.as_str());
+    assert_eq!(rig.google.received().len(), sent);
+    rig.run_confirmed("connections.set_credential", &params, Some("Shop"))
+        .unwrap();
+    assert_eq!(only(&rig)["credential"], json!(account));
+}
+
 /// An account that cannot reach the project of the connection is not kept, and the refusal says why.
 #[test]
 fn an_account_that_cannot_reach_the_project_is_not_given() {

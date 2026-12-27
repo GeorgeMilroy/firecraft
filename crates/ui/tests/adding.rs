@@ -17,13 +17,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use common::adding::{
     ACCOUNT, Adding, ENABLE_PAGE, OTHER_ACCOUNT, OTHER_PROJECT, PASTED, PERMISSION, PROJECT, Probe,
-    dropped, key_file, key_file_with_number_as_address, key_file_without, oauth_client_file,
-    open_add, pem_of,
+    dropped, finished, key_file, key_file_with_number_as_address, key_file_without,
+    oauth_client_file, open_add, pem_of,
 };
 use common::{Shell, activate, click, copies, has};
 use egui::accesskit::Role;
 use egui::text_edit::TextEditState;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use firecraft_engine::Caller;
+use firecraft_engine::commands::settings::{
+    Choice, ConnectionChoice, FileSection, Import, ImportParams,
+};
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::fakes::FakeFileSource;
@@ -1400,6 +1404,62 @@ fn replacing_with_a_key_of_another_service_account_names_both_accounts() {
         ACCOUNT,
         "nothing replaced before the confirmation"
     );
+}
+
+/// The account that a file names proves nothing: a key of that very account is asked about, and the
+/// question tells what the file claims.
+#[test]
+fn a_key_for_an_imported_connection_is_asked_about_with_what_the_file_claims() {
+    covers!(UI: "CON-101");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let id = "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    let file = format!(
+        "{{\"firecraft\": \"settings\", \"formatVersion\": 1, \"connections\": [{{\"id\": \"{id}\", \
+         \"name\": \"Imported\", \"projectId\": \"{PROJECT}\", \"method\": \"serviceAccountKey\", \
+         \"environment\": \"development\", \"principal\": \"{ACCOUNT}\", \"quotaProject\": \
+         {{\"kind\": \"connectionProject\"}}, \"defaultDatabase\": \"(default)\", \
+         \"requestConcurrency\": 8}}]}}"
+    );
+    let mut importing = adding
+        .engine
+        .by(Caller::Interface)
+        .call::<Import>(ImportParams {
+            contents: file,
+            sections: vec![FileSection::Connections],
+            apply: true,
+            confirmed: Vec::new(),
+            connections: vec![ConnectionChoice {
+                id: id.to_owned(),
+                choice: Choice::Add,
+                name: None,
+            }],
+            queries: Default::default(),
+        });
+    adding.settle(&mut harness);
+    finished(&mut importing).unwrap().unwrap();
+    let imported = adding.connections().remove(0);
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Credential(imported));
+    harness.run_ok();
+    adding.picker.choose_files(vec![FakeFileSource::new(
+        "key.json",
+        key_file(ACCOUNT, 7).into_bytes(),
+    )]);
+    press(&adding, &mut harness, "Choose a key file");
+    assert!(has(
+        &harness,
+        Role::Dialog,
+        "Replace the credential of Imported?"
+    ));
+    let shown = everything(&harness);
+    let claim =
+        format!("It names {ACCOUNT}, which for an imported connection is only what its file");
+    assert!(shown.contains(&claim), "{shown}");
+    assert!(shown.contains("Not known"), "{shown}");
+    assert!(adding.connections()[0].credential.is_none());
 }
 
 #[test]

@@ -93,8 +93,20 @@ pub struct SetCredentialOutput {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SetCredential;
 
-/// What the connection's credential is, for the comparison of CON-101.
+/// The principal that the connection of `record` names though it never used a credential on this
+/// device: for an imported one that is what its file says, which anyone can have written (SEC-065).
+fn claimed(record: &ConnectionRecord) -> Option<&String> {
+    let never_used = record.credential.is_none() && record.last_used.is_none();
+    let principal = record.principal.as_ref();
+    principal.filter(|_| never_used && record.method != Method::PastedToken)
+}
+
+/// What the connection's credential is, for the comparison of CON-101. One that is only claimed is
+/// not known.
 fn old_principal(record: &ConnectionRecord) -> CredentialPrincipal {
+    if claimed(record).is_some() {
+        return CredentialPrincipal::Gcloud(AccountPrincipal::Unknown);
+    }
     match (record.method, &record.principal) {
         (Method::ServiceAccountKey, Some(address)) => {
             CredentialPrincipal::ServiceAccount(address.clone())
@@ -156,6 +168,7 @@ fn compared(
     CheckCredentialOutput {
         old_method: record.method.into(),
         old: PrincipalShown::of(&old),
+        claimed: claimed(record).map(|address| Shown::of(address)),
         new: PrincipalShown::of(new),
         principals: principals_of(&asked),
         asks_confirmation: asked.asks(),
@@ -442,6 +455,9 @@ pub struct CheckCredentialOutput {
     pub old_method: MethodName,
     /// The principal of the connection's credential now.
     pub old: PrincipalShown,
+    /// The address that the connection names though it never used a credential on this device,
+    /// cleaned: for an imported connection only what its file says, so that `old` is not known.
+    pub claimed: Option<Shown>,
     /// The principal of the credential given.
     pub new: PrincipalShown,
     /// How they compare.

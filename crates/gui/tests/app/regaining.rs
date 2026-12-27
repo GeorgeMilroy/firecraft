@@ -274,14 +274,21 @@ fn what_an_imported_connection_lets_an_account_do_is_shown_first() {
     for shown in [writes, "Quota project", quota] {
         assert_says(&mut stage, shown);
     }
-    signs_in(&rig, &mut stage, ADDRESS);
+    let claim = "It names next-longer@example.com, which for an imported connection is only what";
+    assert_says(&mut stage, claim);
+    assert!(!says(&mut stage, "It used"));
+    // The very account that the file names is asked about too.
+    signs_in(&rig, &mut stage, OTHER_ADDRESS);
     rig.network.forget_sent();
     rig.click(&mut stage, "Button", GIVE);
     assert_says(&mut stage, "Give Shop this account?");
-    for shown in [writes, quota] {
+    for shown in [writes, quota, claim, "Not known"] {
         assert!(in_dialog(&mut stage, shown), "{shown}");
     }
     assert!(rig.network.sent().is_empty());
+    pictures(&rig, &mut stage, "give-account-claimed", true);
+    rig.confirm(&mut stage);
+    assert_says(&mut stage, "Shop uses the new credential.");
 }
 
 /// The sign-in of another account can be left: the choice is as it was, and nothing is kept.

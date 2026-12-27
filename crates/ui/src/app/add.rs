@@ -1577,8 +1577,15 @@ impl Add {
             return;
         };
         let name = connection.name.clone();
-        let old = principal_shown(&confirm.check.old)
-            .unwrap_or_else(|| super::connections::principal(connection));
+        let claim = confirm
+            .check
+            .claimed
+            .as_ref()
+            .map(|account| super::connections::claim(&name, &account.shown));
+        let old = principal_shown(&confirm.check.old).unwrap_or_else(|| match claim {
+            Some(_) => tr!("Not known"),
+            None => super::connections::principal(connection),
+        });
         let principals = confirm.check.principals;
         let new = confirm
             .check
@@ -1592,7 +1599,12 @@ impl Add {
             &tr!("Replace the credential of {name}?", name = name.as_str()),
             &mut confirm.overlay,
             |ui| {
-                let text = if principals == Principals::OldUnknown {
+                let text = if let Some(claim) = &claim {
+                    tr!(
+                        "{claim} Replace the credential anyway?",
+                        claim = claim.as_str()
+                    )
+                } else if principals == Principals::OldUnknown {
                     tr!(
                         "The principal {name} uses now is not known ({old}). The new key \
                          belongs to a service account. Replace the credential anyway?",

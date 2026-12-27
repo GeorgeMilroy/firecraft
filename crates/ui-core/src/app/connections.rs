@@ -371,6 +371,30 @@ pub fn category_of(name: &str) -> Option<Category> {
     .find(|category| category.as_str() == name)
 }
 
+/// That the connection `name` names `account` though it never used a credential here: for an imported
+/// one that is what its file claims, and FireCraft knows nothing of it (CON-101, SEC-065).
+#[must_use]
+pub fn claim(name: &str, account: &str) -> String {
+    tr!(
+        "{name} never used a credential on this device. It names {account}, which for an imported \
+         connection is only what its file says.",
+        name = name,
+        account = account
+    )
+}
+
+/// The account that `view` used before, in a sentence, or that it only claims; `None` when it names
+/// none.
+#[must_use]
+pub fn account_before(view: &ConnectionView) -> Option<String> {
+    let account = view.principal.as_ref()?.shown.as_str();
+    Some(if view.credential.is_none() && view.last_used.is_none() {
+        claim(&view.name, account)
+    } else {
+        tr!("It used {account} before.", account = account)
+    })
+}
+
 /// The state of `view` in words, or `None` when it is ready.
 pub fn said(view: &ConnectionView) -> Option<Said> {
     Some(match &view.state {

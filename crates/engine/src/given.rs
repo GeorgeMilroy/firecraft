@@ -89,6 +89,7 @@ impl StatedChange {
             before: serde_json::json!({
                 "method": checked.old_method, "principal": value(&checked.old),
                 "key": checked.old_key,
+                "claimed": checked.claimed.as_ref().map(|address| &address.details),
             }),
             after: serde_json::json!({
                 "principal": value(&checked.new), "principals": checked.principals,

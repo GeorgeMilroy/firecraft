@@ -256,14 +256,16 @@ fn connections_exported_from_one_store_come_to_another_without_their_credentials
         json!({ "state": "credential_needed", "reason": "paste_token" })
     );
 
-    // Given its key, the key's connection works against the stand-in.
+    // Given its key, the key's connection works against the stand-in. That the file names the
+    // account of the key proves nothing, so it is confirmed.
     let id = named(&imported, "Demo key")["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let given = second.ok(
+    let given = second.confirmed(
         "connections.set_credential",
         &json!({ "connection": id, "key": key.file() }),
+        "Demo key",
     );
     assert!(!given["connection"]["credential"].is_null(), "{given}");
     let tested = second.ok("connections.test", &json!({ "connection": id }));

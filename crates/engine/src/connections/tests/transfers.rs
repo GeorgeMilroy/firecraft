@@ -392,12 +392,14 @@ fn added_connections_need_their_credentials_and_one_without_a_choice_is_left_out
     // An emulator connection needs no credential.
     assert_eq!(listed(&list, EMULATOR_ID)["state"]["state"], "ready");
 
-    // The key connection takes its key as any connection whose credential is missing.
+    // The key connection takes its key once that is confirmed: that the file names the account of
+    // the key proves nothing (CON-101).
+    let params = json!({ "connection": key, "key": key_file(ACCOUNT, 11) });
+    let name = listed(&list, &key)["name"].as_str().unwrap().to_owned();
+    let refused = rig.run("connections.set_credential", &params).unwrap_err();
+    assert_eq!(refused.code(), crate::CONFIRMATION_REQUIRED);
     let supplied = rig
-        .run(
-            "connections.set_credential",
-            &json!({ "connection": key, "key": key_file(ACCOUNT, 11) }),
-        )
+        .confirmed("connections.set_credential", &params, &name)
         .unwrap();
     assert_eq!(supplied["connection"]["state"]["state"], "ready");
     let tested = rig

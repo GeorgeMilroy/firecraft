@@ -13,12 +13,12 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use serde_json::{Value, json};
 
-use crate::elsewhere::{changed, turned, turned_to};
+use crate::elsewhere::{changed, imported, turned, turned_to};
 use crate::firestore::{browse, stocked};
 use crate::pictures::pictures;
 use crate::querying::last;
 use crate::rig::key::key_file;
-use crate::rig::{ADDRESS, OTHER_PROJECT, Rig, window};
+use crate::rig::{ACCOUNT, ADDRESS, OTHER_PROJECT, Rig, window};
 use crate::say::{assert_says, fill, has, says};
 
 const SHOP: &str = "Shop, live";
@@ -675,6 +675,31 @@ fn signing_out_with_a_connection_never_listed_holds_what_was_said_of_each() {
         let left = if changes.is_some() { (1, 2) } else { (0, 0) };
         assert_eq!((rig.accounts().len(), rig.connections().len()), left);
     }
+}
+
+/// A file that names the very account of the key that is given is only told as what the file says.
+#[test]
+fn a_key_for_an_imported_connection_is_asked_about_with_what_the_file_claims() {
+    covers!(UI: "CON-101", "LOC-041");
+    let rig = stocked();
+    for principal in [OTHER_ACCOUNT, ACCOUNT] {
+        imported(&rig, SHOP, &json!({ "principal": principal }));
+    }
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    offer(&rig, &mut stage, "Replace credential");
+    let chosen = FakeFileSource::new("next.json", key_file(ACCOUNT, 2).into_bytes());
+    rig.picker.choose_files(vec![chosen]);
+    rig.click(&mut stage, "Button", "Choose a key file");
+    let claim = format!("It names {ACCOUNT}, which for an imported connection is only what");
+    assert!(in_dialog(&mut stage, &claim));
+    assert!(in_dialog(&mut stage, "Not known"));
+    assert!(
+        rig.connections()
+            .iter()
+            .all(|it| it.name != SHOP || it.credential.is_none())
+    );
+    rig.confirm(&mut stage);
+    assert_says(&mut stage, "uses the new credential.");
 }
 
 /// Nothing but the place tells the two projects apart: the connection has no credential in either.

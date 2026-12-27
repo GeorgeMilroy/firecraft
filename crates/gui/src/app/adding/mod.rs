@@ -1243,12 +1243,7 @@ impl AppView {
                 )
             })
             .collect();
-        let before = view.principal.is_some().then(|| {
-            tr!(
-                "It used {account} before.",
-                account = connections::principal(view)
-            )
-        });
+        let before = connections::account_before(view);
         let body = body
             .child(super::dialogs::named(view, theme))
             .child(text(
@@ -1566,8 +1561,19 @@ pub(super) fn replace_body(
         return account_body(view, check, stacked, body, theme);
     }
     let name = view.name.as_str();
-    let old = principal_shown(&check.old).unwrap_or_else(|| connections::principal(view));
+    let claim = check
+        .claimed
+        .as_ref()
+        .map(|account| connections::claim(name, &account.shown));
+    let old = principal_shown(&check.old).unwrap_or_else(|| match claim {
+        Some(_) => tr!("Not known"),
+        None => connections::principal(view),
+    });
     let sentence = match check.principals {
+        _ if claim.is_some() => tr!(
+            "{claim} Replace the credential anyway?",
+            claim = claim.unwrap_or_default()
+        ),
         Principals::OldUnknown => tr!(
             "The principal {name} uses now is not known ({old}). The new key belongs to a \
              service account. Replace the credential anyway?",
@@ -1639,7 +1645,12 @@ fn account_body(
     let unknown = || tr!("Not known");
     let old = principal_shown(&check.old).unwrap_or_else(unknown);
     let new = principal_shown(&check.new).unwrap_or_else(unknown);
-    let sentence = if check.principals == Principals::BothKnownDiffer {
+    let sentence = if let Some(account) = &check.claimed {
+        tr!(
+            "{claim} So it cannot be told whose access it had. Its project and its settings stay.",
+            claim = connections::claim(&view.name, &account.shown)
+        )
+    } else if check.principals == Principals::BothKnownDiffer {
         tr!(
             "You chose another account than the one this connection used before, so what it can \
              reach may change. Its project and its settings stay."

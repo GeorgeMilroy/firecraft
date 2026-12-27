@@ -568,6 +568,35 @@ fn signing_out_shows_the_tags_and_removes_nothing_that_became_production() {
     }
 }
 
+/// A connection that needs its key or a sign-in has no credential to remove: only removing the
+/// connection itself is offered.
+#[test]
+fn a_credential_is_not_removed_where_there_is_none() {
+    covers!(UI: "CON-109", "LOC-041");
+    for (google, action) in [
+        (false, "Remove key and its connections"),
+        (true, "Sign out"),
+    ] {
+        let rig = if google { Rig::open() } else { stocked() };
+        let (mut stage, name) = if google {
+            with_account(&rig)
+        } else {
+            (rig.mount(window(1_280.0, 1_600.0)), SHOP.to_owned())
+        };
+        let mut offered = || {
+            rig.settle(&mut stage);
+            rig.click(&mut stage, "Button", &format!("Actions for {name}"));
+            assert!(has(&mut stage, "MenuItem", "Remove"));
+            let offered = has(&mut stage, "MenuItem", action);
+            rig.press(&mut stage, "escape");
+            offered
+        };
+        assert!(offered(), "{action}");
+        turned(&rig, &name);
+        assert!(!offered(), "{action}");
+    }
+}
+
 /// What was changed while Google was asked is told by its name with the reason, and only what lost its
 /// credential is told to need a sign-in.
 #[test]

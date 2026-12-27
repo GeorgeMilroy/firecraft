@@ -10,8 +10,8 @@ use firecraft_engine::commands::connections::{
     UpdateParams,
 };
 use firecraft_engine::connections::view::{
-    ConnectionView, LOCAL_IS_FOR_EMULATORS, MethodName, QuotaProject, SETTING_INVALID, Tag,
-    WRONG_KIND,
+    ConnectionState, ConnectionView, LOCAL_IS_FOR_EMULATORS, MethodName, QuotaProject,
+    SETTING_INVALID, Tag, WRONG_KIND,
 };
 use firecraft_engine::{
     CONFIRMATION_REQUIRED, Given, Going, Invocation, Invoker, LeadsTo, StatedChange,
@@ -587,7 +587,8 @@ pub fn with_colour(before: String, colour: Option<u8>) -> String {
 }
 
 /// What a connection's credential is removed by, or `None` when it has none to remove: a
-/// `gcloud` connection uses gcloud's own sign-in, and an emulator has no credential.
+/// `gcloud` connection uses gcloud's own sign-in, an emulator has no credential, and one whose
+/// credential must be supplied has nothing here that could be destroyed (CON-109).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CredentialRemoval {
     /// A service account key, destroyed with its connections.
@@ -600,6 +601,11 @@ pub enum CredentialRemoval {
 
 impl CredentialRemoval {
     pub const fn of(view: &ConnectionView) -> Option<Self> {
+        if view.credential.is_none()
+            || matches!(view.state, ConnectionState::CredentialNeeded { .. })
+        {
+            return None;
+        }
         match view.method {
             MethodName::ServiceAccountKey => Some(Self::Key),
             MethodName::PastedToken => Some(Self::Token),

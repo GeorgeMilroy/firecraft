@@ -99,7 +99,7 @@ pub(crate) fn walk(focus: &FocusHandle, forward: bool, window: &mut Window, cx: 
             .as_ref()
             .is_some_and(|now| now != focus && focus.contains(now, window));
         if inside {
-            keys::reached(window, cx);
+            keys::reached(start.as_ref(), window, cx);
             return;
         }
         if now == start || now.is_none() {

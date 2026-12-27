@@ -153,6 +153,24 @@ fn a_path_that_breaks_a_rule_is_refused_under_the_field() {
     assert_eq!(tabs(&mut stage), open);
 }
 
+/// The refusal puts the focus into the field, which has it already. What is typed on after another
+/// window was in front goes on with the text.
+#[test]
+fn a_path_that_was_refused_is_typed_on_after_another_window() {
+    covers!(UI: "UX-121");
+    let (rig, mut stage) = listed();
+    rig.press(&mut stage, "secondary-p");
+    types(&rig, &mut stage, "users//x");
+    rig.press(&mut stage, "enter");
+    let path = |stage: &mut Stage<AppView>| stage.node("TextInput", "Path").value.clone();
+    assert!(!stage.node("TextInput", "Path").description.is_empty());
+    stage.enter("yy");
+    let typed = path(&mut stage);
+    stage.go_away_and_back();
+    stage.enter("Z");
+    assert_eq!(path(&mut stage), format!("{typed}Z"));
+}
+
 #[test]
 fn a_text_of_several_lines_is_refused_and_names_no_other_document() {
     covers!(UI: "FS-007", "FS-200");

@@ -27,9 +27,10 @@ struct Reached(Option<FocusHandle>);
 
 impl Global for Reached {}
 
-/// Remembers that Tab or Shift+Tab moved the focus to where it is now.
-pub(crate) fn reached(window: &Window, cx: &mut App) {
-    let now = window.focused(cx);
+/// Remembers that Tab or Shift+Tab moved the focus from `before` to where it is now. Nothing was
+/// reached where it stays on the only stop there is.
+pub(crate) fn reached(before: Option<&FocusHandle>, window: &Window, cx: &mut App) {
+    let now = window.focused(cx).filter(|now| before != Some(now));
     cx.set_global(Reached(now));
 }
 
@@ -224,13 +225,15 @@ impl RenderOnce for Root {
             })
             .on_action(|_: &FocusNext, window, cx| {
                 tooltip::focus_moves(cx);
+                let before = window.focused(cx);
                 window.focus_next(cx);
-                reached(window, cx);
+                reached(before.as_ref(), window, cx);
             })
             .on_action(|_: &FocusPrevious, window, cx| {
                 tooltip::focus_moves(cx);
+                let before = window.focused(cx);
                 window.focus_prev(cx);
-                reached(window, cx);
+                reached(before.as_ref(), window, cx);
             })
             .child(self.content)
     }

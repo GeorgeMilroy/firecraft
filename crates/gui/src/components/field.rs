@@ -578,7 +578,11 @@ impl TextField {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.was_in.set(false);
+        // Where it has the focus already, nobody is told that it comes, and the text would be
+        // taken whole at a later return.
+        if !self.focus.is_focused(window) {
+            self.was_in.set(false);
+        }
         window.focus(&self.focus, cx);
     }
 

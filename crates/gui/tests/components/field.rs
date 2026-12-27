@@ -602,3 +602,16 @@ fn what_is_typed_on_after_another_window_replaces_nothing() {
     stage.enter("teams");
     assert_eq!(value(&mut stage), "teams");
 }
+
+/// Tab that finds no other stop reaches nothing: the window that comes to the front again leaves
+/// the text as it is, also then.
+#[test]
+fn tab_on_the_only_stop_selects_nothing_later() {
+    covers!(UI: "UX-121");
+    let mut stage = form(|field| field.text("users"));
+    stage.enter("orders");
+    stage.press("tab");
+    stage.go_away_and_back();
+    stage.enter("/ada");
+    assert_eq!(value(&mut stage), "orders/ada");
+}

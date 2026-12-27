@@ -13,7 +13,7 @@ use crate::editing::{beside, has, held, is_unsaved, others_set, part, select, wa
 use crate::firestore::{DEFAULT, collection, menu_of, says, stocked};
 use crate::pictures::{everywhere, first, pictures, pictures_with_room};
 use crate::querying::last;
-use crate::rig::Rig;
+use crate::rig::{Rig, window};
 use crate::say::fill;
 
 /// Double clicks the cell that shows `text`.
@@ -564,6 +564,40 @@ fn each_cell_says_its_type_and_what_is_missing_is_told_apart() {
         }
     }
     pictures(&rig, &mut stage, "cells-of-many-types", true);
+}
+
+/// The list takes the height of the first card for all of them.
+#[test]
+fn cards_are_as_high_with_empty_strings_as_without() {
+    covers!(UI: "UX-102", "UX-043");
+    for empty in ["a", "b"] {
+        let rig = stocked();
+        rig.network.firestore(|firestore| {
+            for id in ["a", "b", "c"] {
+                let text = if id == empty { "" } else { "text" };
+                let names = ["p", "q", "r", "s"];
+                let fields = names.map(|name| (name.to_owned(), json!({"stringValue": text})));
+                let fields = serde_json::Value::Object(fields.into_iter().collect());
+                firestore.put(DEFAULT, &format!("notes/{id}"), fields);
+            }
+        });
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "notes");
+        rig.adapt(&mut stage, window(360.0, 760.0));
+        let tree = stage.tree();
+        let edges = ["a", "b", "c"].map(|id| {
+            let card = tree.starting("ListItem", &format!("{id}, "));
+            assert_eq!(card.name.contains("empty string"), id == empty);
+            let [_, top, _, bottom] = card.bounds.unwrap();
+            (top, bottom)
+        });
+        let [first, second, third] = edges;
+        let high = |(top, bottom): (f32, f32)| bottom - top;
+        assert!((high(first) - high(second)).abs() < 0.5, "{edges:?}");
+        assert!((high(second) - high(third)).abs() < 0.5, "{edges:?}");
+        let gaps = [second.0 - first.1, third.0 - second.1];
+        assert!(gaps.iter().all(|gap| *gap > 1.0), "{edges:?}");
+    }
 }
 
 /// The type of a changed value is that of the cell, not one of its column.

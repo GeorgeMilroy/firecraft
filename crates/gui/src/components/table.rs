@@ -80,6 +80,25 @@ pub struct Cell {
     tip: Option<SharedString>,
 }
 
+/// `text` with the edge of a label that stands for an empty value. The edge is drawn over it and
+/// takes no height, so that a line with one is as high as the others.
+pub(crate) fn label_edge(text: impl IntoElement, theme: &Theme) -> Div {
+    let edge = div()
+        .absolute()
+        .inset_0()
+        .border(theme.hairline)
+        .border_color(theme.colors.text_muted)
+        .rounded(theme.radius_row);
+    let edged = div()
+        .relative()
+        .min_w_0()
+        .truncate()
+        .px(theme.space.xs)
+        .child(text)
+        .child(edge);
+    div().flex().child(edged)
+}
+
 impl Cell {
     #[must_use]
     pub fn new(text: impl Into<SharedString>) -> Self {
@@ -114,18 +133,11 @@ impl Cell {
 
     /// `text`, which is this cell's as it is drawn, with the edge of a [label](Self::label).
     pub(crate) fn edged(&self, text: AnyElement, theme: &Theme) -> AnyElement {
-        if !self.is_label {
-            return text;
+        if self.is_label {
+            label_edge(text, theme).into_any_element()
+        } else {
+            text
         }
-        let edged = div()
-            .min_w_0()
-            .truncate()
-            .px(theme.space.xs)
-            .border(theme.hairline)
-            .border_color(theme.colors.text_muted)
-            .rounded(theme.radius_row)
-            .child(text);
-        div().flex().child(edged).into_any_element()
     }
 
     /// The text as it is drawn.

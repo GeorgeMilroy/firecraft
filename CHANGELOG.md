@@ -1057,6 +1057,8 @@ All notable changes to FireCraft are recorded here. The format follows
   stand still: while a line is longer than 16 KiB, long lines go on in the next row.
 - A wrapped text of emoji, Cyrillic, Hindi, Thai and other scripts that the font for code does not have
   shows all of each row. The end of a row could be outside of the editor.
+- Clicking a joined emoji in a JSON text, or moving up or down to it, no longer puts the caret inside
+  it.
 - A text of several lines stays where it is scrolled to, wherever the caret stands. It went back to
   the caret at once. Any key that moves the caret or changes the text brings the caret back into
   view.

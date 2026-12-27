@@ -89,6 +89,39 @@ fn a_row_ends_where_the_room_does() {
     }
 }
 
+/// Neither a press nor a key puts the caret into a letter, also not into one that goes on in the
+/// next rows.
+#[test]
+fn no_caret_stands_in_a_letter() {
+    covers!(UI: "UX-216", "UX-112");
+    let mut stage = wrapped(&FAMILY.repeat(20));
+    let [left, top, right, _] = bounds_of(&mut stage);
+    let mut x = left + 12.0;
+    let mut places = std::collections::BTreeSet::new();
+    while x < right - 12.0 {
+        stage.click_at((x, top + 12.0));
+        let at = caret(&mut stage);
+        assert!(
+            at.is_multiple_of(FAMILY.len()),
+            "a press at {x} is in a letter"
+        );
+        places.insert(at);
+        x += 5.0;
+    }
+    assert!(places.len() > 1, "{places:?}");
+
+    let letter = "\u{1f469}\u{200d}".repeat(200);
+    let mut stage = wrapped(&format!("{letter}b\nend"));
+    stage.press("ctrl-home down");
+    assert_eq!(caret(&mut stage), letter.len(), "down leaves the letter");
+    stage.press("up");
+    assert_eq!(caret(&mut stage), 0, "up leads to where it begins");
+}
+
+fn caret(stage: &mut Stage<Form>) -> usize {
+    stage.change(|form, _, cx| form.field.read(cx).caret())
+}
+
 fn value(stage: &mut Stage<Form>) -> String {
     stage.change(|form, _, cx| form.field.read(cx).value().to_owned())
 }

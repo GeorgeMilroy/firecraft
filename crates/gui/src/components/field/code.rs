@@ -557,7 +557,7 @@ impl TextField {
             return head;
         };
         let column = *code.column.get_or_insert(here);
-        match to {
+        let to = match to {
             None => 0,
             Some(to) if to.number == row.number => self.text.len(),
             Some(to) => {
@@ -566,6 +566,11 @@ impl TextField {
                 let into = into.next().map(|(at, _)| at);
                 to.from.saturating_add(into.unwrap_or(self.end_of(&to)))
             }
+        };
+        // A letter of many rows is passed as a whole.
+        match self.letter_at(to) {
+            at if down && at <= head => self.after(head),
+            at => at,
         }
     }
 

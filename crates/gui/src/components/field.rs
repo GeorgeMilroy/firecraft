@@ -662,6 +662,16 @@ impl TextField {
         after.ok().flatten().unwrap_or(self.text.len())
     }
 
+    /// Where the letter that the place `at` is in begins: no caret stands inside of one.
+    fn letter_at(&self, at: usize) -> usize {
+        let at = self.within(&(at..at)).start;
+        let mut cursor = GraphemeCursor::new(at, self.text.len(), true);
+        match cursor.is_boundary(&self.text, 0) {
+            Ok(false) => self.before(at),
+            _ => at,
+        }
+    }
+
     /// Where the line that `at` is in begins, and the line. No word goes on in the next line, so
     /// that one is looked for in it alone.
     fn line_around(&self, at: usize) -> (usize, &str) {
@@ -958,7 +968,7 @@ impl TextField {
 
     fn index_at(&self, position: Point<Pixels>) -> usize {
         if self.code.is_some() {
-            return self.place_in_lines(position);
+            return self.letter_at(self.place_in_lines(position));
         }
         let (Some(bounds), Some(line)) = (&self.bounds, &self.line) else {
             return 0;

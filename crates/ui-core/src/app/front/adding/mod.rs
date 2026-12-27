@@ -22,7 +22,7 @@ use firecraft_engine::commands::connections::{
 };
 use firecraft_engine::connections::emulators::FoundView;
 use firecraft_engine::connections::view::{
-    ConnectionState, ConnectionView, MethodName, ServiceName,
+    ConnectionState, ConnectionView, MethodName, ServiceName, TestReport,
 };
 use firecraft_engine::{
     CANCELLED, CONFIRMATION_REQUIRED, Given, Invocation, LeadsTo, SecretText, StatedChange,
@@ -37,10 +37,11 @@ use super::Front;
 use super::home::Outcome as HomeOutcome;
 use crate::app::add::emulator::Prefill;
 use crate::app::add::file::{self, Mailbox, Read};
+use crate::app::add::google::shown_address;
 use crate::app::add::methods::{self, Availability, Method};
 use crate::app::add::secret::parameter;
 use crate::app::add::{Form, not_read, oauth_client, words};
-use crate::app::confirming::{Standing, leads_elsewhere, overtaken};
+use crate::app::confirming::{Standing, leads_elsewhere, overtaken, shows};
 use crate::app::emulators::typed_address;
 use crate::app::following::ended;
 use crate::app::suggest::{Chosen, Suggestions};
@@ -68,6 +69,9 @@ impl Start {
     /// The title of the dialog, which says what was asked for.
     fn title(&self) -> String {
         match self {
+            Self::Credential(view) if takes_account(view) => {
+                tr!("Google account for {name}", name = view.name.as_str())
+            }
             Self::Credential(view) => {
                 tr!("New credential for {name}", name = view.name.as_str())
             }
@@ -150,6 +154,7 @@ pub enum Place {
     Key,
     Details,
     Token,
+    Account,
     Testing,
     Result,
     Google(Discriminant<google::Step>),
@@ -168,6 +173,8 @@ pub enum Page<'a> {
     Token,
     Project(&'a ConnectionView),
     Credential(&'a ConnectionView),
+    /// The Google account of a connection that has none any more is chosen.
+    Account(&'a ConnectionView),
     /// The test runs.
     Testing,
     Result(&'a Outcome),
@@ -184,9 +191,9 @@ enum Pending {
 /// How adding ended.
 pub enum Outcome {
     Added(Box<AddOutput>),
-    /// The connection with its new credential, and what became of the key it used before
-    /// (SEC-007).
-    Credential(Box<ConnectionView>, Option<OldKey>),
+    /// The connection with its new credential, what became of the key it used before (SEC-007),
+    /// and what the test of a Google account found.
+    Credential(Box<ConnectionView>, Option<OldKey>, Option<TestReport>),
 }
 
 /// A file being read: nothing while it is, and nothing in it when no file was chosen.
@@ -227,6 +234,10 @@ pub struct Adding {
     /// The key is to be saved in the browser: it is asked for again once the connection is there
     /// (SEC-076).
     pub save_key: bool,
+    /// The Google account chosen for the connection, by its ID and its address.
+    account: Option<(String, String)>,
+    /// The sign-in of another account, which the connection can then be given.
+    signing: Option<Box<google::Flow>>,
 }
 
 impl std::fmt::Debug for Adding {
@@ -321,6 +332,8 @@ impl Adding {
             suggestions: Suggestions::default(),
             suggested_key: None,
             save_key: false,
+            account: None,
+            signing: None,
         };
         match start {
             Start::Methods => {
@@ -376,7 +389,7 @@ impl Adding {
             (_, Some(Outcome::Added(output))) => {
                 output.connection.as_ref().map(|view| view.id.clone())
             }
-            (_, Some(Outcome::Credential(view, _))) => Some(view.id.clone()),
+            (_, Some(Outcome::Credential(view, ..))) => Some(view.id.clone()),
             (_, None) => None,
         }
     }
@@ -413,19 +426,39 @@ impl Adding {
         self.reading = None;
         self.kept = None;
         self.confirm = None;
+        if let Some(flow) = self.google_mut() {
+            flow.end(front);
+        }
         match &mut self.flow {
-            Flow::Google(flow) => flow.end(front),
             Flow::Emulator(flow) => flow.end(),
             Flow::Gcloud(flow) => flow.end(),
             _ => {}
         }
     }
 
+    /// The Google sign-in that is open: the dialog's own, or that of another account for a
+    /// connection.
+    fn google(&self) -> Option<&google::Flow> {
+        match &self.flow {
+            Flow::Google(flow) => Some(flow),
+            _ => self.signing.as_deref(),
+        }
+    }
+
+    fn google_mut(&mut self) -> Option<&mut google::Flow> {
+        match &mut self.flow {
+            Flow::Google(flow) => Some(flow),
+            _ => self.signing.as_deref_mut(),
+        }
+    }
+
     #[must_use]
     pub fn page(&self) -> Page<'_> {
+        if let Some(flow) = self.google() {
+            return Page::Google(flow);
+        }
         match (&self.flow, self.stage) {
             (Flow::Choose, _) => Page::Methods,
-            (Flow::Google(flow), _) => Page::Google(flow),
             (Flow::Emulator(flow), _) => Page::Emulator(flow),
             (Flow::Gcloud(flow), _) => Page::Gcloud(flow),
             (_, Stage::Running) => Page::Testing,
@@ -433,6 +466,7 @@ impl Adding {
                 (_, Stage::Result, Some(outcome)) => Page::Result(outcome),
                 (Flow::Token, ..) => Page::Token,
                 (Flow::Project(from), ..) => Page::Project(from),
+                (Flow::Credential(view), ..) if takes_account(view) => Page::Account(view),
                 (Flow::Credential(view), ..) => Page::Credential(view),
                 (_, Stage::Details, _) => Page::KeyDetails,
                 _ => Page::Key,
@@ -448,6 +482,7 @@ impl Adding {
             Page::Key | Page::Credential(_) => Place::Key,
             Page::KeyDetails | Page::Project(_) => Place::Details,
             Page::Token => Place::Token,
+            Page::Account(_) => Place::Account,
             Page::Testing => Place::Testing,
             Page::Result(_) => Place::Result,
             Page::Google(flow) => Place::Google(discriminant(flow.step())),
@@ -460,7 +495,7 @@ impl Adding {
     #[must_use]
     pub fn asks(&self) -> (Vec<Field>, Vec<Secret>) {
         match self.page() {
-            Page::Methods | Page::Testing => Default::default(),
+            Page::Methods | Page::Testing | Page::Account(_) => Default::default(),
             Page::Key => (Vec::new(), vec![Secret::Key]),
             Page::KeyDetails | Page::Project(_) => (vec![Field::Project, Field::Name], Vec::new()),
             Page::Token => (
@@ -482,8 +517,8 @@ impl Adding {
             (Field::Project, _) => &self.form.project,
             (Field::Name, _) => &self.form.name,
             (Field::Label, _) => &self.form.label,
-            (Field::ClientId, Flow::Google(flow)) => &flow.client_id,
-            (Field::ClientName, Flow::Google(flow)) => &flow.name,
+            (Field::ClientId, _) => self.google().map_or("", |flow| &flow.client_id),
+            (Field::ClientName, _) => self.google().map_or("", |flow| &flow.name),
             (Field::Location, Flow::Gcloud(flow)) => &flow.location,
             (Field::Address(service), Flow::Emulator(flow)) => flow.address(service),
             _ => "",
@@ -491,12 +526,18 @@ impl Adding {
     }
 
     pub fn set_text(&mut self, field: Field, text: String) {
+        if let (Field::ClientId | Field::ClientName, Some(flow)) = (field, self.google_mut()) {
+            if field == Field::ClientId {
+                flow.client_id = text;
+            } else {
+                flow.name = text;
+            }
+            return;
+        }
         match (field, &mut self.flow) {
             (Field::Project, _) => self.form.project = text,
             (Field::Name, _) => self.form.name = text,
             (Field::Label, _) => self.form.label = text,
-            (Field::ClientId, Flow::Google(flow)) => flow.client_id = text,
-            (Field::ClientName, Flow::Google(flow)) => flow.name = text,
             (Field::Location, Flow::Gcloud(flow)) => flow.location = text,
             (Field::Address(service), Flow::Emulator(flow)) => flow.set_address(service, text),
             _ => {}
@@ -506,9 +547,9 @@ impl Adding {
     /// What to say above the step, when something did not work.
     #[must_use]
     pub fn problem(&self) -> Option<&str> {
-        match &self.flow {
-            Flow::Google(flow) => flow.problem(),
-            Flow::Gcloud(flow) => flow.problem(),
+        match (self.google(), &self.flow) {
+            (Some(flow), _) => flow.problem(),
+            (None, Flow::Gcloud(flow)) => flow.problem(),
             _ => None,
         }
         .or(self.problem.as_ref())
@@ -516,11 +557,8 @@ impl Adding {
     }
 
     #[must_use]
-    pub const fn clipboard(&self) -> Clipboard {
-        match &self.flow {
-            Flow::Google(flow) => flow.clipboard,
-            _ => self.clipboard,
-        }
+    pub fn clipboard(&self) -> Clipboard {
+        self.google().map_or(self.clipboard, |flow| flow.clipboard)
     }
 
     /// What an offer to empty the clipboard is made for: this dialog, and the last secret given
@@ -541,9 +579,9 @@ impl Adding {
         } else {
             Clipboard::Refused
         };
-        match &mut self.flow {
-            Flow::Google(flow) => flow.clipboard = clipboard,
-            _ => self.clipboard = clipboard,
+        match self.google_mut() {
+            Some(flow) => flow.clipboard = clipboard,
+            None => self.clipboard = clipboard,
         }
     }
 
@@ -631,7 +669,9 @@ impl Adding {
             Flow::Choose => true,
             Flow::Key => matches!(self.stage, Stage::Supply | Stage::Details),
             Flow::Credential(view) => {
-                view.method != MethodName::PastedToken && self.stage == Stage::Supply
+                view.method != MethodName::PastedToken
+                    && !takes_account(view)
+                    && self.stage == Stage::Supply
             }
             _ => false,
         }
@@ -646,7 +686,7 @@ impl Adding {
             self.problem = Some(tr!("Drop one key file at a time."));
             return;
         }
-        if let Flow::Google(flow) = &mut self.flow
+        if let Some(flow) = self.google_mut()
             && flow.takes_file()
         {
             flow.read(path, front);
@@ -705,7 +745,7 @@ impl Adding {
         let Some(picker) = front.files.clone() else {
             return;
         };
-        if let Flow::Google(flow) = &mut self.flow {
+        if let Some(flow) = self.google_mut() {
             flow.pick(picker, front);
         } else if ready(front) && !self.is_busy() {
             self.forget_key();
@@ -769,7 +809,7 @@ impl Adding {
                 }
             }
             Secret::ClientFile | Secret::ClientSecret => {
-                if let Flow::Google(flow) = &mut self.flow {
+                if let Some(flow) = self.google_mut() {
                     flow.supply(secret, text, front);
                 }
             }
@@ -897,32 +937,48 @@ impl Adding {
         }
     }
 
-    /// The connection whose credential is replaced, with the new one as a key or as a token.
-    fn next_credential(&self) -> Option<(String, Option<SecretText>, Option<SecretText>)> {
-        let (Flow::Credential(view), Some(kept)) = (&self.flow, &self.kept) else {
+    /// The next credential of the connection.
+    fn next_credential(&self) -> Option<Next> {
+        let Flow::Credential(view) = &self.flow else {
             return None;
         };
-        let secret = parameter(kept);
-        Some(match secret_of(view) {
-            Secret::Token => (view.id.clone(), None, Some(secret)),
-            _ => (view.id.clone(), Some(secret), None),
-        })
+        let mut next = Next {
+            connection: view.id.clone(),
+            key: None,
+            token: None,
+            account: None,
+        };
+        if takes_account(view) {
+            next.account = Some(self.account.as_ref()?.0.clone());
+            return Some(next);
+        }
+        let secret = parameter(self.kept.as_ref()?);
+        match secret_of(view) {
+            Secret::Token => next.token = Some(secret),
+            _ => next.key = Some(secret),
+        }
+        Some(next)
     }
 
-    /// `given` for the connection as it led when the dialog opened, and for no other place.
+    /// `given` for the connection as it led when the dialog opened, and for no other place. A
+    /// connection that is given an account is shown with its tag, which is stated too (SEC-051).
     fn for_its_place(&self, given: Given) -> Given {
         match &self.flow {
+            Flow::Credential(view) if takes_account(view) => given
+                .prepared_for(LeadsTo::of(view))
+                .tagged(view.environment),
             Flow::Credential(view) => given.prepared_for(LeadsTo::of(view)),
             _ => given,
         }
     }
 
     fn check_credential(&mut self, front: &Front, ask_anyway: bool) {
-        if let Some((connection, key, token)) = self.next_credential() {
+        if let Some(next) = self.next_credential() {
             let params = CheckCredentialParams {
-                connection,
-                key,
-                token,
+                connection: next.connection,
+                key: next.key,
+                token: next.token,
+                account: next.account,
             };
             self.problem = None;
             let given = self.for_its_place(Given::default());
@@ -935,11 +991,12 @@ impl Adding {
     }
 
     fn send_credential(&mut self, front: &Front, given: Given) {
-        if let Some((connection, key, token)) = self.next_credential() {
+        if let Some(next) = self.next_credential() {
             let params = SetCredentialParams {
-                connection,
-                key,
-                token,
+                connection: next.connection,
+                key: next.key,
+                token: next.token,
+                account: next.account,
             };
             self.problem = None;
             let given = self.for_its_place(given);
@@ -972,7 +1029,74 @@ impl Adding {
     pub fn keep_credential(&mut self) {
         self.confirm = None;
         self.kept = None;
-        self.problem = Some(tr!("The credential was not replaced."));
+        self.problem = Some(if matches!(self.page(), Page::Account(_)) {
+            tr!("The connection was not given the account.")
+        } else {
+            tr!("The credential was not replaced.")
+        });
+    }
+
+    /// Which of the signed-in accounts is chosen for the connection, by its place among them.
+    #[must_use]
+    pub fn chosen_account(&self, front: &Front) -> Option<usize> {
+        let (id, _) = self.account.as_ref()?;
+        let accounts = front.accounts.listed();
+        accounts.iter().position(|account| account.id == *id)
+    }
+
+    /// Chooses the account at `at` for the connection. Nothing is done with it yet.
+    pub fn choose_account(&mut self, at: usize, front: &Front) {
+        if let Some(account) = front.accounts.listed().get(at) {
+            self.account = Some((account.id.clone(), shown_address(account.address.as_ref())));
+        }
+    }
+
+    /// Why no other account can sign in for the connection here.
+    #[must_use]
+    pub fn cannot_sign_in(front: &Front) -> Option<String> {
+        methods::availability(Method::GoogleAccount, front.platform, &front.capabilities).reason()
+    }
+
+    /// Lets another account sign in, which is then chosen for the connection.
+    pub fn sign_in_another(&mut self, front: &Front) {
+        if matches!(self.page(), Page::Account(_)) && Self::cannot_sign_in(front).is_none() {
+            self.problem = None;
+            self.signing = Some(Box::new(google::Flow::new(Begin::Method, front)));
+        }
+    }
+
+    /// Whether the open sign-in is that of another account for a connection.
+    #[must_use]
+    pub const fn signs_in_another(&self) -> bool {
+        self.signing.is_some()
+    }
+
+    /// Goes back from the sign-in of another account to the choice of one.
+    pub fn back_to_accounts(&mut self, front: &mut Front) {
+        if let Some(mut flow) = self.signing.take() {
+            flow.end(front);
+        }
+    }
+
+    /// Tests the project of the connection with the account chosen, and gives it that account.
+    pub fn use_account(&mut self, front: &Front) {
+        let can = matches!(self.page(), Page::Account(_)) && self.chosen_account(front).is_some();
+        if can && !self.is_busy() {
+            self.check_credential(front, false);
+        }
+    }
+
+    /// Follows the sign-in of another account: once it is kept, it is chosen for the connection,
+    /// which it is given only when the user says so.
+    fn follow_signing(&mut self, front: &mut Front) {
+        let Some(mut flow) = self.signing.take() else {
+            return;
+        };
+        flow.follow(front);
+        match flow.signed_in.take() {
+            Some(account) => self.account = Some(account),
+            None => self.signing = Some(flow),
+        }
     }
 
     /// What becomes of the key that is replaced; `None` when there is none, or it is not known yet.
@@ -1019,9 +1143,22 @@ impl Adding {
         let now = front.connections.get(&view.id);
         let elsewhere = now.is_some_and(|now| leads_elsewhere(view, now));
         let runs = self.pending.is_some() || self.credential_check.is_some();
-        if elsewhere && !runs && self.outcome.is_none() {
+        // It is shown by its name and with its tag where it is given an account: it is as it is
+        // now, and the account is chosen anew (SEC-051).
+        let other = now.filter(|now| takes_account(view) && !elsewhere && !shows(view, now));
+        if let Some(now) = other.filter(|_| !runs && self.outcome.is_none()) {
+            self.problem = Some(tr!(
+                "{name} was changed meanwhile, so nothing was done. Look at it as it is now, and \
+                 choose the account again.",
+                name = now.name.as_str()
+            ));
+            self.confirm = None;
+            self.account = None;
+            self.flow = Flow::Credential(Box::new(now.clone()));
+        } else if elsewhere && !runs && self.outcome.is_none() {
             self.confirm = None;
             self.kept = None;
+            self.account = None;
             self.problem = Some(tr!(
                 "{name} leads elsewhere now, so nothing is saved here. Close this, look at the \
                  connection, and begin again.",
@@ -1046,6 +1183,7 @@ impl Adding {
         self.follow_credential(front);
         self.follow_pending(front);
         self.follow_place(front);
+        self.follow_signing(front);
         match &mut self.flow {
             Flow::Google(flow) => flow.follow(front),
             Flow::Emulator(flow) => flow.follow(&self.form, front),
@@ -1155,6 +1293,7 @@ impl Adding {
                 self.outcome = Some(Outcome::Credential(
                     Box::new(output.connection),
                     output.old_key,
+                    output.test,
                 ));
                 self.stage = Stage::Result;
             }
@@ -1172,7 +1311,15 @@ impl Adding {
 
     fn failed(&self, error: &Error) -> String {
         let code = error.code();
-        if code.as_str().starts_with(wire!("auth.key_file")) {
+        let account = match (&self.flow, &self.account) {
+            (Flow::Credential(view), Some((_, address))) if takes_account(view) => {
+                words::account_refusal(error, address, view)
+            }
+            _ => None,
+        };
+        if let Some(refusal) = account {
+            refusal
+        } else if code.as_str().starts_with(wire!("auth.key_file")) {
             words::key_refusal(error, &self.source())
         } else if code.as_str().starts_with(wire!("auth.pasted_token")) {
             words::token_refusal(error)
@@ -1205,7 +1352,7 @@ impl Adding {
 
     /// Does `act` on the Google sign-in's flow, if it is the open one.
     pub fn on_google(&mut self, act: impl FnOnce(&mut google::Flow)) {
-        if let Flow::Google(flow) = &mut self.flow {
+        if let Some(flow) = self.google_mut() {
             act(flow);
         }
     }
@@ -1216,6 +1363,19 @@ impl Adding {
             act(flow, &mut self.form);
         }
     }
+}
+
+/// The next credential of a connection, as the commands take it: one of the three.
+struct Next {
+    connection: String,
+    key: Option<SecretText>,
+    token: Option<SecretText>,
+    account: Option<String>,
+}
+
+/// Whether the next credential of `view` is a Google account that is signed in (LOC-041).
+const fn takes_account(view: &ConnectionView) -> bool {
+    matches!(view.method, MethodName::GoogleSignIn)
 }
 
 /// The secret that is the next credential of `view`.
@@ -1327,11 +1487,11 @@ impl Front {
     /// How the next credential of `view` is given.
     fn credential_start(&self, view: &ConnectionView) -> Start {
         match (view.method, &view.credential) {
-            // Imported, the account is not on this device: its client, then a sign-in (LOC-041).
-            (MethodName::GoogleSignIn, _) if crate::app::overview::missing(view) => {
-                Start::Google(Begin::Method)
-            }
-            (MethodName::GoogleSignIn, Some(account)) => {
+            // Signing in again is for one that has its account: the others are given one that the
+            // user chooses (LOC-041, CON-106).
+            (MethodName::GoogleSignIn, Some(account))
+                if !matches!(view.state, ConnectionState::CredentialNeeded { .. }) =>
+            {
                 let supply = matches!(
                     &view.state,
                     ConnectionState::NeedsAttention { next, .. }

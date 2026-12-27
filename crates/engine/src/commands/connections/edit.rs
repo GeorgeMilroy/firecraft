@@ -21,12 +21,12 @@ use serde::{Deserialize, Serialize};
 
 use super::add::attach_shared;
 use super::remove::{OldKey, old_key};
-use super::{meant, open, real_project_tag, shown};
+use super::{account, meant, open, real_project_tag, shown};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::Held;
 use crate::connections::view::{
     ARRANGEMENT_INCOMPLETE, ConnectionView, MethodName, QuotaProject, SETTING_INVALID, Shown, Tag,
-    WRONG_KIND, parse_id, setting_refused,
+    TestReport, WRONG_KIND, parse_id, setting_refused,
 };
 use crate::dispatch::outdated;
 use crate::given::StatedChange;
@@ -50,7 +50,7 @@ fn changed(context: &Context, id: &RecordId) {
 
 // ----- connections.set_credential --------------------------------------------------------------
 
-/// `connections.set_credential`: exactly one of `key` and `token`.
+/// `connections.set_credential`: exactly one of `key`, `token` and `account`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetCredentialParams {
@@ -64,6 +64,11 @@ pub struct SetCredentialParams {
     /// in place of its credential.
     #[serde(default)]
     pub token: Option<SecretText>,
+    /// A signed-in Google account, by its credential's ID, for a Google sign-in connection that
+    /// has none any more (LOC-041, CON-106). It is tested with the connection's project first, and
+    /// not kept when it cannot reach it.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// What `connections.set_credential` returns.
@@ -76,6 +81,8 @@ pub struct SetCredentialOutput {
     pub kept_for_unreadable: bool,
     /// What became of the service account key it used before, if it used one (SEC-076).
     pub old_key: Option<OldKey>,
+    /// For a Google account, what its test with the connection's project found per service.
+    pub test: Option<TestReport>,
 }
 
 /// `connections.set_credential` (CON-028, CON-101, CON-054, LOC-041): supplies a missing
@@ -120,6 +127,22 @@ fn replaces(
         Some(wanted),
         vec![StatedChange::credential(&compared(record, new, old_key))],
     )
+}
+
+/// Refuses the replacement of the credential of `record` by one of `new`, unless what was
+/// confirmed is what is there now. A text confirms only what it was judged on: when any fact of
+/// the question changed since, it is asked again.
+pub(super) fn judged(
+    context: &Context,
+    record: &ConnectionRecord,
+    new: &CredentialPrincipal,
+    old_key: Option<OldKey>,
+) -> Result<(), Error> {
+    let (wanted, changes) = replaces(record, new, old_key);
+    if wanted.is_some() && !context.judged_the_same(&changes) {
+        return Err(outdated(wanted.into_iter().collect()));
+    }
+    context.still_confirmed(wanted.into_iter().collect(), &changes)
 }
 
 /// The connection's credential beside a new one, as the user is shown them (CON-101).
@@ -183,20 +206,24 @@ impl Command for SetCredential {
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
-            let (held, key) = {
-                let mut slot = open(context).await?;
-                let held = meant(context, &mut slot, &id)?;
-                (held, old_key(&mut slot, &id).await?)
-            };
-            let new = match (&params.key, &params.token) {
-                (Some(key), None) => match read_key_file(&key.duplicate()) {
+            let mut slot = open(context).await?;
+            let held = meant(context, &mut slot, &id)?;
+            let key = old_key(&mut slot, &id).await?;
+            let new = match (&params.key, &params.token, &params.account) {
+                (Some(key), None, None) => match read_key_file(&key.duplicate()) {
                     Ok(contents) => CredentialPrincipal::ServiceAccount(contents.client_email),
                     // The run refuses the file, naming the problem.
                     Err(_) => return Ok(None),
                 },
-                (None, Some(_)) => CredentialPrincipal::Pasted { label: None },
+                (None, Some(_), None) => CredentialPrincipal::Pasted { label: None },
+                (None, None, Some(account)) => {
+                    let account = parse_id(account)?;
+                    account::needs_one(&held)?;
+                    account::principal(&account::sign_in(context, &mut slot, &account).await?)
+                }
                 _ => return Ok(None),
             };
+            drop(slot);
             let (wanted, changes) = replaces(&held.record, &new, key);
             context.judged_on(changes);
             Ok(wanted)
@@ -211,6 +238,12 @@ impl Command for SetCredential {
         Box::pin(async move {
             let mut params = params;
             let id = parse_id(&params.connection)?;
+            if let Some(account) = &params.account {
+                if params.key.is_some() || params.token.is_some() {
+                    return Err(invalid());
+                }
+                return account::give(&context, &id, &parse_id(account)?).await;
+            }
             let net = context.local().net();
             let network = super::network(net)?;
             let held = {
@@ -243,20 +276,15 @@ impl Command for SetCredential {
             };
             // The store was let go while the key was imported: the connection as it is now is what
             // the confirmation is judged by and what is written over, so that a read-only state or
-            // a tag set meanwhile stays (SEC-131). A text confirms only what it was judged on: when
-            // any fact of the question changed since, it is asked again.
+            // a tag set meanwhile stays (SEC-131).
             let mut slot = open(&context).await?;
             let old = old_key(&mut slot, &id).await;
-            let judged = meant(&context, &mut slot, &id).and_then(|held| {
+            let still = meant(&context, &mut slot, &id).and_then(|held| {
                 let key = old?;
-                let (wanted, changes) = replaces(&held.record, &new, key);
-                if wanted.is_some() && !context.judged_the_same(&changes) {
-                    return Err(outdated(wanted.into_iter().collect()));
-                }
-                context.still_confirmed(wanted.into_iter().collect(), &changes)?;
+                judged(&context, &held.record, &new, key)?;
                 Ok((held, key))
             });
-            let (held, old_key) = match judged {
+            let (held, old_key) = match still {
                 Ok(judged) => judged,
                 Err(refused) => {
                     if let Some((_, key)) = &credential {
@@ -334,6 +362,7 @@ impl Command for SetCredential {
                 connection: view,
                 kept_for_unreadable,
                 old_key,
+                test: None,
             })
         })
     }
@@ -342,7 +371,7 @@ impl Command for SetCredential {
 // ----- connections.check_credential ------------------------------------------------------------
 
 /// `connections.check_credential`: the parameters of `connections.set_credential`, exactly one of
-/// `key` and `token`.
+/// `key`, `token` and `account`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckCredentialParams {
@@ -354,6 +383,9 @@ pub struct CheckCredentialParams {
     /// An access token.
     #[serde(default)]
     pub token: Option<SecretText>,
+    /// A signed-in Google account, by its credential's ID.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// A credential's principal as the comparison of CON-101 reads it.
@@ -460,27 +492,31 @@ impl Command for CheckCredential {
     ) -> BoxFuture<'a, Result<CheckCredentialOutput, Error>> {
         Box::pin(async move {
             let id = parse_id(&params.connection)?;
-            let (held, key) = {
-                let mut slot = open(&context).await?;
-                let held = meant(&context, &mut slot, &id)?;
-                (held, old_key(&mut slot, &id).await?)
-            };
+            let mut slot = open(&context).await?;
+            let held = meant(&context, &mut slot, &id)?;
+            let key = old_key(&mut slot, &id).await?;
             if held.record.method == Method::Emulator {
                 return Err(wrong_kind());
             }
-            let new = match (&params.key, &params.token) {
-                (Some(key), None) => {
+            let new = match (&params.key, &params.token, &params.account) {
+                (Some(key), None, None) => {
                     // Read for its address only: the signer never sees it.
                     let contents =
                         read_key_file(&key.duplicate()).map_err(|refusal| refusal.to_error())?;
                     CredentialPrincipal::ServiceAccount(contents.client_email)
                 }
-                (None, Some(token)) => {
+                (None, Some(token), None) => {
                     read_pasted_token(token.duplicate()).map_err(|refusal| refusal.to_error())?;
                     CredentialPrincipal::Pasted { label: None }
                 }
+                (None, None, Some(account)) => {
+                    let account = parse_id(account)?;
+                    account::needs_one(&held)?;
+                    account::principal(&account::sign_in(&context, &mut slot, &account).await?)
+                }
                 _ => return Err(invalid()),
             };
+            drop(slot);
             Ok(compared(&held.record, &new, key))
         })
     }

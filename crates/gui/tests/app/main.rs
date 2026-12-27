@@ -54,6 +54,7 @@ mod previewing;
 mod privacy;
 mod querying;
 mod questions;
+mod regaining;
 mod rig;
 mod say;
 mod settings;

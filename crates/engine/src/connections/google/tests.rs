@@ -124,6 +124,8 @@ struct GoogleState {
     /// The display name of every project, as JSON text.
     display_name: String,
     issued: u32,
+    /// The status every service of a project answers with.
+    services_answer: u16,
     received: Vec<Received>,
 }
 
@@ -208,6 +210,7 @@ impl Google {
                 projects: vec![String::from("demo-project"), String::from("demo-other")],
                 display_name: String::from("Name"),
                 issued: 0,
+                services_answer: 200,
                 received: Vec::new(),
             })),
             source: source.clone(),
@@ -316,6 +319,9 @@ impl Google {
                 200,
                 &format!(r#"{{"results":[{}]}}"#, results.join(",")),
             ));
+        }
+        if state.services_answer != 200 {
+            return Some(response(state.services_answer, "{}"));
         }
         if host == "firebase.googleapis.com" {
             return Some(response(
@@ -2466,26 +2472,8 @@ fn a_connection_that_leads_elsewhere_by_then_stays_and_needs_a_sign_in() {
     let account = rig.keep_account();
     let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
     let next = rig.add_project(&account, "demo-other")["connection"]["id"].clone();
-    let file = rig
-        .run("settings.export", &json!({ "sections": ["connections"] }))
-        .unwrap();
-    let mut file: Value = serde_json::from_str(file["contents"].as_str().unwrap()).unwrap();
-    let all = file["connections"].as_array_mut().unwrap();
-    all.retain(|it| it["id"] == shop);
-    all[0]["projectId"] = json!("demo-third");
     let running = signs_out(&rig, &account);
-    let shop_id = shop.as_str().unwrap();
-    let confirmed = ["environment", "credential", "hosts"];
-    let confirmed = confirmed.map(|what| format!("connection:{shop_id}:{what}"));
-    rig.run(
-        "settings.import",
-        &json!({
-            "contents": file.to_string(), "sections": ["connections"], "apply": true,
-            "confirmed": confirmed,
-            "connections": [{ "id": shop, "choice": "replace" }],
-        }),
-    )
-    .unwrap();
+    turned(&rig, shop.as_str().unwrap());
     let out = gives_up(&rig, running);
     assert_eq!(out["removed"], json!([next]));
     assert_eq!(out["left"], json!([shop]));
@@ -2495,4 +2483,278 @@ fn a_connection_that_leads_elsewhere_by_then_stays_and_needs_a_sign_in() {
     assert_eq!(left[0]["project_id"], "demo-third");
     assert_eq!(left[0]["state"]["state"], "credential_needed", "{left}");
     assert_eq!(rig.stored("credentials"), 1, "the client alone");
+}
+
+// ----- a connection that lost its account ------------------------------------------------------
+
+/// A connection of an account that was signed out, which stayed because its tag changed meanwhile:
+/// its ID.
+fn stranded(rig: &Rig) -> String {
+    rig.set_client();
+    let everything = scopes_of(&SignInService::ALL);
+    rig.google.set(|google| google.granted = everything);
+    let account = rig.keep_account();
+    let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+    let update = json!({
+        "connection": shop, "name": "Shop", "read_only": true, "colour": 3, "notes": "Ask first",
+        "request_concurrency": 7,
+    });
+    rig.run_confirmed("connections.update", &update, Some("demo-project"))
+        .unwrap();
+    let order = json!({ "order": [{ "connection": shop, "group": "Clients" }] });
+    rig.run("connections.arrange", &order).unwrap();
+    let running = signs_out(rig, &account);
+    let tag = json!({ "connection": shop, "environment": "production" });
+    rig.run_confirmed("connections.update", &tag, Some("Shop"))
+        .unwrap();
+    assert_eq!(gives_up(rig, running)["left"], json!([shop]));
+    assert!(rig.accounts().is_empty());
+    shop.as_str().unwrap().to_owned()
+}
+
+/// The one saved connection as it is listed.
+fn only(rig: &Rig) -> Value {
+    let listed = rig.run("connections.list", &json!({})).unwrap()["connections"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    listed[0].clone()
+}
+
+/// What giving a connection an account may not change.
+fn settings_of(view: &Value) -> Value {
+    let mut view = view.clone();
+    let of = view.as_object_mut().unwrap();
+    for changes in ["credential", "principal", "state", "last_test", "last_used"] {
+        assert!(of.remove(changes).is_some(), "{changes}");
+    }
+    view
+}
+
+fn give(connection: &str, account: &str) -> Value {
+    json!({ "connection": connection, "account": account })
+}
+
+/// The account signs in again, and the connection that lost it waits until the user gives it that
+/// account: then it is tested, and has everything it had.
+#[test]
+fn a_connection_that_lost_its_account_is_given_one_when_the_user_says_so() {
+    covers!("LOC-041", "CON-106", "CON-101");
+    let rig = rig();
+    let shop = stranded(&rig);
+    let before = only(&rig);
+    assert_eq!(before["environment"], "production");
+    let account = rig.keep_account();
+    assert_eq!(only(&rig), before, "signing in gives it nothing");
+    let asked = json!({ "connection": shop });
+    let untested = rig.run("connections.test", &asked);
+    assert_eq!(code(untested), "connections.not_ready");
+
+    let (sent, stored) = (rig.google.received().len(), rig.snapshot());
+    let checked = rig
+        .run("connections.check_credential", &give(&shop, &account))
+        .unwrap();
+    assert_eq!(checked["old_method"], "google_sign_in");
+    assert_eq!(checked["principals"], "same");
+    assert_eq!(checked["asks_confirmation"], false);
+    assert_eq!(rig.google.received().len(), sent);
+    assert_eq!(rig.snapshot(), stored);
+
+    let given = rig
+        .run("connections.set_credential", &give(&shop, &account))
+        .unwrap();
+    assert_eq!(given["test"]["services"][0]["outcome"], "reachable");
+    assert!(rig.google.received().len() > sent, "it was tested");
+    let now = only(&rig);
+    assert_eq!(given["connection"], now);
+    assert_eq!(settings_of(&now), settings_of(&before));
+    assert_eq!(now["state"]["state"], "ready");
+    assert_eq!(now["credential"], json!(account));
+    assert_eq!(rig.accounts()[0]["connections"], json!([shop]));
+    rig.run("connections.test", &asked).unwrap();
+
+    let rig = rig.restarted();
+    let later = only(&rig);
+    assert_eq!(later["state"]["state"], "ready");
+    assert_eq!(settings_of(&later), settings_of(&before));
+}
+
+/// An account that is another one than before, or not known to be the same, is given only once the
+/// user confirmed it with the connection's name; nothing is sent before.
+#[test]
+fn another_account_than_before_is_confirmed_first() {
+    covers!("CON-101", "LOC-041");
+    let rig = rig();
+    let shop = stranded(&rig);
+    rig.google.set(|google| {
+        google.sub = OTHER_SUB.to_owned();
+        google.email = OTHER_ADDRESS.to_owned();
+    });
+    let account = rig.keep_account();
+    let params = give(&shop, &account);
+    let before = only(&rig);
+    let sent = rig.google.received().len();
+    let checked = rig.run("connections.check_credential", &params).unwrap();
+    assert_eq!(checked["old"]["address"]["shown"], ADDRESS);
+    assert_eq!(checked["new"]["address"]["shown"], OTHER_ADDRESS);
+    assert_eq!(checked["asks_confirmation"], true);
+    for confirm in [None, Some("demo-project")] {
+        let refused = rig.run_confirmed("connections.set_credential", &params, confirm);
+        assert_eq!(code(refused), CONFIRMATION_REQUIRED.as_str());
+    }
+    assert_eq!(rig.google.received().len(), sent);
+    assert_eq!(only(&rig), before);
+    rig.run_confirmed("connections.set_credential", &params, Some("Shop"))
+        .unwrap();
+    let now = only(&rig);
+    assert_eq!(now["principal"]["shown"], OTHER_ADDRESS);
+    assert_eq!(settings_of(&now), settings_of(&before));
+}
+
+/// An account that cannot reach the project of the connection is not kept, and the refusal says why.
+#[test]
+fn an_account_that_cannot_reach_the_project_is_not_given() {
+    covers!("LOC-041", "CON-101");
+    let everything = scopes_of(&SignInService::ALL);
+    let nothing = String::from("openid email");
+    for (status, granted, category, reason) in [
+        (404, &everything, "not_found", "project_unknown"),
+        (403, &everything, "permission", "refused"),
+        (200, &nothing, "permission", "not_granted"),
+    ] {
+        let rig = rig();
+        let shop = stranded(&rig);
+        rig.google.set(|google| google.granted.clone_from(granted));
+        let account = rig.keep_account();
+        rig.google.set(|google| google.services_answer = status);
+        let before = only(&rig);
+        let refused = rig
+            .run("connections.set_credential", &give(&shop, &account))
+            .unwrap_err();
+        assert_eq!(refused.code().as_str(), "connections.project_not_reached");
+        assert_eq!(refused.category().as_str(), category);
+        let told = refused.fact("reason").map(|value| value.to_string());
+        assert_eq!(told.as_deref(), Some(reason));
+        assert_eq!(only(&rig), before, "{reason}");
+        assert_eq!(rig.accounts()[0]["connections"], json!([]));
+    }
+}
+
+/// Only a connection of a Google account that has none is given one, and only one that is signed in
+/// and is not being signed out.
+#[test]
+fn an_account_is_given_only_where_one_is_missing() {
+    covers!("LOC-041", "CON-106");
+    let rig = rig();
+    let shop = stranded(&rig);
+    let account = rig.keep_account();
+    let has = rig.add_project(&account, "demo-other")["connection"]["id"].clone();
+    let pasted = rig
+        .run(
+            "connections.add_access_token",
+            &json!({
+                "token": "a-token-made-for-this-test", "project_id": "demo-third",
+                "environment": "staging",
+            }),
+        )
+        .unwrap()["connection"]["id"]
+        .clone();
+    let sent = rig.google.received().len();
+    let mut both = give(&shop, &account);
+    both["token"] = json!("a-token-made-for-this-test");
+    let of = |connection: &Value| give(connection.as_str().unwrap(), &account);
+    let refused = [
+        (of(&has), "connections.has_credential"),
+        (of(&pasted), "connections.wrong_kind"),
+        (give(&shop, &shop), super::NO_SUCH_ACCOUNT.as_str()),
+        (both, "connections.setting_invalid"),
+    ];
+    for command in ["connections.check_credential", "connections.set_credential"] {
+        for (params, wanted) in &refused {
+            let refused = rig.run_confirmed(command, params, Some("Shop"));
+            assert_eq!(code(refused), *wanted, "{command}");
+        }
+    }
+    let running = signs_out(&rig, &account);
+    let refused = rig.run("connections.set_credential", &give(&shop, &account));
+    assert_eq!(code(refused), super::SIGNING_OUT.as_str());
+    let since = rig.google.received().split_off(sent);
+    assert!(since.iter().all(|one| one.path == "/revoke"), "{since:?}");
+    gives_up(&rig, running);
+}
+
+/// The store is let go while the account is tested. What the user changed meanwhile stays, and the
+/// account is not given to a connection that leads elsewhere by then, or whose tag is not the one
+/// that was shown, nor kept when it was signed out.
+#[test]
+fn what_changed_while_an_account_was_tested_is_respected() {
+    covers!("LOC-041", "CON-106");
+    for (what, refused) in [
+        ("notes", None),
+        ("tag", Some(CONFIRMATION_REQUIRED.as_str())),
+        ("place", Some("connections.changed_meanwhile")),
+        ("account", Some(super::NO_SUCH_ACCOUNT.as_str())),
+    ] {
+        let rig = rig();
+        let shop = stranded(&rig);
+        let account = rig.keep_account();
+        rig.google.set(|google| google.holds_renewals = true);
+        let rig = rig.restarted();
+        let given = Given::default().tagged(Tag::Production);
+        let interface = rig.engine.by(Caller::Interface);
+        let command = "connections.set_credential";
+        let mut running = interface.invoke_confirming(command, &give(&shop, &account), given);
+        rig.spawner.run_until_stalled();
+        assert!(!running.is_ended(), "its test waits for a token");
+        let change = |change: Value| {
+            let mut params = json!({ "connection": shop });
+            let all = params.as_object_mut().unwrap();
+            all.extend(change.as_object().unwrap().clone());
+            rig.run_confirmed("connections.update", &params, Some("Shop"))
+                .unwrap();
+        };
+        match what {
+            "notes" => change(json!({ "notes": "Ask twice" })),
+            "tag" => change(json!({ "environment": "staging" })),
+            "place" => turned(&rig, &shop),
+            _ => {
+                let out = json!({ "account": account });
+                rig.google.set(|google| google.revoke = Revoke::Confirms);
+                rig.run_confirmed("connections.remove_credential", &out, Some(ADDRESS))
+                    .unwrap();
+            }
+        }
+        rig.google.gate.release();
+        rig.spawner.run_until_stalled();
+        let ended = block_on(running.outcome()).unwrap();
+        let now = only(&rig);
+        if let Some(refused) = refused {
+            assert_eq!(code(ended), refused, "{what}");
+            assert_eq!(now["credential"], Value::Null, "{what}");
+        } else {
+            ended.unwrap();
+            assert_eq!(now["notes"], "Ask twice");
+            assert_eq!(now["credential"], json!(account));
+        }
+    }
+}
+
+/// Imports the connection `id` over the one there is, as one of another project.
+fn turned(rig: &Rig, id: &str) {
+    let file = rig
+        .run("settings.export", &json!({ "sections": ["connections"] }))
+        .unwrap();
+    let mut file: Value = serde_json::from_str(file["contents"].as_str().unwrap()).unwrap();
+    let all = file["connections"].as_array_mut().unwrap();
+    all.retain(|it| it["id"] == id);
+    all[0]["projectId"] = json!("demo-third");
+    let confirmed = ["environment", "credential", "hosts"];
+    let confirmed = confirmed.map(|what| format!("connection:{id}:{what}"));
+    rig.run(
+        "settings.import",
+        &json!({
+            "contents": file.to_string(), "sections": ["connections"], "apply": true,
+            "confirmed": confirmed,
+            "connections": [{ "id": id, "choice": "replace" }],
+        }),
+    )
+    .unwrap();
 }

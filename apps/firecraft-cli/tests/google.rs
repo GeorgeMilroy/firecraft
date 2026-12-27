@@ -1042,3 +1042,44 @@ fn an_answer_the_decision_does_not_offer_is_refused_naming_those_it_offers() {
     assert_eq!(error["code"], "cli.answer.no_decision_to_answer", "{error}");
     assert_eq!(pages(&google).len(), opened, "nothing ran");
 }
+
+/// A connection that came from a file has no account. The CLI gives it one that is signed in, by the
+/// account's ID, once the user says so; another account than the file names is confirmed with the
+/// connection's name first (LOC-041, CON-101, CON-106).
+#[test]
+fn a_connection_without_an_account_is_given_one() {
+    covers!(E: "CON-101", "CON-106");
+    let google = Google::start();
+    let machine = machine_with_client("google-give-account", &google);
+    let account = keep_account(&machine, &google, &["firestore"]);
+    let before = add_project(&machine, &account, "demo-project", "staging");
+    let file = machine.ok("settings.export", &json!({ "sections": ["connections"] }));
+    machine.confirmed(
+        "connections.remove_credential",
+        &json!({ "account": account }),
+        EMAIL,
+    );
+    machine.ok(
+        "settings.import",
+        &json!({
+            "contents": file["contents"], "sections": ["connections"], "apply": true,
+            "connections": [{ "id": before["id"], "choice": "add" }],
+        }),
+    );
+    let account = keep_account(&machine, &google, &["firestore"]);
+    let waits = &machine.connections()[0];
+    assert_eq!(waits["state"]["state"], "credential_needed", "{waits}");
+    assert!(waits["credential"].is_null(), "{waits}");
+
+    let params = json!({ "connection": before["id"], "account": account });
+    let checked = machine.ok("connections.check_credential", &params);
+    assert_eq!(checked["asks_confirmation"], false, "{checked}");
+    let given = machine.ok("connections.set_credential", &params);
+    assert_eq!(given["connection"]["credential"], json!(account), "{given}");
+    assert_eq!(given["connection"]["environment"], "staging", "{given}");
+    assert!(given["test"]["services"].is_array(), "{given}");
+    let tested = machine.ok("connections.test", &json!({ "connection": before["id"] }));
+    assert_eq!(tested["connection"]["state"]["state"], "ready", "{tested}");
+    let again = machine.fails("connections.set_credential", &params);
+    assert_eq!(again["code"], "connections.has_credential", "{again}");
+}

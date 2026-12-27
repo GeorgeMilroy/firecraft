@@ -1,0 +1,264 @@
+//! A connection that lost its Google account is given one: a saved account or a new sign-in, which
+//! the user chooses for this connection, and which is tested with its project before it is kept
+//! (LOC-041, CON-101, CON-106).
+
+use firecraft_engine::commands::connections::{AddProject, AddProjectParams};
+use firecraft_engine::connections::view::{ConnectionState, ConnectionView, Tag};
+use firecraft_gui::app::AppView;
+use firecraft_gui::theme::Pointer;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::Stage;
+use serde_json::json;
+
+use crate::elsewhere::{changed, turned};
+use crate::pictures::pictures;
+use crate::rig::network::Answer;
+use crate::rig::{ADDRESS, OTHER_PROJECT, PROJECT, Rig, window};
+use crate::say::{assert_says, enabled, has, says};
+use crate::shell::{is_sound, is_walked, windows};
+
+const SHOP: &str = "Shop";
+const OTHER_ADDRESS: &str = "next-longer@example.com";
+const DATA: &str = "https://www.googleapis.com/auth/datastore";
+const GIVE: &str = "Test and use this account";
+const FIRST: &str = "Sign in with a Google account";
+const ANOTHER: &str = "Sign in with another account";
+
+/// The connection of an account that was signed out without it, since its tag changed meanwhile.
+fn stranded(rig: &Rig) -> Stage<AppView> {
+    let account = rig.sign_in();
+    rig.call::<AddProject>(AddProjectParams {
+        from: None,
+        account: Some(account.id),
+        project_id: PROJECT.to_owned(),
+        name: Some(SHOP.to_owned()),
+        environment: Some(Tag::Development),
+        read_only: true,
+    })
+    .unwrap();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    rig.click(&mut stage, "Button", "Sign out");
+    rig.network.gate.hold();
+    rig.confirm(&mut stage);
+    changed(rig, SHOP, &json!({"environment": "staging"}));
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert!(rig.accounts().is_empty());
+    assert!(lacks_one(&only(rig)));
+    rig.network.forget_sent();
+    stage
+}
+
+fn only(rig: &Rig) -> ConnectionView {
+    let mut all = rig.connections();
+    assert_eq!(all.len(), 1);
+    all.remove(0)
+}
+
+fn lacks_one(view: &ConnectionView) -> bool {
+    view.credential.is_none() && matches!(view.state, ConnectionState::CredentialNeeded { .. })
+}
+
+/// Opens the choice of an account from the connection's menu.
+fn opens(rig: &Rig, stage: &mut Stage<AppView>) {
+    rig.click(stage, "Button", &format!("Actions for {SHOP}"));
+    rig.click(stage, "MenuItem", "Sign in");
+    assert_says(stage, &format!("Google account for {SHOP}"));
+}
+
+/// Signs `address` in from the open dialog, and keeps the account.
+fn signs_in(rig: &Rig, stage: &mut Stage<AppView>, address: &str) {
+    rig.network.signs_in(address, &[DATA]);
+    let is_first = rig.accounts().is_empty();
+    rig.click(stage, "Button", if is_first { FIRST } else { ANOTHER });
+    rig.click(stage, "Button", "Continue");
+    rig.click(stage, "Button", "Continue in your browser");
+    rig.click(stage, "Button", "Keep this account");
+}
+
+#[test]
+fn a_connection_gets_the_account_that_signed_in_again_only_when_the_user_says_so() {
+    covers!(UI: "LOC-041", "CON-106", "CON-101");
+    let rig = Rig::open();
+    let mut stage = stranded(&rig);
+    let before = only(&rig);
+    opens(&rig, &mut stage);
+    for shown in [
+        SHOP,
+        PROJECT,
+        "Staging",
+        "It used someone@example.com before.",
+    ] {
+        assert_says(&mut stage, shown);
+    }
+    assert_says(&mut stage, "No Google account is signed in on this device.");
+    assert!(!enabled(&mut stage, GIVE));
+    assert!(rig.network.sent().is_empty());
+
+    signs_in(&rig, &mut stage, ADDRESS);
+    assert_eq!(rig.accounts().len(), 1);
+    assert_eq!(only(&rig), before, "signing in gives it nothing");
+    assert_says(&mut stage, &format!("Google account for {SHOP}"));
+    assert!(has(
+        &mut stage,
+        "RadioButton",
+        &format!("{ADDRESS} (client My client)")
+    ));
+
+    rig.click(&mut stage, "Button", GIVE);
+    assert_says(&mut stage, "Shop uses the new credential.");
+    let now = only(&rig);
+    assert_eq!(now.state, ConnectionState::Ready);
+    assert_eq!(now.credential.as_ref(), Some(&rig.accounts()[0].id));
+    let settings = |view: &ConnectionView| {
+        let project = view.project_id.clone();
+        (view.name.clone(), project, view.environment, view.read_only)
+    };
+    assert_eq!(settings(&now), settings(&before));
+    rig.click(&mut stage, "Button", "Done");
+}
+
+/// The dialog opens from the overview too, and any account can be chosen; one that is not the one
+/// from before is asked about, with both addresses and the tag of the connection.
+#[test]
+fn another_account_is_asked_about_before_it_is_tested() {
+    covers!(UI: "LOC-041", "CON-101", "SEC-051");
+    let rig = Rig::open();
+    let mut stage = stranded(&rig);
+    let before = only(&rig);
+    rig.open_project(&mut stage, SHOP);
+    rig.click(&mut stage, "Button", "Sign in");
+    pictures(&rig, &mut stage, "give-account-none", true);
+    signs_in(&rig, &mut stage, ADDRESS);
+    signs_in(&rig, &mut stage, OTHER_ADDRESS);
+    pictures(&rig, &mut stage, "give-account", false);
+    for setup in windows(&[Pointer::Fine, Pointer::Coarse]) {
+        rig.adapt(&mut stage, setup);
+        is_sound("give-account", setup, &mut stage);
+        is_walked("give-account", setup.width, &mut stage);
+    }
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    for give in [false, true] {
+        rig.network.forget_sent();
+        rig.click(&mut stage, "Button", GIVE);
+        assert_says(&mut stage, "Give Shop this account?");
+        for shown in [ADDRESS, OTHER_ADDRESS, "Staging", PROJECT] {
+            assert_says(&mut stage, shown);
+        }
+        assert!(rig.network.sent().is_empty(), "nothing is tested before");
+        if give {
+            pictures(&rig, &mut stage, "give-account-asked", true);
+            rig.confirm(&mut stage);
+        } else {
+            rig.press(&mut stage, "escape");
+            assert_says(&mut stage, "The connection was not given the account.");
+            assert_eq!(only(&rig), before);
+        }
+    }
+    assert_says(&mut stage, "Shop uses the new credential.");
+    pictures(&rig, &mut stage, "give-account-done", true);
+    assert_eq!(only(&rig).principal.unwrap().shown, OTHER_ADDRESS);
+}
+
+#[test]
+fn an_account_that_cannot_reach_the_project_leaves_the_connection_as_it_is() {
+    covers!(UI: "LOC-041", "CON-101");
+    let rig = Rig::open();
+    let mut stage = stranded(&rig);
+    let before = only(&rig);
+    opens(&rig, &mut stage);
+    signs_in(&rig, &mut stage, ADDRESS);
+    for (answer, said) in [
+        (
+            Answer::Refused,
+            "Google refused someone@example.com every service",
+        ),
+        (
+            Answer::Unreachable,
+            "could not be reached with someone@example.com",
+        ),
+    ] {
+        rig.network.answer(answer);
+        rig.click(&mut stage, "Button", GIVE);
+        assert_says(&mut stage, said);
+        assert_says(&mut stage, "The connection Shop was left as it is.");
+        assert_eq!(only(&rig), before);
+    }
+    pictures(&rig, &mut stage, "give-account-refused", true);
+    // The choice stays, to be tried again.
+    rig.network.answer(Answer::Reachable);
+    rig.click(&mut stage, "Button", GIVE);
+    assert_says(&mut stage, "Shop uses the new credential.");
+}
+
+/// The account is chosen for the connection as it is shown: with another tag or name it is chosen
+/// anew, and one that leads elsewhere gets none. The engine refuses what was not seen in time.
+#[test]
+fn an_account_is_not_given_to_what_the_connection_was_changed_into() {
+    covers!(UI: "LOC-041", "SEC-051");
+    for seen in [true, false] {
+        for elsewhere in [true, false] {
+            let rig = Rig::open();
+            let mut stage = stranded(&rig);
+            opens(&rig, &mut stage);
+            signs_in(&rig, &mut stage, ADDRESS);
+            let button = stage.tree().starting("Button", GIVE);
+            assert!(!button.disabled);
+            rig.read(&mut stage);
+            rig.network.forget_sent();
+            if elsewhere {
+                turned(&rig, SHOP);
+            } else {
+                changed(&rig, SHOP, &json!({"environment": "production"}));
+            }
+            if seen {
+                rig.settle(&mut stage);
+                assert!(!enabled(&mut stage, GIVE));
+            } else {
+                stage.click(&button);
+                rig.settle(&mut stage);
+            }
+            assert!(lacks_one(&only(&rig)));
+            assert!(rig.network.sent().is_empty());
+            if elsewhere {
+                assert_eq!(only(&rig).project_id, OTHER_PROJECT);
+                assert_says(&mut stage, "leads elsewhere now");
+            } else {
+                assert_says(&mut stage, "Production");
+                assert!(!enabled(&mut stage, GIVE));
+                assert_says(&mut stage, "was changed meanwhile");
+                rig.click(
+                    &mut stage,
+                    "RadioButton",
+                    &format!("{ADDRESS} (client My client)"),
+                );
+                rig.click(&mut stage, "Button", GIVE);
+                assert_says(&mut stage, "Shop uses the new credential.");
+            }
+        }
+    }
+}
+
+/// The sign-in of another account can be left: the choice is as it was, and nothing is kept.
+#[test]
+fn a_sign_in_that_is_left_leads_back_to_the_accounts() {
+    covers!(UI: "LOC-041", "CON-132");
+    let rig = Rig::open();
+    let mut stage = stranded(&rig);
+    opens(&rig, &mut stage);
+    rig.click(&mut stage, "Button", FIRST);
+    assert_says(&mut stage, "Choose the OAuth client to sign in with.");
+    rig.click(&mut stage, "Button", "Back to the accounts");
+    assert_says(&mut stage, "No Google account is signed in on this device.");
+    rig.click(&mut stage, "Button", FIRST);
+    rig.click(&mut stage, "Button", "Continue");
+    rig.click(&mut stage, "Button", "Continue in your browser");
+    rig.click(&mut stage, "Button", "Don't keep");
+    assert_says(&mut stage, "Nothing was kept.");
+    assert!(!has(&mut stage, "Button", "Done"));
+    rig.click(&mut stage, "Button", "Back to the accounts");
+    assert!(!says(&mut stage, "Nothing was kept."));
+    assert!(!enabled(&mut stage, GIVE));
+    assert!(rig.accounts().is_empty());
+    assert!(lacks_one(&only(&rig)));
+}

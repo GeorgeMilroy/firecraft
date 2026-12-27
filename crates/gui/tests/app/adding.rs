@@ -494,6 +494,7 @@ fn an_answer_about_a_credential_that_has_changed_since_replaces_nothing() {
         connection,
         key: Some(SecretText::new(key_file(THIRD_ACCOUNT, 8))),
         token: None,
+        account: None,
     };
     rig.call_confirming::<SetCredential>(third, "Shop").unwrap();
     press(&rig, &mut stage, "Replace the credential");

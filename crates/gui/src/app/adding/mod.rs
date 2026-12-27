@@ -15,6 +15,7 @@ use firecraft_engine::commands::connections::{AddOutput, CheckCredentialOutput, 
 use firecraft_engine::connections::view::{ConnectionView, MethodName, ServiceName};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
+use firecraft_ui_core::app::add::google::shown_address;
 use firecraft_ui_core::app::add::methods::{self, Method};
 use firecraft_ui_core::app::add::{
     KEY_FILE_LIMIT, SERVICE_ACCOUNTS_PAGE, principal_shown, words as said,
@@ -27,6 +28,7 @@ use firecraft_ui_core::app::front::Front;
 use firecraft_ui_core::app::front::adding::{
     Adding, Clipboard, Field, Outcome, Page, Place, Secret,
 };
+use firecraft_ui_core::app::google::client_name;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::old_key::{once_replaced, when_replaced};
 use firecraft_ui_core::app::suggest::{Chosen, Suggestions};
@@ -48,6 +50,7 @@ use super::rows::{self, Rows};
 use crate::clipboard;
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind as Look};
+use crate::components::choice::{Choice, Item};
 use crate::components::dialog::Dialog;
 use crate::components::field::{Breaks, Event, TextField};
 use crate::components::toggle::Toggle;
@@ -573,6 +576,15 @@ impl AppView {
                     blocked.or_else(|| blank.then(|| tr!("Paste the token first."))),
                 )
             }),
+            Page::Account(_) => Some(Main::new(
+                tr!("Test and use this account"),
+                blocked.or_else(|| {
+                    adding
+                        .chosen_account(&self.front)
+                        .is_none()
+                        .then(|| tr!("Choose an account first."))
+                }),
+            )),
             Page::Result(_) => Some(Main::new(
                 tr!("Try again"),
                 adding
@@ -615,6 +627,7 @@ impl AppView {
                 Place::Gcloud(_) => {
                     adding.on_gcloud(|flow, form| gcloud::confirm(flow, form, front));
                 }
+                Place::Account => adding.use_account(front),
                 _ => adding.add(front),
             },
             window,
@@ -644,7 +657,12 @@ impl AppView {
                     Button::new("cancel-test", tr!("Cancel the test"))
                         .on_click(self.adds(|adding, _| adding.cancel_test(), cx)),
                 ),
-                Page::Google(flow) => self.google_beside(flow, cx),
+                Page::Google(flow) => self.google_beside(flow, cx).or_else(|| {
+                    adding.signs_in_another().then(|| {
+                        Button::new("back-to-accounts", tr!("Back to the accounts"))
+                            .on_click(self.adds(Adding::back_to_accounts, cx))
+                    })
+                }),
                 Page::Emulator(flow) => self.emulator_beside(flow, cx),
                 Page::Gcloud(flow) => self.gcloud_beside(flow, cx),
                 _ => None,
@@ -709,6 +727,7 @@ impl AppView {
                 ))
                 .map(|el| self.common_settings(el, &[Field::Project], adding, inputs, theme, cx)),
             Page::Credential(view) => self.credential_step(body, view, adding, inputs, theme, cx),
+            Page::Account(view) => self.choose_account_step(body, view, adding, theme, cx),
             Page::Testing => body
                 .child(loading(
                     "testing",
@@ -1198,6 +1217,100 @@ impl AppView {
         .map(|el| self.key_input(el, adding, inputs, theme, cx))
     }
 
+    /// The choice of a Google account for the connection `view`, which has none any more: one that
+    /// is signed in, or another that signs in first (LOC-041, CON-106).
+    fn choose_account_step(
+        &self,
+        body: Div,
+        view: &ConnectionView,
+        adding: &Adding,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let accounts = &self.front.accounts;
+        let items: Vec<Item> = accounts
+            .listed()
+            .iter()
+            .enumerate()
+            .map(|(at, account)| {
+                Item::new(
+                    named("account", &account.id, at),
+                    tr!(
+                        "{address} (client {client})",
+                        address = shown_address(account.address.as_ref()),
+                        client = client_name(account)
+                    ),
+                )
+            })
+            .collect();
+        let before = view.principal.is_some().then(|| {
+            tr!(
+                "It used {account} before.",
+                account = connections::principal(view)
+            )
+        });
+        let body = body
+            .child(super::dialogs::named(view, theme))
+            .child(text(
+                &tr!(
+                    "This connection has no Google account on this device. Choose the one it uses from \
+                     now on. FireCraft tests the project with it, and keeps it only when it reaches \
+                     the project. The settings of the connection stay as they are."
+                ),
+                theme,
+            ))
+            .children(before.map(|before| note(&before, theme)));
+        let sign_in = if items.is_empty() {
+            use_method(Method::GoogleAccount)
+        } else {
+            tr!("Sign in with another account")
+        };
+        let body = if !items.is_empty() {
+            body.child(labelled(
+                &tr!("Google account"),
+                Choice::radios(
+                    "account-choice",
+                    tr!("Google account"),
+                    items,
+                    adding.chosen_account(&self.front),
+                )
+                .on_choose(cx.processor(
+                    |this: &mut Self, at: usize, window, cx| {
+                        this.on_adding(
+                            |adding, front| adding.choose_account(at, front),
+                            window,
+                            cx,
+                        );
+                    },
+                )),
+                self.class == LayoutClass::Compact,
+                theme,
+            ))
+        } else if accounts.read() {
+            body.child(note(
+                &tr!("No Google account is signed in on this device."),
+                theme,
+            ))
+        } else {
+            body.child(loading(
+                "accounts",
+                &tr!("Reading the signed-in accounts"),
+                theme,
+            ))
+        };
+        let cannot = Adding::cannot_sign_in(&self.front);
+        body.child(guarded(
+            Button::new("sign-in-another", sign_in)
+                .icon(Icon::User)
+                .on_click(self.adds(|adding, front| adding.sign_in_another(front), cx)),
+            self.front
+                .adding_blocked()
+                .or_else(|| cannot.clone())
+                .as_deref(),
+        ))
+        .children(cannot.map(|cannot| note(&cannot, theme)))
+    }
+
     /// Whether replacing the key `key` deletes it here, or who keeps it (SEC-076, SEC-007).
     pub(in crate::app) fn old_key(
         &self,
@@ -1301,7 +1414,7 @@ impl AppView {
             banner("file", Status::Info, &sentence, Vec::new(), theme)
         });
         match outcome {
-            Outcome::Credential(view, key) => body
+            Outcome::Credential(view, key, test) => body
                 .child(banner(
                     "saved",
                     Status::Success,
@@ -1326,6 +1439,10 @@ impl AppView {
                     self.class == LayoutClass::Compact,
                     theme,
                 ))
+                .children(test.as_ref().map(|test| {
+                    let principal = connections::principal(view);
+                    self.report(test, &principal, &view.project_id, theme, cx)
+                }))
                 .children(not_needed),
             Outcome::Added(output) => {
                 let unknown = output.connection.is_none()
@@ -1440,6 +1557,9 @@ pub(super) fn replace_body(
     body: Div,
     theme: &Theme,
 ) -> Div {
+    if check.old_method == MethodName::GoogleSignIn && view.method == MethodName::GoogleSignIn {
+        return account_body(view, check, stacked, body, theme);
+    }
     let name = view.name.as_str();
     let old = principal_shown(&check.old).unwrap_or_else(|| connections::principal(view));
     let sentence = match check.principals {
@@ -1476,6 +1596,38 @@ pub(super) fn replace_body(
             .map(|address| (tr!("New key"), address.shown.clone(), Type::MonoSmall)),
     );
     body.child(text(&sentence, theme))
+        .child(facts(&rows, stacked, theme))
+}
+
+/// What is asked before a connection is given a Google account that is not known to be the one it
+/// used before (CON-101).
+fn account_body(
+    view: &ConnectionView,
+    check: &CheckCredentialOutput,
+    stacked: bool,
+    body: Div,
+    theme: &Theme,
+) -> Div {
+    let unknown = || tr!("Not known");
+    let old = principal_shown(&check.old).unwrap_or_else(unknown);
+    let new = principal_shown(&check.new).unwrap_or_else(unknown);
+    let sentence = if check.principals == Principals::BothKnownDiffer {
+        tr!(
+            "You chose another account than the one this connection used before, so what it can \
+             reach may change. Its project and its settings stay."
+        )
+    } else {
+        tr!(
+            "It cannot be told whether this is the account that the connection used before, so \
+             what it can reach may change. Its project and its settings stay."
+        )
+    };
+    let rows = [
+        (tr!("Account before"), old, Type::MonoSmall),
+        (tr!("Account chosen"), new, Type::MonoSmall),
+    ];
+    body.child(super::dialogs::named(view, theme))
+        .child(text(&sentence, theme))
         .child(facts(&rows, stacked, theme))
 }
 

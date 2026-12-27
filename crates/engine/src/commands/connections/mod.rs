@@ -7,6 +7,7 @@
 //! change is written to the store through the keeper before the engine shows it, and is then
 //! told through [`Changes::connections`](crate::Changes).
 
+mod account;
 pub mod add;
 pub mod edit;
 pub mod emulators;

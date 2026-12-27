@@ -49,6 +49,11 @@ pub fn setting_refused(setting: StaticText) -> Error {
 pub const WRONG_KIND: ErrorCode = error_code!("connections.wrong_kind");
 /// `connections.arrange` must name every connection exactly once.
 pub const ARRANGEMENT_INCOMPLETE: ErrorCode = error_code!("connections.arrangement_incomplete");
+/// A connection is given a Google account only while it has none (LOC-041): it has one.
+pub const HAS_CREDENTIAL: ErrorCode = error_code!("connections.has_credential");
+/// The account given to a connection cannot reach the connection's project, so it was not kept
+/// (CON-101). The fact `reason` says why: `project_unknown`, `not_granted`, `refused` or `failed`.
+pub const PROJECT_NOT_REACHED: ErrorCode = error_code!("connections.project_not_reached");
 /// The connection cannot be used by this build yet, or has no credential to use.
 pub const NOT_READY: ErrorCode = error_code!("connections.not_ready");
 

@@ -311,6 +311,13 @@ impl AppView {
         self.front.firestore.question(tab)
     }
 
+    /// Whether the question about a credential is about the Google account of a connection.
+    fn asks_account(&self) -> bool {
+        let adding = self.front.adding.as_deref();
+        let asked = adding.and_then(|adding| adding.confirms());
+        asked.is_some_and(|(view, _)| view.method == MethodName::GoogleSignIn)
+    }
+
     /// Which putting of its question `kind` is now. One that is put again has other words, and takes
     /// no press that was meant for the one before.
     fn round(&self, kind: &Kind) -> Round {
@@ -595,7 +602,11 @@ impl AppView {
                     .unwrap_or_default(),
             ),
             Kind::Replace(name) => (
-                tr!("Replace the credential of {name}?", name = name.as_str()),
+                if self.asks_account() {
+                    tr!("Give {name} this account?", name = name.as_str())
+                } else {
+                    tr!("Replace the credential of {name}?", name = name.as_str())
+                },
                 String::new(),
                 Tone::Warning,
             ),
@@ -1122,7 +1133,11 @@ impl AppView {
                         replace_body(view, check, stacked, body(), theme)
                             .children(self.old_key(check.old_key.as_ref(), theme))
                     }),
-                    danger(tr!("Replace the credential")),
+                    danger(if self.asks_account() {
+                        tr!("Test and use this account")
+                    } else {
+                        tr!("Replace the credential")
+                    }),
                 )
             }
             Kind::Remove(_) => {

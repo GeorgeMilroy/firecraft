@@ -401,8 +401,8 @@ pub fn said(view: &ConnectionView) -> Option<Said> {
                 // the action is the one its kind of credential is given with.
                 CredentialNeed::Missing => match view.method {
                     MethodName::GoogleSignIn => tr!(
-                        "Its Google sign-in is not on this device. Supply its OAuth client and \
-                         sign in, with Sign in, from its menu or its overview."
+                        "Its Google sign-in is not on this device. Give it an account with Sign \
+                         in, from its menu or its overview."
                     ),
                     MethodName::Gcloud => tr!(
                         "The Google Cloud CLI it runs is not confirmed on this device. Confirm \

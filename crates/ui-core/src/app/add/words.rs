@@ -8,7 +8,10 @@
 
 use firecraft_engine::StoreState;
 use firecraft_engine::commands::connections::Notice;
-use firecraft_engine::connections::view::Tag;
+use firecraft_engine::connections::google::{NO_SUCH_ACCOUNT, SIGNING_OUT};
+use firecraft_engine::connections::view::{
+    ConnectionView, HAS_CREDENTIAL, PROJECT_NOT_REACHED, Tag,
+};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue};
 use firecraft_ports::PlatformKind;
@@ -37,6 +40,58 @@ pub fn failure(error: &Error) -> String {
         problem = view::category_name(error.category()).to_lowercase(),
         code = error.code().as_str()
     )
+}
+
+/// Why the connection `view` was not given the Google account `address`, in full; `None` for an
+/// `error` that is not about the account (CON-101, LOC-041).
+pub fn account_refusal(error: &Error, address: &str, view: &ConnectionView) -> Option<String> {
+    let code = error.code();
+    let project = view.project_id.as_str();
+    let why = if code == PROJECT_NOT_REACHED {
+        let reason = text(error, wire!("reason")).unwrap_or_default();
+        if reason == wire!("project_unknown") {
+            tr!(
+                "Google does not know the project {project} for {address}.",
+                project = project,
+                address = address
+            )
+        } else if reason == wire!("not_granted") {
+            tr!(
+                "{address} has granted FireCraft none of the project's services. Sign in with it \
+                 again and choose the services.",
+                address = address
+            )
+        } else if reason == wire!("refused") {
+            tr!(
+                "Google refused {address} every service of the project {project}.",
+                address = address,
+                project = project
+            )
+        } else {
+            tr!(
+                "The project {project} could not be reached with {address}: {failure}.",
+                project = project,
+                address = address,
+                failure = failure(error)
+            )
+        }
+    } else if code == HAS_CREDENTIAL {
+        tr!("The connection has a Google account by now.")
+    } else if code == NO_SUCH_ACCOUNT {
+        tr!(
+            "{address} is not signed in here any more.",
+            address = address
+        )
+    } else if code == SIGNING_OUT {
+        tr!("{address} is being signed out.", address = address)
+    } else {
+        return None;
+    };
+    Some(tr!(
+        "{why} The connection {name} was left as it is.",
+        why = why,
+        name = view.name.as_str()
+    ))
 }
 
 /// Why the key in `source` (a file's name, or the pasted text) was not used (CON-010).

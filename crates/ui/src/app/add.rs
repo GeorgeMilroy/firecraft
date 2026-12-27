@@ -879,6 +879,7 @@ impl Add {
             connection: connection.id.clone(),
             key,
             token,
+            account: None,
         };
         self.problem = None;
         self.credential_check = Some((screens.engine.call::<CheckCredential>(params), ask_anyway));
@@ -904,6 +905,7 @@ impl Add {
             connection: connection.id.clone(),
             key,
             token,
+            account: None,
         };
         self.problem = None;
         self.pending = Some(Pending::Set(

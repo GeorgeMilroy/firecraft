@@ -12,7 +12,7 @@ use firecraft_engine::commands::google::{
     ListClients, ListClientsOutput, ListClientsParams, RemoveClient, RemoveClientOutput,
     RemoveClientParams, SetClient, SetClientOutput, SetClientParams, SignInOutput,
 };
-use firecraft_engine::connections::google::{ClientView, ServiceName};
+use firecraft_engine::connections::google::{AccountView, ClientView, ServiceName};
 use firecraft_engine::{Invocation, Options};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, SecretBytes};
@@ -142,6 +142,13 @@ pub struct Flow {
     answering: Option<Invocation<AnswerOutput>>,
     problem: Option<String>,
     pub(super) clipboard: Clipboard,
+    /// The account that signed in here and is kept, by its ID and its address.
+    pub(super) signed_in: Option<(String, String)>,
+}
+
+/// An account by its ID and its address.
+fn named(account: &AccountView) -> (String, String) {
+    (account.id.clone(), shown_address(account.address.as_ref()))
 }
 
 impl Flow {
@@ -166,6 +173,7 @@ impl Flow {
             answering: None,
             problem: None,
             clipboard: Clipboard::Nothing,
+            signed_in: None,
         };
         let list = || Some(front.engine.call::<ListClients>(ListClientsParams {}));
         match begin {
@@ -539,10 +547,21 @@ impl Flow {
         self.follow_supply(front);
         if let Some(result) = self.signing.as_mut().and_then(ended) {
             self.signing = None;
+            if let Ok(SignInOutput::Replaced { account, .. }) = &result {
+                self.signed_in = Some(named(account));
+            }
             self.step = after_sign_in(result, front);
         }
         if let Some(result) = self.answering.as_mut().and_then(ended) {
             self.answering = None;
+            if let Ok(
+                AnswerOutput::Kept { account }
+                | AnswerOutput::Replaced { account }
+                | AnswerOutput::KeptHeld { account },
+            ) = &result
+            {
+                self.signed_in = Some(named(account));
+            }
             match after_answer(result, front) {
                 Ok(step) => self.step = step,
                 Err(problem) => self.problem = Some(problem),

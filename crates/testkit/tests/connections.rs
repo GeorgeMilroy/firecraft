@@ -700,6 +700,7 @@ async fn each_command_does_no_more_than_its_declared_effect() {
                 connection: id.clone(),
                 key: Some(SecretText::new(key_file(&key))),
                 token: None,
+                account: None,
             },
         )
         .outcome()

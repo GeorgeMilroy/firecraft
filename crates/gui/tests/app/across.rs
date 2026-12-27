@@ -5,6 +5,8 @@
     reason = "the steps of a test are few"
 )]
 
+use std::time::Duration;
+
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
@@ -17,6 +19,7 @@ use crate::changing::{act, select_to, undo};
 use crate::editing::{held, is_unsaved, select};
 use crate::firestore::{DEFAULT, collection, menu_of};
 use crate::meaning::deletions;
+use crate::pictures::{everywhere, is_brief, picture};
 use crate::rig::{PROJECT, Rig, window};
 use crate::say::{assert_says, has, says};
 use crate::shell::{is_sound, is_walked, windows};
@@ -504,4 +507,22 @@ fn it_is_spoken_and_walked_at_every_width() {
     rig.adapt(&mut stage, window(1_280.0, 1_600.0));
     assert!(!says(&mut stage, "1 item selected"));
     on(&rig, &mut stage, "berto", "delete");
+}
+
+#[test]
+fn pictures_of_a_selection_across_parents() {
+    covers!(UI: "UX-046");
+    // Where a menu opens depends on the window, so each opens it itself.
+    for setup in everywhere().into_iter().filter(|setup| is_brief(*setup)) {
+        let rig = deep();
+        let mut stage = expanded(&rig);
+        // The notice that all is there goes by itself.
+        stage.advance(Duration::from_secs(60));
+        rig.click(&mut stage, "Button", ACROSS);
+        select(&rig, &mut stage, "ada");
+        add(&rig, &mut stage, "n-1");
+        rig.adapt(&mut stage, setup);
+        rig.press(&mut stage, "shift-f10");
+        picture(&mut stage, "tree-across", setup, true);
+    }
 }

@@ -9,6 +9,7 @@ use crate::below::{deep, expand, on, tree};
 use crate::changing::act;
 use crate::editing::{held, is_unsaved, others_set, part};
 use crate::firestore::{DEFAULT, collection, menu_of, tabs};
+use crate::pictures::pictures;
 use crate::querying::last;
 use crate::rig::{PROJECT, Rig, window};
 use crate::say::{assert_says, has, says};
@@ -286,4 +287,15 @@ fn a_reference_is_edited_in_its_cell_and_followed_from_its_name() {
     rig.press(&mut stage, "escape");
     on(&rig, &mut stage, "friend", "enter");
     assert_eq!(tabs(&mut stage).last().unwrap(), "berto");
+}
+
+#[test]
+fn pictures_of_a_cell_of_the_tree() {
+    covers!(UI: "UX-046");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    on(&rig, &mut stage, "ada", "right");
+    on(&rig, &mut stage, "age", "enter");
+    types(&rig, &mut stage, "37");
+    pictures(&rig, &mut stage, "tree-edit-cell", true);
 }

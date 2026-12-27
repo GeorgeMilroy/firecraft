@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::changing::act;
 use crate::firestore::{DEFAULT, cells, collection, ids, menu_of, stocked};
-use crate::pictures::first;
+use crate::pictures::{first, pictures};
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, has, says};
 use crate::shell::{is_sound, is_walked, windows};
@@ -332,4 +332,20 @@ fn the_tree_and_its_question_are_spoken_and_walked_at_every_width() {
         is_sound("expand-all", setup, &mut stage);
         is_walked("expand-all", setup.width, &mut stage);
     }
+}
+
+#[test]
+fn pictures_of_what_is_below_a_document() {
+    covers!(UI: "UX-046");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    on(&rig, &mut stage, "ada", "right");
+    on(&rig, &mut stage, "Collections", "enter");
+    on(&rig, &mut stage, "orders", "right");
+    on(&rig, &mut stage, "o-01", "right");
+    pictures(&rig, &mut stage, "tree-below", true);
+    rig.set("behavior.expand_all_requests", 5);
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    expand(&rig, &mut stage, "ada");
+    pictures(&rig, &mut stage, "tree-expand-all", true);
 }

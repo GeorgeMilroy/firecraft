@@ -296,6 +296,13 @@ command also keeps in the store. Each command runs one way: where a change of a 
 documents is a call in M2 and a larger change a job in M3, they are two commands. Undo of every
 command of M2 is run by `activity.undo` (FS-302).
 
+An answer that tells of a document that is not there has the field `gone_at`: the server's time at
+which there was none, in RFC 3339, or null when the server did not say or all documents are there.
+For a document that was missed it is the time of the read, and for one that was deleted the time of
+the commit. Every version written until then is gone; one that was written later is another
+document. The field is in the answers of `firestore.documents.get` and `activity.look_up`, with each
+document that a write changed, and beside the versions that a refused change gives back.
+
 These actions are interface-only (ARC-034), because they change only what is shown, what the
 clipboard holds or a file the user chose: switching views, sorting and filtering loaded rows
 (FS-053), building and editing a query in the builder or as JSON, copying a value, path, document

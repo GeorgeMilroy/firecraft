@@ -451,7 +451,9 @@ All notable changes to FireCraft are recorded here. The format follows
   none; `firestore.collections.list` lists collections a hundred at a time;
   `firestore.documents.list` lists a collection's documents a page at a time, optionally with the
   paths that hold no document; and `firestore.documents.get` reads one document. Documents are
-  printed in Typed JSON. An emulator connection reads its own emulator.
+  printed in Typed JSON. Where there is no document, `gone_at` in the answer is the server's time
+  at which there was none; the answers of a deletion, of a refused change and of an activity
+  look-up have it too. An emulator connection reads its own emulator.
 - The setting `behavior.firestore_page_size` (50 by default, from 10 to 1000): how many documents
   a page of a collection holds. A command can ask for its own page size in the same range.
 - A meter of what this session read, per connection, database, tab and path, with exact counts

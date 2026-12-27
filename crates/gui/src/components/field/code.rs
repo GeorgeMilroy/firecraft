@@ -246,12 +246,20 @@ impl TextField {
         !self.hints().is_empty()
     }
 
-    /// What stands behind the line of the caret, wherever the line ends.
+    /// What is said of the value at the caret, or of the one next to it in the same line.
     #[must_use]
     pub fn hint_here(&self) -> Option<SharedString> {
         let code = self.code.as_ref()?;
-        let line = code.places.line_at(&self.text, self.head());
-        said(hints_of(&code.hints, line)).map(|said| inert(&said))
+        if code.hints.is_empty() {
+            return None;
+        }
+        let head = self.head();
+        let line = code.places.line_at(&self.text, head);
+        let within = head.saturating_sub(code.places.line(&self.text, line).start);
+        let here = hints_of(&code.hints, line);
+        let at = here.partition_point(|hint| hint.end < within);
+        let hint = here.get(at).or(here.last())?;
+        Some(inert(&hint.said))
     }
 
     /// The text is another one.

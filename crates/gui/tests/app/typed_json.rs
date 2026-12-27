@@ -247,6 +247,69 @@ fn the_caret_is_brought_into_view_at_either_end() {
     }
 }
 
+/// What is said of the value at the caret takes one line, however many the line of the text has.
+#[test]
+fn the_hint_of_the_caret_takes_the_same_room_wherever_it_is() {
+    covers!(UI: "FS-220");
+    let rig = stocked();
+    let mut stage = typing(&rig);
+    let of = |name: usize| format!("{{\"$reference\": \"teams/number-{name}\"}}");
+    let many: Vec<String> = (0..300).map(of).collect();
+    let long = format!("{{\"$reference\": \"teams/{}\"}}", "long ".repeat(200));
+    let text = format!(
+        "{{\n\"n\": 1,\n\"r\": [{}],\n\"l\": {long}\n}}",
+        many.join(", ")
+    );
+    // Pasted, because every typed character is a frame of its own.
+    let node = stage.node("MultilineTextInput", TEXT);
+    stage.click(&node);
+    stage.press("secondary-a");
+    stage.set_clipboard(&text);
+    stage.press("secondary-v");
+    rig.settle(&mut stage);
+    let place = |stage: &mut Stage<AppView>| {
+        let node = stage.node("MultilineTextInput", TEXT);
+        node.bounds.expect("it is drawn")[1]
+    };
+    let seen = |stage: &mut Stage<AppView>, name: usize| {
+        let said =
+            format!("In the line of the caret: database (default), path teams/number-{name}");
+        let node = stage.node("Label", &said);
+        let [_, top, _, bottom] = node.bounds.expect("it is drawn");
+        assert!(bottom - top < 40.0, "{node:?}");
+    };
+    // At the end of the text, where nothing is said.
+    let top = place(&mut stage);
+    stage.press("ctrl-home");
+    assert_eq!(place(&mut stage), top);
+    stage.press("down");
+    stage.press("down");
+    seen(&mut stage, 0);
+    assert_eq!(place(&mut stage), top);
+    // To the end of the first value, and into the second.
+    let first = format!("\"r\": [{}", of(0)).len();
+    for _ in 0..first {
+        stage.press("right");
+    }
+    seen(&mut stage, 0);
+    stage.press("right");
+    seen(&mut stage, 1);
+    stage.press("end");
+    seen(&mut stage, 299);
+    assert_eq!(place(&mut stage), top);
+    // One that is longer than the room for it is cut.
+    stage.press("down");
+    stage.press("end");
+    let tree = stage.tree();
+    let cut = tree.starting(
+        "Label",
+        "In the line of the caret: database (default), path teams/long",
+    );
+    let [_, above, _, below] = cut.bounds.expect("it is drawn");
+    assert!(below - above < 40.0, "{cut:?}");
+    assert_eq!(place(&mut stage), top);
+}
+
 /// A document of 150,000 booleans, whose text is above a mebibyte while it is well within the
 /// limits of a document, is written in as any other.
 #[test]

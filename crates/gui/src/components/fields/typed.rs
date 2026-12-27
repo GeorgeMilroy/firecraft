@@ -12,7 +12,7 @@ use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::value::{ShowContext, is_long_link, link, long_link_words};
 use firecraft_ui_core::dates::SystemTime;
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, Role, SharedString, Subscription, Window, div, px};
+use gpui::{Context, Entity, Role, SharedString, Subscription, Window, div, px};
 
 use super::{Event, FieldsEditor};
 use crate::components::Use;
@@ -41,8 +41,10 @@ pub(super) struct Tools {
     snippets: Entity<Select>,
     /// The web address that the caret is in, or why there is none to open.
     link: Result<String, String>,
-    /// What the values in the line of the caret say.
+    /// What the value at the caret says.
     hint: Option<SharedString>,
+    /// Whether any value said something when they were looked at last.
+    hinted: bool,
     /// Whether it can be opened from where the editor is.
     pub links: bool,
     show: Option<Showing>,
@@ -115,6 +117,7 @@ impl Tools {
             snippets,
             link: Err(no_address()),
             hint: None,
+            hinted: false,
             links: true,
             show: None,
             _events: [chosen, moved],
@@ -140,7 +143,7 @@ impl FieldsEditor {
     }
 
     /// Writes again what stands behind the lines.
-    pub(super) fn renew_hints(&self, cx: &mut Context<Self>) {
+    pub(super) fn renew_hints(&mut self, cx: &mut Context<Self>) {
         let Some(show) = &self.tools.show else {
             return;
         };
@@ -150,11 +153,15 @@ impl FieldsEditor {
             this: drafts.this(),
             system: Some(&show.system),
         };
-        self.json.update(cx, |json, cx| {
+        let markers = &self.tools.markers;
+        let hinted = self.json.update(cx, |json, cx| {
             let text = json.value();
-            let hints = placed_hints(text, &Outline::of(text, false), &self.tools.markers, &show);
+            let hints = placed_hints(text, &Outline::of(text, false), markers, &show);
             json.set_hints(hints, cx);
+            json.has_hints()
         });
+        drop(drafts);
+        self.tools.hinted = hinted;
     }
 
     fn put_snippet(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -238,13 +245,13 @@ impl FieldsEditor {
                     .child(self.tools.snippets.clone()),
             )
             .children(self.tools.links.then_some(open))
-            .children(self.hint_line(theme, cx))
+            .children(self.hint_line(theme))
     }
 
-    /// What stands behind the line of the caret, which is out of sight behind a long one (FS-220).
-    /// Its place is kept while the caret is in a line without any.
-    fn hint_line(&self, theme: &Theme, cx: &App) -> Option<impl IntoElement + use<>> {
-        self.json.read(cx).has_hints().then(|| {
+    /// What is said of the value at the caret, which is out of sight behind a long line (FS-220):
+    /// one line, whatever it says. Its place is kept while there is nothing to say.
+    fn hint_line(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        self.tools.hinted.then(|| {
             let hint = self.tools.hint.clone().unwrap_or_default();
             div()
                 .id("hint-here")
@@ -254,12 +261,12 @@ impl FieldsEditor {
                 })
                 .flex_1()
                 .min_w(px(theme.widths.query.path[0]))
-                .min_h(theme.control_compact)
+                .h(theme.control_compact)
                 .flex()
                 .items_center()
                 .typeset(Type::Caption, theme)
                 .text_color(theme.colors.text_secondary)
-                .child(div().min_w_0().child(hint))
+                .child(div().min_w_0().truncate().child(hint))
         })
     }
 }

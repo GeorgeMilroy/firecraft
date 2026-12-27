@@ -71,12 +71,7 @@ impl Loaded {
     /// Whether the page that has the place `at` was read after `time`: a document of then that it
     /// did not bring is not there any more.
     fn was_read_after(&self, at: usize, time: Timestamp) -> bool {
-        let read = if at >= self.last_page() {
-            &self.read_time
-        } else {
-            &self.first_read_time
-        };
-        was_read_after(read.as_ref(), time)
+        was_read_after(self.read_time_of(at), time)
     }
 }
 

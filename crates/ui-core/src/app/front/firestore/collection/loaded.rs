@@ -783,9 +783,10 @@ impl Loaded {
         }
     }
 
-    /// Where the last whole page begins.
-    pub(super) fn last_page(&self) -> usize {
-        self.ends.last().map_or(0, |end| end.whole)
+    /// When the page that has the place `at` was read.
+    pub(super) fn read_time_of(&self, at: usize) -> Option<&String> {
+        let end = self.ends.iter().find(|end| at < end.whole);
+        end.map_or(&self.read_time, |end| &end.read_time).as_ref()
     }
 
     /// Whether a part of a page is there whose end is not.

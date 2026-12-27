@@ -3,6 +3,8 @@
 
 #[cfg(test)]
 mod a_later_page {
+    use std::time::Duration;
+
     use firecraft_model::firestore::DocumentPath;
     use firecraft_model::firestore::query::{Direction, FieldOperator};
 
@@ -382,5 +384,26 @@ mod a_later_page {
         assert_eq!(ids.len(), 400);
         ids.dedup();
         assert_eq!(ids.len(), 400);
+    }
+
+    #[test]
+    fn once_a_page_was_read_an_hour_after_the_first_nothing_older_is_put_among_its_rows() {
+        covers!("FS-205", "FS-011");
+        let mut rig = Rig::with_users(170);
+        let tab = rig.open("users");
+        rig.adds(tab, "u0062-new");
+        // Another client deletes it, and changes something after that.
+        let documents = || rig.network.documents.lock().unwrap();
+        documents().remove("(default)", "users/u0062-new");
+        rig.other_writes("users/u0000", json!({}));
+        // The clock of this device is a year before the server's here.
+        rig.clock.advance(Duration::from_hours(24 * 400));
+        for _ in 0..2 {
+            rig.read(Reading::MoreInTab(tab));
+            let collection = rig.front.firestore.collection(tab).unwrap();
+            assert!(collection.read_times().unwrap().1.is_some());
+            assert!(rig.row_in(tab, "u0062-new").is_none());
+        }
+        assert_eq!(rig.ids(tab).len(), 150);
     }
 }

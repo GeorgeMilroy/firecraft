@@ -283,6 +283,21 @@ impl Collection {
         }
     }
 
+    /// Puts `above` in the place of the row `at` and `deeper` in that of the same document below
+    /// one of the rows, as two reads could have left them, and has them agree.
+    #[cfg(test)]
+    pub(in crate::app::front::firestore) fn agree_on(
+        &mut self,
+        at: usize,
+        above: DataRow,
+        deeper: DataRow,
+    ) {
+        let path = path_of(&deeper).map(str::to_owned);
+        self.shown.rows.replace(at, Arc::new(above));
+        self.below.replace(&path.unwrap_or_default(), deeper);
+        self.agree();
+    }
+
     /// Where a document at `spot` that is not shown belongs: among the names of a collection that
     /// is shown whole. Whether a query finds it is the server's to say.
     fn place_for(&self, spot: &Spot, path: &DocumentPath) -> Option<usize> {

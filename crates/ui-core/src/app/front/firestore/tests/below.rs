@@ -15,7 +15,7 @@ mod what_is_below_a_document {
     use crate::app::front::firestore::columns::Arrange;
     use crate::app::workspace::model::TabId;
     use crate::data_views::editors::Draft;
-    use crate::data_views::rows::DataRow;
+    use crate::data_views::rows::{DataRow, Mark};
     use crate::data_views::tree_nodes::{Lazy, NodePath, Step, Tail};
 
     /// The node at `steps`: a number is a document, and a name a collection.
@@ -742,6 +742,32 @@ mod what_is_below_a_document {
             let row = rig.shows(tab).rows().get(1).unwrap();
             assert_eq!(row.fields.get("n"), Some(&Value::Integer(4)));
             assert!(row.is_deleted(), "{noted}");
+        }
+    }
+
+    #[test]
+    fn is_deleted_at_both_nodes_when_one_of_them_knows_that() {
+        covers!("FS-205");
+        for of_rows in [true, false] {
+            let (mut rig, tab) = apart(false);
+            rig.read(Reading::MoreInTab(tab));
+            rig.load(tab, "9/c");
+            assert_eq!(at_both(&rig, tab), [Some(1); 4]);
+            let mut above = DataRow::clone(rig.shows(tab).rows().get(10).unwrap());
+            let children = rig.shows(tab).children();
+            let Some(Lazy::Rows { rows, .. }) = children.get(node("9/c").steps()) else {
+                panic!("nothing is loaded there");
+            };
+            let mut deeper = DataRow::clone(rows.get(0).unwrap());
+            let gone = if of_rows { &mut above } else { &mut deeper };
+            gone.mark = Some(Mark::Deleted);
+            let collection = rig.front.firestore.collection_mut(tab).unwrap();
+            collection.agree_on(10, above, deeper);
+            assert_eq!(at_both(&rig, tab), [None; 4], "{of_rows}");
+            assert_eq!(rig.listed_at(tab, "9/c"), "(x)");
+            // The row that is told so is a path without a document to what acts on the rows.
+            let missing = rig.shows(tab).missing();
+            assert_eq!(missing.contains(&10), !of_rows);
         }
     }
 

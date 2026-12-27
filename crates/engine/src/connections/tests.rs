@@ -2377,3 +2377,68 @@ mod local_data;
 mod removal;
 mod saved_work;
 mod vault;
+
+/// While the source before still answers requests, they count for the credential it is of: its number
+/// ends only after the source is gone (SEC-009, CON-101).
+#[test]
+fn the_uses_of_a_credential_end_after_its_source() {
+    covers!("SEC-009", "CON-101");
+    use firecraft_auth::ScopeSet;
+    use firecraft_auth::cache::{Renewal, RenewalFailure};
+    use firecraft_auth::source::{Obtained, TokenSource};
+    use firecraft_auth::token_info::CredentialKind;
+
+    /// A source that says, when it goes, whether its credential was still the one in use.
+    struct Before {
+        uses: Arc<super::uses::Uses>,
+        id: RecordId,
+        credential: super::uses::Credential,
+        in_use: Arc<Mutex<Option<bool>>>,
+    }
+    impl Drop for Before {
+        fn drop(&mut self) {
+            let in_use = self.uses.is(&self.id, self.credential);
+            *self.in_use.lock().unwrap() = Some(in_use);
+        }
+    }
+    impl TokenSource for Before {
+        fn renewal(&self) -> Renewal {
+            Renewal::Never
+        }
+        fn kind(&self) -> CredentialKind {
+            CredentialKind::PastedToken
+        }
+        fn obtain(&self, _: ScopeSet) -> BoxFuture<'_, Result<Obtained, RenewalFailure>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+    let net = super::Net::new(Arc::new(clock), Arc::new(FakeSpawner::new()), None);
+    let id = RecordId::new(&FakeRandom::with_seed(9)).unwrap();
+    let mut record = ConnectionRecord::new(
+        id.clone(),
+        String::from("demo"),
+        String::from("demo-project"),
+        Kind::PastedToken,
+        Environment::Development,
+        None,
+        None,
+    );
+    // With a next source, and without one.
+    for next in [Kind::PastedToken, Kind::GoogleSignIn] {
+        record.method = next;
+        let credential = net.uses.now(&id);
+        let in_use = Arc::new(Mutex::new(None));
+        let before = Before {
+            uses: Arc::clone(&net.uses),
+            id: id.clone(),
+            credential,
+            in_use: Arc::clone(&in_use),
+        };
+        net.driver.add(id.clone(), Arc::new(before));
+        net.replace(&record, None);
+        assert_eq!(*in_use.lock().unwrap(), Some(true), "{next:?}");
+        assert!(!net.uses.is(&id, credential));
+    }
+}

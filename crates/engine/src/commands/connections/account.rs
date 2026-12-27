@@ -197,9 +197,7 @@ pub(super) async fn give(
     record.last_used = Some(tested.at.millis_since_epoch());
     let (store, keeper, book) = slot.connections()?;
     keeper.save(store, id, record.clone(), None).await?;
-    let holding = net.attach(&record, Some(&credential));
-    // After the new source is in place (see `connections/uses.rs`).
-    net.uses.forget(id);
+    let holding = net.replace(&record, Some(&credential));
     net.uses.written(id, tested.at);
     let held = Held {
         record,

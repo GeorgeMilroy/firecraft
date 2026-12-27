@@ -387,10 +387,7 @@ impl Command for SetCredential {
             let holding = if next_token {
                 held.holding
             } else {
-                let holding = net.attach(&record, credential.as_ref().map(|(_, record)| record));
-                // After the new source is in place (see `connections/uses.rs`).
-                net.uses.forget(&id);
-                holding
+                net.replace(&record, credential.as_ref().map(|(_, record)| record))
             };
             let holding = match pasted {
                 Some(token) => {

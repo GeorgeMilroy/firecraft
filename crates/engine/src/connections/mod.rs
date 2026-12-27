@@ -391,6 +391,19 @@ impl Net {
         }
     }
 
+    /// [`Net::attach`] for a connection whose credential is replaced: once the new source is in
+    /// place, what was used before is no use of it (see [`uses`]). In this order, since a request
+    /// that took the old source in between would otherwise count for the new credential.
+    pub(crate) fn replace(
+        &self,
+        record: &ConnectionRecord,
+        credential: Option<&CredentialRecord>,
+    ) -> Holding {
+        let holding = self.attach(record, credential);
+        self.uses.forget(&record.id);
+        holding
+    }
+
     /// Sets the safety policy's marks from the record: the connection's (SEC-050) and its
     /// resources' (SEC-110).
     pub(crate) fn mark(&self, record: &ConnectionRecord) {

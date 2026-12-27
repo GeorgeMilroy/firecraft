@@ -18,9 +18,9 @@
 //! connection was given another credential, or was replaced by one that has none and never used
 //! any (LOC-041): its use is then dropped, in memory and before the write, since the record would
 //! say of the new credential what was true of the old one (CON-101). [`Uses::now`] gives what a
-//! request is told apart by, and [`Uses::forget`] ends it. What replaces a credential changes the
-//! token driver's source first and calls [`Uses::forget`] then, so that no request goes with the
-//! old source as a use of the new one.
+//! request is told apart by, and [`Uses::forget`] ends it. What replaces a credential does
+//! so with [`Net::replace`](super::Net::replace), which changes the token driver's source first and
+//! calls [`Uses::forget`] then, so that no request goes with the old source as a use of the new one.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};

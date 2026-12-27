@@ -1044,13 +1044,14 @@ impl Element for Lines {
             .map(|line| f32::from(line.width))
             .fold(0.0, f32::max);
         let scrolled = match along {
-            _ if empty || columns.is_some() => 0.0,
+            _ if empty => 0.0,
             Some(along) => field
                 .scrolled
                 .min(along)
                 .max(along + caret_width - width)
                 .clamp(0.0, (widest + caret_width - width).max(0.0)),
-            // The caret is out of view, and what is in view is not all at its left.
+            // The caret is out of view, and what is in view is not all at its left. Of a text that
+            // wraps every row fits, so that it is not scrolled.
             None => field.scrolled.min((widest + caret_width - width).max(0.0)),
         };
         let left = f32::from(bounds.left()) - scrolled;

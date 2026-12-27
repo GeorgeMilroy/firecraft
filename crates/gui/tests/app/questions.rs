@@ -277,12 +277,16 @@ fn a_mark_stays_when_its_connection_became_writable_while_it_was_asked_about() {
                 let button = last(&mut stage, "Button", answer);
                 changed(&rig, SHOP, &json!({"read_only": !read_only}));
                 let before = saved(&rig);
+                let when = format!("{what}, {read_only}, seen: {}", !before_it_is_seen);
                 if !before_it_is_seen {
                     rig.settle(&mut stage);
+                    // Neither a key nor a press answers it in the first moment.
+                    walk_to(&mut stage, answer);
+                    rig.press(&mut stage, "enter");
+                    assert_eq!(saved(&rig), before, "{when}, by key");
                 }
                 stage.click(&button);
                 rig.settle(&mut stage);
-                let when = format!("{what}, {read_only}, seen: {}", !before_it_is_seen);
                 assert_eq!(saved(&rig), before, "{when}");
                 assert_eq!(in_dialog(&mut stage, says), !read_only, "{when}");
                 rig.click(&mut stage, "Button", answer);

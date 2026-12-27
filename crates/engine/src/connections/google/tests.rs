@@ -2473,7 +2473,8 @@ fn a_connection_that_leads_elsewhere_by_then_stays_and_needs_a_sign_in() {
     let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
     let next = rig.add_project(&account, "demo-other")["connection"]["id"].clone();
     let running = signs_out(&rig, &account);
-    turned(&rig, shop.as_str().unwrap());
+    let other = json!({ "projectId": "demo-third" });
+    turned(&rig, shop.as_str().unwrap(), &other);
     let out = gives_up(&rig, running);
     assert_eq!(out["removed"], json!([next]));
     assert_eq!(out["left"], json!([shop]));
@@ -2691,6 +2692,8 @@ fn what_changed_while_an_account_was_tested_is_respected() {
         ("notes", None),
         ("tag", Some(CONFIRMATION_REQUIRED.as_str())),
         ("place", Some("connections.changed_meanwhile")),
+        // Whose access it had before is another's now, which was never compared.
+        ("before", Some(CONFIRMATION_REQUIRED.as_str())),
         ("account", Some(super::NO_SUCH_ACCOUNT.as_str())),
     ] {
         let rig = rig();
@@ -2714,7 +2717,8 @@ fn what_changed_while_an_account_was_tested_is_respected() {
         match what {
             "notes" => change(json!({ "notes": "Ask twice" })),
             "tag" => change(json!({ "environment": "staging" })),
-            "place" => turned(&rig, &shop),
+            "place" => turned(&rig, &shop, &json!({ "projectId": "demo-third" })),
+            "before" => turned(&rig, &shop, &json!({ "principal": OTHER_ADDRESS })),
             _ => {
                 let out = json!({ "account": account });
                 rig.google.set(|google| google.revoke = Revoke::Confirms);
@@ -2737,15 +2741,16 @@ fn what_changed_while_an_account_was_tested_is_respected() {
     }
 }
 
-/// Imports the connection `id` over the one there is, as one of another project.
-fn turned(rig: &Rig, id: &str) {
+/// Imports the connection `id` over the one there is, with `change`.
+fn turned(rig: &Rig, id: &str, change: &Value) {
     let file = rig
         .run("settings.export", &json!({ "sections": ["connections"] }))
         .unwrap();
     let mut file: Value = serde_json::from_str(file["contents"].as_str().unwrap()).unwrap();
     let all = file["connections"].as_array_mut().unwrap();
     all.retain(|it| it["id"] == id);
-    all[0]["projectId"] = json!("demo-third");
+    let one = all[0].as_object_mut().unwrap();
+    one.extend(change.as_object().unwrap().clone());
     let confirmed = ["environment", "credential", "hosts"];
     let confirmed = confirmed.map(|what| format!("connection:{id}:{what}"));
     rig.run(

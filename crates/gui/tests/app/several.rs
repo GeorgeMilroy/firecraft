@@ -10,7 +10,7 @@ use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Stage};
 use serde_json::json;
 
-use crate::editing::has;
+use crate::editing::{has, held};
 use crate::firestore::{collection, ids, menu_of, says, select, stocked, tabs};
 use crate::library::older;
 use crate::pictures::{first, pictures};
@@ -1111,4 +1111,47 @@ fn pictures_of_saving_for_several_databases() {
         is_sound("saved-for-several", setup, &mut stage);
     }
     is_walked("saved-for-several", 1_920.0, &mut stage);
+}
+
+/// It is no refresh that left the target out, and its line does not say so.
+#[test]
+fn a_target_whose_changed_document_cannot_be_read_again_says_that() {
+    covers!(UI: "FS-205");
+    let rig = peopled();
+    let mut stage = result(&rig);
+    let source = stage.tree().starting("Tab", "users").clone();
+    stage.click(&source);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Details");
+    crate::editing::select(&rig, &mut stage, "berto");
+    rig.click(&mut stage, "Button", "Edit");
+    crate::editing::types(&rig, &mut stage, "address.city", "Value", "Porto");
+    // Others write it too, before FireCraft finds out whether its own change was made, and then it
+    // cannot be read.
+    let mut theirs = held(&rig, "users/berto").unwrap();
+    theirs["address"]["mapValue"]["fields"]["city"] = json!({"stringValue": "Porto"});
+    theirs["email"] = json!({"stringValue": "berto@example.com"});
+    // The commit is sent again and refused, and one read tells that the change was made.
+    rig.network
+        .loses_the_next_commit_and_answers(2, "users/berto", theirs);
+    rig.press(&mut stage, "ctrl-s");
+    rig.confirm(&mut stage);
+    crate::editing::wait(&rig, &mut stage);
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Answers);
+    let several = stage.tree().starting("Tab", "users, several").clone();
+    stage.click(&several);
+    rig.settle(&mut stage);
+    let line = |stage: &mut Stage<AppView>| stage.tree().starting("ListItem", LIVE).name.clone();
+    let said = line(&mut stage);
+    assert!(
+        said.contains("3 documents loaded, and what is shown may be from before a change"),
+        "{said}"
+    );
+    assert!(!said.contains("with the others"), "{said}");
+    let notice = "A document that was changed could not be read again";
+    assert!(says(&mut stage, notice));
+    rig.click(&mut stage, "Button", "Try again");
+    assert!(line(&mut stage).contains("3 documents loaded, all there are"));
+    assert!(!says(&mut stage, notice));
 }

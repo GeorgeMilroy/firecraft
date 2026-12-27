@@ -809,7 +809,7 @@ mod a_later_page_of_a_target {
             [0, 1].map(|at| {
                 let halted = lines[at].halted.as_ref().map(|it| &it.report.message);
                 let says = halted.is_some_and(|it| it.contains("could not be read again"));
-                (lines[at].is_before(), says)
+                (lines[at].is_stale(), says)
             })
         };
         assert_eq!(marked(&rig), [(false, false); 2]);
@@ -822,13 +822,26 @@ mod a_later_page_of_a_target {
         rig.answer_all();
         assert_eq!(marked(&rig), [(true, true), (false, false)]);
         assert_eq!(row_in(&rig, result, 0, "a0002").unwrap().1, whole(2));
-        // Its next page does not make good what is shown.
+        // Its next page does not make good what is shown, neither while it is read.
+        rig.ask(Reading::MoreOf(result, 0));
+        assert_eq!(marked(&rig), [(true, true), (false, false)]);
+        rig.settle();
+        assert_eq!(
+            rig.front.firestore.several(result).unwrap().lines()[0].loaded(),
+            20
+        );
+        assert_eq!(marked(&rig), [(true, true), (false, false)]);
+        // Neither does one that is refused, whose reason is said first.
+        rig.refuse_after(0);
         rig.read(Reading::MoreOf(result, 0));
-        assert!(marked(&rig)[0].0);
+        assert_eq!(marked(&rig)[0], (true, false));
+        rig.answer_all();
+        rig.read(Reading::MoreOf(result, 0));
+        assert_eq!(marked(&rig), [(true, true), (false, false)]);
         // It is read by itself, and the others are not.
         rig.forget();
         rig.read(Reading::ReadTarget(result, 0));
-        assert_eq!((rig.sent(), marked(&rig)), (2, [(false, false); 2]));
+        assert_eq!((rig.sent(), marked(&rig)), (3, [(false, false); 2]));
         assert_eq!(row_in(&rig, result, 0, "a0002").unwrap().1, whole(7_777));
         // A refresh that was on its way can have it from before too.
         rig.ask(Reading::Refresh(result));

@@ -126,9 +126,11 @@ pub struct Line {
     away: Option<String>,
     /// What was read of it before stays, whatever this body has of it, and why.
     kept: Option<Kept>,
-    /// What there is of it was read before the last time that all targets were asked, or before a
-    /// change after which a document of it could not be read.
+    /// What there is of it was read before the last time that all targets were asked.
     before: bool,
+    /// A document of it was changed after it was read, and what it is now could not be read
+    /// (FS-205).
+    unheard: bool,
     /// What is on its way for it is not taken: its documents went while it was read.
     skips: bool,
     /// The places among its documents of those that the local filter lets through, and how many of
@@ -185,6 +187,7 @@ impl Line {
             away: None,
             kept: None,
             before: false,
+            unheard: false,
             skips: false,
             passes: None,
             gone_passing: 0,
@@ -245,6 +248,21 @@ impl Line {
     #[must_use]
     pub const fn is_before(&self) -> bool {
         self.before
+    }
+
+    /// Whether what there is of it can be from before, for whichever reason: it was not read when
+    /// the others were, or a document of it was changed and could not be read again (FS-205).
+    #[must_use]
+    pub const fn is_stale(&self) -> bool {
+        self.before || self.unheard
+    }
+
+    /// Says again that a changed document could not be read again, where nothing else is said:
+    /// what is read beside its documents does not make them good (FS-205).
+    fn say_unheard(&mut self) {
+        if self.unheard {
+            let _ = self.halted.get_or_insert_with(Halted::change_not_read);
+        }
     }
 
     /// Whether something of it is on its way.
@@ -905,7 +923,7 @@ impl Several {
     pub fn can_read_alone(&self, at: usize) -> bool {
         let line = self.shown.lines.get(at).filter(|line| {
             let is_open = !line.gone && line.away.is_none() && !line.is_loading();
-            is_open && (!line.read || line.before)
+            is_open && (!line.read || line.is_stale())
         });
         let settled = self.halted.is_none() || self.shown.lines.iter().any(Line::is_read);
         line.is_some()
@@ -1119,6 +1137,7 @@ impl Several {
             record_history: !line.ran,
         };
         line.halted = None;
+        line.say_unheard();
         line.asks = None;
         line.skips = false;
         line.refusal = Refusal::default();
@@ -1427,7 +1446,10 @@ impl Several {
         line.running = None;
         line.note_run();
         match result {
-            Ok(output) => line.take_page(output),
+            Ok(output) => {
+                line.take_page(output);
+                line.say_unheard();
+            }
             Err(error) => {
                 line.asks = LargeRead::of(&error, line.loaded, 0);
                 if line.asks.is_none() {
@@ -1483,8 +1505,6 @@ impl Several {
                 continue;
             }
             line.not_read = target.not_read;
-            // A document of it was changed while it was read, and what it is now is not known.
-            let unheard = line.before;
             if let Some(page) = target.page {
                 let error = page.error.as_ref().map(|error| error.code);
                 let is_whole = error.is_none_or(|it| it == wire!("firestore.next_page_unknown"));
@@ -1495,9 +1515,8 @@ impl Several {
                 line.kept = Some(if is_away { Kept::Away } else { Kept::Refused });
                 line.refuse(&error.source, Refusal::of(&error));
             }
-            if unheard {
-                let _ = line.halted.get_or_insert_with(Halted::change_not_read);
-            }
+            // A document of it was changed while it was read, and what it is now is not known.
+            line.say_unheard();
         }
         // Agreeing covers what was asked, and not the pages after it.
         self.confirmed = None;
@@ -1873,12 +1892,12 @@ impl Several {
         let lines = &self.shown.lines;
         let failed = |line: &&Line| {
             let away = line.away.is_some() && !line.read;
-            line.halted.is_some() || line.gone || line.not_read || line.before || away
+            line.halted.is_some() || line.gone || line.not_read || line.is_stale() || away
         };
         (
             lines
                 .iter()
-                .filter(|line| line.read && !line.before)
+                .filter(|line| line.read && !line.is_stale())
                 .count(),
             lines.iter().filter(failed).count(),
         )

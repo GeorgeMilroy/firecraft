@@ -1581,13 +1581,14 @@ impl AppView {
         let icon = view.map_or(Icon::CircleAlert, |view| {
             connections::environment(view).icon()
         });
-        let again = if line.is_before() {
+        let again = if line.is_stale() {
             Reading::ReadTarget(tab, at)
         } else {
             Reading::MoreOf(tab, at)
         };
-        // What stays of one that was not read again can be gone on from where it ends.
-        let can_go_on = line.halted.is_none() || line.is_before();
+        // What stays of one that was not read again, or whose changed document was not, can be gone
+        // on from where it ends.
+        let can_go_on = line.halted.is_none() || line.is_stale();
         let more = line.has_next() && can_go_on && !several.is_running();
         let more = more.then(|| {
             Button::new(
@@ -1841,6 +1842,10 @@ fn read_state(line: &Line) -> String {
     }
     match line.more() {
         _ if line.is_before() => tr!("{loaded}, not read again with the others", loaded = loaded),
+        _ if line.is_stale() => tr!(
+            "{loaded}, and what is shown may be from before a change",
+            loaded = loaded
+        ),
         More::None => tr!("{loaded}, all there are", loaded = loaded),
         _ => tr!("{loaded}, more may exist", loaded = loaded),
     }

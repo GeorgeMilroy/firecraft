@@ -17,7 +17,6 @@ use super::{Body, Line, Plan, Several};
 use crate::app::front::firestore::changes::{
     Change, are_too_many, deleted, place_among, was_read_after,
 };
-use crate::app::front::firestore::halted::Halted;
 use crate::app::front::firestore::rows::changed_at;
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::versions::{Asks, Version};
@@ -293,8 +292,8 @@ impl Several {
             let bodies = [Some(&mut self.shown), self.coming.as_mut()];
             let bodies = bodies.into_iter().flatten();
             for line in bodies.filter_map(|body| body.lines.get_mut(at)) {
-                line.before = true;
-                let _ = line.halted.get_or_insert_with(Halted::change_not_read);
+                line.unheard = true;
+                line.say_unheard();
             }
         }
         let bodies = [Some(&mut self.shown), self.coming.as_mut()];

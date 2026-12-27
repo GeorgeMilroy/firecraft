@@ -53,6 +53,8 @@ struct State {
     /// What others write right after the commit whose answer is lost, when what comes after it is
     /// answered: the path and the fields.
     between: Option<(String, serde_json::Value)>,
+    /// How many requests to Firestore are answered once that commit was sent, when not all are.
+    answered: Option<usize>,
     sent: Vec<String>,
     ever: Vec<String>,
 }
@@ -137,6 +139,7 @@ impl Network {
                 documents: [Documents::new(), Documents::new()],
                 lost: None,
                 between: None,
+                answered: None,
                 sent: Vec::new(),
                 ever: Vec::new(),
             })),
@@ -209,6 +212,17 @@ impl Network {
         let mut state = self.state.lock().unwrap();
         state.lost = Some(true);
         state.between = Some((path.to_owned(), fields));
+    }
+
+    /// The same, and after that many `requests` more nothing is answered.
+    pub fn loses_the_next_commit_and_answers(
+        &self,
+        requests: usize,
+        path: &str,
+        fields: serde_json::Value,
+    ) {
+        self.loses_the_next_commit_to(path, fields);
+        self.state.lock().unwrap().answered = Some(requests);
     }
 
     /// How many commits were sent.
@@ -313,6 +327,16 @@ impl Network {
                             headers: Vec::new(),
                             body: Box::new(Broken),
                         });
+                    }
+                    if state.lost.is_none() {
+                        match state.answered {
+                            Some(0) => {
+                                state.answered = None;
+                                state.documents[0].mood = Mood::Refuses;
+                            }
+                            Some(left) => state.answered = Some(left - 1),
+                            None => {}
+                        }
                     }
                     let (status, body) =
                         state.documents[0].serve(&path, url.query(), request.body());

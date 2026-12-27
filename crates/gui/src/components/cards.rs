@@ -365,7 +365,11 @@ impl Cards {
                                 .typeset(Type::Data, theme)
                                 .text_color(cell.ink(theme))
                                 // An empty line keeps its height, so that all cards have one.
-                                .child(inert(if cell.is_blank() { "–" } else { cell.text() })),
+                                .child(cell.edged(
+                                    inert(if cell.is_blank() { "–" } else { cell.text() })
+                                        .into_any_element(),
+                                    theme,
+                                )),
                                 )
                                 .children(marked(&cell))
                         }),

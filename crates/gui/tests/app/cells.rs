@@ -1,5 +1,6 @@
 //! Values edited in their cells of the table.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use firecraft_gui::app::AppView;
@@ -487,12 +488,29 @@ fn going_to_another_place_asks_first_and_leaves_the_cell_as_it_was() {
     assert_eq!(rig.network.commits(), 0);
 }
 
-/// A column of many types: each cell says its own, and a field that is absent, null, an empty
-/// string and a string that looks like the mark of one are four things.
-#[test]
-fn each_cell_says_its_type_and_what_is_missing_is_told_apart() {
-    covers!(UI: "FS-023", "UX-102");
-    let rig = stocked();
+/// What is drawn in `cell`, without its colours: the places whose distance from the ground is at
+/// least half of the largest one there.
+fn shape(picture: &image::RgbaImage, cell: &Node) -> BTreeSet<(u32, u32)> {
+    let [left, top, right, bottom] = cell.bounds.unwrap().map(|edge| edge.round() as u32);
+    // Without the lines around the cell.
+    let [left, top] = [left, top].map(|edge| edge.saturating_add(2));
+    let [right, bottom] = [right, bottom].map(|edge| edge.saturating_sub(2));
+    let places = (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y)));
+    let ground = picture.get_pixel(left, top).0;
+    let far = |(x, y): (u32, u32)| {
+        let seen = picture.get_pixel(x, y).0;
+        let apart = seen.iter().zip(ground).map(|(a, b)| a.abs_diff(b));
+        apart.max().unwrap()
+    };
+    let largest = places.clone().map(far).max().unwrap();
+    places
+        .filter(|at| largest > 16 && far(*at) >= largest / 2)
+        .map(|(x, y)| (x.abs_diff(left), y.abs_diff(top)))
+        .collect()
+}
+
+/// Documents whose field `v` has a type of its own in each, with what its cell says.
+fn mixed(rig: &Rig) -> [(&'static str, serde_json::Value, &'static str); 7] {
     let values = [
         ("a", json!({"v": {"integerValue": "1"}}), "1, Integer"),
         ("b", json!({"v": {"stringValue": "1"}}), "1, String"),
@@ -511,10 +529,23 @@ fn each_cell_says_its_type_and_what_is_missing_is_told_apart() {
             firestore.put(DEFAULT, &format!("mixed/{id}"), fields.clone());
         }
     });
+    values
+}
+
+/// A column of many types: each cell says its own, and a field that is absent, null, an empty
+/// string and a string that looks like the mark of one are four things, to the eye without its
+/// colours too.
+#[test]
+fn each_cell_says_its_type_and_what_is_missing_is_told_apart() {
+    covers!(UI: "FS-023", "UX-102");
+    let rig = stocked();
+    let values = mixed(&rig);
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "mixed");
     let tree = stage.tree();
     let column = tree.starting("ColumnHeader", "v").column;
+    let picture = stage.picture();
+    let mut shapes = Vec::new();
     for (id, _, said) in &values {
         let row = tree.get("GridCell", id).row;
         let cell = tree
@@ -522,8 +553,65 @@ fn each_cell_says_its_type_and_what_is_missing_is_told_apart() {
             .find(|cell| cell.row == row && cell.column == column)
             .unwrap();
         assert_eq!(cell.name, *said, "{id}");
+        shapes.push((*said, shape(&picture, cell)));
+    }
+    for (at, (one, shape)) in shapes.iter().enumerate() {
+        // An absent field is an empty cell.
+        assert_eq!(shape.is_empty(), *one == "absent", "{one}");
+        for (other, others) in &shapes[..at] {
+            let apart = shape.symmetric_difference(others).count();
+            assert!(apart > 10, "{one} and {other} are {apart} apart");
+        }
     }
     pictures(&rig, &mut stage, "cells-of-many-types", true);
+}
+
+/// The type of a changed value is that of the cell, not one of its column.
+#[test]
+fn a_cell_is_edited_and_pasted_into_as_the_type_of_its_own_value() {
+    covers!(UI: "FS-023");
+    let rig = stocked();
+    mixed(&rig);
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "mixed");
+    let field = |id: &str| held(&rig, &format!("mixed/{id}")).unwrap()["v"].clone();
+    for (id, cell, value) in [
+        ("a", "1, Integer", json!({"integerValue": "5"})),
+        ("b", "1, String", json!({"stringValue": "5"})),
+        ("e", "empty string", json!({"stringValue": "5"})),
+    ] {
+        open(&rig, &mut stage, cell);
+        stage.press("ctrl-a");
+        stage.enter("5");
+        rig.settle(&mut stage);
+        rig.press(&mut stage, "enter");
+        // The pointer is where it pressed the last time.
+        stage.advance(Duration::from_millis(600));
+        rig.click(&mut stage, "Button", "Save");
+        assert_eq!(field(id), value, "{id}");
+    }
+    for (id, cell, text, value) in [
+        ("a", "5, Integer", "7", json!({"integerValue": "7"})),
+        ("b", "5, String", "7", json!({"stringValue": "7"})),
+        (
+            "c",
+            "true, Boolean",
+            "false",
+            json!({"booleanValue": false}),
+        ),
+        (
+            "f",
+            "\"\", String",
+            "false",
+            json!({"stringValue": "false"}),
+        ),
+    ] {
+        crate::firestore::select(&rig, &mut stage, cell, gpui::Modifiers::none());
+        stage.set_clipboard(text);
+        rig.press(&mut stage, "secondary-v");
+        rig.click(&mut stage, "Button", "Paste into 1 document");
+        assert_eq!(field(id), value, "{id}");
+    }
 }
 
 #[test]

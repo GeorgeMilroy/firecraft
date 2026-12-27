@@ -129,6 +129,10 @@ pub(super) fn cell_of(shown: &Shown, typed: bool) -> Cell {
     if !shown.approximate.is_empty() {
         cell = cell.mark(DataIcon::Approximate);
     }
+    // The label of the empty string.
+    if shown.stand_in && kind == Kind::String {
+        cell = cell.label();
+    }
     match shown.tooltip() {
         Some(tip) => cell.tip(tip),
         None => cell,

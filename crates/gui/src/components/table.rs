@@ -76,6 +76,7 @@ pub struct Cell {
     is_number: bool,
     inks: Vec<(Range<usize>, Ink)>,
     mark: Option<char>,
+    is_label: bool,
     tip: Option<SharedString>,
 }
 
@@ -101,6 +102,30 @@ impl Cell {
     pub fn spoken(mut self, spoken: impl Into<SharedString>) -> Self {
         self.spoken = Some(spoken.into());
         self
+    }
+
+    /// The text is a label that stands for an empty value. It has an edge around it, so that a
+    /// value whose text is the same is told apart from it without its color (UX-102, UX-123).
+    #[must_use]
+    pub const fn label(mut self) -> Self {
+        self.is_label = true;
+        self
+    }
+
+    /// `text`, which is this cell's as it is drawn, with the edge of a [label](Self::label).
+    pub(crate) fn edged(&self, text: AnyElement, theme: &Theme) -> AnyElement {
+        if !self.is_label {
+            return text;
+        }
+        let edged = div()
+            .min_w_0()
+            .truncate()
+            .px(theme.space.xs)
+            .border(theme.hairline)
+            .border_color(theme.colors.text_muted)
+            .rounded(theme.radius_row)
+            .child(text);
+        div().flex().child(edged).into_any_element()
     }
 
     /// The text as it is drawn.
@@ -2318,6 +2343,7 @@ impl Draw<'_> {
         } else {
             self.text(&cell)
         };
+        let text = cell.edged(text, theme);
         let drawn = self
             .slot(at)
             .id(column.id.clone())

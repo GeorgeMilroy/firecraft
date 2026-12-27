@@ -16,7 +16,21 @@ all-features = true
 
 [advisories]
 # Every advisory fails the check unless it is listed here with the reason it does not apply.
-ignore = []
+ignore = [
+  # `zbus` 5.19.0, a D-Bus client: a message with an unknown header field cuts a program off from
+  # the bus. It is corrected from 6.9.0. The crate is in the lock file, and in no build for any of
+  # the targets above: only the Linux bridge between egui and assistive technology uses it, below
+  # eframe's `accesskit` feature, which `apps/firecraft` turns on for Windows and macOS alone.
+  # `cargo tree --locked --workspace --all-features -e all -i zbus --target <t>` prints nothing
+  # for each of the targets; only `--target all` shows it. cargo-deny joins the features of every
+  # target, so it still counts the edge.
+  # No update helps yet (looked for on 2026-12-27): the newest `accesskit_unix` (0.24.2) asks for
+  # `zbus` ^5.19 and the newest `atspi-common` and `atspi-proxies` (0.14.0) for ^5.5.
+  # This entry goes when the bridge accepts `zbus` 6.9, when the egui interface is removed
+  # (ADR-0019), or before `accesskit` is turned on for Linux (M11), whichever is first.
+  # cargo-deny warns once the lock file no longer holds the crate.
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5 is in the lock file but in no build: only the Linux accessibility bridge of egui uses it, which is turned off there" },
+]
 # A yanked version was withdrawn by its authors, usually for a defect; none may stay in the lock
 # file.
 yanked = "deny"

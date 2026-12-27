@@ -26,7 +26,7 @@ impl Walk<'_> {
 
 #[test]
 fn the_tabs_and_the_panes() {
-    covers!(UI: "UX-121", "UX-021", "UX-310");
+    covers!(UI: "PRD-010", "UX-121", "UX-021", "UX-310");
     let rig = stocked();
     let mut walk = Walk::begin(&rig, "tabs");
     let w = &mut walk;
@@ -46,7 +46,6 @@ fn the_tabs_and_the_panes() {
     );
     w.types("users");
     w.press("enter");
-    let palette = |title: &'static str| move |w: &mut Walk| w.palette(title);
     w.does("Action::DuplicateTab", palette("Duplicate tab"), |w| {
         w.tabs().len() == 3
     });
@@ -67,6 +66,19 @@ fn the_tabs_and_the_panes() {
     pinned(w);
     in_order(w);
     asked(w);
+    walk.end();
+}
+
+#[test]
+fn panes_and_what_closes_tabs() {
+    covers!(UI: "PRD-010", "UX-121", "UX-021");
+    let rig = stocked();
+    let mut walk = Walk::begin(&rig, "panes");
+    let w = &mut walk;
+    w.collection("users");
+    w.palette("Duplicate tab");
+    w.palette("Duplicate tab");
+    w.press("secondary-1");
     panes(w);
     closed(w);
     walk.end();
@@ -91,8 +103,6 @@ fn pinned(w: &mut Walk) {
 /// The tab in front is the first of three.
 fn in_order(w: &mut Walk) {
     let at = |place: usize| move |w: &mut Walk| w.in_front() == Some(place);
-    let press = |keys: &'static str| move |w: &mut Walk| w.press(keys);
-    let palette = |title: &'static str| move |w: &mut Walk| w.palette(title);
     w.does("Action::MoveTabRight", palette("Move tab right"), at(1));
     w.does("Action::MoveTabLeft", palette("Move tab left"), at(0));
     w.does("Action::NextTab", press("ctrl-tab"), at(1));
@@ -112,7 +122,6 @@ fn in_order(w: &mut Walk) {
 
 /// What is asked of a tab, which is not loaded.
 fn asked(w: &mut Walk) {
-    let palette = |title: &'static str| move |w: &mut Walk| w.palette(title);
     w.asks(
         "Action::AskPageSize",
         palette("Page size…"),
@@ -141,7 +150,6 @@ fn asked(w: &mut Walk) {
 }
 
 fn panes(w: &mut Walk) {
-    let press = |keys: &'static str| move |w: &mut Walk| w.press(keys);
     let [one, two] = ["Pane 1 of 2", "Pane 2 of 2"];
     w.does("Action::Split", press("secondary-\\"), |w| w.is_in_use(two));
     let previous = press("secondary-alt-[");
@@ -180,14 +188,19 @@ fn panes(w: &mut Walk) {
 }
 
 fn closed(w: &mut Walk) {
-    let press = |keys: &'static str| move |w: &mut Walk| w.press(keys);
-    let palette = |title: &'static str| move |w: &mut Walk| w.palette(title);
     let count = |count: usize| move |w: &mut Walk| w.tabs().len() == count;
-    w.does("Action::CloseTab", press("secondary-w"), count(3));
-    w.does("Action::ReopenTab", press("secondary-shift-t"), count(4));
+    let all = w.tabs().len();
+    w.does(
+        "Action::CloseTab",
+        press("secondary-w"),
+        count(all.saturating_sub(1)),
+    );
+    w.does("Action::ReopenTab", press("secondary-shift-t"), count(all));
     w.press("secondary-1");
     let right = palette("Close tabs to the right");
-    w.does("Action::CloseTabsToTheRight", right, |w| w.tabs().len() < 4);
+    w.does("Action::CloseTabsToTheRight", right, move |w| {
+        w.tabs().len() < all
+    });
     w.palette("Duplicate tab");
     let left = w.tabs().len().saturating_sub(1);
     let others = palette("Close other tabs");

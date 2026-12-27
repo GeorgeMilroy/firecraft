@@ -503,7 +503,7 @@ fn a_history_that_cannot_be_read_says_so_and_is_read_again() {
 // ----- what a query asks for -----------------------------------------------------------------
 
 /// The builder with a condition that asks for a number, and one that may be left out.
-fn that_asks(rig: &Rig) -> Stage<AppView> {
+pub fn that_asks(rig: &Rig) -> Stage<AppView> {
     let mut stage = building(rig);
     condition(rig, &mut stage, "age", ">", "");
     choose(rig, &mut stage, "Type", "Integer");

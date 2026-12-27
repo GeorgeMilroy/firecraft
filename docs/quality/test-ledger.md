@@ -45,3 +45,14 @@ the reason, so that it is found where a removal would be.
 | --- | --- | --- | --- |
 | `firecraft-gui::app`: the tests that take pictures through `pictures` and `pictures_with_room`, and `adding::pictures` | The commit "test(gui): keep pictures of fewer windows", 2026-12-27 | The pictures of dialogs, steps, menus and error states at 800 and 1920 points, at 360 in the light theme and at 1280 in the dark one; where 360 points cannot show the screen, one at 800 in the dark theme stays. Each of these screens is still shown and drawn in every window it was shown in before, and everything else that its test checks there is still checked. A fault of its look in one of those windows alone is not seen any more | UX-046 asks for all eight windows for the main screens only, and for two for every other screen. 95 other screens had more than two, 88 of them all eight, though the width hardly changes their layout, and every change of a bar or a heading that many screens show drew about 100 million bytes of pictures again. The screens that keep all eight are listed, with the reasons, in `IN_EVERY_WINDOW` in `crates/gui/tests/app/pictures.rs` |
 | `firecraft-gui::app`: `editing::the_keyboard_walks_every_state_of_a_change` and `library::the_keyboard_walks_the_history_and_the_dialogs` | The commit "test(gui): draw no more frames than a step needs", 2026-12-27 | Shift+Tab in the window of 1920 points. Tab is still walked there in every state, and has to make the same stops in the same order as at 1280 points in the same state, where both directions are walked, as at 360 and 800 | Nothing is arranged otherwise in the wider window, and each stop is drawn: the two tests ran for more than a minute each. A later difference between the two windows fails the comparison |
+
+## What the keyboard walk accepts
+
+`firecraft-gui::app`, `by_keyboard`, does each action with keys and asks after each key that the
+focus is on something and that its ring is seen (PRD-010, UX-121). It accepts two cases without a
+ring, so that neither is taken for proven more widely than it is.
+
+| Accepted | Why | What is still asked |
+| --- | --- | --- |
+| The focus is on a place: a dialog, a pane, a toolbar, the navigator or the workspace | These are no controls. The focus is there after the control that was pressed is gone, or before Tab was pressed in a dialog; a ring around half the window would say nothing, and Tab goes on from there | The focus is on something. It is a fault when a key takes it off a control that is still drawn and puts it on the workspace |
+| A text of several lines, whose ring is not seen whole | It may be taller than the part that scrolls, which keeps the row of the caret in view instead. `document_files::a_caret_comes_back_into_view_with_whatever_is_done_at_it` checks that | The focus is on the text |

@@ -28,7 +28,7 @@ fn cells(stage: &mut Stage<AppView>) -> Vec<String> {
 
 /// Two days on which documents were read: three days ago those of a project, and today those of
 /// the same project, of a database of the Enterprise edition and of an emulator.
-fn counted() -> (Rig, Stage<AppView>) {
+pub fn counted() -> (Rig, Stage<AppView>) {
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "users");

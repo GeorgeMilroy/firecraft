@@ -40,7 +40,7 @@ pub fn peopled() -> Rig {
 }
 
 /// A query on the people of three connections, of which one was removed since.
-fn saved_for_three(rig: &Rig) {
+pub fn saved_for_three(rig: &Rig) {
     let database = |name: &str| {
         let all = rig.connections();
         let connection = all.iter().find(|it| it.name == name).unwrap();

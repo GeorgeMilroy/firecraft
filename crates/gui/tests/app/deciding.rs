@@ -525,7 +525,7 @@ fn a_change_that_cannot_be_undone_as_things_are_leads_to_an_earlier_one() {
 }
 
 /// `berto` was deleted, and then `chidi`, whose answer was lost.
-fn one_lost(rig: &Rig) -> Stage<AppView> {
+pub fn one_lost(rig: &Rig) -> Stage<AppView> {
     let mut stage = beside(rig, "ada");
     act(rig, &mut stage, "berto", "Delete the document…");
     rig.click(&mut stage, "Button", "Delete the document");

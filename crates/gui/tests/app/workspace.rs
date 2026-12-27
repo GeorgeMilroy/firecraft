@@ -1106,13 +1106,10 @@ fn tabs_that_cannot_be_shown_or_read_say_so() {
     assert!(has(&mut stage, "Button", "Clear tabs and panes"));
 }
 
-#[test]
-fn tabs_that_the_store_did_not_give_are_asked_for_again() {
-    covers!(UI: "UX-024");
-    let rig = stocked();
+/// A window whose tabs of the last time the store did not give.
+pub fn without_tabs(rig: &Rig) -> Stage<AppView> {
     let mut stage = rig.mount(first());
-    collection(&rig, &mut stage, "users");
-    let open = tabs(&mut stage);
+    collection(rig, &mut stage, "users");
     drop(stage);
     let mut stage = rig.mount_waiting(first());
     let is_read = |stage: &mut Stage<AppView>| {
@@ -1139,19 +1136,25 @@ fn tabs_that_the_store_did_not_give_are_asked_for_again() {
     rig.follow(&mut stage);
     assert_eq!(faults.pending(), 0);
     assert!(says(&mut stage, "test.disk_busy"));
-    pictures(&rig, &mut stage, "session-unanswered", true);
-    rig.click(&mut stage, "Button", "Try again");
-    assert_eq!(tabs(&mut stage), open);
-    assert!(!says(&mut stage, "test.disk_busy"));
+    stage
 }
 
 #[test]
-fn a_tab_whose_query_was_not_given_can_ask_for_it_again() {
+fn tabs_that_the_store_did_not_give_are_asked_for_again() {
     covers!(UI: "UX-024");
     let rig = stocked();
-    let mut stage = building(&rig);
-    condition(&rig, &mut stage, "name", "==", "Ada");
-    run(&rig, &mut stage);
+    let mut stage = without_tabs(&rig);
+    pictures(&rig, &mut stage, "session-unanswered", true);
+    rig.click(&mut stage, "Button", "Try again");
+    assert_eq!(tabs(&mut stage), ["Shop, live", "users"]);
+    assert!(!says(&mut stage, "test.disk_busy"));
+}
+
+/// A tab of the last time whose query the store did not give.
+pub fn without_its_query(rig: &Rig) -> Stage<AppView> {
+    let mut stage = building(rig);
+    condition(rig, &mut stage, "name", "==", "Ada");
+    run(rig, &mut stage);
     drop(stage);
     let mut stage = rig.mount_waiting(first());
     for _ in 0..50 {
@@ -1172,7 +1175,15 @@ fn a_tab_whose_query_was_not_given_can_ask_for_it_again() {
         rig.clock.advance(SESSION_PAUSE);
     }
     rig.settle(&mut stage);
-    let _ = asked(&rig);
+    let _ = asked(rig);
+    stage
+}
+
+#[test]
+fn a_tab_whose_query_was_not_given_can_ask_for_it_again() {
+    covers!(UI: "UX-024");
+    let rig = stocked();
+    let mut stage = without_its_query(&rig);
     assert!(says(&mut stage, "Its query could not be read"));
     assert!(says(&mut stage, "test.disk_busy"));
     assert!(!stage.node("Button", "Load").disabled);

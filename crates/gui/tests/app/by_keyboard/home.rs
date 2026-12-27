@@ -1,5 +1,7 @@
 //! Home: the connections, their groups and their credentials.
 
+use std::time::Duration;
+
 use super::*;
 
 /// Opens the menu of what is named `of` and chooses `entry` in it.
@@ -29,7 +31,7 @@ fn is_before(w: &mut Walk, one: &str, other: &str) -> bool {
 
 #[test]
 fn the_connections_of_home() {
-    covers!(UI: "UX-121", "UX-364", "CON-060", "CON-061", "CON-062");
+    covers!(UI: "PRD-010", "UX-121", "UX-364", "CON-060", "CON-061", "CON-062");
     let rig = stocked();
     let mut walk = Walk::begin(&rig, "home");
     let w = &mut walk;
@@ -128,10 +130,13 @@ fn the_connections_of_home() {
         |w| w.button("Remove key and its connections"),
         |w| listed(w, "Analytics") == 0,
     );
+    // Only a test that is made now can say this time.
+    w.rig.clock.advance(Duration::from_secs(120));
+    let now = told_of("Last tested 2025-12-19 00:02 UTC");
     w.does(
         "Action::TestConnection",
         menu("Store", "Test connection"),
-        has("Button", "Test again"),
+        now,
     );
     walk.end();
 }

@@ -179,7 +179,8 @@ impl Network {
         self.state.lock().unwrap().listing_refused = true;
     }
 
-    /// From now on `address` signs in on Google's page and is granted `scopes`.
+    /// From now on `address` signs in on Google's page and is granted `scopes`. An empty one
+    /// stands for an account that Google does not name.
     pub fn signs_in(&self, address: &str, scopes: &[&str]) {
         let mut state = self.state.lock().unwrap();
         address.clone_into(&mut state.address);
@@ -363,6 +364,9 @@ impl Network {
             } else {
                 response(400, r#"{"error":"invalid_token"}"#)
             };
+        }
+        if path == "/tokeninfo" && state.address.is_empty() {
+            return response(200, r#"{"expires_in":3599}"#);
         }
         if path == "/tokeninfo" {
             return response(

@@ -25,7 +25,7 @@ use crate::rig::{PROJECT, Rig, Saved, window};
 use crate::say::{assert_says, enabled, everything, fill, has, says};
 use crate::vault::{PASS, protected, unlock, web};
 
-fn shop(rig: &Rig) -> ConnectionView {
+pub fn shop(rig: &Rig) -> ConnectionView {
     let mut listed = rig.connections().into_iter();
     listed.find(|view| view.name == "Shop, live").unwrap()
 }
@@ -384,7 +384,7 @@ fn a_browser_without_a_network_says_what_works_and_not_to_reload() {
 const OTHER_ACCOUNT: &str = "another@demo-project.iam.gserviceaccount.com";
 
 /// A browser with a passphrase, and the overview of a connection with a key.
-fn with_key() -> (Rig, Stage<AppView>) {
+pub fn with_key() -> (Rig, Stage<AppView>) {
     let rig = web(&protected());
     let mut stage = rig.mount(window(1_280.0, 1_600.0));
     unlock(&rig, &mut stage, PASS);

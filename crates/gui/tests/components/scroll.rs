@@ -8,7 +8,7 @@ use firecraft_gui::keys;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
-use gpui::{Context, Entity, ScrollHandle, Window, div, px};
+use gpui::{Context, Entity, ScrollHandle, Window, div, point, px};
 
 use crate::scene;
 
@@ -258,4 +258,103 @@ fn a_text_that_is_put_in_moves_no_area_but_its_own() {
         // The label above the text may stay out of view.
         assert!(inner > -30.0, "{inner}");
     }
+}
+
+/// A button in an area in an area, both scrolled by parts of a pixel.
+struct Nested {
+    outer: ScrollHandle,
+    inner: ScrollHandle,
+}
+
+impl Render for Nested {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let names = || ["Down".into(), "Across".into()];
+        let content = div()
+            .child(div().h(px(100.0)))
+            .child(Button::new("one", "One"))
+            .child(div().h(px(3_000.0)));
+        let area = ScrollArea::new("inner", names(), content).handle(self.inner.clone());
+        let content = div()
+            .child(div().h(px(300.0)).child(area))
+            .child(div().h(px(3_000.0)));
+        keys::root(
+            div()
+                .size_full()
+                .child(ScrollArea::new("outer", names(), content).handle(self.outer.clone())),
+        )
+    }
+}
+
+/// The place of the area is rounded, and that of what is in it once more, so that a control seems
+/// to be up to two pixels from where it was.
+#[test]
+fn an_area_in_an_area_stays_where_it_is_scrolled_to() {
+    covers!(UI: "UX-085", "UX-121");
+    let mut stage = Setup::new(400.0, 400.0).mount(|_, _| Nested {
+        outer: ScrollHandle::new(),
+        inner: ScrollHandle::new(),
+    });
+    let mut go = |outer: f32, inner: f32, key: &str| {
+        stage.change(|nested, _, cx| {
+            nested.outer.set_offset(point(px(0.0), px(outer)));
+            nested.inner.set_offset(point(px(0.0), px(inner)));
+            cx.notify();
+        });
+        stage.settle();
+        if !key.is_empty() {
+            stage.press(key);
+            stage.settle();
+        }
+        let found = stage.read(|nested| nested.inner.offset().y);
+        assert!((f32::from(found) - inner).abs() < 0.01, "{found} {inner}");
+    };
+    go(-0.49, -0.02, "tab");
+    go(-0.51, -1_200.98, "");
+}
+
+/// Two fields that are far from each other in one area.
+struct Two {
+    area: ScrollHandle,
+    fields: [Entity<TextField>; 2],
+}
+
+impl Render for Two {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let [one, two] = self.fields.clone();
+        let content = div()
+            .child(one)
+            .child(div().h(px(3_000.0)))
+            .child(two)
+            .child(div().h(px(3_000.0)));
+        let names = ["Down".into(), "Across".into()];
+        keys::root(
+            div()
+                .size_full()
+                .child(ScrollArea::new("area", names, content).handle(self.area.clone())),
+        )
+    }
+}
+
+/// The caret of another field is another one, however often each was asked for.
+#[test]
+fn going_to_another_field_shows_it() {
+    covers!(UI: "UX-085", "UX-121");
+    let mut stage = Setup::new(400.0, 400.0).mount(|window, cx| Two {
+        area: ScrollHandle::new(),
+        fields: ["One", "Two"].map(|name| {
+            cx.new(|cx| TextField::new(name, Breaks::Kept, window, cx).code(None, 1_000))
+        }),
+    });
+    stage.press("tab");
+    stage.settle();
+    stage.scroll((200.0, 200.0), (0.0, -1_000.0));
+    stage.settle();
+    let at = |stage: &mut Stage<Two>| f32::from(stage.read(|two| two.area.offset().y));
+    assert!((at(&mut stage) + 1_000.0).abs() < 1.0);
+    stage.change(|two, window, cx| two.fields[1].update(cx, |field, cx| field.focus(window, cx)));
+    stage.settle();
+    let field = stage.node("MultilineTextInput", "Two");
+    // The caret is in its first row.
+    let [_, top, ..] = field.bounds.expect("it is drawn");
+    assert!((0.0..380.0).contains(&top), "{field:?}");
 }

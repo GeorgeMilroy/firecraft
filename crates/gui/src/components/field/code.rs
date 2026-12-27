@@ -26,7 +26,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::places::{Places, Told, hints_of, is_below, said};
-use super::rows::{Part, parts};
+use super::rows::{Face, Part, parts};
 use super::{Edit, TextField, ends_line, field_is_dragged, follow_pointer};
 use crate::components::reveal;
 use crate::components::value::Value as Color;
@@ -293,6 +293,24 @@ impl TextField {
         code.is_some_and(|code| code.places.longest(&self.text) > LONGEST_ROW)
     }
 
+    /// Measures its characters in the font of the element that is laid out.
+    fn measure(&mut self, window: &Window) {
+        let Some(code) = &mut self.code else {
+            return;
+        };
+        let style = window.text_style();
+        let face = Face {
+            system: Rc::clone(window.text_system()),
+            plain: plain_run(window),
+            size: style.font_size.to_pixels(window.rem_size()),
+            digit: digit(window),
+        };
+        if code.places.widths.set(face) {
+            code.places.forget_rows();
+            code.laid.get_mut().clear();
+        }
+    }
+
     fn wraps(&self) -> bool {
         self.code.as_ref().is_some_and(|code| code.wrap) || self.must_wrap()
     }
@@ -415,7 +433,15 @@ impl TextField {
         let markers = self.code.as_ref().and_then(|code| code.markers.as_ref());
         let laid = Rc::new(Laid {
             columns,
-            parts: parts(line, columns, |c| self.shown_char(c)),
+            parts: parts(
+                line,
+                columns,
+                |c| self.shown_char(c),
+                |c| {
+                    let code = self.code.as_ref();
+                    code.map_or(1, |code| code.places.widths.of(c))
+                },
+            ),
             tokens: markers.map_or_else(Vec::new, |markers| lex_line(&text, markers)),
             text,
         });
@@ -457,6 +483,7 @@ impl TextField {
         which: impl FnOnce(&Laid, &Drawn<'_>) -> usize,
     ) -> Option<Row> {
         let line = self.drawn_line(number, columns)?;
+        let widths = &self.code.as_ref()?.places.widths;
         let laid = self.laid(number, line.text, columns);
         let at = which(&laid, &line).min(laid.last());
         let part = laid.parts.get(at)?;
@@ -467,7 +494,7 @@ impl TextField {
             from: line.place.start.saturating_add(part.from),
             to: line.place.start.saturating_add(part.to),
             last,
-            hinted: last && is_below(text, line.hint.as_deref(), columns),
+            hinted: last && is_below(text, line.hint.as_deref(), columns, widths),
         })
     }
 
@@ -677,7 +704,7 @@ impl TextField {
     clippy::as_conversions,
     reason = "a row of a text, which is counted in points on the screen"
 )]
-fn whole(number: f32) -> usize {
+pub(super) fn whole(number: f32) -> usize {
     number as usize
 }
 
@@ -706,18 +733,24 @@ fn columns_in(width: f32, digit: f32, theme: &Theme) -> usize {
     whole(((width - f32::from(theme.mark)) / digit.max(1.0)).max(1.0))
 }
 
-/// The width of a digit in the text of the element, in which every character that is not wide is
-/// as wide.
-fn digit(window: &Window) -> f32 {
+/// A run of one byte in the text of the element.
+fn plain_run(window: &Window) -> TextRun {
     let style = window.text_style();
-    let run = TextRun {
+    TextRun {
         len: 1,
         font: style.font(),
         color: style.color,
         background_color: None,
         underline: None,
         strikethrough: None,
-    };
+    }
+}
+
+/// The width of a digit in the text of the element, in which every character that is not wide is
+/// as wide.
+fn digit(window: &Window) -> f32 {
+    let style = window.text_style();
+    let run = plain_run(window);
     let size = style.font_size.to_pixels(window.rem_size());
     let line = window
         .text_system()
@@ -790,6 +823,9 @@ impl Element for Lines {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
+        if self.0.read(cx).wraps() {
+            self.0.update(cx, |field, _| field.measure(window));
+        }
         let field = self.0.read(cx);
         let prose = field.code.as_ref().is_some_and(|code| code.prose);
         let least = if prose { LEAST_OF_PROSE } else { LEAST };
@@ -974,7 +1010,12 @@ impl Element for Lines {
                 let last_row = row.saturating_add(laid.last());
                 let end = laid.parts.last();
                 let end = end.and_then(|end| line.get(end.from..end.to));
-                let below = is_below(end.unwrap_or_default(), Some(&hint), columns);
+                let below = is_below(
+                    end.unwrap_or_default(),
+                    Some(&hint),
+                    columns,
+                    &code.places.widths,
+                );
                 let at = last_row.saturating_add(usize::from(below));
                 behind.push((at, last_row, inert(&hint)));
                 // Its row is empty for the pointer and for the selection.

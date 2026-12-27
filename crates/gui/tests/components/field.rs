@@ -50,6 +50,45 @@ fn form_of(breaks: Breaks, setup: Setup, make: impl FnOnce(TextField) -> TextFie
     stage
 }
 
+/// Three emoji that are joined to one letter.
+const FAMILY: &str = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+
+/// A field of code that wraps, with `text` in it.
+fn wrapped(text: &str) -> Stage<Form> {
+    let mut stage = form_of(Breaks::Kept, Setup::new(320.0, 400.0), |field| {
+        field.code(None, 100_000).text(text.to_owned())
+    });
+    stage.change(|form, _, cx| form.field.update(cx, |field, cx| field.set_wrap(true, cx)));
+    stage.settle();
+    stage
+}
+
+fn bounds_of(stage: &mut Stage<Form>) -> [f32; 4] {
+    let node = stage.tree().find("MultilineTextInput", "Path").cloned();
+    let bounds = node.and_then(|node| node.bounds);
+    bounds.unwrap_or_default()
+}
+
+/// A row ends where the room does, however many characters are joined to a letter and however
+/// wide the font draws them.
+#[test]
+fn a_row_ends_where_the_room_does() {
+    covers!(UI: "UX-216");
+    for text in [FAMILY, "\u{416}\u{428}\u{42e}", "\u{2460}\u{2461}"] {
+        let mut stage = wrapped(&text.repeat(60));
+        let [_, top, right, bottom] = bounds_of(&mut stage);
+        assert!(bottom - top > 100.0, "{text} takes more than a row");
+        // A row that is cut is drawn up to where the padding begins; one that fits ends before.
+        let picture = stage.picture();
+        let ground = picture.get_pixel((right - 6.0) as u32, (top + 8.0) as u32);
+        let is_cut = ((top + 8.0) as u32..(top + 100.0) as u32).any(|y| {
+            let mut end = (right - 12.0) as u32..(right - 9.0) as u32;
+            end.any(|x| picture.get_pixel(x, y) != ground)
+        });
+        assert!(!is_cut, "a row of {text} is cut");
+    }
+}
+
 fn value(stage: &mut Stage<Form>) -> String {
     stage.change(|form, _, cx| form.field.read(cx).value().to_owned())
 }

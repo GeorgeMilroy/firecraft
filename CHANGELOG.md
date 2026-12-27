@@ -1055,6 +1055,8 @@ All notable changes to FireCraft are recorded here. The format follows
   a page above it asks for a smaller page or fewer fields. Before, both asked for something else.
 - JSON without line breaks that is pasted into the editor of a document no longer makes the window
   stand still: while a line is longer than 16 KiB, long lines go on in the next row.
+- A wrapped text of emoji, Cyrillic, Hindi, Thai and other scripts that the font for code does not have
+  shows all of each row. The end of a row could be outside of the editor.
 - A text of several lines stays where it is scrolled to, wherever the caret stands. It went back to
   the caret at once. Any key that moves the caret or changes the text brings the caret back into
   view.

@@ -9,7 +9,7 @@ use firecraft_model::outside::ELLIPSIS;
 use firecraft_ui_core::data_views::json::Hint;
 use gpui::SharedString;
 
-use super::rows::{columns_of, count, parts};
+use super::rows::{Widths, columns_of, count, parts};
 
 /// For how many widths the rows are kept: the layout asks for more than one in a frame.
 const WIDTHS: usize = 2;
@@ -31,6 +31,8 @@ pub(super) struct Places {
     /// How long the longest line is.
     longest: OnceCell<usize>,
     rows: RefCell<Vec<Rows>>,
+    /// How wide the characters are.
+    pub widths: Widths,
 }
 
 fn starts_of(text: &str) -> Vec<usize> {
@@ -71,24 +73,29 @@ pub(super) fn said(hints: &[Hint]) -> Option<String> {
 }
 
 /// Whether what stands behind a line, whose last row is `last`, has a row of its own below it.
-pub(super) fn is_below(last: &str, hint: Option<&str>, columns: Option<usize>) -> bool {
+pub(super) fn is_below(
+    last: &str,
+    hint: Option<&str>,
+    columns: Option<usize>,
+    widths: &Widths,
+) -> bool {
     /// What is between the two.
     const BETWEEN: usize = 2;
     let Some((hint, columns)) = hint.zip(columns) else {
         return false;
     };
-    let taken = columns_of(last).saturating_add(BETWEEN);
-    taken.saturating_add(columns_of(hint)) > columns
+    let of = |text: &str| columns_of(text, |c| widths.of(c));
+    of(last).saturating_add(BETWEEN).saturating_add(of(hint)) > columns
 }
 
 /// How many rows `line` takes with the `hints` of it.
-fn rows_of(line: &str, hints: &[Hint], columns: usize) -> usize {
+fn rows_of(line: &str, hints: &[Hint], columns: usize, widths: &Widths) -> usize {
     let Some(hint) = said(hints) else {
-        return count(line, Some(columns));
+        return count(line, Some(columns), |c| widths.of(c));
     };
-    let parts = parts(line, Some(columns), |c| c);
+    let parts = parts(line, Some(columns), |c| c, |c| widths.of(c));
     let last = parts.last().and_then(|last| line.get(last.from..last.to));
-    let below = is_below(last.unwrap_or_default(), Some(&hint), Some(columns));
+    let below = is_below(last.unwrap_or_default(), Some(&hint), Some(columns), widths);
     parts.len().saturating_add(usize::from(below))
 }
 
@@ -143,7 +150,7 @@ impl Places {
             let here = hints.iter().take_while(|hint| hint.line <= at).count();
             let (of_line, others) = hints.split_at_checked(here).unwrap_or_default();
             hints = others;
-            row = row.saturating_add(rows_of(line, of_line, columns));
+            row = row.saturating_add(rows_of(line, of_line, columns, &self.widths));
             first.push(row);
         }
         let first = Rc::new(first);
@@ -195,7 +202,10 @@ impl Places {
 
     /// The text is another one.
     pub fn forget(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            widths: std::mem::take(&mut self.widths),
+            ..Self::default()
+        };
     }
 
     /// What stands behind the lines is another.
@@ -242,7 +252,7 @@ impl Places {
             let lines = changed.unwrap_or_default().split('\n');
             let mut firsts = Vec::with_capacity(added.saturating_add(1));
             for line in lines.take(added.saturating_add(1)) {
-                row = row.saturating_add(rows_of(line, &[], rows.columns));
+                row = row.saturating_add(rows_of(line, &[], rows.columns, &self.widths));
                 firsts.push(row);
             }
             held.splice(first.saturating_add(1)..last.saturating_add(2), firsts);

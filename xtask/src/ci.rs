@@ -9,7 +9,8 @@
 //! smoke tests against that build (QA-053) and the desktop app's self-test against its release
 //! binary (PRD-002). The trace comes after every row that writes a test report, so that it judges
 //! every proof of this run; the supply-chain check, which fetches the advisory database, comes
-//! last, and fails when it cannot fetch it.
+//! last, for the workspace and for the fuzz targets' own lock file, and fails when it cannot fetch
+//! it.
 //!
 //! Every check runs, and every failure is reported; `--fail-fast` stops at the first one instead.
 //!
@@ -265,6 +266,23 @@ const CHECKS: &[Check] = &[
         action: Action::CargoTool {
             tool: "deny",
             args: &["deny", "--locked", "check"],
+        },
+    },
+    Check {
+        // The fuzz targets have a workspace and a lock file of their own, which the row above does
+        // not read. Only the lock file is judged, by the same `deny.toml`: the targets need a
+        // nightly toolchain to be built, and no row builds them.
+        name: "fuzz lock",
+        requirement: "SEC-080",
+        action: Action::CargoTool {
+            tool: "deny",
+            args: &[
+                "deny",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
+                "--locked",
+                "check",
+            ],
         },
     },
 ];
@@ -793,6 +811,7 @@ mod tests {
                 "desktop",
                 "trace",
                 "dependencies",
+                "fuzz lock",
             ]
         );
     }

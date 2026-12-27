@@ -2,13 +2,14 @@
 //!
 //! No other machine runs the checks (ADR-0020), so the `CHECKS` table of `cargo xtask ci`
 //! (`xtask/src/ci.rs`) is what decides which run at all. This rule asks for the rows QA-042 lists:
-//! `dependencies` running `cargo deny check` (advisories, licenses and sources, SEC-080),
+//! `dependencies` running `cargo deny check` (advisories, licenses and sources, SEC-080), and
+//! `fuzz lock` running it for the lock file of the fuzz targets,
 //! `secrets` (SEC-086), `clippy` (SEC-088) and `tests`, which runs the whole test suite and so the
 //! tests of the egress allow list (SEC-020) and of log redaction (SEC-040).
 //!
 //! `cargo deny check` fetches the advisory database on every run and fails when it cannot, so that
 //! a push is never judged by an old copy, and without an argument after `check` it checks all it
-//! knows. The row therefore passes exactly [`DENY_ARGS`]: an option could keep it from fetching
+//! knows. Each of the two rows therefore passes exactly what [`DENY_ARGS`] gives: an option could keep it from fetching
 //! (`--offline`), name another configuration or leave a crate out, and an argument after `check`
 //! narrows what is checked.
 //!
@@ -29,8 +30,20 @@ use crate::repo;
 const CI_SOURCE: &str = "xtask/src/ci.rs";
 const ID: &str = "QA-042";
 
-/// What the `dependencies` row passes to cargo, no more and no less.
-const DENY_ARGS: &[&str] = &["deny", "--locked", "check"];
+/// What each row of cargo-deny passes to cargo, no more and no less.
+const DENY_ARGS: &[(&str, &[&str])] = &[
+    ("dependencies", &["deny", "--locked", "check"]),
+    (
+        "fuzz lock",
+        &[
+            "deny",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+            "--locked",
+            "check",
+        ],
+    ),
+];
 
 /// A row that `cargo xtask ci` must have: its name, what it is for, and words its action must
 /// contain.
@@ -45,6 +58,11 @@ const ROWS: &[Row] = &[
     Row {
         name: "dependencies",
         covers: "dependency advisories, licenses and sources (SEC-080) with `cargo deny check`",
+        action: &["deny", "check"],
+    },
+    Row {
+        name: "fuzz lock",
+        covers: "the same for the lock file of the fuzz targets (SEC-080)",
         action: &["deny", "check"],
     },
     Row {
@@ -209,18 +227,19 @@ fn check(source: &str) -> Vec<Finding> {
                 ),
             ));
         }
-        if let Some(row) = row.filter(|row| runs && row.name == "dependencies")
-            && row.arguments != DENY_ARGS
+        let exact = DENY_ARGS.iter().find(|(name, _)| *name == required.name);
+        if let (true, Some(row), Some((name, args))) = (runs, row, exact)
+            && row.arguments != *args
         {
             out.push(finding(
                 CI_SOURCE,
                 line,
                 ID,
                 format!(
-                    "the `dependencies` row runs `cargo {}`; it must run exactly `cargo {}`, which \
+                    "the `{name}` row runs `cargo {}`; it must run exactly `cargo {}`, which \
                      fetches the advisory database, or fails, and checks everything",
                     row.arguments.join(" "),
-                    DENY_ARGS.join(" ")
+                    args.join(" ")
                 ),
             ));
         }
@@ -262,6 +281,14 @@ const CHECKS: &[Check] = &[
             args: &["deny", "--locked", "check"],
         },
     },
+    Check {
+        name: "fuzz lock",
+        requirement: "SEC-080",
+        action: Action::CargoTool {
+            tool: "deny",
+            args: &["deny", "--manifest-path", "fuzz/Cargo.toml", "--locked", "check"],
+        },
+    },
 ];
 "#;
 
@@ -289,6 +316,10 @@ const CHECKS: &[Check] = &[
             (
                 "dependencies",
                 "dependency advisories, licenses and sources (SEC-080) with `cargo deny check`",
+            ),
+            (
+                "fuzz lock",
+                "the same for the lock file of the fuzz targets (SEC-080)",
             ),
         ] {
             let renamed = mutated(&format!("name: \"{row}\""), "name: \"other\"");
@@ -352,6 +383,18 @@ const CHECKS: &[Check] = &[
             let found = mutated(args, narrowed);
             assert_eq!(found.len(), 1, "{narrowed}: {found:?}");
             assert!(found[0].contains("it must run exactly"), "{found:?}");
+        }
+        // The fuzz targets' row, narrowed, or pointed at the workspace that is checked already.
+        for (from, to) in [
+            (
+                "\"fuzz/Cargo.toml\", \"--locked\", \"check\"",
+                "\"fuzz/Cargo.toml\", \"--locked\", \"check\", \"bans\"",
+            ),
+            ("\"fuzz/Cargo.toml\"", "\"Cargo.toml\""),
+        ] {
+            let found = mutated(from, to);
+            assert_eq!(found.len(), 1, "{to}: {found:?}");
+            assert!(found[0].contains("the `fuzz lock` row runs"), "{found:?}");
         }
     }
 

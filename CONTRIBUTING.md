@@ -167,12 +167,15 @@ their folder.
 
 By hand only: `cargo xtask coverage` needs cargo-llvm-cov 0.9.4; the fuzz targets need cargo-fuzz
 0.13.2 and the toolchain `nightly-2026-12-15`
-(`cargo +nightly-2026-12-15 fuzz run --fuzz-dir fuzz <target>`).
+(`cargo +nightly-2026-12-15 fuzz run --fuzz-dir fuzz <target>`). The gate checks their lock file and
+does not build them. When a dependency of a crate they use changes, renew it with
+`cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1`, which changes only what has to.
 
 ### Looking for updates
 
 Nothing proposes updates by itself. Look for them at least before a stage is closed, and whenever the
-dependency check reports an advisory: `cargo deny check` for advisories and yanked versions,
+dependency check reports an advisory: `cargo deny check` for advisories and yanked versions (and
+`cargo deny --manifest-path fuzz/Cargo.toml --locked check` for the fuzz targets' own lock file),
 `cargo update --dry-run --verbose` for newer versions within and beyond what `Cargo.toml` allows, and
 the release pages of the tools above. An update is a change like any other (SEC-081, SEC-082).
 

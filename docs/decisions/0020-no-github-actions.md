@@ -38,7 +38,8 @@ tag.
   WebDriver is installed. `--strict` allows neither.
 - The gate's row `dependencies` fetches the advisory database on every run and fails when it cannot,
   so a push is never judged by an old copy. The options that would stop it from fetching are refused
-  (QA-042).
+  (QA-042). The row `fuzz lock` does the same for `fuzz/Cargo.lock`, which the fuzz targets have of
+  their own.
 - Updates are looked for by hand, at least before each stage is closed and whenever the gate reports
   an advisory: `cargo deny check` names advisories, yanked and duplicate versions;
   `cargo update --dry-run --verbose` lists what newer versions exist, without changing anything. The
@@ -69,6 +70,7 @@ hand, nothing shows any of these:
 | Coverage figures | `cargo xtask coverage`, with `cargo-llvm-cov` installed |
 | The daily advisory check | The gate checks before each push. Between pushes, an advisory is noticed only when someone runs `cargo deny check` |
 | Fuzzing every night | `cargo +nightly-2026-12-15 fuzz run --fuzz-dir fuzz <target>`, with `cargo-fuzz` and that toolchain. Nobody runs it on a schedule. The ordinary tests still run the same harnesses over the saved inputs |
+| That the fuzz targets still build | The same command. No row of the gate builds them, because they need the nightly toolchain; a change that breaks one is noticed only then |
 | The cross-origin canary every night | `cargo xtask canary` |
 | The dry run of the packaging and the rehearsal of the comparison of digests on every commit | `cargo xtask package` with its subcommands, for the machine's own system |
 | That the gate passes on a clean machine | A fresh clone, or another machine |

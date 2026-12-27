@@ -14,6 +14,8 @@
     reason = "test code; a failed assumption fails the test"
 )]
 
+mod jump;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,6 +45,7 @@ use firecraft_testkit::standins::signin::{
     CLIENT_ID, CLIENT_SECRET, EMAIL, RefreshAnswer, RevokeAnswer, SUBJECT, SignInDesk,
 };
 use firecraft_testkit::standins::{assert_only_allowed_hosts, assert_only_allowed_names};
+use jump::jump_once;
 use serde_json::{Value, json};
 
 const NOW_MS: i64 = 1_798_200_000_000;
@@ -182,12 +185,10 @@ fn clock() -> FakeClock {
     FakeClock::new(UtcTime::from_millis_since_epoch(NOW_MS))
 }
 
-/// Runs `id` while letting the fake `clock` jump: every tenth of a second of real time, the clock
-/// moves on to the deadline of its nearest sleep, so that the ten seconds of a revocation pass
-/// at once while the real loopback I/O goes on as it is.
+/// Runs `id` with the clock standing still: no time limit can pass before an answer that is on its
+/// way.
 async fn run_confirmed(
     engine: &Engine,
-    clock: &FakeClock,
     id: &str,
     params: Value,
     confirm: Option<&str>,
@@ -195,33 +196,20 @@ async fn run_confirmed(
     let options = Options {
         confirm: confirm.map(str::to_owned),
     };
-    let mut invocation = engine
+    engine
         .by(Caller::Interface)
-        .invoke_with(id, &params, options);
-    let jumping = async {
-        loop {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Some(nearest) = clock.nearest_sleeper()
-                && nearest <= Duration::from_secs(10)
-            {
-                clock.advance(nearest);
-            }
-        }
-    };
-    tokio::select! {
-        outcome = invocation.outcome() => outcome,
-        () = jumping => unreachable!("the clock jumps for as long as it is polled"),
-    }
+        .invoke_with(id, &params, options)
+        .outcome()
+        .await
 }
 
-async fn run(engine: &Engine, clock: &FakeClock, id: &str, params: Value) -> Result<Value, Error> {
-    run_confirmed(engine, clock, id, params, None).await
+async fn run(engine: &Engine, id: &str, params: Value) -> Result<Value, Error> {
+    run_confirmed(engine, id, params, None).await
 }
 
-async fn set_client(engine: &Engine, clock: &FakeClock) {
+async fn set_client(engine: &Engine) {
     run(
         engine,
-        clock,
         "connections.google_client.set",
         json!({ "name": "Stand-in", "client_id": CLIENT_ID, "secret": CLIENT_SECRET }),
     )
@@ -230,14 +218,13 @@ async fn set_client(engine: &Engine, clock: &FakeClock) {
 }
 
 /// Signs in and keeps the account; returns its ID.
-async fn keep_account(engine: &Engine, clock: &FakeClock) -> String {
-    let signed = run(engine, clock, "connections.add_google", json!({}))
+async fn keep_account(engine: &Engine) -> String {
+    let signed = run(engine, "connections.add_google", json!({}))
         .await
         .unwrap();
     assert_eq!(signed["outcome"], "decision_needed", "{signed}");
     let kept = run(
         engine,
-        clock,
         "connections.answer_sign_in",
         json!({ "decision": signed["decision"]["id"], "answer": "keep" }),
     )
@@ -264,8 +251,8 @@ async fn an_account_is_kept_its_projects_listed_and_one_added() {
     let folder = Folder::new();
     let clock = clock();
     let engine = engine(&folder, &google, &clock);
-    set_client(&engine, &clock).await;
-    let account = keep_account(&engine, &clock).await;
+    set_client(&engine).await;
+    let account = keep_account(&engine).await;
     assert_eq!(folder.stored("credentials"), 2);
     assert!(!folder.holds(CLIENT_SECRET.as_bytes()));
     for token in google.desk.live_refresh_tokens() {
@@ -273,14 +260,9 @@ async fn an_account_is_kept_its_projects_listed_and_one_added() {
     }
 
     let before = folder.snapshot();
-    let listed = run(
-        &engine,
-        &clock,
-        "projects.list",
-        json!({ "account": account }),
-    )
-    .await
-    .unwrap();
+    let listed = run(&engine, "projects.list", json!({ "account": account }))
+        .await
+        .unwrap();
     assert_eq!(folder.snapshot(), before);
     // An account's listing names no quota project (CON-024).
     let listing = google.record.entries();
@@ -305,7 +287,6 @@ async fn an_account_is_kept_its_projects_listed_and_one_added() {
 
     let added = run(
         &engine,
-        &clock,
         "connections.add_project",
         json!({ "account": account, "project_id": project, "environment": "development" }),
     )
@@ -320,14 +301,9 @@ async fn an_account_is_kept_its_projects_listed_and_one_added() {
         .collect();
     assert!(outcomes.contains(&"reachable"), "{outcomes:?}");
     assert!(outcomes.contains(&"not_granted"), "{outcomes:?}");
-    let listed = run(
-        &engine,
-        &clock,
-        "projects.list",
-        json!({ "account": account }),
-    )
-    .await
-    .unwrap();
+    let listed = run(&engine, "projects.list", json!({ "account": account }))
+        .await
+        .unwrap();
     assert_eq!(listed["projects"][0]["added"], true);
     assert!(!google.apis.received().is_empty());
     check_egress(&google.record.entries());
@@ -341,13 +317,12 @@ async fn a_declined_account_is_neither_kept_nor_revoked() {
     let folder = Folder::new();
     let clock = clock();
     let engine = engine(&folder, &google, &clock);
-    set_client(&engine, &clock).await;
-    let signed = run(&engine, &clock, "connections.add_google", json!({}))
+    set_client(&engine).await;
+    let signed = run(&engine, "connections.add_google", json!({}))
         .await
         .unwrap();
     let declined = run(
         &engine,
-        &clock,
         "connections.answer_sign_in",
         json!({ "decision": signed["decision"]["id"], "answer": "decline" }),
     )
@@ -369,34 +344,24 @@ async fn a_restart_then_a_renewal_that_rotates() {
     let clock = clock();
     let account = {
         let engine = engine(&folder, &google, &clock);
-        set_client(&engine, &clock).await;
-        keep_account(&engine, &clock).await
+        set_client(&engine).await;
+        keep_account(&engine).await
     };
     google
         .desk
         .answer_refreshes_with(RefreshAnswer::TokenAndRefreshToken);
     {
         let engine = engine(&folder, &google, &clock);
-        run(
-            &engine,
-            &clock,
-            "projects.list",
-            json!({ "account": account }),
-        )
-        .await
-        .unwrap();
+        run(&engine, "projects.list", json!({ "account": account }))
+            .await
+            .unwrap();
     }
     google.desk.answer_refreshes_with(RefreshAnswer::Token);
     let live = google.desk.live_refresh_tokens();
     let engine = engine(&folder, &google, &clock);
-    let listed = run(
-        &engine,
-        &clock,
-        "projects.list",
-        json!({ "account": account }),
-    )
-    .await
-    .unwrap();
+    let listed = run(&engine, "projects.list", json!({ "account": account }))
+        .await
+        .unwrap();
     assert!(!listed["projects"].as_array().unwrap().is_empty());
     // The refresh token that worked is the one the stand-in holds now.
     assert_eq!(google.desk.live_refresh_tokens(), live);
@@ -411,11 +376,11 @@ async fn a_hostile_browser_is_counted() {
     let folder = Folder::new();
     let clock = clock();
     let engine = engine(&folder, &google, &clock);
-    set_client(&engine, &clock).await;
+    set_client(&engine).await;
     google
         .browser
         .send_first(&[Hostile::OtherState, Hostile::CodeWithoutState]);
-    let signed = run(&engine, &clock, "connections.add_google", json!({}))
+    let signed = run(&engine, "connections.add_google", json!({}))
         .await
         .unwrap();
     assert_eq!(signed["outcome"], "decision_needed", "{signed}");
@@ -431,14 +396,13 @@ async fn signing_in_again_as_another_account() {
     let folder = Folder::new();
     let clock = clock();
     let engine = engine(&folder, &google, &clock);
-    set_client(&engine, &clock).await;
-    let account = keep_account(&engine, &clock).await;
+    set_client(&engine).await;
+    let account = keep_account(&engine).await;
     google
         .desk
         .sign_in_as("100000000000000000009", "someone.else@example.com");
     let other = run(
         &engine,
-        &clock,
         "connections.add_google",
         json!({ "account": account }),
     )
@@ -451,7 +415,6 @@ async fn signing_in_again_as_another_account() {
     google.desk.sign_in_as(SUBJECT, EMAIL);
     let again = run(
         &engine,
-        &clock,
         "connections.add_google",
         json!({ "account": account }),
     )
@@ -468,9 +431,9 @@ async fn granting_one_more_scope() {
     let folder = Folder::new();
     let clock = clock();
     let engine = engine(&folder, &google, &clock);
-    set_client(&engine, &clock).await;
+    set_client(&engine).await;
     google.desk.grant_only(&["openid", "email", PROJECTS]);
-    let account = keep_account(&engine, &clock).await;
+    let account = keep_account(&engine).await;
     google.desk.grant_only(&[
         "openid",
         "email",
@@ -479,7 +442,6 @@ async fn granting_one_more_scope() {
     ]);
     let granted = run(
         &engine,
-        &clock,
         "connections.grant_scopes",
         json!({ "account": account, "service": "firestore" }),
     )
@@ -510,17 +472,22 @@ async fn signing_out_with_a_revocation_that_answers_refuses_or_never_answers() {
         let folder = Folder::new();
         let clock = clock();
         let engine = engine(&folder, &google, &clock);
-        set_client(&engine, &clock).await;
-        let account = keep_account(&engine, &clock).await;
+        set_client(&engine).await;
+        let account = keep_account(&engine).await;
         google.desk.answer_revocations_with(answer);
-        let out = run_confirmed(
+        let signing_out = run_confirmed(
             &engine,
-            &clock,
             "connections.remove_credential",
             json!({ "account": account }),
             Some(EMAIL),
-        )
-        .await
+        );
+        // The ten seconds pass only for the revocation that gets no answer, once it has arrived.
+        let out = if answer == RevokeAnswer::NoAnswer {
+            let arrived = || google.desk.withheld_revocations() == 1;
+            jump_once(&clock, Duration::from_secs(10), arrived, signing_out).await
+        } else {
+            signing_out.await
+        }
         .unwrap();
         assert_eq!(out["revocation"], expected, "{answer:?}");
         assert_eq!(out["manual_page"].is_string(), expected != "confirmed");
@@ -529,14 +496,9 @@ async fn signing_out_with_a_revocation_that_answers_refuses_or_never_answers() {
             google.desk.revocations(),
             usize::from(answer == RevokeAnswer::AsGoogle)
         );
-        let accounts = run(
-            &engine,
-            &clock,
-            "connections.google_account.list",
-            json!({}),
-        )
-        .await
-        .unwrap();
+        let accounts = run(&engine, "connections.google_account.list", json!({}))
+            .await
+            .unwrap();
         assert_eq!(accounts["accounts"], json!([]));
         check_egress(&google.record.entries());
         drop(google.oauth);

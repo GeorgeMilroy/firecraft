@@ -149,6 +149,17 @@ impl StandInBrowser {
         self.script().fails = true;
     }
 
+    /// How many of the addresses opened have been followed to their end: every request the script
+    /// has for them was sent, and the listener's answer to each was read. It does not wait.
+    #[must_use]
+    pub fn finished(&self) -> usize {
+        let visits = self.visits.0.lock();
+        visits
+            .unwrap_or_else(PoisonError::into_inner)
+            .finished
+            .len()
+    }
+
     /// Waits until every address opened so far has been followed to its end, and gives what
     /// each led to, in order.
     #[must_use]

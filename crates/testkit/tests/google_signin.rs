@@ -12,6 +12,8 @@
     reason = "test code; a failed assumption fails the test"
 )]
 
+mod jump;
+
 use std::time::Duration;
 
 use firecraft_auth::google::{
@@ -34,25 +36,8 @@ use firecraft_testkit::standins::signin::{
     self, CLIENT_ID, CLIENT_SECRET, CodeAnswer, EMAIL, RefreshAnswer, RevokeAnswer, SUBJECT,
 };
 use firecraft_testkit::standins::{assert_only_allowed_hosts, assert_only_allowed_names};
+use jump::jump_once;
 use sha2::{Digest as _, Sha256};
-
-/// Runs `work` while letting the fake `clock` jump: every tenth of a second of real time, the
-/// clock moves on to the deadline of its nearest sleep, so that five minutes pass at once while
-/// the real loopback I/O of `work` goes on as it is.
-async fn with_jumping_clock<T>(clock: &FakeClock, work: impl Future<Output = T>) -> T {
-    let jumping = async {
-        loop {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Some(nearest) = clock.nearest_sleeper() {
-                clock.advance(nearest);
-            }
-        }
-    };
-    tokio::select! {
-        output = work => output,
-        () = jumping => unreachable!("the clock jumps for as long as it is polled"),
-    }
-}
 
 struct Rig {
     oauth: OAuth,
@@ -294,10 +279,21 @@ async fn with_no_answer_the_wait_ends_after_five_minutes_of_the_test_clock() {
     rig.browser.reply_with(Reply::Nothing);
     rig.browser.send_first(&[Hostile::OtherState]);
     let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_800_000_000_000));
-    let failure =
-        failure(with_jumping_clock(&clock, rig.sign_in_with(&clock, SignInMode::First)).await);
+    // The five minutes pass once the browser has sent all it will, and read the answer to it.
+    let ended = jump_once(
+        &clock,
+        Duration::from_secs(5 * 60),
+        || rig.browser.finished() == 1,
+        rig.sign_in_with(&clock, SignInMode::First),
+    )
+    .await;
+    let failure = failure(ended);
     assert!(matches!(failure.kind, SignInFailureKind::TimedOut));
     assert_eq!(failure.unexpected_requests, 1);
+    assert_eq!(
+        rig.visit().hostile_statuses,
+        [(Hostile::OtherState, Some(400))]
+    );
     assert!(rig.oauth.received().is_empty());
 }
 
@@ -418,7 +414,13 @@ async fn revocation_is_confirmed_only_by_a_200_and_a_silent_endpoint_does_not_ho
     let started = std::time::Instant::now();
     let clock = FakeClock::new(UtcTime::from_millis_since_epoch(0));
     assert_eq!(
-        with_jumping_clock(&clock, revoke(&rig.http, &clock, token)).await,
+        jump_once(
+            &clock,
+            Duration::from_secs(10),
+            || desk.withheld_revocations() == 1,
+            revoke(&rig.http, &clock, token),
+        )
+        .await,
         RevocationOutcome::NotConfirmed
     );
     assert!(started.elapsed() < Duration::from_secs(5));

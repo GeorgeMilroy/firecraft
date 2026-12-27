@@ -136,6 +136,8 @@ pub(crate) struct Desk {
     code_answer: CodeAnswer,
     refresh_answer: RefreshAnswer,
     revoke_answer: RevokeAnswer,
+    /// The revocations left without an answer ([`RevokeAnswer::NoAnswer`]).
+    withheld: usize,
     issued: u64,
     /// What Google's page served over HTTP read from each address it was shown, in order.
     pages: Vec<Result<Authorization, PageRefusal>>,
@@ -154,6 +156,7 @@ impl Desk {
             code_answer: CodeAnswer::Tokens,
             refresh_answer: RefreshAnswer::Token,
             revoke_answer: RevokeAnswer::AsGoogle,
+            withheld: 0,
             issued: 0,
             pages: Vec::new(),
         }
@@ -258,6 +261,14 @@ impl SignInDesk {
     #[must_use]
     pub fn revocations(&self) -> usize {
         self.lock().revoked
+    }
+
+    /// How many revocations arrived and get no answer ([`RevokeAnswer::NoAnswer`]). A request
+    /// counts once that is settled for it: what [`SignInDesk::answer_revocations_with`] says
+    /// afterwards does not change it.
+    #[must_use]
+    pub fn withheld_revocations(&self) -> usize {
+        self.lock().withheld
     }
 
     /// What Google's page, served over HTTP to a program's stand-in browser ([`page_answer`]),
@@ -626,7 +637,10 @@ pub(crate) fn revoke_answer(desk: &Mutex<Desk>, form: &[(String, String)]) -> An
         .map(|(_, value)| value.as_str())
         .filter(|token| !token.is_empty());
     match desk.revoke_answer {
-        RevokeAnswer::NoAnswer => return recorded::revoked().after(Duration::from_secs(60)),
+        RevokeAnswer::NoAnswer => {
+            desk.withheld = desk.withheld.saturating_add(1);
+            return recorded::revoked().after(Duration::from_secs(60));
+        }
         RevokeAnswer::InvalidToken => return recorded::invalid_token(),
         RevokeAnswer::AsGoogle => {}
     }

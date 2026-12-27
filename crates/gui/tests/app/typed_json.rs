@@ -276,6 +276,24 @@ fn a_line_that_is_too_long_for_one_row_goes_on_in_the_next_in_any_case() {
     assert_eq!(wraps(&mut stage), (false, false));
 }
 
+/// What is said of a value goes with it when the text becomes an earlier one, also while a large
+/// text waits to be judged.
+#[test]
+fn undoing_leaves_no_mark_and_no_hint_at_another_place() {
+    covers!(UI: "UX-112", "FS-220");
+    let rig = stocked();
+    let mut stage = with_flags(&rig, 150_000);
+    let hint = |stage: &mut Stage<AppView>| stage.node("MultilineTextInput", TEXT).description;
+    let of = "\"r\":{\"$reference\":\"teams/blue\"},";
+    stage.set_clipboard(of);
+    stage.press("secondary-v");
+    stage.advance(CHECK_PAUSE);
+    assert_eq!(hint(&mut stage), "database (default), path teams/blue");
+    stage.press("secondary-z");
+    // The line has no such value any more, and nothing was judged yet.
+    assert_eq!(hint(&mut stage), "");
+}
+
 /// How the beginning of the text is drawn.
 fn first_lines(stage: &mut Stage<AppView>) -> image::RgbaImage {
     let node = stage.node("MultilineTextInput", TEXT);
@@ -285,6 +303,36 @@ fn first_lines(stage: &mut Stage<AppView>) -> image::RgbaImage {
     let at = |place: f32| ((place + 12.0) * scale).round() as u32;
     let size = (200.0 * scale).round() as u32;
     image::imageops::crop_imm(&picture, at(left), at(top), size, size).to_image()
+}
+
+/// The place that was wrong is not marked in the text that was there before: what is drawn of it is
+/// the same before and after it is judged.
+#[test]
+fn undoing_leaves_the_mark_of_a_mistake_nowhere() {
+    covers!(UI: "UX-112");
+    let rig = stocked();
+    let mut stage = with_flags(&rig, 150_000);
+    let whole = first_lines(&mut stage);
+    stage.enter("#");
+    stage.advance(CHECK_PAUSE);
+    assert!(is_invalid(&mut stage));
+    stage.press("secondary-z");
+    assert!(first_lines(&mut stage) == whole, "a mark is left");
+}
+
+/// Going over to the fields judges a large text: when that is refused, the text is marked at once.
+#[test]
+fn a_large_text_that_is_not_taken_over_is_marked_at_once() {
+    covers!(UI: "UX-112");
+    let rig = stocked();
+    let mut stage = with_flags(&rig, 150_000);
+    stage.enter("#");
+    assert!(!is_invalid(&mut stage));
+    let tree = stage.tree();
+    let fields = tree.all("RadioButton").find(|node| node.name == "Fields");
+    stage.click(&fields.expect("the other form is offered").clone());
+    assert_says(&mut stage, "Correct this first");
+    assert!(is_invalid(&mut stage), "the text is not marked");
 }
 
 /// Whether the text is marked as one that cannot be saved.

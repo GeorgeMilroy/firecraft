@@ -330,6 +330,9 @@ impl FieldsEditor {
                     "Correct this first, so that nothing of it is lost: {reason}",
                     reason = said
                 ));
+                // The text was judged for it, and says where it is wrong.
+                self.judged(cx);
+                return;
             }
         }
         cx.emit(Event::Changed);

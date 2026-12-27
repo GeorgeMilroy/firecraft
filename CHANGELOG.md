@@ -1043,6 +1043,8 @@ All notable changes to FireCraft are recorded here. The format follows
   a page above it asks for a smaller page or fewer fields. Before, both asked for something else.
 - JSON without line breaks that is pasted into the editor of a document no longer makes the window
   stand still: while a line is longer than 16 KiB, long lines go on in the next row.
+- Undoing in a large Typed JSON text no longer leaves its marks at places of the text that was, and a
+  text that cannot be edited as fields is marked at once.
 
 ### Security
 

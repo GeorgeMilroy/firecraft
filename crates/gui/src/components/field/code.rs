@@ -330,9 +330,11 @@ impl TextField {
         Some(inert(&hint.said))
     }
 
-    /// The text is another one.
+    /// The text is another one, of which nothing was said yet.
     pub(super) fn forget_places(&mut self) {
         if let Some(code) = &mut self.code {
+            code.hints.clear();
+            code.wrong = None;
             code.places.forget();
             code.laid.get_mut().clear();
             code.told.forget();

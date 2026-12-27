@@ -182,11 +182,70 @@ fn documents_are_not_changed_together_with_what_is_none() {
     add(&rig, &mut stage, "age");
     // The key would have to mean one of the two.
     rig.press(&mut stage, "delete");
-    assert_says(&mut stage, "Something else than documents is selected too.");
+    assert_says(
+        &mut stage,
+        "Something else than documents is selected too. Take it out of the selection to change \
+         the documents together.",
+    );
     assert_eq!(stage.tree().all("AlertDialog").count(), 0);
     act(&rig, &mut stage, "age", "Copy each of the 2 selected items");
     assert!(stage.clipboard().unwrap().contains("o-02"));
     assert_eq!(rig.network.commits(), 0);
+}
+
+#[test]
+fn a_document_that_is_not_there_any_more_is_left_out() {
+    covers!(UI: "UX-218", "FS-205", "FS-216", "SEC-052");
+    let rig = deep();
+    let mut stage = expanded(&rig);
+    for id in ["o-02", "n-1"] {
+        act(&rig, &mut stage, id, "Delete the document…");
+        rig.click(&mut stage, "Button", "Delete the document");
+    }
+    assert!(held(&rig, "users/ada/orders/o-02").is_none());
+    let before = rig.network.commits();
+    rig.click(&mut stage, "Button", ACROSS);
+    // All there is: 7 users, 12 orders, a note and a line, without the two.
+    select(&rig, &mut stage, "ada");
+    rig.press(&mut stage, "secondary-a");
+    let deletes = "Delete document at each of 19 selected paths…";
+    assert_eq!(deletions(&rig, &mut stage), [deletes]);
+    // Neither is there.
+    select(&rig, &mut stage, "o-02");
+    add(&rig, &mut stage, "n-1");
+    rig.press(&mut stage, "delete");
+    assert_says(&mut stage, "There is no document at the selected paths.");
+    assert_eq!(stage.tree().all("AlertDialog").count(), 0);
+    // The label, the fields and the question are of the two that are left.
+    select(&rig, &mut stage, "berto");
+    add(&rig, &mut stage, "o-02");
+    add(&rig, &mut stage, "o-03");
+    menu_of(&rig, &mut stage, "GridCell", "o-02");
+    assert!(has(
+        &mut stage,
+        "MenuItem",
+        "At each of the 2 selected paths"
+    ));
+    // A copy is of what is shown, as it is under one parent.
+    rig.click(&mut stage, "MenuItem", "Copy each of the 3 selected items");
+    assert_eq!(
+        stage.clipboard().unwrap(),
+        "o-02\to-03\tberto".replace('\t', "\n")
+    );
+    act(
+        &rig,
+        &mut stage,
+        "o-03",
+        "Delete document at each of 2 selected paths…",
+    );
+    assert_says(&mut stage, "It applies to each of the 2 selected paths");
+    assert_says(&mut stage, "users/ada/orders/o-03");
+    assert!(!says(&mut stage, "users/ada/orders/o-02"));
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Delete 2 documents");
+    assert_eq!(rig.network.commits(), before + 1);
+    assert!(held(&rig, "users/ada/orders/o-03").is_none() && held(&rig, "users/berto").is_none());
 }
 
 #[test]

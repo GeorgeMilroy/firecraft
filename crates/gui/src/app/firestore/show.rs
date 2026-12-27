@@ -473,7 +473,7 @@ impl Nodes {
     }
 
     /// Whether `row` is a document, there or not, and not a part of one.
-    fn is_document(&self, row: usize) -> bool {
+    pub(super) fn is_document(&self, row: usize) -> bool {
         match self.at(row) {
             Some(At::Closed(_)) => true,
             Some(At::Open(flat)) => matches!(flat.path.steps().last(), Some(Step::Row(_))),

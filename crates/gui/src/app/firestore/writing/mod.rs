@@ -1064,7 +1064,22 @@ impl AppView {
     /// says that it is for each of their paths, and what one of them alone could do is not here.
     fn across_offers(&self, tab: TabId, meant: &Meant, across: Across) -> Vec<Offer> {
         let Meant { all, among, .. } = meant;
-        let count = across.items;
+        // Those that are not there are none of what is reached.
+        let refused = if !across.documents {
+            Some(tr!(
+                "Something else than documents is selected too. Take it out of the selection to \
+                 change the documents together."
+            ))
+        } else if all.is_empty() {
+            Some(tr!("There is no document at the selected paths."))
+        } else {
+            None
+        };
+        let count = if refused.is_some() {
+            across.items
+        } else {
+            all.len()
+        };
         let label = tr!(
             one: "Delete document at {count} selected path…",
             other: "Delete document at each of {count} selected paths…",
@@ -1074,11 +1089,8 @@ impl AppView {
             let deed = Deed::new(label, Some(Icon::Trash), actions);
             deed.doing(Does::Delete).danger()
         };
-        let (true, Some(first)) = (across.documents, all.first()) else {
-            let refused = tr!(
-                "Something else than documents is selected too. Take it out of the selection to                  change the documents together."
-            );
-            return vec![delete(Vec::new()).unless(Some(refused)).into()];
+        let (None, Some(first)) = (&refused, all.first()) else {
+            return vec![delete(Vec::new()).unless(refused).into()];
         };
         let writing = &self.front.firestore.writing;
         let busy = all.iter().any(|spot| writing.is_changing(spot));

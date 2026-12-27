@@ -36,7 +36,8 @@ pub(super) struct Meant {
 pub(super) struct Across {
     /// How many items it has.
     pub items: usize,
-    /// All of them are documents, which can be changed together.
+    /// None of them is anything else than a document, so that those that are there can be changed
+    /// together. One that was deleted, or was never there, is left out of [`Meant::all`].
     pub documents: bool,
 }
 
@@ -106,10 +107,7 @@ impl AppView {
         if let Some(across) = across.filter(|_| is_in || !of_menu) {
             return Some(Meant {
                 one: None,
-                across: Some(Across {
-                    documents: across.items == selected.len(),
-                    ..across
-                }),
+                across: Some(across),
                 all: selected,
                 among: if all_at_once {
                     Among::AllSelected
@@ -159,7 +157,7 @@ impl AppView {
         let apart = selected.iter().any(|row| !nodes.are_siblings(first, *row));
         apart.then_some(Across {
             items: selected.len(),
-            documents: false,
+            documents: selected.iter().all(|row| nodes.is_document(*row)),
         })
     }
 

@@ -9,7 +9,7 @@ use firecraft_testkit::gui::{Node, Setup, Stage};
 use serde_json::json;
 
 use crate::editing::{beside, has, held, is_unsaved, others_set, part, select, wait};
-use crate::firestore::{collection, menu_of, says, stocked};
+use crate::firestore::{DEFAULT, collection, menu_of, says, stocked};
 use crate::pictures::{everywhere, first, pictures, pictures_with_room};
 use crate::querying::last;
 use crate::rig::Rig;
@@ -485,6 +485,45 @@ fn going_to_another_place_asks_first_and_leaves_the_cell_as_it_was() {
     is_over(&mut stage, "age of ada", "ada", "age");
     assert!(is_unsaved(&mut stage, "users"));
     assert_eq!(rig.network.commits(), 0);
+}
+
+/// A column of many types: each cell says its own, and a field that is absent, null, an empty
+/// string and a string that looks like the mark of one are four things.
+#[test]
+fn each_cell_says_its_type_and_what_is_missing_is_told_apart() {
+    covers!(UI: "FS-023", "UX-102");
+    let rig = stocked();
+    let values = [
+        ("a", json!({"v": {"integerValue": "1"}}), "1, Integer"),
+        ("b", json!({"v": {"stringValue": "1"}}), "1, String"),
+        ("c", json!({"v": {"booleanValue": true}}), "true, Boolean"),
+        ("d", json!({"v": {"nullValue": null}}), "null"),
+        (
+            "e",
+            json!({"v": {"stringValue": ""}}),
+            "empty string, String",
+        ),
+        ("f", json!({"v": {"stringValue": "\"\""}}), "\"\", String"),
+        ("g", json!({"w": {"integerValue": "2"}}), "absent"),
+    ];
+    rig.network.firestore(|firestore| {
+        for (id, fields, _) in &values {
+            firestore.put(DEFAULT, &format!("mixed/{id}"), fields.clone());
+        }
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "mixed");
+    let tree = stage.tree();
+    let column = tree.starting("ColumnHeader", "v").column;
+    for (id, _, said) in &values {
+        let row = tree.get("GridCell", id).row;
+        let cell = tree
+            .all("GridCell")
+            .find(|cell| cell.row == row && cell.column == column)
+            .unwrap();
+        assert_eq!(cell.name, *said, "{id}");
+    }
+    pictures(&rig, &mut stage, "cells-of-many-types", true);
 }
 
 #[test]

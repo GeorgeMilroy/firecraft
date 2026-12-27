@@ -208,7 +208,7 @@ fn the_keyboard_reaches_every_control_of_every_page_and_comes_back() {
 
 #[test]
 fn every_page_holds_together_at_every_scale() {
-    covers!(UI: "UX-068");
+    covers!(UI: "UX-068", "UX-124");
     for page in Page::ALL {
         for zoom in [0.8, 2.0] {
             for width in [720.0, 1_280.0] {

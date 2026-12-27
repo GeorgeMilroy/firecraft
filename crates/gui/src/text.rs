@@ -225,7 +225,10 @@ pub fn spoken_lines(text: &str) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::{SHOWN_CHARACTERS, inert, inert_lines, inert_pieces, spoken};
+    use firecraft_model::literal::must_escape;
     use firecraft_testkit::covers;
+    use firecraft_testkit::property::proptest::prelude::*;
+    use firecraft_testkit::property::{config, hostile_text};
 
     #[test]
     fn hostile_text_is_marked_and_cut_and_its_name_stays_whole() {
@@ -249,5 +252,30 @@ mod tests {
         assert_eq!(pieces.len(), 3);
         assert_eq!(pieces.concat(), long.replace('\u{202e}', "□"));
         assert_eq!(inert_pieces("").len(), 1);
+    }
+
+    proptest! {
+        #![proptest_config(config(256))]
+
+        /// Whatever the text is, what is drawn and what is said of it has no character that would
+        /// misrepresent it, and what is drawn is no longer than one frame can lay out.
+        #[test]
+        fn any_text_is_drawn_and_said_inert(text in hostile_text(3_000)) {
+            covers!("SEC-128");
+            covers!(P: "ARC-004");
+            let shown = inert(&text);
+            prop_assert!(!shown.contains(must_escape));
+            prop_assert!(shown.chars().count() <= SHOWN_CHARACTERS + 1);
+            let said = spoken(&text);
+            prop_assert!(!said.contains(must_escape));
+            prop_assert_eq!(said.chars().count(), text.chars().count());
+            let bad = |c: char| c != '\n' && must_escape(c);
+            prop_assert!(!inert_lines(&text).contains(bad));
+            let pieces = inert_pieces(&text);
+            prop_assert!(pieces.iter().all(|it| it.chars().count() <= SHOWN_CHARACTERS));
+            let whole = pieces.concat();
+            prop_assert!(!whole.contains(bad));
+            prop_assert_eq!(whole.chars().count(), text.chars().count());
+        }
     }
 }

@@ -135,7 +135,7 @@ fn every_screen_speaks_and_every_target_is_large_enough() {
 
 #[test]
 fn the_keyboard_walks_every_screen_round_and_back() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-121", "PRD-010");
     let rig = furnished();
     let first = window(WIDTHS[3], 900.0);
     let setups = windows(&[Pointer::Fine]);
@@ -385,7 +385,7 @@ fn the_sidebar_shows_how_each_service_answered_and_is_filtered() {
 
 #[test]
 fn the_interface_scales_with_its_shortcut_and_holds_together() {
-    covers!(UI: "UX-068");
+    covers!(UI: "UX-068", "UX-124");
     for percent in [80_u8, 200] {
         let rig = furnished();
         rig.set("appearance.scale_percent", percent);

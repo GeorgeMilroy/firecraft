@@ -1377,3 +1377,50 @@ fn where_messages_appear_how_long_and_whether_successes_do_is_chosen_in_behavior
     rig.click(&mut stage, "Switch", "Say when an action succeeded");
     assert_eq!(rig.setting("interface.success_toasts"), false);
 }
+
+/// Each kind of data has its count, its size and how long it is kept, and clearing the
+/// credentials says that Google goes on admitting the sign-ins, and where to end that.
+#[test]
+fn each_kind_of_data_says_how_much_there_is_and_how_long_it_is_kept() {
+    covers!(UI: "LOC-002");
+    let rig = furnished();
+    let mut stage = open(&rig, tall(), "Data");
+    let families = rig.call::<Summary>(SummaryParams {}).unwrap().families;
+    assert_eq!(families.len(), DataFamily::ALL.len());
+    for family in &families {
+        let records = if family.records == 1 {
+            "record"
+        } else {
+            "records"
+        };
+        let (count, bytes) = (family.records, family.bytes);
+        let kept = firecraft_ui_core::app::data::retention(family.retention);
+        let said = format!("{count} {records}, {bytes} bytes. {kept}");
+        assert_says(&mut stage, &said);
+        assert!(has(&mut stage, "Button", &clear_action(family.family)));
+    }
+    let credentials = families
+        .iter()
+        .find(|it| it.family == DataFamily::Credentials)
+        .unwrap();
+    assert!(credentials.records > 0 && credentials.bytes > 0);
+    rig.click(&mut stage, "Button", &clear_action(DataFamily::Credentials));
+    assert_says(&mut stage, "not revoked at Google");
+    assert_says(&mut stage, "https://myaccount.google.com/permissions");
+}
+
+/// About says where the page came from and what it was built from, and that an altered copy could
+/// say the same.
+#[test]
+fn a_page_names_its_origin_and_its_build_and_how_little_that_proves() {
+    covers!(UI: "SEC-073");
+    let mut rig = Rig::over(PlatformKind::Web, Some(&Saved::new()));
+    rig.origin = Some(String::from("https://firecraft.example"));
+    let mut stage = open(&rig, tall(), "About");
+    assert_says(&mut stage, "https://firecraft.example");
+    assert_says(&mut stage, "0123456789abcdef0123456789abcdef01234567");
+    assert_says(&mut stage, &firecraft_ui_core::app::about::origin_note());
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "About");
+    assert!(!says(&mut stage, "Served from"), "a desktop has no origin");
+}

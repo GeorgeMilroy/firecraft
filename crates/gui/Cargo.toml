@@ -29,7 +29,7 @@ unicode-segmentation.workspace = true
 firecraft-i18n = { workspace = true, features = ["checker"] }
 # The tests of the application build an engine over the fake ports (ARC-020).
 firecraft-ports = { workspace = true, features = ["fakes"] }
-firecraft-testkit = { workspace = true, features = ["documents", "gui"] }
+firecraft-testkit = { workspace = true, features = ["documents", "gui", "property"] }
 gpui = { workspace = true, features = ["test-support"] }
 image.workspace = true
 # The values of the settings a test starts from.

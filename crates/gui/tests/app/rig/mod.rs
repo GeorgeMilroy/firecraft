@@ -264,6 +264,8 @@ pub struct Rig {
     pub clock: FakeClock,
     pub engine: Engine,
     pub system: System,
+    /// Where the page was served from, in a browser.
+    pub origin: Option<String>,
     /// The lock of another tab, which lets go of it when the saved data is taken over.
     pub other_tab: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
     wake: Wake,
@@ -343,6 +345,7 @@ impl Rig {
                 motion: Some(Motion::Reduced),
                 ..System::default()
             },
+            origin: None,
             other_tab: Arc::default(),
             wake,
         }
@@ -597,7 +600,7 @@ impl Rig {
             time_format: Arc::new(FakeTimeFormat::default()),
             browser: None,
             not_canonical: None,
-            origin: None,
+            origin: self.origin.clone(),
             take_over: web.then(|| Arc::new(take_over) as Arc<dyn firecraft_engine::Notify>),
         };
         let system = System {

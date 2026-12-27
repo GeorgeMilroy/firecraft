@@ -17,7 +17,9 @@
 mod render;
 pub mod tree;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +27,7 @@ use firecraft_gui::keys;
 use firecraft_gui::theme::{Appearance, Density, Mode, Pointer, Theme};
 use gpui::{
     AnyWindowHandle, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FileDropEvent,
-    HeadlessAppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    HeadlessAppContext, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point,
     Render, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, Window,
     point, px, size,
@@ -154,11 +156,16 @@ impl Setup {
         });
         let extent = size(px(self.width), px(self.height));
         let mut view = None;
+        let drawn = Rc::<Cell<usize>>::default();
+        let count = Rc::clone(&drawn);
         let window: AnyWindowHandle = headless
             .open_window(extent, |window, cx| {
                 let built = cx.new(|cx| build(window, cx));
                 view = Some(built.clone());
-                built
+                cx.new(|_| Counted {
+                    view: built,
+                    drawn: count,
+                })
             })
             .unwrap_or_else(|error| panic!("cannot mount the view: {error:#}"))
             .into();
@@ -177,10 +184,24 @@ impl Setup {
             cx: VisualTestContext::from_window(window, &cx),
             headless,
             window,
+            drawn,
         };
         stage.cx.simulate_accessibility_activation();
         stage.settle();
         stage
+    }
+}
+
+/// The root of a window, which counts how often the window is drawn.
+struct Counted<V: 'static> {
+    view: Entity<V>,
+    drawn: Rc<Cell<usize>>,
+}
+
+impl<V: Render> Render for Counted<V> {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.drawn.set(self.drawn.get().saturating_add(1));
+        self.view.clone()
     }
 }
 
@@ -191,6 +212,7 @@ pub struct Stage<V: 'static> {
     cx: VisualTestContext,
     headless: HeadlessAppContext,
     window: AnyWindowHandle,
+    drawn: Rc<Cell<usize>>,
 }
 
 impl<V: Render + 'static> Stage<V> {
@@ -204,6 +226,31 @@ impl<V: Render + 'static> Stage<V> {
     pub fn advance(&mut self, by: Duration) {
         self.headless.advance_clock(by);
         self.settle();
+    }
+
+    /// How often the window was drawn so far.
+    #[must_use]
+    pub fn drawn(&self) -> usize {
+        self.drawn.get()
+    }
+
+    /// Lets `by` pass without touching the window, a tenth of a second at a time, and gives it
+    /// the frames it asks for. How many it drew or asked for, which is none while it is idle.
+    pub fn wait(&mut self, by: Duration) -> usize {
+        const STEP: Duration = Duration::from_millis(100);
+        let before = self.drawn();
+        let mut asked = 0_usize;
+        let mut left = by;
+        while !left.is_zero() {
+            let step = left.min(STEP);
+            left = left.saturating_sub(step);
+            self.headless.advance_clock(step);
+            self.cx.run_until_parked();
+            let frames = self.cx.update(|window, cx| window.simulate_next_frame(cx));
+            asked = asked.saturating_add(frames);
+        }
+        self.cx.run_until_parked();
+        self.drawn().saturating_sub(before).saturating_add(asked)
     }
 
     /// Reads the view.

@@ -197,11 +197,18 @@ pub const CI_EXCLUDED_BINARIES: &[(&str, &str)] = &[
 /// where the tests run cannot prove a requirement). Their markers count only on that system;
 /// elsewhere the binary is empty and its markers are left out of the matrix, so they neither
 /// prove nor ask for anything there.
-pub const SYSTEM_BINARIES: &[SystemBinary] = &[SystemBinary {
-    binary: "firecraft-platform-native::drives",
-    condition: "#[cfg(windows)]",
-    os: "windows",
-}];
+pub const SYSTEM_BINARIES: &[SystemBinary] = &[
+    SystemBinary {
+        binary: "firecraft-platform-native::drives",
+        condition: "#[cfg(windows)]",
+        os: "windows",
+    },
+    SystemBinary {
+        binary: "firecraft-platform-native::second_start_windows",
+        condition: "#[cfg(windows)]",
+        os: "windows",
+    },
+];
 
 /// The markers that count on `os`: every marker of a test compiled everywhere, and those of the
 /// [`SYSTEM_BINARIES`] compiled for `os`.
@@ -2474,17 +2481,20 @@ mod tests {
         );
         assert_eq!(tests("macos"), ["pkg::store a"]);
         assert_eq!(tests("linux"), ["pkg::store a"]);
-        // Each binary of the table is left out of the ci profile, so that its every test must be
-        // ignored, and is read from the keychain report.
-        for system in SYSTEM_BINARIES {
-            assert!(
-                crate::trace::ci_excluded_binary_ids().contains(&system.binary.to_owned()),
-                "{}",
-                system.binary
-            );
-            assert_eq!(profile_of(system.binary), "keychain");
+        // The one that changes the machine is left out of the ci profile, so that its every test must
+        // be ignored, and is read from the keychain report. The other one runs with the rest.
+        let expected = [
+            ("firecraft-platform-native::drives", "keychain"),
+            ("firecraft-platform-native::second_start_windows", "ci"),
+        ];
+        let table = SYSTEM_BINARIES.iter().map(|system| {
             assert_eq!(system.condition, format!("#[cfg({})]", system.os));
-        }
+            let left_out =
+                crate::trace::ci_excluded_binary_ids().contains(&system.binary.to_owned());
+            assert_eq!(left_out, profile_of(system.binary) != "ci");
+            (system.binary, profile_of(system.binary))
+        });
+        assert!(table.eq(expected));
     }
 
     #[test]

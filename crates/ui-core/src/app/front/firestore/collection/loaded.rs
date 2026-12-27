@@ -569,6 +569,8 @@ pub(super) struct Loaded {
     pub confirmed: Option<LargeRead>,
     /// What FireCraft changed since the first page was read.
     pub changes: Changes,
+    /// A document was changed while these were read, and what it is now could not be read.
+    pub unheard: bool,
 
     pub tally: Tally,
     pub sort: Vec<SortKey>,

@@ -745,7 +745,7 @@ impl Firestore {
             Now::Unread => {
                 for content in self.tabs.values_mut() {
                     if let Content::Collection(collection) = content {
-                        collection.lost(&spot);
+                        collection.lost(&spot, &path);
                     }
                 }
                 for result in self.results.values_mut() {

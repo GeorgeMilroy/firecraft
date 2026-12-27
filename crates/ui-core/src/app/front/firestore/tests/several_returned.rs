@@ -637,6 +637,17 @@ mod a_later_page_of_a_target {
         assert_eq!(taken("one", DEFAULT, "users/ada/orders/a/lines/b"), none);
     }
 
+    /// That FireCraft changed the document `id` of the first target.
+    fn landed(rig: &Rig, id: &str, now: Now) -> Landed {
+        Landed {
+            spot: order(rig, id),
+            to: rig.front.firestore.leads[&rig.connection].clone(),
+            this: rig.result().lines()[0].this().unwrap().clone(),
+            path: DocumentPath::from_text(&format!("orders/{id}")).unwrap(),
+            now,
+        }
+    }
+
     /// FireCraft changed a0012, which no target has yet, in a way whose outcome must be read, and
     /// no tab but the result is open. Reading it is refused when it is not `answered`.
     fn changed_unheard(rig: &mut Rig, tab: TabId, result: TabId, answered: bool) {
@@ -644,19 +655,7 @@ mod a_later_page_of_a_target {
         rig.act(Action::ShowTab(result));
         assert!(rig.front.firestore.tabs.is_empty());
         rig.other_writes("orders/a0012", json!({"n": {"integerValue": "7777"}}));
-        let landed = Landed {
-            spot: order(rig, "a0012"),
-            to: rig
-                .front
-                .firestore
-                .leads
-                .get(&rig.connection)
-                .unwrap()
-                .clone(),
-            this: rig.result().lines()[0].this().unwrap().clone(),
-            path: DocumentPath::from_text("orders/a0012").unwrap(),
-            now: Now::Read,
-        };
+        let landed = landed(rig, "a0012", Now::Read);
         if !answered {
             rig.refuse_after(0);
         }
@@ -683,6 +682,49 @@ mod a_later_page_of_a_target {
             let two: Vec<bool> = lines.iter().map(|it| it.two_times().is_some()).collect();
             assert_eq!(two, [!answered, false]);
         }
+    }
+
+    #[test]
+    fn says_so_when_a_change_of_what_it_shows_could_not_be_read() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, tab, result) = results(25);
+        // What no target shows is told by the pages that bring it.
+        changed_unheard(&mut rig, tab, result, false);
+        let marked = |rig: &Rig| {
+            let lines = rig.front.firestore.several(result).unwrap().lines();
+            [0, 1].map(|at| {
+                let halted = lines[at].halted.as_ref().map(|it| &it.report.message);
+                let says = halted.is_some_and(|it| it.contains("could not be read again"));
+                (lines[at].is_before(), says)
+            })
+        };
+        assert_eq!(marked(&rig), [(false, false); 2]);
+        rig.other_writes("orders/a0002", json!({"n": {"integerValue": "7777"}}));
+        rig.refuse_after(0);
+        let news = landed(&rig, "a0002", Now::Read);
+        rig.front.firestore.land(news);
+        rig.settle();
+        rig.wait();
+        rig.answer_all();
+        assert_eq!(marked(&rig), [(true, true), (false, false)]);
+        assert_eq!(row_in(&rig, result, 0, "a0002").unwrap().1, whole(2));
+        // Its next page does not make good what is shown.
+        rig.read(Reading::MoreOf(result, 0));
+        assert!(marked(&rig)[0].0);
+        // It is read by itself, and the others are not.
+        rig.forget();
+        rig.read(Reading::ReadTarget(result, 0));
+        assert_eq!((rig.sent(), marked(&rig)), (2, [(false, false); 2]));
+        assert_eq!(row_in(&rig, result, 0, "a0002").unwrap().1, whole(7_777));
+        // A refresh that was on its way can have it from before too.
+        rig.ask(Reading::Refresh(result));
+        rig.spawner.run_until_stalled();
+        let news = landed(&rig, "a0002", Now::Unread);
+        rig.front.firestore.land(news);
+        rig.settle();
+        assert_eq!(marked(&rig), [(true, true), (false, false)]);
+        rig.read(Reading::Refresh(result));
+        assert_eq!(marked(&rig), [(false, false); 2]);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use firecraft_model::firestore::{DatabaseName, DocumentPath, Timestamp};
 use super::loaded::{Lens, Loaded};
 use super::{Collection, Source};
 use crate::app::front::firestore::changes::{Change, deleted, place_among, was_read_after};
+use crate::app::front::firestore::halted::Halted;
 use crate::app::front::firestore::query::check::collection_at;
 use crate::app::front::firestore::rows::changed_at as written;
 use crate::app::front::firestore::spot::Spot;
@@ -160,8 +161,16 @@ impl Collection {
     }
 
     /// The document at `spot` was changed, and what it is now could not be read: the pages that
-    /// follow are read as it is now.
-    pub(in crate::app::front::firestore) fn lost(&mut self, spot: &Spot) {
+    /// follow are read as it is now, and what is shown of it says that it is from before.
+    pub(in crate::app::front::firestore) fn lost(&mut self, spot: &Spot, path: &DocumentPath) {
+        if self.knows(spot, path) {
+            let _ = self
+                .not_refreshed
+                .get_or_insert_with(Halted::change_not_read);
+            if let Some(coming) = &mut self.coming {
+                coming.unheard = true;
+            }
+        }
         if !self.awaits(spot) {
             return;
         }

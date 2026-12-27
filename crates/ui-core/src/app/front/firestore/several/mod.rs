@@ -125,7 +125,8 @@ pub struct Line {
     away: Option<String>,
     /// What was read of it before stays, whatever this body has of it, and why.
     kept: Option<Kept>,
-    /// What there is of it was read before the last time that all targets were asked.
+    /// What there is of it was read before the last time that all targets were asked, or before a
+    /// change after which a document of it could not be read.
     before: bool,
     /// What is on its way for it is not taken: its documents went while it was read.
     skips: bool,
@@ -1496,6 +1497,8 @@ impl Several {
                 continue;
             }
             line.not_read = target.not_read;
+            // A document of it was changed while it was read, and what it is now is not known.
+            let unheard = line.before;
             if let Some(page) = target.page {
                 let error = page.error.as_ref().map(|error| error.code);
                 let is_whole = error.is_none_or(|it| it == wire!("firestore.next_page_unknown"));
@@ -1505,6 +1508,9 @@ impl Several {
                 let is_away = error.code == UNKNOWN.as_str();
                 line.kept = Some(if is_away { Kept::Away } else { Kept::Refused });
                 line.refuse(&error.source, refusal_of(&error));
+            }
+            if unheard {
+                let _ = line.halted.get_or_insert_with(Halted::change_not_read);
             }
         }
         // Agreeing covers what was asked, and not the pages after it.

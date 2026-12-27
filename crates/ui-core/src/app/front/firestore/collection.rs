@@ -1443,7 +1443,7 @@ impl Collection {
     fn replace(&mut self, coming: Loaded) {
         // Many take longer to be let go of than a frame has.
         self.leaving = std::mem::replace(&mut self.shown, coming).rows;
-        self.not_refreshed = None;
+        self.not_refreshed = self.shown.unheard.then(Halted::change_not_read);
         self.selected = Arc::default();
         self.selected_all = false;
         self.current = None;

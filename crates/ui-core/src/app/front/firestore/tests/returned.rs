@@ -5,13 +5,13 @@
 mod a_later_page {
     use std::time::Duration;
 
-    use firecraft_model::firestore::DocumentPath;
     use firecraft_model::firestore::query::{Direction, FieldOperator};
+    use firecraft_model::firestore::{DatabaseName, DocumentPath};
 
     use super::super::*;
     use crate::app::front::firestore::many::Among;
     use crate::app::front::firestore::versions::Version;
-    use crate::app::front::firestore::writing::{Answer, WriteDeed};
+    use crate::app::front::firestore::writing::{Answer, Landed, Now, WriteDeed};
     use crate::data_views::editors::Draft;
     use crate::data_views::rows::Mark;
     use crate::status::Status;
@@ -465,6 +465,52 @@ mod a_later_page {
         );
         let collection = rig.front.firestore.collection(tab).unwrap();
         assert!(collection.read_times().unwrap().1.is_some());
+    }
+
+    #[test]
+    fn that_is_shown_says_so_when_a_change_of_it_could_not_be_read() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, tab) = two_pages();
+        let marked = |rig: &Rig| {
+            let halted = rig.front.firestore.collection(tab).unwrap().not_refreshed();
+            halted.is_some_and(|it| it.report.message.contains("could not be read again"))
+        };
+        // Reading what became of it is refused, once while nothing else is read and once while the
+        // refresh that does not have it yet is on its way.
+        for refreshes in [false, true] {
+            assert!(!marked(&rig));
+            if refreshes {
+                rig.ask(Reading::Refresh(tab));
+                rig.spawner.run_until_stalled();
+            }
+            rig.other_writes("users/u0001", json!({"n": {"integerValue": "7777"}}));
+            let spot = rig.root().at("users/u0001");
+            let landed = Landed {
+                to: rig.front.firestore.leads[&spot.connection].clone(),
+                this: DatabaseName::new("demo-project", "(default)").unwrap(),
+                path: DocumentPath::from_text("users/u0001").unwrap(),
+                spot,
+                now: Now::Unread,
+            };
+            rig.front.firestore.land(landed);
+            assert!(marked(&rig), "{refreshes}");
+            rig.settle();
+            assert!(marked(&rig), "{refreshes}");
+            rig.read(Reading::MoreInTab(tab));
+            assert!(marked(&rig), "its row is the same");
+            let printed = format!("{:?}", rig.front.firestore);
+            assert!(!printed.contains("u0001"));
+            rig.read(Reading::Refresh(tab));
+            assert!(!marked(&rig));
+            assert_eq!(
+                number(rig.row_in(tab, "u0001")),
+                Some(Value::Integer(7_777))
+            );
+        }
+        // One that nothing shows leaves the view as it is.
+        rig.adds(tab, "u0062-new");
+        rig.sets(tab, "u0002", "5");
+        assert!(!marked(&rig));
     }
 
     #[test]

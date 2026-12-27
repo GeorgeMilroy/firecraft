@@ -15,6 +15,7 @@ use firecraft_model::firestore::{DocumentPath, Timestamp};
 
 use super::{Body, Line, Plan, Several};
 use crate::app::front::firestore::changes::{Change, deleted, place_among, was_read_after};
+use crate::app::front::firestore::halted::Halted;
 use crate::app::front::firestore::rows::changed_at;
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::versions::{Asks, Version};
@@ -125,6 +126,13 @@ impl Body {
         }
         let rows = self.rows.iter_from(self.start(at)).take(line.shown);
         place_among(rows.map(|row| &**row), path.id(), line.next.is_some())
+    }
+
+    /// Whether the target `at` brought the document at `spot`, or has a place for it.
+    fn knows(&self, at: usize, spot: &Spot, path: &DocumentPath, judge: &Judge) -> bool {
+        let can_hold = |line: &Line| line.goal.can_hold(spot, path);
+        self.lines.get(at).is_some_and(can_hold)
+            && (self.place_in(at, spot).is_some() || self.place_for(at, path, judge).is_some())
     }
 
     /// Puts `row` at the place `new` among those of the target `at`.
@@ -252,14 +260,7 @@ impl Several {
         };
         let bodies = [Some(&self.shown), self.coming.as_ref()];
         let mut bodies = bodies.into_iter().flatten();
-        bodies.any(|body| {
-            let mut lines = body.lines.iter().enumerate();
-            lines.any(|(at, line)| {
-                line.goal.can_hold(spot, path)
-                    && (body.place_in(at, spot).is_some()
-                        || body.place_for(at, path, &judge).is_some())
-            })
-        })
+        bodies.any(|body| (0..body.lines.len()).any(|at| body.knows(at, spot, path, &judge)))
     }
 
     /// Whether a target can still bring the document at `spot` as it was before a change.
@@ -274,8 +275,26 @@ impl Several {
     }
 
     /// The document at `spot` was changed, and what it is now could not be read: the pages that
-    /// follow are read as it is now, those of the targets that it can be in.
+    /// follow are read as it is now, those of the targets that it can be in, and a target that shows
+    /// it says that this is from before.
     pub(in crate::app::front::firestore) fn lost(&mut self, spot: &Spot, path: &DocumentPath) {
+        let judge = self.plan.as_deref().map(Judge::of);
+        let shows = |body: &Body, at: usize| {
+            let judge = judge.as_ref();
+            judge.is_some_and(|judge| body.knows(at, spot, path, judge))
+        };
+        for at in 0..self.shown.lines.len() {
+            let coming = self.coming.as_ref();
+            if !shows(&self.shown, at) && !coming.is_some_and(|body| shows(body, at)) {
+                continue;
+            }
+            let bodies = [Some(&mut self.shown), self.coming.as_mut()];
+            let bodies = bodies.into_iter().flatten();
+            for line in bodies.filter_map(|body| body.lines.get_mut(at)) {
+                line.before = true;
+                let _ = line.halted.get_or_insert_with(Halted::change_not_read);
+            }
+        }
         let bodies = [Some(&mut self.shown), self.coming.as_mut()];
         let lines = bodies
             .into_iter()

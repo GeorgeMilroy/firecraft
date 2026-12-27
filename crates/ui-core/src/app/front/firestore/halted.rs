@@ -52,6 +52,16 @@ impl Halted {
         Self::of(Why::Refused, what, next_step)
     }
 
+    /// A document was changed, and what it is now could not be read.
+    pub(super) fn change_not_read() -> Self {
+        let what = tr!(
+            "A document that was changed could not be read again, so what is shown may be from \
+             before."
+        );
+        let next = tr!("Choose Try again to read the documents again.");
+        Self::of(Why::Refused, what, next)
+    }
+
     /// The last document of a page cannot be read as far as the next page needs (FS-044).
     pub(super) fn next_page_unknown() -> Self {
         let what = tr!("The next page cannot be asked for. What arrived is shown.");

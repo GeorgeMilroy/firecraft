@@ -134,11 +134,16 @@ fn ink(stage: &mut Stage<AppView>) -> usize {
 /// The editor with `text`, scrolled to its end.
 fn at_the_end_of(rig: &Rig, text: &str) -> Stage<AppView> {
     let mut stage = typing(rig);
-    paste(&mut stage, text);
-    rig.settle(&mut stage);
-    stage.press("ctrl-end");
-    rig.settle(&mut stage);
+    to_the_end_of(rig, &mut stage, text);
     stage
+}
+
+/// Puts `text` in the place of the one in the editor, and scrolls to its end.
+fn to_the_end_of(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+    paste(stage, text);
+    rig.settle(stage);
+    stage.press("ctrl-end");
+    rig.settle(stage);
 }
 
 /// A text that is scrolled across, and one that is scrolled down.
@@ -162,9 +167,11 @@ fn a_file_is_shown_from_its_beginning_wherever_the_text_before_it_was_scrolled_t
         json!({"a": "word ".repeat(1_000), "others": numbers}),
         json!({"name": "short"}),
     ] {
-        let of = |before: &str| {
-            let rig = stocked();
-            let mut stage = at_the_end_of(&rig, before);
+        // One editor for each file: what is wanted is read before anything in it was scrolled.
+        let rig = stocked();
+        let mut stage = typing(&rig);
+        let mut of = |before: &str| {
+            to_the_end_of(&rig, &mut stage, before);
             rig.picker.choose_files(vec![file_of(&data)]);
             rig.click(&mut stage, "Button", FILES);
             rig.click(&mut stage, "MenuItem", LOAD);

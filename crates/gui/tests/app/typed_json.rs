@@ -95,7 +95,8 @@ fn long_lines_go_on_in_the_next_row_and_the_caret_with_them() {
     covers!(UI: "UX-216");
     let rig = stocked();
     let mut stage = typing(&rig);
-    write(&rig, &mut stage, &long_lines());
+    paste(&mut stage, &long_lines());
+    rig.settle(&mut stage);
     let height = stage.node("MultilineTextInput", TEXT).height();
     rig.click(&mut stage, "Button", "Wrap lines");
     let node = stage.node("Button", "Wrap lines");
@@ -177,7 +178,8 @@ fn a_timestamp_and_a_reference_say_behind_their_line_what_they_are() {
         "{{\"s\": \"{}\", \"r\": {{\"$reference\": \"teams/red\"}}}}",
         "x".repeat(400)
     );
-    write(&rig, &mut stage, &long);
+    paste(&mut stage, &long);
+    rig.settle(&mut stage);
     let seen = "In the line of the caret: database (default), path teams/red";
     let node = stage.node("Label", seen);
     let [left, _, right, _] = node.bounds.expect("it is drawn");

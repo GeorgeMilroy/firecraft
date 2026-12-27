@@ -445,7 +445,7 @@ impl AppView {
             let said = |text: &str| say(text, Type::Small, c.text_secondary, theme).w_full();
             // The differences are named by the path themselves.
             let named = matches!(shown, Shown::Compared(_));
-            let name = (!named).then(|| whole(path, Type::MonoSmall, c.text, theme));
+            let name = (!named).then(|| whole(path, Type::MonoSmall, c.text));
             let what = match shown {
                 Shown::Compared(differences) => vec![differences.clone().into_any_element()],
                 Shown::Before(text, all) => {

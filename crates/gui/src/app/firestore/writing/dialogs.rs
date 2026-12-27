@@ -31,7 +31,7 @@ use gpui::{
 
 use super::super::super::AppView;
 use super::super::super::parts::{
-    banner, environment_tag, failure, id_of, loading, say, short, whole,
+    banner, environment_tag, failure, id_of, loading, say, short, whole, whole_of,
 };
 use super::super::tab::read;
 use super::Click;
@@ -728,8 +728,11 @@ impl AppView {
         if let Some(list) = list {
             return named.child(list.clone());
         }
-        let paths = paths.iter();
-        named.children(paths.map(|path| whole(path, Type::MonoSmall, c.text, theme)))
+        if paths.is_empty() {
+            return named;
+        }
+        let paths = paths.iter().map(String::as_str);
+        named.child(whole_of(paths, Type::MonoSmall, c.text))
     }
 
     /// The content of the question, and its buttons: the one that sends is the last.
@@ -1461,7 +1464,7 @@ impl AppView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(whole(&named.path, Type::MonoSmall, c.text, theme))
+                .child(whole(&named.path, Type::MonoSmall, c.text))
                 .children(
                     named
                         .note

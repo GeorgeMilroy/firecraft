@@ -13,6 +13,7 @@ mod overlay;
 mod paths;
 mod scroll;
 mod select;
+mod selectable;
 mod table;
 mod toggle;
 mod workbench;

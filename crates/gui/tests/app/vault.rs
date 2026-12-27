@@ -90,7 +90,7 @@ fn a_locked_tab_shows_the_unlock_screen_and_nothing_else() {
 
 #[test]
 fn a_wrong_passphrase_is_said_and_forgotten_and_the_right_one_unlocks() {
-    covers!(UI: "SEC-129");
+    covers!(UI: "SEC-129", "SEC-033");
     let saved = protected();
     let rig = web(&saved);
     let mut stage = rig.mount(first());
@@ -107,6 +107,11 @@ fn a_wrong_passphrase_is_said_and_forgotten_and_the_right_one_unlocks() {
     // The field is empty and ready for the next attempt.
     assert!(!enabled(&mut stage, "Unlock"));
     assert_eq!(stage.tree().focused().unwrap().name, "Passphrase");
+    // The error can be copied, and what was typed is not in it.
+    rig.click(&mut stage, "Button", "Copy details");
+    let copied = stage.clipboard().unwrap();
+    assert!(copied.contains("That is not the passphrase."), "{copied}");
+    assert!(!copied.contains(OTHER));
     pictures(&rig, &mut stage, "unlock-wrong", true);
     rig.adapt(&mut stage, first());
     unlock(&rig, &mut stage, PASS);

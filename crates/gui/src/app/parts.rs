@@ -5,17 +5,19 @@ use gpui::accesskit::Live;
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, ElementId, Pixels, Rgba, Role, SharedString, Stateful, div, px};
 
+use firecraft_i18n::tr;
 use firecraft_ui_core::app::shell::Region;
 use firecraft_ui_core::app::view::ErrorReport;
 use firecraft_ui_core::data_views::value;
 use firecraft_ui_core::status::{Environment, Status};
 
 use crate::components::form;
+use crate::components::selectable::{CopyButton, Part, Selectable};
 use crate::components::spinner::spinner;
 use crate::components::tag::{Tag, Tone};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _, capitals, inert_lines, inert_pieces, spoken};
+use crate::text::{Type, Typeset as _, capitals, inert_lines, spoken};
 use crate::theme::Theme;
 
 /// A place `by` further on.
@@ -83,22 +85,51 @@ pub(super) fn polite() -> States {
     }
 }
 
-/// The whole of an ID or a path, however long, on lines of its own. Whoever makes a document
-/// chooses its ID: a line break in it is marked, as every other hidden character is.
-pub(super) fn whole(path: &str, step: Type, color: Rgba, theme: &Theme) -> Stateful<Div> {
-    let path = value::inert(path).0;
-    div()
-        .w_full()
-        .min_w_0()
-        .typeset(step, theme)
-        .text_color(color)
-        .children(
-            inert_pieces(&path)
-                .into_iter()
-                .map(|piece| div().w_full().child(piece)),
-        )
-        .id(id_of("path", &path))
-        .semantics(Role::Label, path, States::default())
+/// A long text of its own, called `name`, all of which can be selected.
+pub(super) fn long(name: &str, text: &str, step: Type, color: Rgba) -> Selectable {
+    let parts = Part::all_of(text, step, color);
+    Selectable::new(id_of("text", name), name.to_owned(), parts)
+}
+
+/// The whole of an ID or a path, however long, on lines of its own.
+pub(super) fn whole(path: &str, step: Type, color: Rgba) -> Selectable {
+    whole_of([path], step, color)
+}
+
+/// The whole of each of `paths`, one below the other, which can be selected together. Whoever
+/// makes a document chooses its ID: a line break in it is marked, as every other hidden character
+/// is.
+pub(super) fn whole_of<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    step: Type,
+    color: Rgba,
+) -> Selectable {
+    let paths: Vec<String> = paths.into_iter().map(|path| value::inert(path).0).collect();
+    let parts: Vec<Vec<Part>> = paths
+        .iter()
+        .map(|path| Part::all_of(path, step, color))
+        .collect();
+    let counts: Vec<usize> = parts.iter().map(Vec::len).collect();
+    let id = id_of("paths", &paths.join("\n"));
+    let parts = parts.into_iter().flatten().collect();
+    Selectable::new(id, tr!("Path"), parts).arranged(move |blocks, theme| {
+        let mut blocks = blocks.into_iter();
+        let lines = paths.into_iter().zip(counts).map(|(path, count)| {
+            div()
+                .w_full()
+                .min_w_0()
+                .children(blocks.by_ref().take(count).collect::<Vec<_>>())
+                .id(id_of("path", &path))
+                .semantics(Role::Label, path, States::default())
+        });
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xxs)
+            .children(lines.collect::<Vec<_>>())
+            .into_any_element()
+    })
 }
 
 /// The last part of a path, or an ID, as a title names it: marked in the same way, and only its
@@ -262,37 +293,39 @@ pub(super) fn failure(
     theme: &Theme,
 ) -> Stateful<Div> {
     let c = theme.colors;
-    let said = [
-        &report.category,
-        &report.message,
-        &report.next_step,
-        &report.detail,
+    let parts: Vec<(&String, Type, Rgba)> = [
+        (&report.category, Type::Button, c.text),
+        (&report.message, Type::Small, c.text),
+        (&report.next_step, Type::Small, c.text),
+        (&report.detail, Type::MonoSmall, c.text_secondary),
     ]
     .into_iter()
-    .filter(|part| !part.is_empty())
-    .cloned()
-    .collect::<Vec<_>>()
-    .join(" ");
-    let body = div()
-        .flex()
-        .flex_col()
-        .gap(theme.space.xs)
-        .when(!report.category.is_empty(), |el| {
-            el.child(words(&report.category, Type::Button, c.text, theme))
-        })
-        .child(words(&report.message, Type::Small, c.text, theme))
-        .when(!report.next_step.is_empty(), |el| {
-            el.child(words(&report.next_step, Type::Small, c.text, theme))
-        })
-        .when(!report.detail.is_empty(), |el| {
-            el.child(words(
-                &report.detail,
-                Type::MonoSmall,
-                c.text_secondary,
-                theme,
-            ))
-        });
-    notice(id.into(), Status::Danger, &said, body, actions, theme)
+    .filter(|(part, ..)| !part.is_empty())
+    .collect();
+    let all = |between: &str| {
+        let said: Vec<&str> = parts.iter().map(|(part, ..)| part.as_str()).collect();
+        said.join(between)
+    };
+    let copy = CopyButton::new("copy-details", tr!("Copy details"), all("\n"));
+    let actions = actions
+        .into_iter()
+        .chain([copy.into_any_element()])
+        .collect();
+    let drawn = parts
+        .iter()
+        .map(|(part, step, color)| Part::new(part, *step, *color))
+        .collect();
+    let body = div().w_full().child(
+        Selectable::new("message", tr!("Error message"), drawn).arranged(|blocks, theme| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(theme.space.xs)
+                .children(blocks)
+                .into_any_element()
+        }),
+    );
+    notice(id.into(), Status::Danger, &all(" "), body, actions, theme)
 }
 
 pub(super) fn loading(id: impl Into<ElementId>, text: &str, theme: &Theme) -> Stateful<Div> {
@@ -390,37 +423,58 @@ pub(super) fn labelled(name: &str, control: impl IntoElement, stacked: bool, the
     }
 }
 
-/// Facts in a group, each a name and its value, side by side where there is room.
+/// Facts in a group, each a name and its value, side by side where there is room. The values can
+/// be selected.
 pub(super) fn facts(rows: &[(String, String, Type)], stacked: bool, theme: &Theme) -> Div {
-    let c = theme.colors;
-    let rows = rows.iter().map(|(name, value, step)| {
-        div()
-            .id(id_of("fact", name))
-            .semantics(
-                Role::Label,
-                spoken(&format!("{name}: {value}")),
-                States::default(),
-            )
-            .w_full()
-            .flex()
-            .map(|el| {
-                if stacked {
-                    el.flex_col().items_start().gap(theme.space.xxs)
-                } else {
-                    el.items_center().gap(theme.space.m)
-                }
-            })
-            .child(
-                words(name, Type::Small, c.text_secondary, theme)
-                    .flex_none()
-                    .when(!stacked, |el| el.w(px(theme.widths.label))),
-            )
-            .child(
-                words(value, *step, c.text, theme)
-                    .max_w_full()
-                    .when(!stacked, Styled::flex_1),
-            )
-            .into_any_element()
-    });
-    rows_of(rows, theme)
+    let names: Vec<String> = rows.iter().map(|(name, ..)| name.clone()).collect();
+    let id = id_of("facts", &names.join("/"));
+    let parts = rows
+        .iter()
+        .map(|(name, value, step)| Part::new(value, *step, theme.colors.text).named(name))
+        .collect();
+    let said: Vec<SharedString> = rows
+        .iter()
+        .map(|(name, value, _)| spoken(&format!("{name}: {value}")))
+        .collect();
+    let arrange = move |values: Vec<AnyElement>, theme: &Theme| {
+        let rows = names.iter().zip(said).zip(values);
+        let rows = rows.map(|((name, said), value)| fact(name, said, value, stacked, theme));
+        rows_of(rows, theme).into_any_element()
+    };
+    let group = Selectable::new(id, tr!("Details"), parts).arranged(arrange);
+    div().w_full().child(group)
+}
+
+fn fact(
+    name: &str,
+    said: SharedString,
+    value: AnyElement,
+    stacked: bool,
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .id(id_of("fact", name))
+        .semantics(Role::Label, said, States::default())
+        .w_full()
+        .flex()
+        .map(|el| {
+            if stacked {
+                el.flex_col().items_start().gap(theme.space.xxs)
+            } else {
+                el.items_center().gap(theme.space.m)
+            }
+        })
+        .child(
+            words(name, Type::Small, theme.colors.text_secondary, theme)
+                .flex_none()
+                .when(!stacked, |el| el.w(px(theme.widths.label))),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .max_w_full()
+                .when(!stacked, Styled::flex_1)
+                .child(value),
+        )
+        .into_any_element()
 }

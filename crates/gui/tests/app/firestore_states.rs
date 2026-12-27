@@ -195,6 +195,47 @@ fn a_refresh_that_is_refused_or_stopped_leaves_the_rows_and_says_so() {
 }
 
 #[test]
+fn an_error_is_selected_and_copied_beside_a_table_that_keeps_its_keys() {
+    covers!(UI: "SEC-033", "UX-121", "FS-051");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Refuses);
+    rig.click(&mut stage, "Button", "Refresh");
+    stage.set_clipboard("as before");
+    let message = stage.tree().get("Document", "Error message").clone();
+    // Tab leads from the message to what can be done about it, and to nothing between.
+    stage.click(&message);
+    stage.press("tab");
+    assert_eq!(stage.tree().focused().unwrap().role, "Button");
+    stage.press("shift-tab");
+    assert_eq!(stage.tree().focused().unwrap().id, message.id);
+    assert_eq!(
+        stage.clipboard().unwrap(),
+        "as before",
+        "only a copy writes"
+    );
+    stage.press("secondary-a secondary-c");
+    let selected = stage.clipboard().unwrap();
+    assert!(selected.contains("google.permission_denied"), "{selected}");
+    rig.click(&mut stage, "Button", "Copy details");
+    assert_eq!(stage.clipboard().unwrap(), selected);
+    assert!(says(&mut stage, "Copied."));
+    // In the table the same keys are the table's: the row is copied, and the arrows go on.
+    let row = stage.tree().starting("GridCell", "0000");
+    stage.click(&row);
+    stage.press("down");
+    assert!(stage.tree().focus_owner().unwrap().role != "Document");
+    rig.press(&mut stage, "secondary-c");
+    let copied = stage.clipboard().unwrap();
+    assert!(
+        copied.contains("0001") && !copied.contains("permission"),
+        "{copied}"
+    );
+}
+
+#[test]
 fn paths_without_documents_are_offered_until_they_are_shown() {
     covers!(UI: "FS-008");
     let rig = stocked();

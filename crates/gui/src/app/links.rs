@@ -34,7 +34,7 @@ impl AppView {
         let leads = tr!("It leads to {host}", host = asked.host.as_str());
         let body = body
             .child(say(&leads, Type::Button, c.text, theme))
-            .child(whole(&asked.address, Type::MonoSmall, c.text, theme))
+            .child(whole(&asked.address, Type::MonoSmall, c.text))
             .children(asked.written.as_deref().map(|written| {
                 let said = tr!(
                     "It is written differently where it was found, with letters or signs that a \

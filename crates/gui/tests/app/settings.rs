@@ -235,6 +235,12 @@ fn about_shows_the_build_the_licenses_and_the_trademark_notice() {
     assert!(!says(&mut stage, "Permission is hereby granted"));
     rig.click(&mut stage, "Button", "MIT license");
     assert_says(&mut stage, "Permission is hereby granted");
+    // To its last word, however long it is, and it can be copied.
+    stage.press("tab");
+    assert_eq!(stage.tree().focused().unwrap().role, "Document");
+    stage.press("secondary-a secondary-c");
+    let license = include_str!("../../../../LICENSE-MIT").replace("\r\n", "\n");
+    assert_eq!(stage.clipboard().unwrap(), license);
 }
 
 #[test]
@@ -264,6 +270,12 @@ fn the_diagnostics_are_copied_without_an_identifier() {
         assert!(!copied.contains(identifier), "{identifier}");
     }
     assert_says(&mut stage, "Copied.");
+    // What is shown and selected there is the same.
+    rig.click(&mut stage, "Button", "Show the diagnostics");
+    stage.set_clipboard("");
+    stage.click_on("Document", "Show the diagnostics");
+    stage.press("secondary-a secondary-c");
+    assert_eq!(stage.clipboard().unwrap(), copied);
 }
 
 #[test]

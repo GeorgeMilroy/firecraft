@@ -20,7 +20,9 @@ use gpui::{AnyElement, Context, Div, Entity, Window, div, px};
 
 use super::{Lines, group};
 use crate::app::AppView;
-use crate::app::parts::{caption, card, facts, failure, id_of, loading, rows_of, say, titled};
+use crate::app::parts::{
+    caption, card, facts, failure, id_of, loading, long, rows_of, say, titled,
+};
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::popup::list_height;
@@ -163,8 +165,12 @@ impl AppView {
                                 tr!("{text}, down", text = title).into(),
                                 tr!("{text}, across", text = title).into(),
                             ],
-                            say(&body, Type::MonoSmall, theme.colors.text_secondary, theme)
-                                .p(theme.space.m),
+                            div().w_full().p(theme.space.m).child(long(
+                                title,
+                                &body,
+                                Type::MonoSmall,
+                                theme.colors.text_secondary,
+                            )),
                         )
                         .down_only(),
                     ),

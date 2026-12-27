@@ -29,6 +29,7 @@ pub(crate) mod popup;
 mod reveal;
 pub mod scroll;
 pub mod select;
+pub mod selectable;
 pub mod spinner;
 pub mod suggest;
 pub mod table;

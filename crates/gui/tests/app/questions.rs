@@ -702,6 +702,20 @@ fn a_key_for_an_imported_connection_is_asked_about_with_what_the_file_claims() {
     assert_says(&mut stage, "uses the new credential.");
 }
 
+/// What is said after the removal of a key names the connection that this window never listed.
+#[test]
+fn removing_a_key_names_a_connection_never_listed_that_went_with_it() {
+    covers!(UI: "CON-109");
+    let rig = marked();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    copied(&rig, SHOP, "Unseen", Tag::Staging);
+    let _ = rig.engine.take_changes();
+    offer(&rig, &mut stage, "Remove key and its connections");
+    assert!(in_dialog(&mut stage, "Unseen (cannot be read now)"));
+    rig.confirm(&mut stage);
+    assert_says(&mut stage, &format!("with 2 connections: {SHOP}, Unseen."));
+}
+
 /// Nothing but the place tells the two projects apart: the connection has no credential in either.
 #[test]
 fn a_first_key_is_not_given_to_another_project_than_it_was_chosen_for() {

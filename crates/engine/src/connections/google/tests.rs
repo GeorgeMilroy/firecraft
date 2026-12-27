@@ -2818,6 +2818,38 @@ fn what_changed_while_an_account_was_tested_is_respected() {
     }
 }
 
+/// While the account is tested its sign-out begins and goes on: the connection is refused the account
+/// at once, and has none once the sign-out has ended (CON-106).
+#[test]
+fn an_account_whose_sign_out_began_during_its_test_is_not_given() {
+    covers!("CON-106", "LOC-041");
+    for answers in [200, 403] {
+        let rig = rig();
+        let shop = stranded(&rig);
+        let account = rig.keep_account();
+        rig.google.set(|google| {
+            google.holds_renewals = true;
+            google.services_answer = answers;
+        });
+        let rig = rig.restarted();
+        let mut giving = rig.start("connections.set_credential", &give(&shop, &account), None);
+        rig.spawner.run_until_stalled();
+        assert!(!giving.is_ended(), "its test waits for a token");
+        let running = signs_out(&rig, &account);
+        rig.google.gate.release();
+        rig.spawner.run_until_stalled();
+        assert!(!running.is_ended(), "the sign-out goes on");
+        assert!(giving.is_ended());
+        let refused = block_on(giving.outcome()).unwrap();
+        assert_eq!(code(refused), super::SIGNING_OUT.as_str(), "{answers}");
+        assert_eq!(only(&rig)["credential"], Value::Null);
+        assert_eq!(rig.accounts()[0]["connections"], json!([]));
+        assert_eq!(gives_up(&rig, running)["removed"], json!([]));
+        assert_eq!(only(&rig)["credential"], Value::Null);
+        assert!(rig.accounts().is_empty());
+    }
+}
+
 /// Imports the connection `id` over the one there is, with `change`.
 fn turned(rig: &Rig, id: &str, change: &Value) {
     let file = rig

@@ -228,13 +228,9 @@ impl Collection {
     }
 
     fn put_in(&mut self, new: usize, row: DataRow) {
-        let mut new = new.min(self.shown.rows.len());
-        // What follows the last whole page is read again: this comes with it, or stays before it.
-        let comes_again = self.shown.is_partly_read() && self.shown.remembers();
-        if !comes_again {
-            new = new.min(self.shown.whole);
-        }
-        let of_whole = !comes_again || new < self.shown.whole;
+        let new = new.min(self.shown.rows.len());
+        // What follows the last whole page is read again, and this comes with it.
+        let of_whole = new < self.shown.whole || !self.shown.is_partly_read();
         self.shown.rows.insert(new, Arc::new(row));
         if of_whole {
             self.shown.made_room(new);

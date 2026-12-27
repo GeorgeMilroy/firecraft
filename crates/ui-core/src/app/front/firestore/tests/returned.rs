@@ -331,4 +331,56 @@ mod a_later_page {
         sorted.sort();
         assert_eq!((place(&rig), rig.ids(tab)), (Some(56), sorted));
     }
+
+    #[test]
+    fn what_was_created_in_a_stopped_page_that_is_read_now_comes_once() {
+        covers!("FS-205", "FS-011");
+        let mut rig = Rig::with_users(450);
+        rig.set("behavior.firestore_page_size", 200);
+        rig.settle();
+        let tab = rig.open("users");
+        assert_eq!(rig.ids(tab).len(), 200);
+        rig.sets(tab, "u0000", "7777");
+        let updated = {
+            let documents = rig.network.documents.lock().unwrap();
+            documents.update_time("(default)", "users/u0000").unwrap()
+        };
+        let version = Version {
+            fields: Default::default(),
+            created: None,
+            updated: firecraft_model::firestore::Timestamp::parse_rfc3339(&updated).unwrap(),
+        };
+        let root = rig.root();
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        for at in 0..=REMEMBERED_CHANGES {
+            let path = format!("users/z{at:05}");
+            let spot = root.at(&path);
+            let path = DocumentPath::from_text(&path).unwrap();
+            collection.landed(&spot, &path, Some(&version), None);
+        }
+        assert_eq!(collection.changes_kept(), 0);
+        // More of the next page is there than is taken in at once when it is stopped.
+        rig.ask(Reading::MoreInTab(tab));
+        rig.spawner.run_until_stalled();
+        rig.front.follow();
+        // One that is created while the page arrives stands in its place.
+        let path = DocumentPath::from_text("users/u0205-new").unwrap();
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        assert!(collection.is_loading());
+        collection.landed(&root.at("users/u0205-new"), &path, Some(&version), None);
+        let ids = rig.ids(tab);
+        assert!(ids.is_sorted() && ids.contains(&String::from("u0205-new")));
+        rig.read(Reading::Stop(tab));
+        let there = rig.ids(tab).len();
+        assert!(there > 230 && there < 400, "{there}");
+        rig.adds(tab, "u0210-new");
+        assert!(rig.ids(tab).is_sorted());
+        rig.read(Reading::MoreInTab(tab));
+        let mut ids = rig.ids(tab);
+        assert_eq!(ids.iter().filter(|id| *id == "u0210-new").count(), 1);
+        assert!(ids.is_sorted());
+        assert_eq!(ids.len(), 400);
+        ids.dedup();
+        assert_eq!(ids.len(), 400);
+    }
 }

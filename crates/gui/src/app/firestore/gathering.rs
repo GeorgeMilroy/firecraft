@@ -41,6 +41,10 @@ impl AppView {
     fn select_across(&mut self, tab: TabId, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.panes.get_mut(&tab) {
             pane.across = on;
+            if !on {
+                // What is folded away is not beside what stays selected.
+                pane.forget_folded(Way::Tree);
+            }
         }
         self.settle(window, cx);
         if !on && let Some(table) = self.tree_in(tab).cloned() {

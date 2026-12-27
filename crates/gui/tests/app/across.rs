@@ -249,6 +249,29 @@ fn a_document_that_is_not_there_any_more_is_left_out() {
 }
 
 #[test]
+fn what_is_folded_away_is_not_selected_again_once_it_is_off() {
+    covers!(UI: "UX-218", "UX-207");
+    let rig = deep();
+    let mut stage = expanded(&rig);
+    rig.click(&mut stage, "Button", ACROSS);
+    select(&rig, &mut stage, "berto");
+    add(&rig, &mut stage, "o-02");
+    // Closes the document, goes to its collection and closes that.
+    for key in ["left", "left", "left"] {
+        rig.press(&mut stage, key);
+    }
+    assert!(!has(&mut stage, "GridCell", "o-02"));
+    assert_eq!(selected(&mut stage), ["berto"]);
+    rig.press(&mut stage, "down");
+    rig.click(&mut stage, "Button", ACROSS);
+    assert_eq!(selected(&mut stage), ["berto"]);
+    on(&rig, &mut stage, "berto", "up");
+    rig.press(&mut stage, "right");
+    assert!(has(&mut stage, "GridCell", "o-02"));
+    assert_eq!(selected(&mut stage), ["berto"]);
+}
+
+#[test]
 fn it_is_not_kept() {
     covers!(UI: "UX-218", "UX-024", "UX-207");
     let rig = deep();

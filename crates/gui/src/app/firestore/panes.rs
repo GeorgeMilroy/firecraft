@@ -297,6 +297,13 @@ impl Pane {
         self.kept.get(&way).map(|kept| &kept.surface)
     }
 
+    /// What is selected in the view `way` and folded away is not selected any more.
+    pub(super) fn forget_folded(&mut self, way: Way) {
+        if let Some(kept) = self.kept.get_mut(&way) {
+            kept.folded = Folded::default();
+        }
+    }
+
     pub(super) fn held(&self, way: Way) -> Option<&Held> {
         self.kept.get(&way).map(|kept| &kept.held)
     }

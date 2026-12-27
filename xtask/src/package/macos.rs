@@ -1,7 +1,7 @@
 //! The macOS disk image (REL-010): one universal image, unsigned for distribution, holding
 //! `FireCraft.app` with the desktop app and the CLI inside the bundle, the notices, and a link to
-//! `/Applications` to drag the app onto. Only Apple's own tools are used, all of which the
-//! runner image has: `lipo`, `codesign`, `plutil` and `hdiutil`.
+//! `/Applications` to drag the app onto. Only Apple's own tools are used, all of which a Mac
+//! with Xcode's command-line tools has: `lipo`, `codesign`, `plutil` and `hdiutil`.
 //!
 //! 1. The apps are built for `x86_64-apple-darwin` and `aarch64-apple-darwin` with
 //!    `MACOSX_DEPLOYMENT_TARGET` at the minimum system version, and joined with `lipo`.
@@ -190,7 +190,7 @@ const SELF_TEST_ITEM_REMOVAL: [&str; 5] = [
 /// `security` deletes nothing (no such item, or it could not), that is said and is no failure.
 /// Never on a developer's machine, whose keychain is the user's own.
 fn remove_self_test_item(self_test_passed: bool) -> Option<String> {
-    super::self_test_variables(crate::annotations::in_a_workflow())?;
+    super::self_test_variables(super::on_a_runner())?;
     match Tool::new(
         "verify dmg: remove the self-test's keychain item",
         "security",

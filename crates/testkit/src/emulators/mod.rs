@@ -49,8 +49,7 @@
 //! of the pinned CLI's own list (hashed once per test process), and fails with instructions if
 //! not; and it fails if the CLI's output, on either stream, shows a download.
 //! The cache is `FIREBASE_EMULATORS_PATH` when set, otherwise `~/.cache/firebase/emulators` of the
-//! person running the tests. Continuous integration places the files there in advance, checked
-//! against SHA-256 (`.github/actions/install-emulators`).
+//! person running the tests. CONTRIBUTING.md says where the files come from.
 //!
 //! # Running the end-to-end tests
 //!

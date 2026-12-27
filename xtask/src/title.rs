@@ -2,8 +2,8 @@
 //! pull requests are squash-merged and the title becomes the commit message.
 //!
 //! The title is read from the environment variable `XTASK_PR_TITLE`, never from the command line,
-//! so that no shell quoting is involved: the workflow passes the event's title through `env:`
-//! and the shell never reads it as code (SEC-083). The title is text that whoever opened the pull
+//! so that no shell quoting is involved and the shell never reads it as code. No workflow runs the
+//! command (ADR-0020): the maintainer runs it on the title of an outside pull request before merging. The title is text that whoever opened the pull
 //! request chose, so an error message never repeats a control character from it.
 
 /// The variable the title is read from.
@@ -23,7 +23,7 @@ pub fn run() -> Result<(), String> {
         Ok(title) => title,
         Err(std::env::VarError::NotPresent) => {
             return Err(format!(
-                "{VARIABLE} is not set; the `pr` workflow sets it to the pull request's title"
+                "{VARIABLE} is not set; set it to the pull request's title"
             ));
         }
         Err(std::env::VarError::NotUnicode(_)) => {

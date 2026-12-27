@@ -14,10 +14,8 @@ use super::HarnessError;
 /// pin fixes the whole suite.
 ///
 /// To change it: install the new version locally, update [`EMULATOR_FILES`] from the new CLI's
-/// list, run the end-to-end tests, and update `.github/actions/install-emulators/action.yml`
-/// (version, URLs and SHA-256 of the standalone binaries and of the emulator JARs) in the same
-/// pull request. The action reads this constant and the file names and SHA-256 below, and refuses
-/// to run when its own differ.
+/// list, run the end-to-end tests, and update the version and SHA-256 of the standalone
+/// binary in CONTRIBUTING.md in the same change.
 pub const FIREBASE_CLI_VERSION: &str = "15.26.0";
 
 /// One emulator file that the pinned CLI runs, as its `lib/emulator/downloadableEmulatorInfo.json`
@@ -160,9 +158,9 @@ pub(super) fn emulators_hint() -> String {
     format!(
         "The harness never lets the CLI download them. Install them once with the pinned CLI: \
          `firebase setup:emulators:<name>` for each of {}, which places them in \
-         ~/.cache/firebase/emulators; or download the files that \
-         .github/actions/install-emulators names, check their SHA-256 there, and name their \
-         directory in FIREBASE_EMULATORS_PATH.",
+         ~/.cache/firebase/emulators; or download the files that CONTRIBUTING.md \
+         tells where to find, check their SHA-256, and name their directory in \
+         FIREBASE_EMULATORS_PATH.",
         names.join(", ")
     )
 }

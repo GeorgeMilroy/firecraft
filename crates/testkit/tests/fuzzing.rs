@@ -1,8 +1,8 @@
 //! The fuzz harnesses of SEC-061 and QA-045, run with the ordinary tests: each over its seed
 //! corpus (`fuzz/corpus/<target>/`), over inputs made here at and above its limits (too large to
 //! keep in the corpus), and over a bounded number of generated inputs, seeds changed at random
-//! and bytes at random. This is what proves, on the stable toolchain and on every push, that each
-//! harness compiles and that its rules hold; the nightly fuzzer only adds time and coverage.
+//! and bytes at random. This is what proves, on the stable toolchain and before every push, that each
+//! harness compiles and that its rules hold; a fuzzer, run by hand, only adds time and coverage.
 //!
 //! The key-file harness is given the desktop adapter's signer, as its fuzz target gives it, so
 //! that what the key file's reader accepts is carried through the signer's own key parser.

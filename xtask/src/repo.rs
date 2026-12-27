@@ -100,8 +100,7 @@ pub fn completed() -> Result<Vec<Milestone>, String> {
     parse_completed(&read(MILESTONES)?).map_err(|error| format!("{MILESTONES}: {error}"))
 }
 
-/// Prints problems and turns them into the result of a check. They go to standard output, where
-/// `process::CommandsOff` keeps a workflow from reading a command in them.
+/// Prints problems and turns them into the result of a check.
 pub fn report(check: &str, problems: &[Problem]) -> Result<(), String> {
     for problem in problems {
         println!("{check}: {problem}");
@@ -125,7 +124,7 @@ mod tests {
     const PRINTS: &str = "XTASK_TEST_PRINTS_PROBLEMS";
 
     #[test]
-    fn problems_are_printed_where_commands_are_switched_off() {
+    fn problems_are_printed_on_standard_output() {
         covers!("QA-093");
         if std::env::var_os(PRINTS).is_some() {
             let problem = Problem::new("somewhere", 0, "found by the test");
@@ -138,7 +137,7 @@ mod tests {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "repo::tests::problems_are_printed_where_commands_are_switched_off",
+                "repo::tests::problems_are_printed_on_standard_output",
                 "--nocapture",
             ])
             .env(PRINTS, "1")

@@ -265,7 +265,7 @@ pub const VERSION_SCENARIO: &str = "standin-scenario-version.txt";
 /// The record of the program's starts, one line per start, beside it: inside the folder the test
 /// made, never in a folder shared with other tests. It holds the names of the variables the
 /// program was given and never their values, so that nothing of the machine's environment (a
-/// token a continuous integration job holds, for one) is written to disk; with a [`SALT`], also
+/// token it holds, for one) is written to disk; with a [`SALT`], also
 /// a salted digest of each value.
 pub const RECORD: &str = "standin-starts.jsonl";
 

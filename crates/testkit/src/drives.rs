@@ -1,7 +1,7 @@
 //! The words in which the drive-letter contract test reports what Windows gave (KC-398).
 //!
 //! The test itself (`crates/platform-native/tests/drives.rs`) maps drive letters, so it runs only
-//! on the fresh runners of continuous integration. What it prints must say what the system gave
+//! where the machine's owner asks for it. What it prints must say what the system gave
 //! without naming anything of the machine, so a final path is reduced to one word of a closed
 //! set here, where it can be tested on every machine without mapping anything.
 

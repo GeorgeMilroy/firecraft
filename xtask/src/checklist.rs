@@ -21,7 +21,7 @@
 //!
 //! It lives in `specs` because that check already reads every requirement with its milestone and
 //! Verify cell, and runs wherever the documents are checked; a command of its own would read the
-//! same catalog again and need a place of its own in every workflow.
+//! same catalog again and need a row of its own in the gate.
 
 use std::collections::BTreeMap;
 

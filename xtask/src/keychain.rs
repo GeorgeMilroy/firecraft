@@ -8,9 +8,10 @@
 //! two free letters and removes them again. A developer's keychain and drive letters are still
 //! theirs, and the item of an installed FireCraft lives in that keychain, so the tests never run
 //! by accident: every test is `#[ignore]`d, the `ci` profile leaves their binaries out, and the
-//! row of `cargo xtask ci` runs them only under `--strict`, which continuous integration uses on
-//! fresh runners, or when they are asked for by name with `cargo xtask keychain`. A plain local
-//! `cargo xtask ci` reports the row as "not run", as it does the emulators without Java.
+//! row of `cargo xtask ci` runs them only under `--strict`, or when they are asked for by name with
+//! `cargo xtask keychain`. A plain `cargo xtask ci`, the check before a push, reports the row as
+//! "not run", as it does the emulators without Java. No other machine runs them today (ADR-0020), so
+//! these contracts are proven only by a run that the machine's owner asked for.
 //!
 //! Before the tests, the row builds the two shipped programs, `firecraft` and `firecraft-cli`,
 //! with their test-only feature `keychain-test` ([`BUILD_ARGS`]): one contract test writes an
@@ -18,20 +19,16 @@
 //! build has (LOC-017, KC-327, KC-093). Neither program is run here, and no release build has
 //! the feature.
 //!
-//! They run with nextest's `keychain` profile and `--no-capture`, so that the lines in which each
+//! They run with nextest's `keychain` profile and `--no-capture`, so that the lines in which the
 //! system's answers are printed (the register entries KC-358, KC-327, KC-093 and, on Windows,
-//! KC-398) are in the job's output. A job's output can be read only by someone signed in, so in
-//! a workflow the row also leaves a public notice: how many tests ran and passed, the KC-358
-//! line, the KC-327 lines (which program read the item another wrote, and on Windows the
-//! persistence read back) and, on Windows, the KC-398 lines, from which the register entries can
-//! be settled. The KC-358 and KC-327 lines say only the system, the programs, what they could do,
-//! how long a read took and the persistence's name; the KC-398 lines say only words of a closed
-//! set (`firecraft_testkit::drives`), never a path.
+//! KC-398) are on the terminal, from which the register entries can be settled. The KC-358 and
+//! KC-327 lines say only the system, the programs, what they could do, how long a read took and the
+//! persistence's name; the KC-398 lines say only words of a closed set
+//! (`firecraft_testkit::drives`), never a path.
 
 use crate::ci::Ran;
 use crate::e2e::{check_ran, read_optional};
-use crate::junit::{self, Outcome};
-use crate::{annotations, process, trace};
+use crate::{process, trace};
 
 /// The nextest profile of the keychain contract tests (`.config/nextest.toml`).
 pub const PROFILE: &str = "keychain";
@@ -69,93 +66,26 @@ pub const BUILD_ARGS: &[&str] = &[
 /// Why the row does not run in a plain local `cargo xtask ci`.
 pub const NOT_ASKED: &str = "the contract tests of this row change this machine (its keychain, \
                              and on Windows its drive letters), so they run only under --strict \
-                             (continuous integration) or as `cargo xtask keychain`";
-
-/// The register entries whose lines the notice repeats on `os`: KC-358 and KC-327 everywhere,
-/// and on Windows KC-398, which only the drive-letter test prints.
-fn noticed_entries(os: &str) -> &'static [&'static str] {
-    if os == "windows" {
-        &["KC-358", "KC-327", "KC-398"]
-    } else {
-        &["KC-358", "KC-327"]
-    }
-}
+                             or as `cargo xtask keychain`";
 
 /// `cargo xtask keychain`: the tests, asked for by name.
 pub fn run() -> Result<Ran, String> {
-    row(true, &nextest_installed, &run_tests, &read_report, &notice)
+    row(true, &nextest_installed, &run_tests, &read_report)
 }
 
 /// The `keychain` row of `cargo xtask ci`: run only when `strict`.
 pub fn run_in_ci(strict: bool) -> Result<Ran, String> {
-    row(
-        strict,
-        &nextest_installed,
-        &run_tests,
-        &read_report,
-        &notice,
-    )
+    row(strict, &nextest_installed, &run_tests, &read_report)
 }
 
 fn nextest_installed() -> bool {
     process::cargo_subcommand_installed("nextest")
 }
 
-fn run_tests() -> (Result<(), String>, Vec<String>) {
+fn run_tests() -> Result<(), String> {
     // Without the programs, the test that uses both fails and says how to build them.
-    if let Err(error) = process::cargo(BUILD_ARGS) {
-        return (Err(error), Vec::new());
-    }
-    process::cargo_with_records(ARGS)
-}
-
-/// Outside a workflow nothing is kept: the tests printed their lines themselves.
-fn notice(title: &str, text: &str) {
-    annotations::defer_notice(title, text);
-}
-
-/// The title of the notice on `os`.
-fn notice_title(os: &str) -> String {
-    format!("keychain: what {os} answered")
-}
-
-/// The text of the notice on `os`: how many tests of the report `xml` ran and passed, then for
-/// each entry of [`noticed_entries`] its lines of `records`, or why there is none. Nothing else
-/// of the output is in it.
-fn notice_text(os: &str, xml: Option<&str>, records: &[String]) -> String {
-    let counts = match xml.map(junit::parse) {
-        Some(Ok(results)) => {
-            let ran = results
-                .values()
-                .filter(|outcome| **outcome != Outcome::Skipped)
-                .count();
-            let passed = results
-                .values()
-                .filter(|outcome| **outcome == Outcome::Passed)
-                .count();
-            format!("{ran} contract test(s) ran, {passed} passed")
-        }
-        Some(Err(_)) => String::from("the keychain report could not be read"),
-        None => String::from("no keychain report was written"),
-    };
-    let mut text = counts;
-    for entry in noticed_entries(os) {
-        let prefix = format!("{entry} ");
-        let lines: Vec<&str> = records
-            .iter()
-            .map(String::as_str)
-            .filter(|line| line.starts_with(&prefix))
-            .collect();
-        text.push('\n');
-        if lines.is_empty() {
-            text.push_str(&format!(
-                "no {entry} line was printed: the test that prints it did not get that far"
-            ));
-        } else {
-            text.push_str(&lines.join("\n"));
-        }
-    }
-    text
+    process::cargo(BUILD_ARGS)?;
+    process::cargo(ARGS)
 }
 
 fn read_report() -> Result<Option<String>, String> {
@@ -167,9 +97,8 @@ fn read_report() -> Result<Option<String>, String> {
 fn row(
     asked: bool,
     nextest: &dyn Fn() -> bool,
-    run: &dyn Fn() -> (Result<(), String>, Vec<String>),
+    run: &dyn Fn() -> Result<(), String>,
     read_report: &dyn Fn() -> Result<Option<String>, String>,
-    notice: &dyn Fn(&str, &str),
 ) -> Result<Ran, String> {
     if !asked {
         return Ok(Ran::NotRun(NOT_ASKED.to_owned()));
@@ -180,21 +109,9 @@ fn row(
              (the `keychain` profile of .config/nextest.toml)",
         )));
     }
-    let (ran, records) = run();
-    // The notice is left whether the tests passed or not: a failure is when it is most needed.
-    let report = read_report();
-    let os = std::env::consts::OS;
-    notice(
-        &notice_title(os),
-        &notice_text(
-            os,
-            report.as_ref().ok().and_then(Option::as_deref),
-            &records,
-        ),
-    );
-    ran?;
+    run()?;
     let path = trace::junit_path(PROFILE);
-    match report? {
+    match read_report()? {
         Some(xml) => {
             check_ran(&path, &xml, "keychain contract test", PROFILE).map(|()| Ran::Passed)
         }
@@ -219,17 +136,17 @@ mod tests {
         let ran = Cell::new(false);
         let run = || {
             ran.set(true);
-            (Ok(()), Vec::new())
+            Ok(())
         };
         let unread = || -> Result<Option<String>, String> { panic!("the report was read") };
         assert_eq!(
-            row(false, &|| true, &run, &unread, &|_, _| panic!("a notice")),
+            row(false, &|| true, &run, &unread),
             Ok(Ran::NotRun(NOT_ASKED.to_owned()))
         );
         assert!(!ran.get());
         // Asked, but without nextest: not run either, and nothing started.
         assert!(matches!(
-            row(true, &|| false, &run, &unread, &|_, _| panic!("a notice")),
+            row(true, &|| false, &run, &unread),
             Ok(Ran::NotRun(reason)) if reason.contains("cargo-nextest")
         ));
         assert!(!ran.get());
@@ -241,16 +158,10 @@ mod tests {
         let ran = r#"<testsuites tests="1"><testsuite name="firecraft-platform-native::keychain">
             <testcase name="the_item_stays_on_this_device"/></testsuite></testsuites>"#;
         let none = r#"<testsuites tests="0"></testsuites>"#;
-        let passed = || (Ok(()), Vec::new());
+        let passed = || Ok(());
         let report = |xml: Option<&str>| {
             let xml = xml.map(str::to_owned);
-            row(
-                true,
-                &|| true,
-                &passed,
-                &move || Ok(xml.clone()),
-                &|_, _| {},
-            )
+            row(true, &|| true, &passed, &move || Ok(xml.clone()))
         };
         assert_eq!(report(Some(ran)), Ok(Ran::Passed));
         assert!(
@@ -264,9 +175,9 @@ mod tests {
                 .contains("wrote no report at target/nextest/keychain/junit.xml")
         );
         // A failing run fails the row.
-        let failed = || (Err(String::from("2 tests failed")), Vec::new());
+        let failed = || Err(String::from("2 tests failed"));
         assert_eq!(
-            row(true, &|| true, &failed, &|| Ok(None), &|_, _| {}),
+            row(true, &|| true, &failed, &|| Ok(None)),
             Err(String::from("2 tests failed"))
         );
     }
@@ -274,8 +185,8 @@ mod tests {
     #[test]
     fn the_tests_run_with_their_feature_profile_and_output_and_only_the_ignored_ones() {
         // The feature gives the test-only item names (LOC-017); `--run-ignored only` because
-        // every test of the binary is ignored; `--no-capture` puts each system's answers in the
-        // job's output.
+        // every test of the binary is ignored; `--no-capture` puts the system's answers on the
+        // terminal.
         covers!("QA-093", "LOC-017");
         let joined = ARGS.join(" ");
         assert!(joined.contains("--features keychain-test"), "{joined}");

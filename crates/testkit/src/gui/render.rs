@@ -1,7 +1,7 @@
 //! A software renderer for pictures of the GPUI interface.
 //!
 //! GPUI draws a window's scene (rectangles, shadows, glyphs) on a graphics adapter, and its own
-//! renderer for tests asks for one too. A continuous integration runner may have none, and two
+//! renderer for tests asks for one too. A machine that runs the tests may have none, and two
 //! adapters differ in the last bits. This renderer draws the same scene on the CPU, on one
 //! thread, with the shapes the toolkit's shaders draw: anti-aliased rounded rectangles with
 //! borders, blurred shadows, and sprites from the atlas, blended in gamma space.

@@ -5,7 +5,7 @@
 //! its own, and one with `net use`, to the administrative share of that folder's drive on the
 //! loopback host. A developer's machine has drive letters of its own, so the test is `#[ignore]`d
 //! and the `ci` profile leaves this binary out: it runs only in the `keychain` row of `cargo xtask
-//! ci` (under `--strict`, which the workflows use on fresh runners, or as `cargo xtask keychain`),
+//! ci` (under `--strict`, or as `cargo xtask keychain`),
 //! the row of the contract tests that change the machine they run on. It is compiled on Windows
 //! only; elsewhere the binary is empty.
 //!

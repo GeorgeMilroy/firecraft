@@ -44,8 +44,8 @@
 //! program's own module says what that proves), and exits with the code of its verdict. Before the
 //! window opens it checks the rest of QA-054 (`system_check.rs`): that the test kit is absent (the
 //! app's `testkit` feature and the test routing of the desktop adapter and the ports), a request
-//! over loopback through the app's own HTTP adapter, and, only when continuous integration asks for
-//! them through `FIRECRAFT_SELF_TEST_SYSTEM`, a store of its own in a temporary folder and a
+//! over loopback through the app's own HTTP adapter, and, only when they are asked for
+//! through `FIRECRAFT_SELF_TEST_SYSTEM`, a store of its own in a temporary folder and a
 //! keychain round trip on an item of its own (`self-test/v1`). It never opens the user's store and
 //! never builds a key protector: it runs against the release build, whose store and keychain item
 //! are the user's (LOC-017).

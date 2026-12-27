@@ -7,7 +7,7 @@
 //! The store and the keychain are those of the machine the self-test runs on: a release build
 //! keeps the user's store and the user's device key there (LOC-017). So they are checked only
 //! when the variable [`ASK`] holds [`ASKED`], which `cargo xtask package verify` sets on a runner
-//! of continuous integration and nowhere else, as `cargo xtask keychain` keeps the keychain's
+//! of continuous integration and nowhere else (so nowhere today, ADR-0020), as `cargo xtask keychain` keeps the keychain's
 //! contract tests from running on a developer's machine. Then:
 //!
 //! - the store: a store of its own in a new folder of the system's temporary folder, written,

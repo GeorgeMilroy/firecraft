@@ -14,8 +14,8 @@
 //! A broken rule panics, which is how a fuzzer and a test both see it. The harnesses are ordinary
 //! library code, compiled by the stable toolchain: `tests/fuzzing.rs` runs each over its seed
 //! corpus (`fuzz/corpus/<target>/`) and over generated input with the ordinary tests, and the
-//! `fuzz/` crate's targets, each a call of one function here, run them under `cargo-fuzz` in the
-//! nightly workflow (ADR-0015).
+//! `fuzz/` crate's targets, each a call of one function here, run them under `cargo-fuzz`,
+//! by hand (ADR-0015, ADR-0020).
 //!
 //! Where a parser reads more than one input (a status, a header and a body), the harness carves
 //! them out of the bytes with [`Parts`], always in the same way, so that a reproducer the fuzzer

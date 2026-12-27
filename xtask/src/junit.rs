@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::yaml::printable;
+use crate::rules::printable;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -28,8 +28,6 @@ struct Tag<'a> {
     attributes: &'a str,
     closing: bool,
     empty: bool,
-    /// The document after the tag.
-    after: &'a str,
 }
 
 /// Every tag in document order.
@@ -65,7 +63,6 @@ fn tags(xml: &str) -> Result<Vec<Tag<'_>>, String> {
                 attributes: inner.get(name_end..).unwrap_or_default(),
                 closing,
                 empty,
-                after: rest.get(end..).unwrap_or_default(),
             });
             end
         };
@@ -123,68 +120,6 @@ fn unescape(text: &str) -> Option<String> {
     }
     out.push_str(rest);
     Some(out)
-}
-
-/// The most lines of a failure's text that [`failures`] adds to its message.
-const DETAIL_LINES: usize = 8;
-
-/// What a test printed after the line that says where it panicked, up to the first blank line or
-/// the stack trace: the panic's own message. `after` is the document after the failure's tag;
-/// the text is looked for in the rest of that test case, whether nextest put it in the failure
-/// element or in the captured output.
-fn detail(after: &str) -> String {
-    let end = after.find("</testcase").unwrap_or(after.len());
-    let scope = after.get(..end).unwrap_or_default();
-    let text = unescape(scope).unwrap_or_else(|| scope.to_owned());
-    let mut lines = text
-        .lines()
-        .skip_while(|line| !line.contains("panicked at"));
-    // The message attribute already holds this line.
-    let _ = lines.next();
-    lines
-        .map(str::trim)
-        .take_while(|line| {
-            !line.is_empty()
-                && !line.starts_with("stack backtrace")
-                && !line.starts_with("note: ")
-                && !line.starts_with('<')
-                && !line.starts_with("]]>")
-        })
-        .take(DETAIL_LINES)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// The failed test cases of a report, keyed like [`parse`], each with the message of its failure
-/// (nextest puts the place of the panic there) and the first lines of what the panic said. A
-/// report that cannot be read gives none: this feeds a pointer for people, not a verdict, which
-/// [`parse`] gives.
-pub fn failures(xml: &str) -> Vec<(String, String)> {
-    let Ok(tags) = tags(xml) else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    let mut suite = String::new();
-    let mut case = String::new();
-    for tag in tags.iter().filter(|tag| !tag.closing) {
-        match tag.name {
-            "testsuite" => suite = attribute(tag.attributes, "name").unwrap_or_default(),
-            "testcase" => case = attribute(tag.attributes, "name").unwrap_or_default(),
-            "failure" | "error" => {
-                let mut message = attribute(tag.attributes, "message")
-                    .or_else(|| attribute(tag.attributes, "type"))
-                    .unwrap_or_default();
-                let detail = detail(tag.after);
-                if !detail.is_empty() {
-                    message.push('\n');
-                    message.push_str(&detail);
-                }
-                found.push((format!("{suite} {case}"), message));
-            }
-            _ => {}
-        }
-    }
-    found
 }
 
 /// Reads the outcome of every test case, keyed `binary test::path`.

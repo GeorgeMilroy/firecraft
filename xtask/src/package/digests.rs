@@ -1,5 +1,9 @@
 //! What binds a release to what was built and checked (SEC-084, REL-010).
 //!
+//! No workflow uses this today: `package.yml` and the release workflow were removed with ADR-0020,
+//! and no release is made until the owner has decided how releases are built. The text below
+//! describes them as they were; the commands and their tests are kept for that decision.
+//!
 //! Each job of `package.yml` builds its artifacts, checks them, and then records the SHA-256 of
 //! every file it uploads as an output of the job (`package digests <job>`). A job's outputs can be
 //! written only by that job's own steps, so no other job of the run can change them, whatever it
@@ -46,11 +50,6 @@ impl Job {
 
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|job| job.id() == id)
-    }
-
-    /// The name of the workflow artifact the job uploads.
-    pub fn artifact(self) -> String {
-        format!("package-{}", self.id())
     }
 
     /// The environment variable through which the release run passes the job's digests to the
@@ -299,7 +298,6 @@ mod tests {
                 "FireCraft-1.2.3-macos-universal.dmg",
             ]
         );
-        assert_eq!(Job::Windows.artifact(), "package-windows");
         assert_eq!(Job::Macos.variable(), "PACKAGE_MACOS_SHA256");
         assert_eq!(Job::from_id("web"), Some(Job::Web));
         assert_eq!(Job::from_id("linux"), None);

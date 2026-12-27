@@ -21,12 +21,12 @@
 //! Skipped: `Cargo.lock`, whose `name@version` and URLs are crate metadata, not test data; and
 //! binary files, those with a NUL byte in their first 8,000 bytes as Git decides, such as the
 //! fonts and snapshot images. That also skips a text file saved as UTF-16; `cargo xtask secrets`
-//! still reads those for credentials. Nothing else is skipped: documents, workflows and this
+//! still reads those for credentials. Nothing else is skipped: documents and this
 //! check's own source are held to the rule too, which is why the samples in its tests are
 //! assembled at run time.
 //!
 //! What it cannot show: that a name or address in the reserved forms was not copied from real
-//! data, and what reaches the logs of continuous integration at run time (SEC-040 and review).
+//! data, and what reaches a log at run time (SEC-040 and review).
 
 use super::{Finding, finding};
 use crate::repo;

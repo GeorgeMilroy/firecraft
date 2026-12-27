@@ -1,14 +1,15 @@
-//! `cargo xtask ci`: the required checks, run locally in the order continuous integration runs
-//! them (QA-093).
+//! `cargo xtask ci`: the required checks, run on this machine (QA-093). No other machine runs them
+//! (ADR-0020): this is the check before a push, on the exact commit that is pushed.
 //!
 //! The order puts cheap, deterministic checks first, so that the common mistakes show in
 //! seconds: formatting, then the scans of the dependency graph, the sources and the documents,
 //! then the secret scan. Clippy and the tests follow, then the check that the tests left no
-//! proptest failure file (QA-074), then the tests against the Firebase emulators (QA-058), which need Java and the Firebase CLI; then the WebAssembly build and the
-//! release builds, the web smoke tests against that build (QA-053) and the desktop app's
-//! self-test against its release binary (PRD-002). The trace comes after every row that writes a
-//! test report, so that it judges every proof of this run; the supply-chain check, which may
-//! download, comes last.
+//! proptest failure file (QA-074), then the tests against the Firebase emulators (QA-058), which
+//! need Java and the Firebase CLI; then the WebAssembly build and the release builds, the web
+//! smoke tests against that build (QA-053) and the desktop app's self-test against its release
+//! binary (PRD-002). The trace comes after every row that writes a test report, so that it judges
+//! every proof of this run; the supply-chain check, which fetches the advisory database, comes
+//! last, and fails when it cannot fetch it.
 //!
 //! Every check runs, and every failure is reported; `--fail-fast` stops at the first one instead.
 //!
@@ -16,26 +17,21 @@
 //! cargo-nextest, Java, the Firebase CLI, Trunk and its tools), a test report the trace needs is
 //! absent because its tests did not run, the Git history it compares against is (no merge base
 //! with `origin/main`), or `XTASK_NO_EMULATORS=1` forbids starting the emulators on this machine.
-//! It is never counted as passed. With `--strict`, which the workflows use, it fails.
+//! It is never counted as passed. With `--strict`, for a machine that has every tool and whose
+//! keychain and drive letters the contract tests may change, it fails.
 //!
 //! A check can also be **not applicable** on this platform: the proof it makes cannot be made
 //! here yet, for the reason that `trace::PLATFORM_BOUND` gives (the desktop self-test on Linux,
 //! until M11). It is shown as such, is never counted as passed, and never fails, even with
 //! `--strict`; the trace does not hold that proof against the requirement on this platform.
-//!
-//! Every row belongs to a part (`parts.rs`). `--part` runs the rows of the parts it names only,
-//! and leaves a record of how each ended; continuous integration runs the parts in jobs side by
-//! side, and then `--part trace --of <image>`, which first requires a record of every other row
-//! (the row `parts`) and then judges the reports those jobs wrote.
 
 use std::time::{Duration, Instant};
 
 use crate::catalog::Milestone;
 use crate::date::Date;
-use crate::parts::{self, Part};
 use crate::{
-    annotations, e2e, icon, kc, keychain, layers, licenses, parity, paths, process, registries,
-    repo, secrets, sources, specs, trace, wasm, web, workflows,
+    e2e, icon, kc, keychain, layers, licenses, parity, paths, process, registries, repo, secrets,
+    sources, specs, trace, wasm, web, workflows,
 };
 
 /// How an in-process check ended when it did not fail.
@@ -77,20 +73,16 @@ enum Action {
 #[derive(Clone, Debug)]
 pub struct Inputs {
     pub today: Date,
-    /// `--strict`: the rows that run only in continuous integration (the contract tests that
-    /// change the machine: the keychain's, and on Windows the drive letters') run.
+    /// `--strict`: the contract tests that change the machine (the keychain's, and on Windows the
+    /// drive letters') run too.
     pub strict: bool,
     /// The revision after which `secrets` scans the history; see `secrets::Range`.
     pub since: Option<String>,
-    /// `--of <image>`: the runner image whose downloaded reports the trace judges.
-    pub of: Option<String>,
 }
 
 struct Check {
     name: &'static str,
     requirement: &'static str,
-    /// The part of the checks it belongs to, which decides the job that runs it.
-    part: Part,
     action: Action,
 }
 
@@ -98,94 +90,78 @@ fn passed(result: Result<(), String>) -> Result<Ran, String> {
     result.map(|()| Ran::Passed)
 }
 
-/// A row that takes this long is named in the annotations as soon as it ends.
-const SLOW: Duration = Duration::from_secs(300);
-
 const CHECKS: &[Check] = &[
     Check {
         name: "format",
         requirement: "QA-093",
-        part: Part::Static,
         action: Action::Cargo(&["fmt", "--all", "--", "--check"]),
     },
     Check {
         name: "layers",
         requirement: "ARC-010",
-        part: Part::Static,
         action: Action::InProcess(|_| passed(layers::run())),
     },
     Check {
+        // Nothing in the repository runs on GitHub's machines (ADR-0020).
         name: "workflows",
-        requirement: "SEC-083",
-        part: Part::Static,
+        requirement: "QA-095",
         action: Action::InProcess(|_| passed(workflows::run())),
     },
     Check {
         name: "rust only",
         requirement: "ARC-001",
-        part: Part::Static,
         action: Action::InProcess(|_| passed(sources::run_rust_only())),
     },
     Check {
         name: "target cfg",
         requirement: "ARC-013",
-        part: Part::Static,
         action: Action::InProcess(|_| passed(sources::run_target_cfg())),
     },
     Check {
         name: "specs",
         requirement: "QA-036",
-        part: Part::Static,
         action: Action::InProcess(|_| passed(specs::run())),
     },
     Check {
         name: "registries",
         requirement: "QA-022",
-        part: Part::Static,
         action: Action::InProcess(|_| registries::run()),
     },
     Check {
         name: "kc",
         requirement: "QA-012",
-        part: Part::Static,
         action: Action::InProcess(|inputs| passed(kc::run(inputs.today))),
     },
     Check {
         name: "parity",
         requirement: "QA-039",
-        part: Part::Static,
         action: Action::InProcess(|_| passed(parity::run())),
     },
     Check {
         name: "rules",
-        requirement: "QA-090",
-        part: Part::Static,
+        requirement: "QA-042",
         action: Action::InProcess(|_| passed(crate::rules::run())),
     },
     Check {
         name: "licenses",
         requirement: "UX-166",
-        part: Part::Static,
         action: Action::InProcess(|_| passed(licenses::run(false))),
     },
     Check {
         name: "icon",
         requirement: "PRD-043",
-        part: Part::Static,
         action: Action::InProcess(|_| passed(icon::run(false))),
     },
     Check {
         name: "secrets",
         requirement: "SEC-086",
-        part: Part::Static,
         action: Action::InProcess(|inputs| secrets::run(inputs.since.as_deref())),
     },
     Check {
         name: "clippy",
         requirement: "SEC-088",
-        part: Part::Static,
-        // --keep-going: every crate is linted even after one fails, so that a run on a platform
-        // nobody has at hand (a workflow run) names every lint error at once, not one crate's.
+        // --keep-going: every crate is linted even after one fails, so that a run names every
+        // lint error at once, not one crate's.
         action: Action::Cargo(&[
             "clippy",
             "--workspace",
@@ -201,21 +177,18 @@ const CHECKS: &[Check] = &[
     Check {
         name: "tests",
         requirement: "QA-060",
-        part: Part::Tests,
         action: Action::Tests,
     },
     Check {
         // nextest does not run documentation tests, so they run on their own in either case.
         name: "doc tests",
         requirement: "QA-030",
-        part: Part::Tests,
         action: Action::Cargo(&["test", "--workspace", "--doc", "--all-features", "--locked"]),
     },
     Check {
         // After the tests: `rules` runs before them, so it cannot see a file they write.
         name: "failure files",
         requirement: "QA-074",
-        part: Part::Tests,
         action: Action::InProcess(|_| passed(crate::rules::run_failure_files())),
     },
     Check {
@@ -223,43 +196,36 @@ const CHECKS: &[Check] = &[
         // learns the results of the contract tests against the emulators (Verify code C).
         name: "emulators",
         requirement: "QA-058",
-        part: Part::Contracts,
         action: Action::InProcess(|_| e2e::run_in_ci()),
     },
     Check {
         // The contract tests that change this machine: against its keychain, which create and
         // delete items of their own, and on Windows the drive-letter test, which maps letters
-        // and removes them. Only under --strict (continuous integration). They write the
-        // keychain report (Verify code C).
+        // and removes them. Only under --strict. They write the keychain report (Verify code C).
         name: "keychain",
         requirement: "LOC-017",
-        part: Part::Contracts,
         action: Action::InProcess(|inputs| keychain::run_in_ci(inputs.strict)),
     },
     Check {
         name: "wasm",
         requirement: "ARC-012",
-        part: Part::Static,
         action: Action::InProcess(|_| passed(wasm::run())),
     },
     Check {
         // Builds the browser app with Trunk (once for the rows below), then measures the module.
         name: "wasm size",
         requirement: "ARC-065",
-        part: Part::Browser,
         action: Action::InProcess(|_| web::size_row()),
     },
     Check {
         name: "web hashes",
         requirement: "SEC-072",
-        part: Part::Browser,
         action: Action::InProcess(|_| web::hashes_row()),
     },
     Check {
         // Builds the desktop app for release as well, with the same path remapping.
         name: "build paths",
         requirement: "SEC-089",
-        part: Part::Browser,
         action: Action::InProcess(|_| paths::run()),
     },
     Check {
@@ -267,7 +233,6 @@ const CHECKS: &[Check] = &[
         // browser whose WebDriver the machine has. It writes the web report (Verify code W).
         name: "web smoke",
         requirement: "QA-053",
-        part: Part::Browser,
         action: Action::InProcess(|_| web_smoke()),
     },
     Check {
@@ -275,20 +240,19 @@ const CHECKS: &[Check] = &[
         // desktop report (Verify code E).
         name: "desktop",
         requirement: "PRD-002",
-        part: Part::Desktop,
         action: Action::InProcess(|_| e2e::desktop_in_ci()),
     },
     Check {
         // After every row that writes a test report.
         name: "trace",
         requirement: "QA-030",
-        part: Part::Trace,
         action: Action::InProcess(run_trace),
     },
     Check {
+        // It fetches the advisory database on every run and fails when it cannot; the rule `gate`
+        // refuses the options that would keep it from fetching.
         name: "dependencies",
         requirement: "SEC-080",
-        part: Part::Static,
         action: Action::CargoTool {
             tool: "deny",
             args: &["deny", "--locked", "check"],
@@ -296,28 +260,9 @@ const CHECKS: &[Check] = &[
     },
 ];
 
-/// The row before the trace of `--part trace --of <image>`: every other row passed, each in the
-/// job that runs its part. `cargo xtask ci` without a part ran them itself, and has no such row.
-const PARTS_CHECK: Check = Check {
-    name: "parts",
-    requirement: "QA-093",
-    part: Part::Trace,
-    action: Action::InProcess(|inputs| match &inputs.of {
-        Some(image) => parts::run(image),
-        None => Err(String::from("no image was named")),
-    }),
-};
-
-/// Every row with its part.
-pub fn rows() -> Vec<(&'static str, Part)> {
-    CHECKS
-        .iter()
-        .map(|check| (check.name, check.part))
-        .collect()
-}
-
 /// The rows that write a test report, each with the nextest profile it is of.
-pub const REPORTS: &[(&str, &str)] = &[
+#[cfg(test)]
+const REPORTS: &[(&str, &str)] = &[
     ("tests", trace::CI_PROFILE),
     ("emulators", e2e::PROFILE),
     ("web smoke", WEB_PROFILE),
@@ -374,42 +319,19 @@ fn web_smoke_row(
 /// it cannot say which tests passed, so it does not run rather than pass. Without the `e2e`
 /// report (the emulator tests did not run), the requirements due that wait only for it are not
 /// judged, and the trace reports "not run" rather than a failure; see `trace::build`.
-///
-/// With `--of <image>` the reports are those the jobs on that image uploaded, and they are judged
-/// as on that image's system.
 fn run_trace(inputs: &Inputs) -> Result<Ran, String> {
-    let os = judged_os(inputs.of.as_deref())?;
-    let (results, read) = if let Some(image) = &inputs.of {
-        let (results, read) = trace::read_downloaded(&parts::reports(image)?)?;
-        if !read.contains(&trace::junit_path(trace::CI_PROFILE)) {
-            return Ok(Ran::NotRun(format!(
-                "the job that runs the tests on {image} uploaded no report of them"
-            )));
-        }
-        (results, read)
-    } else {
-        let ci_report = trace::junit_path(trace::CI_PROFILE);
-        if !repo::path(&ci_report)?.exists() {
-            return Ok(Ran::NotRun(format!(
-                "no test report at {ci_report}: cargo-nextest is not installed"
-            )));
-        }
-        // Every report was removed before the tests ran, so whatever exists now is this run's.
-        trace::read_reports(trace::Age::Fresh)?
-    };
-    let ran = trace::report(results.as_ref(), &read, os, inputs.today)?;
+    let ci_report = trace::junit_path(trace::CI_PROFILE);
+    if !repo::path(&ci_report)?.exists() {
+        return Ok(Ran::NotRun(format!(
+            "no test report at {ci_report}: cargo-nextest is not installed"
+        )));
+    }
+    // Every report was removed before the tests ran, so whatever exists now is this run's.
+    let (results, read) = trace::read_reports(trace::Age::Fresh)?;
+    let ran = trace::report(results.as_ref(), &read, inputs.today)?;
     // The parity check ran before the trace; now that the trace exists, show its verified rows.
     parity::run()?;
     Ok(ran)
-}
-
-/// The system the trace judges the reports as: that of the image named, whose jobs wrote them,
-/// whatever this machine is; without one, this machine's.
-fn judged_os(of: Option<&str>) -> Result<&'static str, String> {
-    match of {
-        Some(image) => parts::os_of(image).ok_or_else(|| format!("`{image}` is no runner image")),
-        None => Ok(std::env::consts::OS),
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -420,65 +342,26 @@ pub struct Options {
     pub fail_fast: bool,
     /// `--since <revision>`, passed to the secret scan.
     pub since: Option<String>,
-    /// `--part <names>`: only the rows of these parts; every row without it.
-    pub parts: Option<Vec<Part>>,
-    /// `--of <image>`, with `--part trace`: the image whose jobs' reports are judged.
-    pub of: Option<String>,
 }
 
-/// The options `flags` give, or why they give none. The trace reads what other parts wrote, so
-/// as a part it stands alone and names the image whose downloaded reports it judges.
+/// The options `flags` give, or why they give none.
 pub fn options(flags: &[&str]) -> Result<Options, String> {
     let mut options = Options::default();
     let mut flags = flags.iter();
     while let Some(flag) = flags.next() {
-        let mut value = || {
-            flags
-                .next()
-                .copied()
-                .ok_or_else(|| format!("{flag} needs a value"))
-        };
         match *flag {
             "--strict" => options.strict = true,
             "--fail-fast" => options.fail_fast = true,
-            "--since" => options.since = Some(value()?.to_owned()),
-            "--part" if options.parts.is_none() => {
-                options.parts = Some(parts::parse(value()?, &rows())?);
+            "--since" => {
+                let revision = flags
+                    .next()
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                options.since = Some((*revision).to_owned());
             }
-            "--of" => options.of = Some(value()?.to_owned()),
             _ => return Err(format!("`{flag}` is not an option here")),
         }
     }
-    let trace = options
-        .parts
-        .as_ref()
-        .is_some_and(|parts| parts.contains(&Part::Trace));
-    match (&options.of, trace) {
-        (None, true) => Err(String::from(
-            "the part `trace` judges the reports that other jobs uploaded, so it needs `--of \
-             <image>`; for the reports on this machine run `cargo xtask trace`",
-        )),
-        (Some(_), false) => Err(String::from("`--of` goes with `--part trace` only")),
-        (Some(_), true) if options.parts.as_ref().is_some_and(|parts| parts.len() != 1) => Err(
-            String::from("the part `trace` runs alone, after every other part"),
-        ),
-        (Some(image), true) if !parts::JOBS.iter().any(|job| job.image == image) => {
-            Err(format!("no job runs the checks on `{image}`"))
-        }
-        _ => Ok(options),
-    }
-}
-
-/// The rows a run with these options has, in order.
-fn selected(options: &Options) -> Vec<&'static Check> {
-    let before = options.of.as_ref().map(|_| &PARTS_CHECK);
-    let rows = CHECKS.iter().filter(|check| {
-        options
-            .parts
-            .as_ref()
-            .is_none_or(|parts| parts.contains(&check.part))
-    });
-    before.into_iter().chain(rows).collect()
+    Ok(options)
 }
 
 /// What `--strict` makes of an outcome: "not run" fails; "not applicable" stays, because nothing
@@ -495,14 +378,11 @@ fn settle(outcome: Outcome, strict: bool) -> Outcome {
 /// How the table shows an outcome, with its detail.
 fn label(outcome: &Outcome) -> (&'static str, &str) {
     match outcome {
-        Outcome::Passed => (parts::PASSED, ""),
-        Outcome::Failed(detail) => (parts::FAILED, detail.as_str()),
-        Outcome::NotRun(detail) => (parts::NOT_RUN, detail.as_str()),
-        Outcome::NotApplicable(detail) => (parts::NOT_APPLICABLE, detail.as_str()),
-        Outcome::Skipped => (
-            parts::NOT_RUN,
-            "stopped after an earlier failure (--fail-fast)",
-        ),
+        Outcome::Passed => ("passed", ""),
+        Outcome::Failed(detail) => ("FAILED", detail.as_str()),
+        Outcome::NotRun(detail) => ("not run", detail.as_str()),
+        Outcome::NotApplicable(detail) => ("not applicable", detail.as_str()),
+        Outcome::Skipped => ("not run", "stopped after an earlier failure (--fail-fast)"),
     }
 }
 
@@ -532,7 +412,6 @@ pub fn not_applicable(check: &str, os: &str, completed: &[Milestone]) -> Option<
 pub fn run(options: Options, today: Date) -> Result<(), String> {
     // The trace of an earlier run must not stand in for this one.
     trace::remove_reports()?;
-    parts::remove_record()?;
     for stale in ["target/trace/trace.json", "target/trace/trace.md"] {
         let path = repo::path(stale)?;
         if path.exists() {
@@ -544,13 +423,12 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         today,
         strict: options.strict,
         since: options.since.clone(),
-        of: options.of.clone(),
     };
     // Unreadable milestones exempt nothing: every row then runs (the `specs` row reports why).
     let completed = repo::completed().ok();
     let mut results: Vec<(&Check, Outcome, Duration)> = Vec::new();
     let mut stopped = false;
-    for check in selected(&options) {
+    for check in CHECKS {
         if stopped {
             results.push((check, Outcome::Skipped, Duration::ZERO));
             continue;
@@ -565,35 +443,16 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
                 println!("{}: {reason}", check.name);
                 Outcome::NotApplicable(reason)
             }
-            None => {
-                // In a workflow, nothing the row prints, nor any program it starts, is read as a
-                // workflow command; the annotations below are printed after every region closed.
-                let _commands_off = process::CommandsOff::start();
-                settle(run_check(&check.action, &inputs), options.strict)
-            }
+            None => settle(run_check(&check.action, &inputs), options.strict),
         };
         if let Outcome::Failed(message) = &outcome {
-            // The reason may quote files or a program's output, so it too is only text here; on
-            // standard output, which alone keeps it inside the region.
-            let _commands_off = process::CommandsOff::start();
             println!("{}: FAILED: {message}", check.name);
             stopped = options.fail_fast;
         }
         let elapsed = started.elapsed();
-        if elapsed >= SLOW && annotations::in_a_workflow() {
-            // Said at once: a job that is ended at its time limit prints no table.
-            println!(
-                "{}",
-                annotations::notice_command(
-                    &format!("{} took its time", check.name),
-                    &format!("{:.1} minutes", elapsed.as_secs_f64() / 60.0),
-                )
-            );
-        }
         results.push((check, outcome, elapsed));
     }
 
-    let commands_off = process::CommandsOff::start();
     println!(
         "\n{:<14} {:<9} {:<14} {:>8}  Detail",
         "Check", "Covers", "Result", "Time"
@@ -601,8 +460,8 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
     let (failed, not_run, not_applicable) = tally(results.iter().map(|(_, outcome, _)| outcome));
     for (check, outcome, elapsed) in &results {
         let (label, detail) = label(outcome);
-        // A failed command's reason may carry its diagnostic lines after the first line; the
-        // table shows the first, and the annotations below show the rest.
+        // A reason of several lines was printed whole where the row failed; the table shows the
+        // first.
         let detail = detail.lines().next().unwrap_or_default();
         let line = format!(
             "{:<14} {:<9} {:<14} {:>7.1}s  {detail}",
@@ -612,48 +471,6 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
             elapsed.as_secs_f64()
         );
         println!("{}", line.trim_end());
-    }
-    // The annotations below are commands again.
-    drop(commands_off);
-    let mut recorded = Ok(());
-    if let Some(parts) = &options.parts {
-        let times: Vec<String> = results
-            .iter()
-            .map(|(check, _, elapsed)| {
-                format!(
-                    "{}: {:.1} minutes",
-                    check.name,
-                    elapsed.as_secs_f64() / 60.0
-                )
-            })
-            .collect();
-        annotations::defer_notice(
-            &format!("Times of the part {}", parts::label(parts)),
-            &times.join("\n"),
-        );
-        if options.of.is_none() {
-            let ended = results
-                .iter()
-                .map(|(check, outcome, _)| (check.name.to_owned(), label(outcome).0))
-                .collect();
-            recorded = parts::write_record(options.strict, parts, ended);
-        }
-    }
-    if failed > 0 && annotations::in_a_workflow() {
-        // The job log is not public but annotations are, so say there what failed and why.
-        let failed_checks: Vec<(String, String)> = results
-            .iter()
-            .filter_map(|(check, outcome, _)| match outcome {
-                Outcome::Failed(reason) => Some((
-                    format!("{} ({})", check.name, check.requirement),
-                    reason.clone(),
-                )),
-                _ => None,
-            })
-            .collect();
-        for command in annotations::build(&failed_checks, &annotations::failed_tests()) {
-            println!("{command}");
-        }
     }
     if not_run > 0 {
         println!("\n{not_run} check(s) did not run; they are not counted as passed.");
@@ -667,8 +484,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
     if failed > 0 {
         Err(format!("{failed} required check(s) failed"))
     } else {
-        // Without its record the part would count for nothing in the trace: say so here.
-        recorded
+        Ok(())
     }
 }
 
@@ -707,10 +523,11 @@ fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKS, Outcome, REPORTS, label, not_applicable, settle, tally, web_smoke_row};
+    use super::{
+        CHECKS, Outcome, REPORTS, label, not_applicable, options, settle, tally, web_smoke_row,
+    };
     use crate::catalog::Milestone;
     use crate::ci::Ran;
-    use crate::parts::Part;
     use crate::trace::{GATE_PROFILES, PLATFORM_BOUND};
     use firecraft_testkit::covers;
 
@@ -867,6 +684,24 @@ mod tests {
         let through_m11: Vec<Milestone> = (0..=11).map(Milestone::Stage).collect();
         assert_eq!(not_applicable("desktop", "linux", &through_m11), None);
     }
+
+    #[test]
+    fn an_unknown_option_or_a_missing_value_runs_nothing_and_is_an_error() {
+        covers!("QA-093");
+        let all = options(&["--strict", "--fail-fast", "--since", "abc"]).unwrap();
+        assert!(all.strict && all.fail_fast);
+        assert_eq!(all.since.as_deref(), Some("abc"));
+        assert!(!options(&[]).unwrap().strict);
+        for (flags, reason) in [
+            (&["--since"][..], "--since needs a value"),
+            (&["--stric"], "`--stric` is not an option"),
+            (&["--part", "tests"], "`--part` is not an option"),
+        ] {
+            let error = options(flags).unwrap_err();
+            assert!(error.contains(reason), "{flags:?}: {error}");
+        }
+    }
+
     #[test]
     fn every_report_of_the_gate_is_written_by_a_row_the_trace_waits_for() {
         covers!("QA-030", "QA-093");
@@ -876,7 +711,7 @@ mod tests {
         wanted.sort_unstable();
         assert_eq!(written, wanted);
         for (row, _) in REPORTS {
-            assert!(CHECKS[at(row)].part != Part::Trace, "{row}");
+            assert!(at(row) < at("trace"), "{row}");
         }
         // A proof bound to a platform names the report of its own row.
         for entry in PLATFORM_BOUND {

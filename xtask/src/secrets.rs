@@ -28,7 +28,7 @@
 //! not match itself.
 //!
 //! The range of commits is, by default, those since the merge base with `origin/main`. It can be
-//! given from outside, as continuous integration does for a push: `--since <revision>`, or the
+//! given from outside: `--since <revision>`, or the
 //! environment variable `XTASK_SECRETS_SINCE`, makes it `<revision>..HEAD`; an all-zero hash (a
 //! push that creates a branch) or a revision this clone does not have means the whole history
 //! reachable from `HEAD`, and the output says so. Merge commits are scanned against their first

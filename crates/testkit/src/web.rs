@@ -47,8 +47,8 @@
 //! ## Safari
 //!
 //! Safari is driven only when `--browser safari` names it, through `safaridriver`, which macOS
-//! ships at `/usr/bin/safaridriver` and which the runner image has enabled; no variable names its
-//! directory. What is known of it, and what the first run in continuous integration is to show:
+//! ships at `/usr/bin/safaridriver` and which has to be enabled once; no variable names its
+//! directory. No machine runs the tests in it today (ADR-0020). What is known of it:
 //!
 //! - It takes its port as `--port <n>` ([`Kind::driver_arguments`]); a driver that refuses the
 //!   argument exits, and the failure shows its command line and its last output.
@@ -1078,8 +1078,7 @@ impl Kind {
     }
 
     /// Whether the browser admits only one WebDriver session at a time, so that its tests must
-    /// run one after another. Safari is reported to refuse a second session while one is open;
-    /// the first run in continuous integration is to confirm it.
+    /// run one after another. Safari is reported to refuse a second session while one is open.
     pub const fn one_session_at_a_time(self) -> bool {
         matches!(self, Self::Safari)
     }
@@ -1570,7 +1569,7 @@ impl Browser {
     /// What the page and the browser say, for a failure message: first what the browser offers
     /// for drawing (see [`GRAPHICS_PROBE`]), then the marks, the page's messages and why the
     /// loader failed, the console (Chromium only) and the driver's output. The first lines matter
-    /// most: continuous integration shows only the first few of a failure.
+    /// most, since whoever reads a failure sees them first.
     pub fn diagnosis(&mut self) -> String {
         let graphics = self.execute(GRAPHICS_PROBE).map_or_else(
             |problem| format!("(not available: {problem})"),

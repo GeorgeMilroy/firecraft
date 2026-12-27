@@ -156,8 +156,8 @@ fn check_tools() -> Result<Option<String>, String> {
         Ok(None)
     } else {
         Ok(Some(format!(
-            "not installed: {}. Install them as .github/actions/install-tools does, at these \
-             versions, and put them on PATH",
+            "not installed: {}. Install them at these versions, from the archives CONTRIBUTING.md \
+             names, and put them on PATH",
             missing.join(", ")
         )))
     }
@@ -445,7 +445,7 @@ pub fn run_all() -> Result<Ran, String> {
 /// other argument goes to nextest, and so does everything after `--`.
 ///
 /// What the tests observed of the browser (its name and version, its user agent, whether it made
-/// a WebGL 2 context) is repeated as a notice, whether they passed or not, and so is every test
+/// a WebGL 2 context) is printed, whether they passed or not, and so is every test
 /// left out of the browser's run as not applicable there ([`NOT_APPLICABLE`]).
 pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
     let (browser, extra) = smoke_arguments(extra)?;
@@ -483,16 +483,6 @@ pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
         println!(
             "not applicable in {}, left out: {test}: {reason}",
             driver.browser
-        );
-    }
-    if !left_out.is_empty() {
-        crate::annotations::defer_notice(
-            &format!("wasm smoke: not applicable in {}", driver.browser),
-            &left_out
-                .iter()
-                .map(|(test, reason)| format!("{test}: {reason}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
         );
     }
     let probe = build_probe()?;
@@ -576,7 +566,7 @@ fn build_probe() -> Result<PathBuf, String> {
 /// Where the tests write what they observed of the browser (`FIRECRAFT_WEB_OBSERVED`).
 const OBSERVED_FILE: &str = "target/web-smoke/observed.txt";
 
-/// Prints what the tests observed and repeats it as a notice. A file that is missing or empty is
+/// Prints what the tests observed. A file that is missing or empty is
 /// said too: no test that records got far enough to record.
 fn report_observed(browser: &str, observed: &Path) {
     let text = std::fs::read_to_string(observed).unwrap_or_default();
@@ -586,7 +576,6 @@ fn report_observed(browser: &str, observed: &Path) {
         text.trim_end().to_owned()
     };
     println!("what {browser} showed:\n{text}");
-    crate::annotations::defer_notice(&format!("wasm smoke: what {browser} showed"), &text);
 }
 
 /// Why the tests did not run when no driver of `browser` (or of any browser) is installed.
@@ -623,7 +612,7 @@ fn no_driver(browser: Option<&str>) -> String {
 /// The tests of `tests/web.rs` that a browser cannot carry out, each with why: (browser, test,
 /// reason). The test is named as nextest names it, with the module it is in, since the run
 /// leaves it out by its whole name. Such a test refuses to pass in that browser (`cannot` in `crates/testkit/src/web.rs`
-/// gives the same reason), so its run leaves it out by name and says so in a notice; the other
+/// gives the same reason), so its run leaves it out by name and says so; the other
 /// browsers run it. A test named here must exist, which a unit test checks.
 pub const NOT_APPLICABLE: &[(&str, &str, &str)] = &[
     (

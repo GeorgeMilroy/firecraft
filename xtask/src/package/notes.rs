@@ -8,9 +8,8 @@
 //!    (REL-015), naming the item as the desktop vault's sources define it;
 //! 5. how to check a download against `SHA256SUMS`.
 //!
-//! `rehearsal` writes the notes a release made now would carry, for the `main` workflow, which
-//! runs it on every commit so that a broken notes step shows on the commit that broke it rather
-//! than on the day of a release: the Unreleased section when it has entries, otherwise (right
+//! `rehearsal` writes the notes a release made now would carry, so that a broken notes step can be
+//! seen before the day of a release: the Unreleased section when it has entries, otherwise (right
 //! after a release, when the Unreleased section is empty) the section of the workspace version.
 //!
 //! The wording of the system warnings follows Microsoft's and Apple's own pages, checked on
@@ -72,7 +71,7 @@ pub const UNSIGNED: &str = "\
 
 FireCraft's Windows and macOS builds are not yet signed with a code-signing certificate, so \
 Windows and macOS cannot tell who made them and warn you before the first start. The builds are \
-made only by this project's release workflow from the tagged commit; check your download against \
+made by this project from the tagged commit; check your download against \
 `SHA256SUMS` as described below before you open it, which shows that it is complete and is the \
 file this release lists (but is not a signature). Signing is planned for a later version; \
 until then, the notes of every release say so here.
@@ -95,7 +94,8 @@ The installer installs for your user account only and does not ask for administr
 ### macOS
 
 FireCraft is built to start on macOS 11 (Big Sur) and later, on Apple silicon and on Intel. \
-Continuous integration tests it on macOS 15 only: **macOS 11 and 12 are untested**. If it does \
+No machine tests every version on a Mac at present; macOS 15 is the version it was last tested \
+on, and **macOS 11 and 12 are untested**. If it does \
 not start there, please report it.
 
 `FireCraft.app` is signed ad hoc only, which lets it run on Apple silicon at all; it is not \
@@ -307,7 +307,7 @@ pub fn render(changelog: &str, notes: Notes<'_>, parts: &Parts<'_>) -> Result<St
     ))
 }
 
-/// The notes a release made now would carry, for the `main` workflow's rehearsal: from the
+/// The notes a release made now would carry: from the
 /// Unreleased section when it has entries, otherwise from the section of `version`, the
 /// workspace version, which a release has just moved the entries to.
 pub fn rehearsal(changelog: &str, version: &str, parts: &Parts<'_>) -> Result<String, String> {
@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn the_known_problems_file_of_the_repository_is_valid() {
-        // The file the release workflow reads is held to the same rules as above.
+        // The file the release notes are made from is held to the same rules as above.
         covers!("REL-013", "REL-014");
         let file = crate::repo::read(KNOWN_PROBLEMS).unwrap();
         let text = known_problems(&file).unwrap();
@@ -606,7 +606,7 @@ mod tests {
 
     #[test]
     fn the_rehearsal_takes_unreleased_or_after_a_release_the_section_of_the_version() {
-        // Run on every commit of main: it must not fail right after a release, when the
+        // It must not fail right after a release, when the
         // Unreleased section is empty, and must fail when neither section can be published.
         covers!("REL-013", "REL-014");
         let parts = Parts {

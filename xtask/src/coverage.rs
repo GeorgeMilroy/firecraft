@@ -3,10 +3,9 @@
 //!
 //! The measurement is `cargo-llvm-cov`'s, over the tests of nextest's `ci` profile (run with the
 //! `coverage` profile, which has the same filter and a longer limit), written as an
-//! LCOV report to [`REPORT`]. The `coverage` job of the `main` workflow installs the tool (pinned,
-//! its archive checked against a recorded SHA-256, by `.github/actions/install-tools`) and runs
-//! `cargo xtask coverage`; on a machine without the tool the command says so and does not run
-//! (exit code 3). `--report <file>` reads a report made elsewhere instead of measuring.
+//! LCOV report to [`REPORT`]. No machine runs `cargo xtask coverage` regularly today (ADR-0020), so
+//! coverage is measured only when someone runs it by hand; on a machine without the tool the
+//! command says so and does not run (exit code 3). `--report <file>` reads a report made elsewhere instead of measuring.
 //!
 //! The figures are computed for each area of [`AREAS`], a table of the layers L0 to L4 (lines,
 //! floor 85%) and of the parts QA-069 names (branches, floor 95%): the safety policy, the codecs,
@@ -15,10 +14,10 @@
 //! baseline states a reason for it (`drop <area> <kind>: <reason>`). An area of the table with no
 //! file in the report is a problem too, so that a moved module cannot leave its floor unwatched.
 //!
-//! Every figure is repeated in a public notice. Which kinds of figure are enforced is written in
+//! Which kinds of figure are enforced is written in
 //! the baseline (`enforce: lines branches`); a kind not listed there is reported, not enforced.
 //! The baseline started with nothing enforced and no figure, because the first real figures come
-//! from a run in continuous integration; the notice of each run prints the lines to record. Lines
+//! from a whole run; each run prints the lines to record. Lines
 //! are recorded and enforced since that first run; branches wait for a report that holds them.
 //!
 //! Branch coverage: whether the report holds branch data depends on the toolchain
@@ -37,7 +36,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::ci::Ran;
-use crate::{annotations, process, repo};
+use crate::{process, repo};
 
 /// The folder of cargo's target directory in which `cargo llvm-cov` builds and the profiles are
 /// written. The variable that names another one does not reach the tool
@@ -594,30 +593,6 @@ pub fn measure_args() -> Vec<&'static str> {
 /// them, and with it the build of the whole workspace fills the disk of a hosted runner.
 const NO_DEBUG_INFO: (&str, &str) = ("CARGO_PROFILE_DEV_DEBUG", "0");
 
-/// `error`, why the measurement failed, behind the number and the names of the damaged profiles
-/// when it holds any ([`annotations::damaged_profile`]). In a workflow the error holds the tool's
-/// lines; elsewhere they are on the terminal already.
-pub fn explain(error: String) -> String {
-    let (damaged, rest): (Vec<_>, Vec<_>) = error
-        .lines()
-        .partition(|line| annotations::damaged_profile(line).is_some());
-    if damaged.is_empty() {
-        return error;
-    }
-    let at_least = if error.contains(annotations::LEFT_OUT) {
-        "at least "
-    } else {
-        ""
-    };
-    format!(
-        "no figure is given, because {at_least}{} coverage profile(s) are damaged and what they \
-         counted is lost:\n{}\n{}",
-        damaged.len(),
-        damaged.join("\n"),
-        rest.join("\n")
-    )
-}
-
 /// Fails, with their number and names, when `folder` holds empty profiles after a measurement. No
 /// program leaves one in the ordinary course: the file is made as the program exits, and what is
 /// written to it always begins with a header, so one that aborts, still runs or is
@@ -657,8 +632,8 @@ fn none_empty(folder: &Path) -> Result<(), String> {
 
 /// Why the command does not run where `cargo-llvm-cov` is missing.
 pub const NOT_INSTALLED: &str = "cargo-llvm-cov is not installed here, so coverage was not \
-                                 measured and this row did not run; the `coverage` job of the \
-                                 `main` workflow installs it at its pinned version (QA-069)";
+                                 measured and this row did not run; CONTRIBUTING.md \
+                                 names the version to install (QA-069)";
 
 /// `cargo xtask coverage [--report <file>]`.
 pub fn run(args: &[&str]) -> Result<Ran, String> {
@@ -675,7 +650,7 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
                 })?;
             }
             let (name, value) = NO_DEBUG_INFO;
-            process::cargo_with_env(&measure_args(), &[(name, value.as_ref())]).map_err(explain)?;
+            process::cargo_with_env(&measure_args(), &[(name, value.as_ref())])?;
             none_empty(&process::target_directory()?.join(PROFILES))?;
             report
         }
@@ -707,7 +682,6 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
         text.push_str(&judgement.reported.join("; "));
     }
     println!("{text}");
-    annotations::defer_notice("coverage (QA-069)", &text);
     outcome(&judgement)
 }
 
@@ -952,6 +926,12 @@ mod tests {
              lost:\nfirecraft-2-77_0.profraw\nfirecraft-3-77_0.profraw"
         );
         assert!(none_empty(&folder.path().join("missing")).is_err());
+        // The tool is not told to go on without the profiles that it cannot read.
+        assert!(
+            !measure_args()
+                .iter()
+                .any(|arg| arg.contains("failure-mode"))
+        );
     }
 
     #[test]

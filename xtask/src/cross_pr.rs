@@ -2,12 +2,12 @@
 //! requests before merging this one (QA-021). It lists the open pull requests to `main` that
 //! touch the same crates or the same files as the current branch, and the append-only registries
 //! (QA-022) that more than one change appends to, naming any identifier that two of them claim.
-//! It prints a report; in a workflow the report is also a public notice.
+//! It prints a report, for the maintainer to read before merging: no workflow runs it (ADR-0020).
 //!
 //! The current branch's changes come from Git, against the merge base with `origin/main`. The
 //! open pull requests come from the repository's public API, `api.github.com`, through `curl`
-//! (on every runner image and on Windows 10 and later), with a generic client name and no
-//! identity of whoever runs it; a token in `GH_TOKEN`, the workflow's own, raises the rate limit
+//! (on Windows 10 and later and on macOS), with a generic client name and no
+//! identity of whoever runs it; a token in `GH_TOKEN` raises the rate limit
 //! and is passed to `curl` on its standard input, never on its command line. With `--pulls
 //! <file>` they come from a file instead: the API's list of pull requests, each with a `files`
 //! key holding the API's list of its files, so that the report can be made without a network.
@@ -27,8 +27,8 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 use crate::ci::Ran;
+use crate::process;
 use crate::registries::REGISTRIES;
-use crate::{annotations, process};
 
 /// The client name sent to the API: the tool, never a person or a machine.
 pub const USER_AGENT: &str = "firecraft-xtask-cross-pr";
@@ -39,7 +39,7 @@ const API_VERSION: &str = "2022-11-28";
 const PAGE: usize = 100;
 /// The variable that names this pull request, so that it is not listed as another.
 pub const NUMBER_VARIABLE: &str = "XTASK_PR_NUMBER";
-/// The variable that holds the workflow's token, when there is one.
+/// The variable that holds a GitHub token, when there is one.
 const TOKEN_VARIABLE: &str = "GH_TOKEN";
 /// How much of an error message from the API the report repeats.
 const MESSAGE_LIMIT: usize = 200;
@@ -81,8 +81,7 @@ impl Answer {
 }
 
 /// `text` with only printable ASCII kept, cut to `limit` characters: a message from outside
-/// reaches the log and the annotations, and must not carry a workflow command or a control
-/// character into them.
+/// reaches the terminal, and must not carry a control character into it.
 fn printable(text: &str, limit: usize) -> String {
     text.chars()
         .map(|c| {
@@ -500,7 +499,7 @@ fn curl_get(url: &str, token: Option<&str>) -> Result<Answer, String> {
     parse_response(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// `owner/name` of the repository: `GITHUB_REPOSITORY` in a workflow, else the `origin` remote
+/// `owner/name` of the repository: `GITHUB_REPOSITORY` when it is set, else the `origin` remote
 /// when it is on github.com.
 fn repository() -> Result<String, String> {
     let named = std::env::var("GITHUB_REPOSITORY")
@@ -618,7 +617,6 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
     let report = report(&own, this, branch.as_deref(), &pulls, more);
     let text = report.lines.join("\n");
     println!("{text}");
-    annotations::defer_notice("cross-pr: the other open pull requests", &text);
     outcome(&report)
 }
 

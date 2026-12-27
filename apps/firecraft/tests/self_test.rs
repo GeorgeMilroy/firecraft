@@ -7,9 +7,8 @@
 //! it (ADR-0019), against a release build of its own, which no release holds. That build has the
 //! feature `gpui-readback`, without which its toolkit reads no frame back.
 //!
-//! It needs a display and a graphics adapter, which not every machine that runs the tests has: the
-//! Linux runner of continuous integration has neither a display server nor a Vulkan or OpenGL
-//! driver. It is therefore marked ignored on every platform, so that an ordinary test run never
+//! It needs a display and a graphics adapter, which not every machine that runs the tests has: a
+//! Linux server has neither a display server nor a Vulkan or OpenGL driver. It is therefore marked ignored on every platform, so that an ordinary test run never
 //! lists it as passed, and it runs in the `desktop` row of `cargo xtask ci`, which builds the
 //! release binaries, names them in `FIRECRAFT_DESKTOP_BINARY` and `FIRECRAFT_GPUI_BINARY` and runs
 //! nextest's `desktop` profile. On Linux that row is "not applicable" until M11 (`PLATFORM_BOUND`
@@ -21,7 +20,7 @@
 //!
 //! The self-test also checks, before its window opens, that the test-kit feature is absent and a
 //! request over loopback (QA-054). On a runner of continuous integration (`GITHUB_ACTIONS` is
-//! `true`) the test asks it to check a store of its own and a keychain round trip on its own item
+//! `true`; there is none today, ADR-0020) the test asks it to check a store of its own and a keychain round trip on its own item
 //! as well, as `cargo xtask package verify` does from each packaged artifact; anywhere else it
 //! does not ask, so that this machine's keychain is never touched, and the app reports those two
 //! checks as not asked.

@@ -116,8 +116,8 @@ clock = ["dep:firecraft-model", "dep:firecraft-ports"]
 
 # The fuzz harnesses of SEC-061 and QA-045 (`src/fuzzing/`): one function per parser of outside
 # input, taking bytes, which calls the parser as the application does and checks what must hold
-# for any input. The `fuzz/` crate's targets call them under `cargo-fuzz` in the nightly
-# workflow, and `tests/fuzzing.rs` runs them over the seed corpus and generated input with the
+# for any input. The `fuzz/` crate's targets call them under `cargo-fuzz`, by hand,
+# and `tests/fuzzing.rs` runs them over the seed corpus and generated input with the
 # ordinary tests. Only tests and the fuzz crate turn it on, so no release build contains it
 # (ARC-091). The parsers live in the layered crates the kit may depend on; the key-file harness
 # takes the `Signer` as an argument, so that its callers hand it the desktop adapter's.

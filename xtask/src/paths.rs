@@ -453,9 +453,7 @@ fn release_build(
         .map(|(name, value)| (name.as_str(), value.as_os_str()))
         .collect();
     all_env.extend_from_slice(env);
-    // Cargo's messages name each program it built, so no path under `target` is guessed. Its
-    // diagnostics pass through inside a region where no line is read as a workflow command.
-    let _commands_off = process::CommandsOff::start();
+    // Cargo's messages name each program it built, so no path under `target` is guessed.
     let messages = process::cargo_output_with_env(args, &all_env)?;
     Ok(String::from_utf8_lossy(&messages).into_owned())
 }

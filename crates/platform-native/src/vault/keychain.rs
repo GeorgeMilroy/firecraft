@@ -179,7 +179,7 @@ impl SystemKeychain {
 
     /// The self-test's own item (QA-054): under this build's service, as [`SystemKeychain::open`]
     /// chooses it, and [`SELF_TEST_ACCOUNT`], never the device key's account. Only the
-    /// self-test of a packaged artifact uses it, when continuous integration asks for it.
+    /// self-test of a packaged artifact uses it, where it is asked for, which is never on a developer's machine.
     ///
     /// # Errors
     ///

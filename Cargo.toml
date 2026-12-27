@@ -297,14 +297,6 @@ icu_locale_core = { version = "2.4.0", default-features = false }
 # build script; no procedural macro of its own; no C code.
 # Renderer: none embedded or bound.
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
-# xtask reads the workflow files with it (SEC-083). An event parser rather than a loader, so that
-# anchors, aliases, tags, merge keys, duplicate keys and further documents are seen, and refused,
-# before anything resolves them. No unsafe code; it has no features, and its two
-# dependencies (`arraydeque`, `thiserror`) run nothing at build time beyond `thiserror`'s derive.
-# License: MIT OR Apache-2.0. Maintained: saphyr-rs organisation; last release 2026-11. Build time:
-# no build script; `thiserror`'s derive is the only procedural macro; no C code.
-# Renderer: none embedded or bound.
-saphyr-parser = { version = "0.4.1", default-features = false }
 # The desktop `Process` adapter ends the whole process tree of `gcloud` with it (SEC-119): a job
 # object on Windows, a process group on macOS and Linux; `crates/platform-native/Cargo.toml` says
 # which further features it turns on there, and why. On Windows the emulator harness of the test
@@ -402,7 +394,7 @@ egui = { version = "0.38.1", default-features = false }
 # - `wgpu`: rendering through wgpu, as ADR-0001 decides, with wgpu's default backends: Direct3D 12
 #   and Vulkan on Windows, Metal on macOS, Vulkan and OpenGL ES on Linux, and WebGPU with the
 #   WebGL2 fallback in the browser;
-# - `x11`, `wayland`: the window systems of Linux, which continuous integration builds (QA-091);
+# - `x11`, `wayland`: the window systems of Linux, which are to be built (QA-091);
 #   the window library needs at least one of them there, and they do nothing on Windows or macOS.
 # License: MIT OR Apache-2.0. Maintained: emilk/egui repository, published by the rerunio account;
 # last release 2026-12. Build time: no build script; its window and graphics crates have build

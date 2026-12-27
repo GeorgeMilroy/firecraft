@@ -1,4 +1,4 @@
-//! # The nightly cross-origin canary (QA-053, KC-003, KC-014, KC-497)
+//! # The cross-origin canary (QA-053, KC-003, KC-014, KC-497)
 //!
 //! The web build calls Google's hosts straight from the browser, so each of them must answer a
 //! cross-origin preflight. Google documents only that its APIs "support CORS by default"; what
@@ -9,6 +9,9 @@
 //! The probes are data ([`PROBES`]). The hosts come from `crates/ports/src/egress.rs`, read as
 //! the content security policy reads them, and a unit test fails when a host there has no probe
 //! and is not marked in [`NOT_PROBED`] with its reason.
+//!
+//! It runs only when someone starts it: no machine runs it every night today (ADR-0020), so an
+//! answer that changes at a host is seen when it is next run by hand, not the day after.
 //!
 //! Nothing a probe sends names this project, its owner or its repository, and none carries a
 //! credential or a cookie: the origin is [`ORIGIN`], the client name is [`USER_AGENT`], and a path
@@ -23,7 +26,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use crate::web::policy::{self, Hosts};
-use crate::{annotations, process, repo};
+use crate::{process, repo};
 
 /// The origin every preflight is sent from. `.invalid` is reserved (RFC 2606) and names no one.
 pub const ORIGIN: &str = "https://canary.invalid";
@@ -453,7 +456,7 @@ pub enum Verdict {
     NotReached(String),
 }
 
-/// The result of a run: one line per probe, the annotations of its failures, the exit code.
+/// The result of a run: one line per probe, what to do about its failures, the exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub lines: Vec<String>,
@@ -554,7 +557,7 @@ pub fn run_probes(
                     ),
                     format!(
                         "{}\nNot reached twice, five seconds apart: {reason}\nThis says \
-                         nothing yet of {}: run the job again.",
+                         nothing yet of {}: run the command again.",
                         describe(probe),
                         probe.guards
                     ),
@@ -670,14 +673,13 @@ fn quoted(args: &[String]) -> String {
 const USAGE: &str = "usage: cargo xtask canary [--list]";
 
 /// The command. With `--list`, prints the probes and sends nothing. The probe lines are printed
-/// as the probes run; the annotations of the failures are returned for `main` to print once
-/// workflow commands are read again.
-pub fn run(args: &[&str]) -> (Vec<String>, ExitCode) {
+/// as the probes run, and what to do about the failures at the end.
+pub fn run(args: &[&str]) -> ExitCode {
     let hosts = match repo::read(policy::EGRESS_SOURCE).and_then(|source| policy::hosts(&source)) {
         Ok(hosts) => hosts,
         Err(message) => {
             eprintln!("error: {message}");
-            return (Vec::new(), ExitCode::FAILURE);
+            return ExitCode::FAILURE;
         }
     };
     let problems = coverage(&hosts, PROBES, NOT_PROBED);
@@ -685,20 +687,13 @@ pub fn run(args: &[&str]) -> (Vec<String>, ExitCode) {
         for problem in &problems {
             eprintln!("error: {problem}");
         }
-        let notes = if annotations::in_a_workflow() {
-            annotations::errors(vec![(
-                String::from("canary: the probe table does not cover the allow list"),
-                problems.join("\n"),
-            )])
-        } else {
-            Vec::new()
-        };
-        return (notes, ExitCode::FAILURE);
+        eprintln!("canary: the probe table does not cover the allow list");
+        return ExitCode::FAILURE;
     }
     match args {
         ["--list"] => {
             println!("{}", listing(PROBES, NOT_PROBED));
-            (Vec::new(), ExitCode::SUCCESS)
+            ExitCode::SUCCESS
         }
         [] => {
             // Which curl sends the probes, for the log; and exit code 2 at once without one.
@@ -706,15 +701,7 @@ pub fn run(args: &[&str]) -> (Vec<String>, ExitCode) {
                 Ok(version) => println!("{version}"),
                 Err(reason) => {
                     eprintln!("error: {reason}");
-                    let notes = if annotations::in_a_workflow() {
-                        annotations::errors(vec![(
-                            String::from("canary: curl could not be run"),
-                            format!("No probe was sent: {reason}"),
-                        )])
-                    } else {
-                        Vec::new()
-                    };
-                    return (notes, ExitCode::from(2));
+                    return ExitCode::from(2);
                 }
             }
             let mut send = |probe: &Probe| {
@@ -729,16 +716,14 @@ pub fn run(args: &[&str]) -> (Vec<String>, ExitCode) {
             for line in &outcome.lines {
                 println!("{line}");
             }
-            let notes = if annotations::in_a_workflow() {
-                annotations::errors(outcome.failures)
-            } else {
-                Vec::new()
-            };
-            (notes, ExitCode::from(outcome.code))
+            for (title, text) in &outcome.failures {
+                eprintln!("{title}\n{text}");
+            }
+            ExitCode::from(outcome.code)
         }
         _ => {
             eprintln!("{USAGE}");
-            (Vec::new(), ExitCode::from(2))
+            ExitCode::from(2)
         }
     }
 }

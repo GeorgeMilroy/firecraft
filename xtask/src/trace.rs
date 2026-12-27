@@ -50,7 +50,7 @@
 //! judged"; when it is due, the check reports "not run" (exit code 3) instead of failing, naming
 //! the absent reports. Any other gap of a due requirement, including a kind with no test at all,
 //! stays a failure, and a failure outranks "not run". `--strict` in `cargo xtask ci` fails a
-//! "not run", so continuous integration still needs every report.
+//! "not run".
 //!
 //! Another gap is **not applicable**: a proof that cannot be made on this platform yet, listed
 //! with its reason in [`PLATFORM_BOUND`] (the desktop app's E proof on Linux, until M11). Such a
@@ -72,7 +72,7 @@ use crate::date::Date;
 use crate::evidence::{self, Record};
 use crate::junit::{self, Outcome, Results};
 use crate::markers::{self, Marker, SystemBinary, Target};
-use crate::yaml::printable;
+use crate::rules::printable;
 use crate::{process, repo, reviews};
 
 pub const OUTPUT_DIR: &str = "target/trace";
@@ -86,8 +86,8 @@ pub const OUTPUT_DIR: &str = "target/trace";
 pub const PROFILES: [&str; 6] = ["ci", "web", "bench", "e2e", "desktop", "keychain"];
 
 /// The profiles whose reports `cargo xtask ci` writes, each in a row of its own: `tests`,
-/// `emulators`, `web smoke`, `desktop` and `keychain`. A workflow that runs it uploads every one
-/// of them.
+/// `emulators`, `web smoke`, `desktop` and `keychain`.
+#[cfg(test)]
 pub const GATE_PROFILES: [&str; 5] = ["ci", "e2e", "web", "desktop", "keychain"];
 
 /// A proof that cannot be made on one platform yet. On that platform the row of `cargo xtask ci`
@@ -119,7 +119,7 @@ pub const PLATFORM_BOUND: &[PlatformBound] = &[
         os: "linux",
         until: Milestone::Stage(11),
         reason: "Linux is not a tier-1 desktop platform until M11 (PRD-060; spec 001, section 7), \
-                 and its runner has no display or graphics driver to open the window in",
+                 and nothing here opens the window there",
     },
     PlatformBound {
         check: "keychain",
@@ -182,7 +182,7 @@ pub const CI_PROFILE: &str = "ci";
 /// web smoke tests, the desktop self-test, and the contract tests that change the machine they
 /// run on (the keychain's, and on Windows the drive letters'), each run by a row of its own with
 /// `--run-ignored only`. Every test in them must therefore be `#[ignore]`d, or no row would run
-/// it; the trace checks that ([`markers::not_ignored`]), and `cargo xtask workflows` checks that
+/// it; the trace checks that ([`markers::not_ignored`]), and `cargo xtask rules` checks that
 /// the profile's filter is [`ci_default_filter`].
 pub const CI_EXCLUDED_BINARIES: &[(&str, &str)] = &[
     ("firecraft-testkit", "emulators"),
@@ -1130,35 +1130,6 @@ pub fn read_reports(age: Age) -> Result<(Option<Results>, Vec<String>), String> 
     Ok((merged, read))
 }
 
-/// The results of the downloaded reports `files` (profile, path) that exist, merged, and the
-/// profiles' own paths ([`junit_path`]) of those read. Another job of the same run wrote them.
-pub fn read_downloaded(files: &[(&str, String)]) -> Result<(Option<Results>, Vec<String>), String> {
-    merge_downloaded(files, &|path| {
-        repo::path(path)?
-            .exists()
-            .then(|| repo::read(path))
-            .transpose()
-    })
-}
-
-/// [`read_downloaded`] with the text of a report from `text`, none when there is no such file.
-fn merge_downloaded(
-    files: &[(&str, String)],
-    text: &dyn Fn(&str) -> Result<Option<String>, String>,
-) -> Result<(Option<Results>, Vec<String>), String> {
-    let mut merged: Option<Results> = None;
-    let mut read = Vec::new();
-    for (profile, path) in files {
-        let Some(xml) = text(path)? else {
-            continue;
-        };
-        let results = junit::parse(&xml).map_err(|error| format!("{path}: {error}"))?;
-        junit::merge(merged.get_or_insert_with(Results::new), results);
-        read.push(junit_path(profile));
-    }
-    Ok((merged, read))
-}
-
 /// Removes every report, so that the trace of an earlier run cannot stand in for this one.
 pub fn remove_reports() -> Result<(), String> {
     for profile in PROFILES {
@@ -1178,7 +1149,7 @@ pub fn run(run_tests: bool, today: Date) -> Result<Ran, String> {
     }
     let fresh: &'static [&'static str] = if run_tests { &[CI_PROFILE] } else { &[] };
     let (results, read) = read_reports(Age::CheckExcept(fresh))?;
-    report(results.as_ref(), &read, std::env::consts::OS, today)
+    report(results.as_ref(), &read, today)
 }
 
 /// Runs the tests with the `ci` profile, which writes the JUnit report. An old report is removed
@@ -1201,13 +1172,9 @@ pub fn run_nextest() -> Result<(), String> {
 }
 
 /// Builds and writes the matrix from the results given, read from the reports `read` that were
-/// written on the system `os` (as `std::env::consts::OS` names it), and prints the summary. "Not run" when no problem was found but a due requirement is not judged.
-pub fn report(
-    results: Option<&Results>,
-    read: &[String],
-    os: &str,
-    today: Date,
-) -> Result<Ran, String> {
+/// written on this machine, and prints the summary. "Not run" when no problem was found but a due
+/// requirement is not judged.
+pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result<Ran, String> {
     let (_, catalog) = repo::catalog()?;
     let completed = repo::completed()?;
     let scan = markers::scan(
@@ -1260,6 +1227,7 @@ pub fn report(
         .into_iter()
         .filter(|profile| !read.contains(&junit_path(profile)))
         .collect();
+    let os = std::env::consts::OS;
     let bound = bound_here(PLATFORM_BOUND, os, &completed);
     let markers = markers_here(&scan, os);
     let matrix = build(&Input {
@@ -2493,7 +2461,7 @@ mod tests {
         assert_eq!(statuses(&matrix)[1], "not judged");
         let row = &matrix.rows[1].kinds[0].1;
         assert_eq!(row.absent, [KEYCHAIN]);
-        // Continuous integration: the report is read, and the test is judged by it.
+        // The report is read, and the test is judged by it.
         let passed = results(&[(IN_CI, Outcome::Passed), (KEYCHAIN_TEST, Outcome::Passed)]);
         assert_eq!(statuses(&contract(&passed, &["e2e"], &[]))[1], "verified");
         let failed = results(&[(IN_CI, Outcome::Passed), (KEYCHAIN_TEST, Outcome::Failed)]);

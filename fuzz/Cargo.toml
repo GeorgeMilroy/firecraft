@@ -1,15 +1,15 @@
 # The fuzz targets of QA-045: one per parser of outside input (SEC-061), each a call of the harness
 # of its name in `firecraft_testkit::fuzzing`, where the rules each target checks are written.
-# Run by `cargo-fuzz` on a nightly toolchain pinned by date, in the `nightly` workflow only
-# (ADR-0015); nothing here is built by the stable toolchain or shipped. The ordinary tests run
+# Run by `cargo-fuzz` on a nightly toolchain pinned by date (`nightly-2026-12-15`), by hand only:
+# nothing runs them on a schedule (ADR-0015, ADR-0020); nothing here is built by the stable toolchain or shipped. The ordinary tests run
 # the same harnesses over the same corpus (`crates/testkit/tests/fuzzing.rs`).
 #
 # This crate is a workspace of its own, outside the repository's: the nightly toolchain and
 # `libfuzzer-sys` never enter the lock file that the shipped apps are built from (SEC-081). It
 # has a lock file of its own, `fuzz/Cargo.lock`, which every run uses unchanged.
 #
-# Locally, with a nightly toolchain and cargo-fuzz installed:
-#   cargo +nightly fuzz run --fuzz-dir fuzz <target>
+# With that toolchain and cargo-fuzz installed:
+#   cargo +nightly-2026-12-15 fuzz run --fuzz-dir fuzz <target>
 
 [package]
 name = "firecraft-fuzz"

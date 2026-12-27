@@ -1,6 +1,7 @@
 //! `cargo xtask package <what>`: the release artifacts of REL-010, built and checked in Rust so
-//! that each step of the `package` workflow is one command that also runs on a developer's
-//! machine.
+//! that each step of packaging is one command that runs on any machine of its system. No workflow
+//! runs them today, and no release is made until the owner has decided how releases are built
+//! (ADR-0020, SEC-084).
 //!
 //! | Command | Writes to `target/package/out/` |
 //! | --- | --- |
@@ -14,9 +15,10 @@
 //! the web app for that origin into `target/package/work/hosting/` ([`hosting`]): the site, its
 //! `firebase.json` and `canonical-origin.txt`. It is not an artifact and deploys nothing.
 //!
-//! `package digests <web|windows|macos>` records the SHA-256 of what one job of `package.yml`
-//! uploads as that job's output, and `package verify digests` compares the files a release run
-//! downloaded with those outputs ([`digests`]).
+//! `package digests <web|windows|macos>` records the SHA-256 of what one packaging job uploads as
+//! that job's output, and `package verify digests` compares the files a release run downloaded with
+//! those outputs ([`digests`]). There is no such job today; the commands are kept for the way of
+//! building releases that is still to be decided.
 //!
 //! `package verify <portable|installer|dmg|web|sums|paths>` checks what was written: it unpacks or
 //! installs each artifact, runs the app's self-test and the CLI from it, and searches every file
@@ -33,8 +35,7 @@
 //! resolves.
 //!
 //! Every failure names the step, the command and the last lines of its output, with the paths of
-//! this machine replaced by placeholders, because in a workflow that message becomes the public
-//! annotation through which a failure on a runner is diagnosed (see `main.rs`).
+//! this machine replaced by placeholders, so that the message can be shown to others.
 
 pub mod digests;
 mod hosting;
@@ -379,14 +380,9 @@ impl<'a> Tool<'a> {
         })?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        {
-            // What the tool printed is shown inside a region where no line is read as a workflow
-            // command; the failure below is returned, and printed as an annotation, after it.
-            let _commands_off = process::CommandsOff::start();
-            for text in [&stdout, &stderr] {
-                if !text.is_empty() {
-                    println!("{}", text.trim_end());
-                }
+        for text in [&stdout, &stderr] {
+            if !text.is_empty() {
+                println!("{}", text.trim_end());
             }
         }
         if output.status.success() {
@@ -403,13 +399,20 @@ impl<'a> Tool<'a> {
 /// keychain too (QA-054; `apps/firecraft/src/system_check.rs`), and its one value that asks.
 pub const SELF_TEST_SYSTEM: (&str, &str) = ("FIRECRAFT_SELF_TEST_SYSTEM", "store-and-keychain");
 
+/// Whether this is a runner of GitHub Actions: a machine made for one job, whose keychain and
+/// windows are nobody's. There is none today (ADR-0020), so what asks for one does not happen by
+/// itself anywhere; it is kept because it is what keeps those checks off a developer's machine.
+pub fn on_a_runner() -> bool {
+    std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| value == "true")
+}
+
 /// The variable to give the self-test of an artifact: [`SELF_TEST_SYSTEM`] on a runner of
 /// continuous integration, nothing elsewhere. The store check writes in the temporary folder and
 /// the keychain check writes, reads and deletes an item of its own, but the keychain is still the
 /// machine's, and a developer's machine holds the user's own item of an installed FireCraft
 /// beside it; so, as with `cargo xtask keychain`, only a fresh runner is asked.
-pub const fn self_test_variables(in_a_workflow: bool) -> Option<(&'static str, &'static str)> {
-    if in_a_workflow {
+pub const fn self_test_variables(on_a_runner: bool) -> Option<(&'static str, &'static str)> {
+    if on_a_runner {
         Some(SELF_TEST_SYSTEM)
     } else {
         None
@@ -421,18 +424,18 @@ pub const fn self_test_variables(in_a_workflow: bool) -> Option<(&'static str, &
 const READ_BACK: &str = "app_frame_read_back";
 
 /// Runs the app's self-test from `program` in `dir`, as the step `step`: the renderer, the test
-/// kit's absence and a loopback request everywhere, and in a workflow the store and the keychain
+/// kit's absence and a loopback request everywhere, and on a runner the store and the keychain
 /// as well. The exit code alone is not enough: the app's log has to say that a frame was read back.
 pub fn self_test(step: &str, program: impl AsRef<OsStr>, dir: &Path) -> Result<(), String> {
-    let in_a_workflow = crate::annotations::in_a_workflow();
+    let on_a_runner = on_a_runner();
     let scratch = fresh_work_dir("self-test-log")?;
     let mut tool = Tool::new(step, program).arg("--self-test").current_dir(dir);
-    if let Some((name, value)) = self_test_variables(in_a_workflow) {
+    if let Some((name, value)) = self_test_variables(on_a_runner) {
         tool = tool.env(name, value);
     }
     // The app logs below the folder that these variables name (LOC-005). On a Mac the keychain of
     // the user's login is found through HOME too, so a runner, where it is asked for, keeps its own.
-    let own_home = (cfg!(target_os = "macos") && in_a_workflow)
+    let own_home = (cfg!(target_os = "macos") && on_a_runner)
         .then(std::env::home_dir)
         .flatten();
     if own_home.is_none() {
@@ -475,9 +478,9 @@ fn check_read_back(step: &str, before: &[u8], after: &[u8]) -> Result<(), String
     }
 }
 
-/// What the self-test of an artifact checked, for the notice of a verify step.
+/// What the self-test of an artifact checked, for the report of a verify step.
 pub fn self_test_scope() -> &'static str {
-    if crate::annotations::in_a_workflow() {
+    if on_a_runner() {
         "the self-test passed (a frame of the app read back from the renderer, no test kit, a \
          loopback request, a store in a temporary folder and a keychain round trip on the self-test's own item)"
     } else {
@@ -560,8 +563,8 @@ pub fn scan_for_paths<'a>(
     let mut found = Vec::new();
     for (name, bytes) in files {
         for (form, count) in paths::scan(bytes, &search) {
-            // The form found is shown here, in the log; the error, which a workflow turns into
-            // a public annotation, names only the file.
+            // The form found is shown here, on this machine's terminal; the error, which may
+            // be shown to others, names only the file.
             println!("build-path search: {name} contains {form} ({count} times)");
             found.push(format!(
                 "{name} contains a path of this machine ({count} times)"

@@ -2,9 +2,8 @@
 //! LOC-062, ADR-0014).
 //!
 //! Every test here is `#[ignore]`d and the `ci` profile leaves this binary out: the tests run
-//! only in the `keychain` row of `cargo xtask ci` (under `--strict`, which the workflows use on
-//! Windows, macOS and Linux, or as `cargo xtask keychain`), with nextest's `keychain` profile and
-//! `--no-capture`, so that what each system answered is in the job's output. The binary needs the
+//! only in the `keychain` row of `cargo xtask ci` (under `--strict`, or as `cargo xtask keychain`), with nextest's `keychain` profile and
+//! `--no-capture`, so that what the system answered is printed. The binary needs the
 //! test-only feature `keychain-test`, whose items live under the service
 //! `io.github.georgemilroy.firecraft.test.<random>`; each test draws its own suffix, never touches
 //! another item, and deletes its item in a guard that runs when the test fails too.

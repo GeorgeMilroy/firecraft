@@ -3,8 +3,7 @@
 //!
 //! The installer is compiled from `packaging/windows/firecraft.iss` by the Inno Setup compiler
 //! `ISCC.exe`, which `FIRECRAFT_ISCC` names or `PATH` holds; the script itself refuses any
-//! compiler but the pinned version (`.github/actions/install-tools` installs it, checked against
-//! its SHA-256). The installer installs per user without administrator rights
+//! compiler but the pinned version (CONTRIBUTING.md names it with its SHA-256). The installer installs per user without administrator rights
 //! (`PrivilegesRequired=lowest`), into `%LOCALAPPDATA%\Programs\FireCraft` by default, with a
 //! Start menu entry, an optional desktop shortcut and an uninstaller, under the application
 //! identifier as `AppId`, so that a later version updates the same installation.
@@ -178,7 +177,7 @@ fn compiler() -> Result<PathBuf, String> {
         .ok_or_else(|| {
             format!(
                 "installer: the Inno Setup compiler ISCC.exe is not on PATH and {ISCC_VARIABLE} \
-                 is not set; install the version that .github/actions/install-tools pins"
+                 is not set; install the version that CONTRIBUTING.md names"
             )
         })
 }

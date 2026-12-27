@@ -16,7 +16,7 @@
 ; at 1.0).
 
 #if Ver < EncodeVer(6, 7, 1, 0) || Ver >= EncodeVer(6, 7, 2, 0)
-  #error Compile this script with Inno Setup 6.7.1, the version .github/actions/install-tools pins
+  #error Compile this script with Inno Setup 6.7.1, the version CONTRIBUTING.md names
 #endif
 #ifndef AppVersion
   #error AppVersion is not defined: compile this script through `cargo xtask package windows`

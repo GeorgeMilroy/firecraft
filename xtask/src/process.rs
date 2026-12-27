@@ -1,21 +1,11 @@
 //! Running cargo and other tools from the workspace root.
 //!
 //! Every program started here runs without the environment variables that would change what the
-//! gate proves ([`REMOVED_PREFIXES`]), and in a workflow its output passes through inside a
-//! region in which GitHub Actions reads no workflow command ([`CommandsOff`]).
+//! gate proves ([`REMOVED_PREFIXES`]).
 
-use std::collections::hash_map::RandomState;
 use std::ffi::{OsStr, OsString};
-use std::fmt::Write as _;
-use std::hash::{BuildHasher as _, Hasher as _};
-use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use crate::annotations::{self, Kept};
+use std::process::{Command, Stdio};
 
 /// The environment variables, by prefix, that no program started here inherits, because each can
 /// change what a check proves while the check still passes:
@@ -64,90 +54,6 @@ pub fn remove_variables(command: &mut Command) -> &mut Command {
     command
 }
 
-/// Whether a region of [`CommandsOff`] is open in this process.
-static COMMANDS_OFF: AtomicBool = AtomicBool::new(false);
-
-/// A region of this program's standard output in which GitHub Actions reads no workflow command:
-/// opened with `::stop-commands::<token>`, closed with `::<token>::`, with a token nobody can
-/// guess. The output of the programs started here passes through inside one, so that a line a
-/// test prints (`::stop-commands::…`, `::error::…`, `::add-mask::…`) is shown as text and never
-/// acted on, and cannot stop the runner from reading the annotations this program prints after
-/// the region closes.
-///
-/// Outside a workflow, or inside a region already open, it does nothing. The region closes when
-/// the value is dropped, so an annotation printed after that is read.
-///
-/// A known limit: a process that a test leaves running after the region has closed can still
-/// write to this program's standard output (on Linux, by opening `/proc/<pid>/fd/1`), and so open
-/// a region of its own that hides the annotations printed after it. That changes what the run's
-/// annotations show, never an exit status: a failed check still fails the run.
-#[derive(Debug)]
-pub struct CommandsOff {
-    token: Option<String>,
-}
-
-impl CommandsOff {
-    /// Opens a region when this process runs in a workflow and none is open.
-    pub fn start() -> Self {
-        Self::start_if(annotations::in_a_workflow())
-    }
-
-    fn start_if(enabled: bool) -> Self {
-        if !enabled || COMMANDS_OFF.swap(true, Ordering::SeqCst) {
-            return Self { token: None };
-        }
-        let token = token();
-        let mut out = std::io::stdout().lock();
-        // What this program printed so far is read before the region opens.
-        let _ = std::io::stderr().flush();
-        let _ = writeln!(out, "{}", stop_line(&token));
-        let _ = out.flush();
-        Self { token: Some(token) }
-    }
-}
-
-impl Drop for CommandsOff {
-    fn drop(&mut self) {
-        if let Some(token) = self.token.take() {
-            let _ = std::io::stderr().flush();
-            let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{}", resume_line(&token));
-            let _ = out.flush();
-            COMMANDS_OFF.store(false, Ordering::SeqCst);
-        }
-    }
-}
-
-/// The line that opens a region of [`CommandsOff`].
-pub fn stop_line(token: &str) -> String {
-    format!("::stop-commands::{token}")
-}
-
-/// The line that closes it.
-pub fn resume_line(token: &str) -> String {
-    format!("::{token}::")
-}
-
-/// 128 bits as 32 hexadecimal digits that no program started here can guess: two SipHash values
-/// under the keys of std's `RandomState`, which std draws from the operating system's random
-/// source, over the process id, the time and an address, so that two tokens of one process
-/// differ too. No dependency is needed for it.
-fn token() -> String {
-    let mut text = String::with_capacity(32);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    for round in 0_u8..2 {
-        let mut hasher = RandomState::new().build_hasher();
-        hasher.write_u8(round);
-        hasher.write_u32(std::process::id());
-        hasher.write_u128(now);
-        hasher.write_usize(std::ptr::from_ref(&text).addr());
-        let _ = write!(text, "{:016x}", hasher.finish());
-    }
-    text
-}
-
 /// The workspace root: the parent of this crate's directory.
 pub fn workspace_root() -> Result<PathBuf, String> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -180,120 +86,23 @@ pub fn cargo_command(args: &[&str]) -> Result<Command, String> {
     Ok(command)
 }
 
-/// Runs `cargo <args>` with its output shown and fails unless it exits successfully.
-///
-/// In a GitHub Actions workflow the output passes through this program line by line, so that the
-/// lines that explain a failure can be repeated as a public annotation (see `annotations`); the
-/// error then carries them after its first line. Elsewhere the output is inherited, so that a
-/// terminal keeps its colors and progress display.
+/// Runs `cargo <args>` with its output shown and fails unless it exits successfully. The output
+/// is inherited, so that a terminal keeps its colors and progress display.
 pub fn cargo(args: &[&str]) -> Result<(), String> {
     cargo_with_env(args, &[])
 }
 
 /// [`cargo`] with the environment variables `env` set for the command.
 pub fn cargo_with_env(args: &[&str], env: &[(&str, &OsStr)]) -> Result<(), String> {
-    cargo_keeping(args, env).0
-}
-
-/// [`cargo`], and the lines of its output that report what a system answered for an entry of
-/// the knowledge register ([`annotations::is_record`]), so that they can be made public. Only in
-/// a workflow does the output pass through this program; elsewhere it is inherited, shown as it
-/// comes, and no line is returned.
-pub fn cargo_with_records(args: &[&str]) -> (Result<(), String>, Vec<String>) {
-    cargo_keeping(args, &[])
-}
-
-fn cargo_keeping(args: &[&str], env: &[(&str, &OsStr)]) -> (Result<(), String>, Vec<String>) {
     let rendered = format!("cargo {}", args.join(" "));
-    let mut command = match cargo_command(args) {
-        Ok(command) => command,
-        Err(error) => return (Err(error), Vec::new()),
-    };
-    command.envs(env.iter().copied());
-    let ran = if annotations::in_a_workflow() {
-        pass_through(command)
-    } else {
-        inherit(command)
-    };
-    let (status, kept) = match ran {
-        Ok(ran) => ran,
-        Err(error) => {
-            return (
-                Err(format!("could not start `{rendered}`: {error}")),
-                Vec::new(),
-            );
-        }
-    };
+    let status = cargo_command(args)?
+        .envs(env.iter().copied())
+        .status()
+        .map_err(|error| format!("could not start `{rendered}`: {error}"))?;
     if status.success() {
-        return (Ok(()), kept.records());
-    }
-    let mut message = format!("`{rendered}` failed ({status})");
-    for line in kept.lines() {
-        message.push('\n');
-        message.push_str(&line);
-    }
-    (Err(message), kept.records())
-}
-
-fn inherit(mut command: Command) -> std::io::Result<(ExitStatus, Kept)> {
-    Ok((command.status()?, Kept::default()))
-}
-
-/// Runs `command`, copies each line of its output to this program's own output as it arrives,
-/// and returns its exit status with the diagnostic and register lines it printed.
-///
-/// The output passes through inside a region of [`CommandsOff`], so that none of it is read as a
-/// workflow command. Both of the child's streams go to standard output, where the region's own
-/// lines are, so that no line of the child can reach the runner before the region opens or after
-/// it closes.
-fn pass_through(mut command: Command) -> std::io::Result<(ExitStatus, Kept)> {
-    let commands_off = CommandsOff::start();
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let kept = Arc::new(Mutex::new(Kept::default()));
-    // One thread for each stream: reading them in turn could block on one while the child waits
-    // for the other to be read.
-    let out = child.stdout.take().map(|pipe| {
-        let kept = Arc::clone(&kept);
-        std::thread::spawn(move || copy_lines(pipe, std::io::stdout(), &kept))
-    });
-    let err = child.stderr.take().map(|pipe| {
-        let kept = Arc::clone(&kept);
-        std::thread::spawn(move || copy_lines(pipe, std::io::stdout(), &kept))
-    });
-    let status = child.wait()?;
-    for thread in [out, err].into_iter().flatten() {
-        // A copying thread that failed only loses output; the exit status still decides.
-        let _ = thread.join();
-    }
-    // Every line of the child has been copied; the region closes after the last.
-    drop(commands_off);
-    let kept = kept
-        .lock()
-        .map(|mut kept| std::mem::take(&mut *kept))
-        .unwrap_or_default();
-    Ok((status, kept))
-}
-
-/// Copies `from` to `to` line by line, as bytes, and offers each line to `kept`.
-fn copy_lines(from: impl Read, mut to: impl Write, kept: &Mutex<Kept>) {
-    let mut reader = BufReader::new(from);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        // Output that cannot be written (a closed pipe) must not stop the reading: the child
-        // would block on a full pipe.
-        let _ = to.write_all(&line);
-        let _ = to.flush();
-        if let Ok(mut kept) = kept.lock() {
-            kept.offer(&String::from_utf8_lossy(&line));
-        }
+        Ok(())
+    } else {
+        Err(format!("`{rendered}` failed ({status})"))
     }
 }
 

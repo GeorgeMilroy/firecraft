@@ -7,7 +7,8 @@
 //! | [`dependencies`] | ARC-005, ARC-001 | where every dependency comes from, the policy in `deny.toml`, and the `Renderer:` fact above every external dependency |
 //! | [`telemetry`] | PRD-005 | the telemetry crates `deny.toml` bans, and the egress allow list |
 //! | [`guards`] | QA-011 | that every Observed register entry names its test or its recheck |
-//! | [`pull_requests`] | QA-042 | what the `pr` workflow runs on every pull request |
+//! | [`gate`] | QA-042 | what `cargo xtask ci` runs before every push, with a fresh advisory database |
+//! | [`test_runner`] | QA-070, QA-030 | the nextest configuration: no retry, the filters of the ordinary tests, no setup script |
 //! | [`test_data`] | QA-071 | real e-mail addresses, project IDs and API keys in tracked files |
 //! | [`derive_review`] | ARC-081 | the versions of the derive macros and the serde and schemars attribute keys whose generated code was reviewed (SEC-082) |
 //! | [`log_text`] | ARC-081, CON-135 | `Literal` and serde's traits implemented by hand where log text forbids it, and `Kept` outside the store's keeping module, auth's test support and the test kit |
@@ -17,23 +18,48 @@
 //!
 //! Each rule is a pure function over file contents, tested with fixtures, and has one test that
 //! runs it on the repository: that test is the proof `cargo xtask trace` reads. `cargo xtask ci`
-//! runs all eleven in its `rules` row. Every problem is printed as `path:line: message [ID]`.
+//! runs all of them in its `rules` row. Every problem is printed as `path:line: message [ID]`.
 
 mod callers;
 mod dependencies;
 mod derive_review;
+mod gate;
 mod guards;
 mod log_text;
 mod property_config;
-mod pull_requests;
 mod telemetry;
 mod test_data;
+mod test_runner;
 mod toolchain;
 mod web_storage;
 
-pub use crate::workflows::Finding;
+use std::fmt;
 
 use crate::repo;
+
+/// A broken rule, with the file and line to fix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub file: String,
+    pub line: usize,
+    pub requirement: &'static str,
+    pub message: String,
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}:{}: {} [{}]",
+            self.file, self.line, self.message, self.requirement
+        )
+    }
+}
+
+/// Text from a file, made safe to print on a terminal: control characters are shown escaped.
+pub fn printable(text: &str) -> String {
+    text.chars().flat_map(char::escape_debug).collect()
+}
 
 /// A finding at `path:line` for `requirement`.
 fn finding(
@@ -144,8 +170,9 @@ pub fn run() -> Result<(), String> {
     findings.extend(dependencies::run_renderer_facts()?);
     findings.extend(telemetry::run()?);
     findings.extend(guards::run()?);
-    findings.extend(pull_requests::run()?);
+    findings.extend(gate::run()?);
     findings.extend(test_data::run()?);
+    findings.extend(test_runner::run()?);
     findings.extend(log_text::run()?);
     findings.extend(derive_review::run()?);
     findings.extend(property_config::run()?);
@@ -154,7 +181,7 @@ pub fn run() -> Result<(), String> {
     if findings.is_empty() {
         println!(
             "rules: the repository follows ARC-001, ARC-003, ARC-005, ARC-039, ARC-081, CON-135, \
-             LOC-008, PRD-005, QA-011, QA-042, QA-071 and QA-074"
+             LOC-008, PRD-005, QA-011, QA-030, QA-042, QA-070, QA-071 and QA-074"
         );
         return Ok(());
     }

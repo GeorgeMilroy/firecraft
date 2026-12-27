@@ -34,7 +34,7 @@
 //!
 //! A step that fails after the menu was read does not end the run where the steps after it can
 //! still say something: the run goes on, and fails at its end with every failed step and all
-//! that was observed, so that one run of a workflow tells everything it can. When Command-H does
+//! that was observed, so that one run tells everything it can. When Command-H does
 //! not hide the app, the menu's own Hide item is chosen, which tells a key that did not arrive
 //! from an app that cannot be hidden on that machine.
 //!
@@ -42,17 +42,16 @@
 //! read. A key, though, goes to whatever is frontmost when it is sent: the script presses it only
 //! while the app is frontmost and reads the frontmost process right after, which the record
 //! keeps with the step, but focus can still move in between. So the check runs by itself only on
-//! a continuous-integration runner (`GITHUB_ACTIONS=true`), and elsewhere only when started with
+//! a runner of GitHub Actions (`GITHUB_ACTIONS=true`), of which there is none today (ADR-0020), and elsewhere only when started with
 //! `--on-this-machine`, on a machine left alone while it runs. Every wait is bounded. The app
 //! runs with a private home folder for what it writes (its log goes under `$HOME/Library/Logs`),
 //! and on every way out, failure, panic or timeout, it is ended through the handle of the process
 //! this command started, then the image is detached.
 //!
 //! A failure names the step, what `osascript` printed (both streams, the paths of this machine
-//! replaced) and what was expected, because in a workflow that message becomes the public
-//! annotation through which the job is diagnosed. When the runner refuses UI scripting itself,
+//! replaced) and what was expected, so that the message can be shown to others. When the machine refuses UI scripting itself,
 //! the message says so, apart from a fault of the app. On success the whole record of what was
-//! read is repeated as a public notice.
+//! read is printed.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -61,7 +60,7 @@ use std::time::{Duration, Instant};
 
 use super::macos::{self, APP, EXECUTABLE};
 use super::{Names, PRODUCT};
-use crate::{annotations, process};
+use crate::process;
 
 /// The step, as messages name it.
 const STEP: &str = "verify mac-app";
@@ -1807,7 +1806,7 @@ pub fn verify(names: &Names, args: &[&str]) -> Result<(), String> {
         names.dmg(),
         probe.seen.join("\n")
     );
-    annotations::defer_notice("verify mac-app: what a Mac user sees", &record);
+    println!("verify mac-app: what a Mac user sees\n{record}");
     println!(
         "{}: a standard window titled {PRODUCT} with its three buttons, the menu bar of the Apple \
          menu and {PRODUCT}, and Command-M, Command-H, Command-W and Command-Q do what a Mac user \

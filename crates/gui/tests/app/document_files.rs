@@ -203,6 +203,32 @@ fn the_lines_below_a_long_one_are_seen_from_its_end() {
     assert!(ink > 200, "{ink}");
 }
 
+/// A caret that the user scrolled away from comes back into view with the key that moves it, also
+/// within its row.
+#[test]
+fn a_caret_that_is_moved_along_its_row_comes_back_into_view() {
+    covers!(UI: "UX-216");
+    let rig = stocked();
+    let [_, down] = scrolled_texts();
+    let mut stage = at_the_end_of(&rig, &down);
+    stage.press("ctrl-home");
+    stage.press("end");
+    rig.settle(&mut stage);
+    let top = |stage: &mut Stage<AppView>| {
+        let text = stage.node("MultilineTextInput", "Fields as Typed JSON");
+        text.bounds.expect("it is drawn")[1]
+    };
+    let before = top(&mut stage);
+    for key in ["left", "right"] {
+        stage.point_at((1_100.0, 900.0));
+        stage.wheel((1_100.0, 900.0), (0.0, -2_000.0));
+        rig.settle(&mut stage);
+        assert!(top(&mut stage) < before - 1_000.0);
+        rig.press(&mut stage, key);
+        assert!((top(&mut stage) - before).abs() < 30.0, "{key}");
+    }
+}
+
 /// What a key or a button puts in the place of a text that is scrolled is in view.
 #[test]
 fn a_text_that_is_written_again_or_undone_is_in_view() {

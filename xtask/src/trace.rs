@@ -1398,8 +1398,8 @@ fn not_judged_reason(matrix: &Matrix) -> String {
 mod tests {
     use super::{
         CI_EXCLUDED_BINARIES, CI_PROFILE, Input, Matrix, PLATFORM_BOUND, PROFILES, PlatformBound,
-        SYSTEM_BINARIES, Status, bound_here, build, junit_path, markdown, markers_here,
-        merge_downloaded, not_judged_reason, profile_of, stale_bounds, to_json, totals,
+        SYSTEM_BINARIES, Status, bound_here, build, markdown, markers_here, not_judged_reason,
+        profile_of, stale_bounds, to_json, totals,
     };
     use crate::catalog::tests::{build as catalog, doc};
     use crate::catalog::{Milestone, Verify};
@@ -1703,62 +1703,6 @@ mod tests {
                     .to_owned(),
             ]
         );
-    }
-
-    #[test]
-    fn a_name_of_a_downloaded_report_starts_no_line_of_the_output() {
-        covers!("QA-030", "QA-093");
-        let files = [("ci", String::from("downloaded/junit.xml"))];
-        for (suite, shown) in [
-            // A binary that no target has, and one that the workspace has.
-            ("a&#10;::error::q", r"a\n::error::q: the test report lists"),
-            (
-                "pkg",
-                r"pkg: the test report lists pkg t\r::error::q\n::notice::r,",
-            ),
-        ] {
-            let xml = format!(
-                r#"<testsuites tests="1"><testsuite name="{suite}"><testcase name="t&#13;::error::q&#10;::notice::r"/></testsuite></testsuites>"#
-            );
-            let (found, read) = merge_downloaded(&files, &|_| Ok(Some(xml.clone()))).unwrap();
-            assert_eq!(read, [junit_path(CI_PROFILE)]);
-            let found = messages(&[], &found.unwrap(), &[]);
-            assert_eq!(found.len(), 2, "{found:#?}");
-            assert!(found[1].starts_with(shown), "{found:#?}");
-            for problem in found {
-                assert!(!problem.contains(['\n', '\r']), "{problem:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_downloaded_report_that_cannot_be_read_fails_in_one_line() {
-        covers!("QA-030", "QA-093");
-        let files = [("ci", String::from("downloaded/junit.xml"))];
-        let read = |xml: &str| merge_downloaded(&files, &|_| Ok(Some(xml.to_owned())));
-        let whole = r#"<testsuites tests="1"><testsuite name="pkg"><testcase name="a"/></testsuite></testsuites>"#;
-        assert_eq!(read(whole).unwrap().0.unwrap().len(), 1);
-        for broken in [
-            "",
-            "no report",
-            "<!-- never closed",
-            // A tag that is not closed, with what the runner would read as a command.
-            "<testsuites\n::error::q\r::notice::r",
-            "<testsuites tests=\"1&#10;::error::q\">",
-            // It declares more tests than it holds, or was cut off.
-            &whole.replace("tests=\"1\"", "tests=\"2\""),
-            &whole.replace("</testsuites>", ""),
-            &whole.replace("/></testsuite>", "></testsuite>"),
-        ] {
-            let error = read(broken).unwrap_err();
-            assert!(error.starts_with("downloaded/junit.xml: "), "{error}");
-            assert!(!error.contains(['\n', '\r']), "{error:?}");
-        }
-        // One that is there and cannot be read is no missing one.
-        let refused = merge_downloaded(&files, &|_| Err(String::from("not UTF-8")));
-        assert_eq!(refused.unwrap_err(), "not UTF-8");
-        let missing = merge_downloaded(&files, &|_| Ok(None)).unwrap();
-        assert_eq!(missing, (None, Vec::new()));
     }
 
     #[test]

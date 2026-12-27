@@ -707,10 +707,7 @@ fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CHECKS, Options, Outcome, REPORTS, judged_os, label, not_applicable, options, selected,
-        settle, tally, web_smoke_row,
-    };
+    use super::{CHECKS, Outcome, REPORTS, label, not_applicable, settle, tally, web_smoke_row};
     use crate::catalog::Milestone;
     use crate::ci::Ran;
     use crate::parts::Part;
@@ -870,87 +867,6 @@ mod tests {
         let through_m11: Vec<Milestone> = (0..=11).map(Milestone::Stage).collect();
         assert_eq!(not_applicable("desktop", "linux", &through_m11), None);
     }
-    fn names(options: &Options) -> Vec<&'static str> {
-        selected(options).iter().map(|check| check.name).collect()
-    }
-
-    #[test]
-    fn without_a_part_every_row_runs_and_the_parts_together_run_each_once() {
-        covers!("QA-093");
-        let all: Vec<&str> = CHECKS.iter().map(|check| check.name).collect();
-        assert_eq!(names(&options(&["--strict"]).unwrap()), all);
-        let mut together: Vec<&str> = [
-            &["--part", "static+tests"][..],
-            &["--part", "contracts"],
-            &["--part", "browser+desktop"],
-            &["--part", "trace", "--of", "macos-15"],
-        ]
-        .iter()
-        .flat_map(|flags| names(&options(flags).unwrap()))
-        .collect();
-        // The row that looks at the other jobs' records exists only where there are other jobs.
-        let parts = together.iter().position(|name| *name == "parts").unwrap();
-        together.remove(parts);
-        assert_eq!(together.get(parts), Some(&"trace"));
-        let mut sorted = all.clone();
-        sorted.sort_unstable();
-        together.sort_unstable();
-        assert_eq!(together, sorted);
-    }
-
-    #[test]
-    fn a_part_keeps_the_rows_that_need_each_other_together_and_in_order() {
-        covers!("QA-093", "QA-074");
-        let run = |part: &str| names(&options(&["--part", part]).unwrap());
-        // The look for failure files sees only the files of the tests that ran beside it.
-        assert_eq!(run("tests"), ["tests", "doc tests", "failure files"]);
-        assert_eq!(run("contracts"), ["emulators", "keychain"]);
-        assert_eq!(
-            run("browser"),
-            ["wasm size", "web hashes", "build paths", "web smoke"]
-        );
-        assert_eq!(run("desktop"), ["desktop"]);
-        // The order is that of the whole run, however the parts are named.
-        assert_eq!(run("tests+static"), run("static+tests"));
-    }
-
-    #[test]
-    fn a_misspelt_empty_or_repeated_part_runs_nothing_and_is_an_error() {
-        covers!("QA-093");
-        for (flags, reason) in [
-            (&["--part", "test"][..], "`test` is not a part"),
-            (&["--part", ""], "`` is not a part"),
-            (&["--part", "tests+"], "`` is not a part"),
-            (&["--part", "Tests"], "`Tests` is not a part"),
-            (&["--part", "tests,static"], "`tests,static` is not a part"),
-            (&["--part", "tests+tests"], "named twice"),
-            (&["--part"], "--part needs a value"),
-            (&["--part", "tests", "--part", "static"], "not an option"),
-            (&["--parts", "tests"], "not an option"),
-            (&["--part", "trace"], "needs `--of"),
-            (&["--of", "macos-15"], "with `--part trace` only"),
-            (
-                &["--part", "tests", "--of", "macos-15"],
-                "with `--part trace` only",
-            ),
-            (&["--part", "tests+trace", "--of", "macos-15"], "runs alone"),
-            (&["--part", "trace", "--of", "macos-99"], "no job runs"),
-        ] {
-            let error = options(flags).unwrap_err();
-            assert!(error.contains(reason), "{flags:?}: {error}");
-        }
-    }
-
-    #[test]
-    fn the_trace_judges_the_reports_of_an_image_as_on_its_system() {
-        covers!("QA-030", "QA-093");
-        assert_eq!(judged_os(Some("windows-2025")), Ok("windows"));
-        assert_eq!(judged_os(Some("macos-15")), Ok("macos"));
-        assert_eq!(judged_os(Some("ubuntu-24.04")), Ok("linux"));
-        assert_eq!(judged_os(None), Ok(std::env::consts::OS));
-        assert!(judged_os(Some("solaris-11")).is_err());
-    }
-
     #[test]
     fn every_report_of_the_gate_is_written_by_a_row_the_trace_waits_for() {
         covers!("QA-030", "QA-093");

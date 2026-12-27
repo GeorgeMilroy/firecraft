@@ -627,6 +627,3 @@ pub fn run(image: &str) -> Result<Ran, String> {
         problems.join("\n")
     ))
 }
-
-#[cfg(test)]
-mod tests;

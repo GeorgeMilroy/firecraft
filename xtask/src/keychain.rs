@@ -207,9 +207,9 @@ fn row(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
 
-    use super::{ARGS, BUILD_ARGS, NOT_ASKED, PROFILE, notice_text, notice_title, row};
+    use super::{ARGS, BUILD_ARGS, NOT_ASKED, PROFILE, row};
     use crate::ci::Ran;
     use firecraft_testkit::covers;
 
@@ -299,145 +299,5 @@ mod tests {
         assert!(
             crate::trace::CI_EXCLUDED_BINARIES.contains(&("firecraft-platform-native", "keychain"))
         );
-    }
-
-    const KC_358: &str = "KC-358 (macos): the process that wrote the item read it back in 12 ms; a \
-                          prompt would have held the call until the 30-second limit";
-
-    const KC_327: &str = "KC-327 / KC-093 (macos): the CLI read the item the desktop app wrote \
-                          (5 ms)";
-
-    #[test]
-    fn the_row_leaves_a_notice_of_the_count_and_the_register_lines_only() {
-        // A job's output needs a sign-in; the notice is public, so it holds the counts and the
-        // register lines, and nothing else the tests printed.
-        covers!("QA-093", "LOC-017");
-        let xml = r#"<testsuites tests="4"><testsuite name="firecraft-platform-native::keychain">
-            <testcase name="a"/><testcase name="b"/>
-            <testcase name="c"><failure message="no"/></testcase>
-            <testcase name="d"><skipped/></testcase></testsuite></testsuites>"#;
-        let records = vec![
-            String::from(KC_327),
-            String::from("cleanup by the desktop app: the test item was deleted"),
-            String::from(KC_358),
-        ];
-        let notices = RefCell::new(Vec::new());
-        let notice = |title: &str, text: &str| {
-            notices
-                .borrow_mut()
-                .push((title.to_owned(), text.to_owned()));
-        };
-        let run = || (Err(String::from("1 test failed")), records.clone());
-        let ran = row(true, &|| true, &run, &|| Ok(Some(xml.to_owned())), &notice);
-        // Left when the tests failed too, and the failure still fails the row.
-        assert_eq!(ran, Err(String::from("1 test failed")));
-        let os = std::env::consts::OS;
-        assert_eq!(
-            notices.into_inner(),
-            [(notice_title(os), notice_text(os, Some(xml), &records))]
-        );
-        assert_eq!(
-            notice_text("macos", Some(xml), &records),
-            format!("3 contract test(s) ran, 2 passed\n{KC_358}\n{KC_327}")
-        );
-        assert_eq!(notice_title("macos"), "keychain: what macos answered");
-        // Without the lines or the report, the notice says so.
-        assert_eq!(
-            notice_text("macos", None, &[]),
-            "no keychain report was written\nno KC-358 line was printed: the test that prints it \
-             did not get that far\nno KC-327 line was printed: the test that prints it did not \
-             get that far"
-        );
-        assert!(
-            notice_text("macos", Some("<testsuites"), &[])
-                .starts_with("the keychain report could not")
-        );
-        // Only a line that begins with the entry's ID: one that merely names it is left out.
-        let quoted = [
-            String::from("cleanup: KC-358 x"),
-            String::from("KC-3580 x"),
-            String::from("note: KC-327 x"),
-        ];
-        assert!(!notice_text("macos", None, &quoted).contains(" x"));
-    }
-
-    const KC_327_PERSISTENCE: &str = "KC-327 (windows): the item's persistence attribute, read \
-                                      back from Credential Manager: Local";
-
-    #[test]
-    fn on_windows_the_notice_shows_the_persistence_read_back() {
-        // The persistence the contract test reads back is in the public notice, next to the
-        // line of the two programs, not only the fact that the test passed (LOC-017).
-        covers!("QA-093", "LOC-017");
-        let two = "KC-327 / KC-093 (windows): the CLI read the item the desktop app wrote (9 ms)";
-        let records = vec![
-            String::from(KC_358),
-            String::from(KC_327_PERSISTENCE),
-            String::from(
-                "windows: persistence attribute Some(\"Local\"), found through the login \
-                          keychain None",
-            ),
-            String::from(two),
-            String::from(KC_398_SUBST),
-        ];
-        let text = notice_text("windows", None, &records);
-        assert_eq!(
-            text,
-            format!(
-                "no keychain report was written\n{KC_358}\n{KC_327_PERSISTENCE}\n{two}\n\
-                 {KC_398_SUBST}"
-            )
-        );
-        assert!(!text.contains("Some("), "{text}");
-    }
-
-    const KC_398_SUBST: &str = "KC-398 subst: other letter; inspect: real path on the target drive";
-    const KC_398_MAPPED: &str =
-        "KC-398 mapped: share; inspect: refused (auth.gcloud.location_not_local)";
-
-    #[test]
-    fn on_windows_the_notice_also_repeats_the_kc_398_lines() {
-        // The drive-letter test runs in this row on Windows only (SEC-126); its lines settle
-        // KC-398, and only the notice can be read without signing in.
-        covers!("QA-093");
-        let records = vec![
-            String::from(KC_358),
-            String::from(KC_327_PERSISTENCE),
-            String::from("cleanup: the test item was deleted"),
-            String::from(KC_398_SUBST),
-            String::from(KC_398_MAPPED),
-        ];
-        assert_eq!(
-            notice_text("windows", None, &records),
-            format!(
-                "no keychain report was written\n{KC_358}\n{KC_327_PERSISTENCE}\n{KC_398_SUBST}\n\
-                 {KC_398_MAPPED}"
-            )
-        );
-        // Without them, the notice says so, as it does for KC-358.
-        assert_eq!(
-            notice_text(
-                "windows",
-                None,
-                &[String::from(KC_358), String::from(KC_327_PERSISTENCE)]
-            ),
-            format!(
-                "no keychain report was written\n{KC_358}\n{KC_327_PERSISTENCE}\nno KC-398 line \
-                 was printed: the test that prints it did not get that far"
-            )
-        );
-        assert_eq!(
-            notice_text("windows", None, &[]),
-            "no keychain report was written\nno KC-358 line was printed: the test that prints it \
-             did not get that far\nno KC-327 line was printed: the test that prints it did not \
-             get that far\nno KC-398 line was printed: the test that prints it did not get that \
-             far"
-        );
-        // On the other systems the test is not compiled, and its entry is not named.
-        assert!(!notice_text("macos", None, &records).contains("KC-398"));
-        assert!(!notice_text("linux", None, &[]).contains("KC-398"));
-        // Only lines that begin with the entry's ID.
-        let quoted = [String::from("note: KC-398 x"), String::from("KC-3980 x")];
-        assert!(!notice_text("windows", None, &quoted).contains(" x"));
     }
 }

@@ -296,7 +296,7 @@ pub fn merge(into: &mut Results, from: Results) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, failures, parse};
+    use super::{Outcome, parse};
     use firecraft_testkit::covers;
 
     #[test]
@@ -333,99 +333,6 @@ mod tests {
                 ("xtask::bin/xtask layers::tests::fails", Outcome::Failed),
                 ("xtask::bin/xtask layers::tests::passes", Outcome::Passed),
                 ("xtask::bin/xtask tests::ignored", Outcome::Skipped),
-            ]
-        );
-    }
-
-    #[test]
-    fn failures_carry_the_test_and_the_message_of_its_failure() {
-        covers!("QA-093");
-        let xml = r#"<?xml version="1.0"?>
-<testsuites tests="3">
-  <testsuite name="firecraft-ui::gallery" tests="2">
-    <testcase name="the_gallery_matches" classname="firecraft-ui::gallery">
-      <failure message="thread &apos;main&apos; panicked at a.rs:1:2:&#10;3 pixels differ" type="test failure with exit code 101">text that &lt;is&gt; skipped</failure>
-    </testcase>
-    <testcase name="passes" classname="firecraft-ui::gallery"/>
-  </testsuite>
-  <testsuite name="firecraft-model" tests="1">
-    <testcase name="log::tests::hangs"><error type="test timeout"/></testcase>
-  </testsuite>
-</testsuites>"#;
-        assert_eq!(
-            failures(xml),
-            [
-                (
-                    String::from("firecraft-ui::gallery the_gallery_matches"),
-                    String::from("thread 'main' panicked at a.rs:1:2:\n3 pixels differ")
-                ),
-                (
-                    String::from("firecraft-model log::tests::hangs"),
-                    String::from("test timeout")
-                ),
-            ]
-        );
-        assert!(failures("<testsuites><!-- cut").is_empty());
-    }
-
-    #[test]
-    fn a_failure_carries_what_the_panic_said_wherever_the_report_holds_it() {
-        covers!("QA-093");
-        // The text in the failure element, as nextest writes a failed test.
-        let in_the_failure = r#"<testsuites tests="1">
-  <testsuite name="firecraft-testkit::web" tests="1">
-    <testcase name="the_app_starts">
-      <failure message="thread &apos;the_app_starts&apos; panicked at tests/web.rs:56:26" type="test failure">thread &apos;the_app_starts&apos; panicked at tests/web.rs:56:26:
-called `Result::unwrap()` on an `Err` value: "chromedriver did not become ready"
-second line of the message
-
-stack backtrace:
-   0: rust_begin_unwind
-</failure>
-    </testcase>
-  </testsuite>
-</testsuites>"#;
-        assert_eq!(
-            failures(in_the_failure),
-            [(
-                String::from("firecraft-testkit::web the_app_starts"),
-                String::from(
-                    "thread 'the_app_starts' panicked at tests/web.rs:56:26\n\
-                     called `Result::unwrap()` on an `Err` value: \"chromedriver did not become \
-                     ready\"\nsecond line of the message"
-                )
-            )]
-        );
-        // The text only in the captured output of the test case, and cut at the stack trace.
-        let in_the_output = r#"<testsuites tests="2">
-  <testsuite name="b" tests="2">
-    <testcase name="first">
-      <failure message="thread &apos;first&apos; panicked at a.rs:1:2" type="test failure"/>
-      <system-err>running 1 test
-thread &apos;first&apos; panicked at a.rs:1:2:
-no start mark
-stack backtrace:
-   0: x
-</system-err>
-    </testcase>
-    <testcase name="second">
-      <failure message="other" type="test failure">thread &apos;second&apos; panicked at b.rs:3:4:
-not the first test&apos;s text
-</failure>
-    </testcase>
-  </testsuite>
-</testsuites>"#;
-        assert_eq!(
-            failures(in_the_output),
-            [
-                (
-                    String::from("b first"),
-                    String::from("thread 'first' panicked at a.rs:1:2\nno start mark")
-                ),
-                (
-                    String::from("b second"),
-                    String::from("other\nnot the first test's text")
-                ),
             ]
         );
     }

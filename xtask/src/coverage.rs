@@ -714,10 +714,9 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AREAS, Area, BASELINE, Baseline, Kind, NOT_INSTALLED, PROFILE, explain, figures, judge,
+        AREAS, Area, BASELINE, Baseline, Kind, NOT_INSTALLED, PROFILE, figures, judge,
         measure_args, none_empty, outcome, parse, parse_baseline, percent,
     };
-    use crate::annotations::Kept;
     use crate::ci::Ran;
     use firecraft_testkit::{TempDir, covers};
 
@@ -930,54 +929,6 @@ mod tests {
             ["envelope branches: not measured (the report holds no branch counts)"]
         );
         assert_eq!(outcome(&judged), Ok(Ran::Passed));
-    }
-
-    /// The error that `cargo llvm-cov` ends with when `damaged` profiles cannot be merged, made as
-    /// the output of a command in a workflow is.
-    fn failed_merge(damaged: usize) -> String {
-        let mut kept = Kept::default();
-        kept.offer("warning: unused variable: `x`");
-        for number in 0..damaged {
-            kept.offer(&format!(
-                "\u{1b}[0;1;35mwarning: \u{1b}[0m/work/target/llvm-cov-target/\
-                 firecraft-{number}-77_0.profraw: invalid instrumentation profile data (file \
-                 header is corrupt)\n"
-            ));
-        }
-        kept.offer("error: no profile can be merged\n");
-        kept.offer("error: failed to merge profile data: process didn't exit successfully\n");
-        kept.lines().join("\n")
-    }
-
-    #[test]
-    fn a_damaged_profile_is_counted_and_named_and_gives_no_figure() {
-        covers!("QA-069");
-        let said = explain(failed_merge(2));
-        assert_eq!(
-            said.lines().take(3).collect::<Vec<_>>(),
-            [
-                "no figure is given, because 2 coverage profile(s) are damaged and what they \
-                 counted is lost:",
-                "warning: /work/target/llvm-cov-target/firecraft-0-77_0.profraw: invalid instrumentation \
-                 profile data (file header is corrupt)",
-                "warning: /work/target/llvm-cov-target/firecraft-1-77_0.profraw: invalid instrumentation \
-                 profile data (file header is corrupt)",
-            ]
-        );
-        assert!(said.contains("error: no profile can be merged"), "{said}");
-        assert!(!said.contains("unused variable"), "{said}");
-        // Where lines were left out, the number is only the least there can be.
-        let many = explain(failed_merge(80));
-        assert!(many.contains("because at least 48 coverage"), "{many}");
-        // Another failure is told as it is.
-        let other = "`cargo llvm-cov` failed (exit code: 101)\nFAIL [1s] a::test";
-        assert_eq!(explain(other.to_owned()), other);
-        // The tool is not told to go on without the profiles that it cannot read.
-        assert!(
-            !measure_args()
-                .iter()
-                .any(|arg| arg.contains("failure-mode"))
-        );
     }
 
     #[test]

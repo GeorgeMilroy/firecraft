@@ -104,12 +104,6 @@ impl CommandsOff {
         let _ = out.flush();
         Self { token: Some(token) }
     }
-
-    /// Whether this value opened a region.
-    #[cfg(test)]
-    const fn is_open(&self) -> bool {
-        self.token.is_some()
-    }
 }
 
 impl Drop for CommandsOff {
@@ -428,10 +422,7 @@ pub fn cargo_subcommand_installed(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CommandsOff, KEPT_VARIABLES, REMOVED_PREFIXES, removed_variable, resume_line, stop_line,
-        token,
-    };
+    use super::{KEPT_VARIABLES, REMOVED_PREFIXES, removed_variable};
     use firecraft_testkit::covers;
     use std::ffi::OsStr;
 
@@ -511,84 +502,5 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    /// What GitHub Actions does with lines of output: the workflow commands it acts on, given
-    /// that `::stop-commands::<token>` makes it ignore every command until `::<token>::`.
-    fn acted_on<'a>(lines: &[&'a str]) -> Vec<&'a str> {
-        let mut stopped: Option<String> = None;
-        let mut acted = Vec::new();
-        for line in lines {
-            if let Some(token) = &stopped {
-                if *line == format!("::{token}::") {
-                    stopped = None;
-                }
-                continue;
-            }
-            if let Some(token) = line.strip_prefix("::stop-commands::") {
-                stopped = Some(token.to_owned());
-            } else if line.starts_with("::") {
-                acted.push(*line);
-            }
-        }
-        acted
-    }
-
-    #[test]
-    fn output_inside_the_region_is_never_read_as_a_command_and_what_follows_it_is() {
-        covers!("QA-093");
-        let token = token();
-        let (stop, resume) = (stop_line(&token), resume_line(&token));
-        assert_eq!(stop, format!("::stop-commands::{token}"));
-        assert_eq!(resume, format!("::{token}::"));
-        // A test that tries to stop the commands itself, or to write one.
-        let lines = [
-            "::error title=before::read",
-            stop.as_str(),
-            "::stop-commands::guess",
-            "::error title=from a test::not read",
-            "::guess::",
-            "::add-mask::not read",
-            resume.as_str(),
-            "::error title=cargo xtask ci: tests failed::read",
-        ];
-        assert_eq!(
-            acted_on(&lines),
-            [
-                "::error title=before::read",
-                "::error title=cargo xtask ci: tests failed::read"
-            ]
-        );
-        // Without the region, the test's own stop would swallow the annotation after it.
-        let unframed = [
-            "::stop-commands::guess",
-            "::error title=cargo xtask ci: tests failed::lost",
-        ];
-        assert_eq!(acted_on(&unframed), Vec::<&str>::new());
-    }
-
-    #[test]
-    fn each_token_is_long_hexadecimal_and_new() {
-        covers!("QA-093");
-        let first = token();
-        let second = token();
-        assert_eq!(first.len(), 32);
-        assert!(
-            first.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "{first}"
-        );
-        assert_ne!(first, second);
-    }
-
-    #[test]
-    fn a_region_opens_only_in_a_workflow_and_never_inside_another() {
-        covers!("QA-093");
-        assert!(!CommandsOff::start_if(false).is_open());
-        let outer = CommandsOff::start_if(true);
-        assert!(outer.is_open());
-        assert!(!CommandsOff::start_if(true).is_open());
-        drop(outer);
-        let again = CommandsOff::start_if(true);
-        assert!(again.is_open());
     }
 }

@@ -716,9 +716,17 @@ impl Rig {
 
     /// Everything that needs no time.
     pub fn follow(&self, stage: &mut Stage<AppView>) {
+        // Over once two rounds have finished nothing and drawn only the frame that they force.
+        let mut quiet = 0_u8;
         for _ in 0..8 {
-            self.spawner.run_until_stalled();
+            let before = stage.drawn();
+            let finished = self.spawner.run_until_stalled();
             stage.settle();
+            let is_quiet = finished == 0 && stage.drawn() <= before.saturating_add(1);
+            quiet = if is_quiet { quiet.saturating_add(1) } else { 0 };
+            if quiet == 2 {
+                break;
+            }
         }
     }
 

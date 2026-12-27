@@ -15,7 +15,7 @@ use crate::firestore::{DEFAULT, collection, menu_of, says, stocked};
 use crate::pictures::{first, pictures};
 use crate::querying::{choose, last};
 use crate::rig::{Rig, window};
-use crate::shell::{is_sound, is_walked, windows};
+use crate::shell::{Walked, is_sound, is_walked_as_before, windows};
 
 /// What the document at `path` holds.
 pub fn held(rig: &Rig, path: &str) -> Option<Value> {
@@ -858,8 +858,9 @@ fn every_state_of_a_change_speaks_and_its_targets_are_large_enough() {
 #[test]
 fn the_keyboard_walks_every_state_of_a_change() {
     covers!(UI: "UX-121");
+    let walked = Walked::default();
     each_state(&windows(&[Pointer::Fine]), |state, setup, stage| {
-        is_walked(state, setup.width, stage);
+        is_walked_as_before(&walked, state, setup.width, stage);
     });
 }
 

@@ -381,6 +381,20 @@ impl<V: Render + 'static> Stage<V> {
         self.settle();
     }
 
+    /// The same for one key that only moves the focus: what it changes is drawn, and the window is
+    /// not drawn once more without a change, which is what [`Self::press`] does.
+    ///
+    /// # Panics
+    /// The key is not one the toolkit knows.
+    pub fn step(&mut self, key: &str) {
+        let keystroke = self.stroke(key);
+        self.cx.update(|window, cx| {
+            window.dispatch_keystroke(keystroke.clone(), cx);
+        });
+        self.cx.run_until_parked();
+        self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+    }
+
     /// Holds `key` down without releasing it.
     ///
     /// # Panics
@@ -591,7 +605,7 @@ impl<V: Render + 'static> Stage<V> {
     pub fn walk(&mut self, forward: bool) -> Vec<Node> {
         let mut reached: Vec<Node> = Vec::new();
         for _ in 0..MOST_STOPS {
-            self.press(if forward { "tab" } else { "shift-tab" });
+            self.step(if forward { "tab" } else { "shift-tab" });
             let tree = self.tree();
             let Some(now) = tree.focus_owner() else {
                 panic!(

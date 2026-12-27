@@ -17,7 +17,7 @@ use crate::firestore::{ids, items, menu_of, says, stocked, tabs};
 use crate::pictures::{first, pictures};
 use crate::querying::{as_json, building, choose, condition, last, run, types};
 use crate::rig::Rig;
-use crate::shell::{is_sound, is_walked, windows};
+use crate::shell::{Walked, is_sound, is_walked, is_walked_as_before, windows};
 
 /// Adds the condition that the age is above 40.
 pub fn older(rig: &Rig, stage: &mut Stage<AppView>) {
@@ -719,8 +719,9 @@ fn every_state_speaks_and_its_targets_are_large_enough() {
 #[test]
 fn the_keyboard_walks_the_history_and_the_dialogs() {
     covers!(UI: "UX-121");
+    let walked = Walked::default();
     each_state(&windows(&[Pointer::Fine]), |state, setup, stage| {
-        is_walked(state, setup.width, stage);
+        is_walked_as_before(&walked, state, setup.width, stage);
     });
 }
 

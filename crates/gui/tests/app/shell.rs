@@ -1,5 +1,8 @@
 //! The shell: the four layouts, the navigator, the tabs, the switcher and the keyboard.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use firecraft_engine::commands::connections::SetReadOnlyMark;
 use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
@@ -105,7 +108,7 @@ pub fn is_sound(screen: &str, setup: Setup, stage: &mut Stage<AppView>) {
 }
 
 /// Tab goes to every stop and round, and Shift+Tab goes to the same ones.
-pub fn is_walked(screen: &str, width: f32, stage: &mut Stage<AppView>) {
+pub fn is_walked(screen: &str, width: f32, stage: &mut Stage<AppView>) -> Vec<Node> {
     let there = stage.walk(true);
     let mut back = stage.walk(false);
     back.reverse();
@@ -116,6 +119,7 @@ pub fn is_walked(screen: &str, width: f32, stage: &mut Stage<AppView>) {
     };
     assert_eq!(ids(&there), ids(&back), "{screen} at {width}");
     has_every_control(screen, width, &there, stage);
+    there
 }
 
 /// Tab stopped at every control that is drawn, and not only at the same ones in both directions.
@@ -144,6 +148,39 @@ fn has_every_control(screen: &str, width: f32, stops: &[Node], stage: &mut Stage
         .map(ToString::to_string)
         .collect();
     assert_eq!(missed, Vec::<String>::new(), "{screen} at {width}");
+}
+
+/// What each window showed when it was walked, for a test that walks many states in each.
+pub type Walked = RefCell<HashMap<String, Vec<String>>>;
+
+/// As [`is_walked`], with less drawn at 1920 points, where nothing is arranged otherwise than at
+/// 1280: there Tab has to make the same stops in the same order as it did at 1280 in the same
+/// state, which `walked` keeps, and Shift+Tab is not pressed. Where that window was not walked
+/// before, this one is walked both ways.
+pub fn is_walked_as_before(walked: &Walked, screen: &str, width: f32, stage: &mut Stage<AppView>) {
+    let told = |stops: &[Node]| -> Vec<String> {
+        let told = |it: &Node| format!("{} {:?}", it.role, it.name);
+        stops.iter().map(told).collect()
+    };
+    let before = walked.borrow().get(screen).cloned();
+    match before {
+        Some(before) if width == WIDTHS[3] => {
+            let there = stage.walk(true);
+            assert_eq!(
+                told(&there),
+                before,
+                "{screen} at {width} and at {}",
+                WIDTHS[2]
+            );
+            has_every_control(screen, width, &there, stage);
+        }
+        _ => {
+            let there = is_walked(screen, width, stage);
+            if width == WIDTHS[2] {
+                let _ = walked.borrow_mut().insert(screen.to_owned(), told(&there));
+            }
+        }
+    }
 }
 
 /// Windows of every width class, for a mouse and for a finger.

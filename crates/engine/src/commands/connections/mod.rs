@@ -90,9 +90,10 @@ pub(crate) fn meant(context: &Context, slot: &mut Slot, id: &RecordId) -> Result
 }
 
 /// Refuses, as unconfirmed, what was answered to a question that showed the connection of `record`
-/// with another environment tag than it has now (SEC-131).
+/// with another environment tag than it has now, or as read-only when it is not, or the other way
+/// round (SEC-131).
 pub(crate) fn as_shown(context: &Context, record: &ConnectionRecord) -> Result<(), Error> {
-    if context.given().fits_tag(record) {
+    if context.given().fits_shown(record) {
         Ok(())
     } else {
         Err(outdated(Vec::new()))

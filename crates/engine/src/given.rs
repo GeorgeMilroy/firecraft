@@ -327,6 +327,7 @@ pub struct Given {
     shown: Option<Vec<StatedChange>>,
     prepared_for: Option<LeadsTo>,
     tagged: Option<Tag>,
+    read_only: Option<bool>,
 }
 
 impl Given {
@@ -340,6 +341,7 @@ impl Given {
             shown: Some(shown),
             prepared_for: None,
             tagged: None,
+            read_only: None,
         }
     }
 
@@ -361,10 +363,21 @@ impl Given {
         self
     }
 
-    /// Whether the connection of `record` has the tag it says; true where it says none.
-    pub(crate) fn fits_tag(&self, record: &ConnectionRecord) -> bool {
-        self.tagged
-            .is_none_or(|tag| tag == Tag::from(record.environment))
+    /// The same for an answer to a question that said whether the connection is read-only. It is
+    /// refused as unconfirmed when that is not so any more: a connection that can be written to by
+    /// then no longer protects what the answer gives up (SEC-110).
+    #[must_use]
+    pub const fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = Some(read_only);
+        self
+    }
+
+    /// Whether the connection of `record` has the tag it says, and is read-only as it says; true
+    /// where it says nothing.
+    pub(crate) fn fits_shown(&self, record: &ConnectionRecord) -> bool {
+        let tag = Tag::from(record.environment);
+        self.tagged.is_none_or(|shown| shown == tag)
+            && self.read_only.is_none_or(|shown| shown == record.read_only)
     }
 
     /// Whether it says where what it is given for was prepared for.
@@ -423,6 +436,7 @@ impl std::fmt::Debug for Given {
             .field("shown", &self.shown)
             .field("prepared_for", &self.prepared_for)
             .field("tagged", &self.tagged)
+            .field("read_only", &self.read_only)
             .finish()
     }
 }

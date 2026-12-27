@@ -561,6 +561,46 @@ fn an_answer_counts_only_for_the_tag_that_was_shown() {
     assert_eq!(tried, asked.len());
 }
 
+/// A question about a mark says whether the connection stays read-only without it. The answer counts
+/// only while that is so.
+#[test]
+fn a_mark_goes_only_while_the_connection_is_read_only_or_not_as_was_said() {
+    covers!("SEC-110", "SEC-131");
+    for (command, params) in [
+        (
+            "connections.read_only_marks.set",
+            json!({ "read_only": false }),
+        ),
+        ("connections.resources.remove", json!({})),
+    ] {
+        let rig = rig();
+        let id = id_of(&rig.add_key(&json!({ "name": "Shop", "read_only": true })));
+        let database = json!({ "connection": id, "kind": "firestore_database", "name": "orders" });
+        rig.run("connections.resources.add", &database).unwrap();
+        let mut marks = database.clone();
+        super::merge(&mut marks, &json!({ "read_only": true }));
+        rig.run("connections.read_only_marks.set", &marks).unwrap();
+        let mut params = params;
+        super::merge(&mut params, &database);
+        let answer = |read_only| {
+            let given = Given::from(vec!["orders".to_owned()]).read_only(read_only);
+            rig.given(
+                command,
+                &params,
+                given.prepared_for(LeadsTo::real("demo-project")),
+            )
+        };
+        let writable = json!({ "connection": id, "read_only": false });
+        rig.confirmed("connections.update", &writable, "Shop")
+            .unwrap();
+        let before = rig.list();
+        assert!(is_outdated(&unconfirmed(answer(true))), "{command}");
+        assert_eq!(rig.list(), before, "{command}");
+        answer(false).unwrap();
+        assert_ne!(rig.list(), before, "{command}");
+    }
+}
+
 /// A mark is named by its database alone, so the interface has to say of which project it is.
 #[test]
 fn the_interface_changes_no_mark_without_saying_whose_it_is() {

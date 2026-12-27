@@ -67,13 +67,32 @@ pub fn is_added(view: &ConnectionView, id: &str) -> bool {
     held(view, id).is_some_and(|one| one.added_by_hand)
 }
 
+/// What the question whether to take a mark away shows of its connection.
+#[derive(Clone, PartialEq, Eq)]
+struct Shown {
+    name: String,
+    environment: Tag,
+    /// Whether the connection refuses changes itself, as the question then says.
+    read_only: bool,
+}
+
+impl Shown {
+    fn of(view: &ConnectionView) -> Self {
+        Self {
+            name: view.name.clone(),
+            environment: view.environment,
+            read_only: view.read_only,
+        }
+    }
+}
+
 /// See the module documentation.
 #[derive(Default)]
 pub struct Marking {
     /// The deed that takes a mark away and waits for the answer.
     pub asked: Option<OnDatabase>,
-    /// The name and the environment tag of the connection as the question shows them.
-    shown: Option<(String, Tag)>,
+    /// What the question shows of the connection.
+    shown: Option<Shown>,
     running: Vec<(OnDatabase, Invocation<ResourceOutput>)>,
     /// How the last ones ended, until the view has said it.
     pub outcomes: Vec<Outcome>,
@@ -86,20 +105,20 @@ impl Marking {
             self.closed(&view.name);
         } else if on.deed != MarkDeed::Mark && is_marked(view, &on.database) {
             self.asked = Some(on);
-            self.shown = Some((view.name.clone(), view.environment));
+            self.shown = Some(Shown::of(view));
         } else {
             self.send(engine, on, Vec::new());
         }
     }
 
     /// Whether the open question has to be put again, since its connection has another name or
-    /// environment tag than it showed.
+    /// environment tag than it showed, or is no longer read-only, or is now.
     pub(super) fn asks_anew(&mut self, connections: &Connections) -> bool {
         let of = self.asked.as_ref().map(|on| &on.connection);
         let Some(now) = of.and_then(|id| connections.get(id)) else {
             return false;
         };
-        let now = (now.name.clone(), now.environment);
+        let now = Shown::of(now);
         let before = self.shown.replace(now.clone());
         before.is_some_and(|before| before != now)
     }
@@ -126,8 +145,8 @@ impl Marking {
         let kind = ResourceKindName::FirestoreDatabase;
         let is_answer = !confirmed.is_empty();
         let mut given = Given::from(confirmed).prepared_for(on.leads.clone());
-        if let Some((_, tag)) = &self.shown.take().filter(|_| is_answer) {
-            given = given.tagged(*tag);
+        if let Some(shown) = self.shown.take().filter(|_| is_answer) {
+            given = given.tagged(shown.environment).read_only(shown.read_only);
         }
         let (connection, name) = (on.connection.clone(), on.database.clone());
         let running = if on.deed == MarkDeed::Remove {

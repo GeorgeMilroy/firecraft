@@ -259,6 +259,39 @@ fn a_question_is_asked_anew_when_its_connection_is_renamed_or_becomes_production
     }
 }
 
+/// The question whether to take a mark away says that the connection refuses changes itself. When it
+/// does not any more, or does since, the question is asked anew and the earlier answer does nothing.
+#[test]
+fn a_mark_stays_when_its_connection_became_writable_while_it_was_asked_about() {
+    covers!(UI: "SEC-110", "SEC-131");
+    let says = "The connection stays read-only";
+    for (what, answer, asks) in QUESTIONS.into_iter().take(2) {
+        for read_only in [true, false] {
+            for before_it_is_seen in [false, true] {
+                let rig = marked();
+                changed(&rig, SHOP, &json!({"read_only": read_only}));
+                let mut stage = rig.mount(window(1_280.0, 1_600.0));
+                asks(&rig, &mut stage);
+                assert_eq!(in_dialog(&mut stage, says), read_only, "{what}");
+                rig.read(&mut stage);
+                let button = last(&mut stage, "Button", answer);
+                changed(&rig, SHOP, &json!({"read_only": !read_only}));
+                let before = saved(&rig);
+                if !before_it_is_seen {
+                    rig.settle(&mut stage);
+                }
+                stage.click(&button);
+                rig.settle(&mut stage);
+                let when = format!("{what}, {read_only}, seen: {}", !before_it_is_seen);
+                assert_eq!(saved(&rig), before, "{when}");
+                assert_eq!(in_dialog(&mut stage, says), !read_only, "{when}");
+                rig.click(&mut stage, "Button", answer);
+                assert_ne!(saved(&rig), before, "{when}");
+            }
+        }
+    }
+}
+
 /// Moves the focus to the button `name` of the open dialog.
 fn walk_to(stage: &mut Stage<AppView>, name: &str) {
     for _ in 0..12 {

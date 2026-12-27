@@ -805,8 +805,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - A value is edited in its cell of the tree, as in the table: with `Enter` or `F2` on its name or its
   value. Nothing is saved before the question that shows the change.
 - **Select across parents** over the tree selects documents and values of different collections
-  together. Every action on them says that it is for each selected path; documents that are selected
-  together are changed or deleted in one step.
+  together. Every action on them says that it is for each selected path or item; documents that are
+  selected together are changed or deleted in one step.
 - A change of several documents in the tree says how many of the selected paths have no document and
   are left out.
 - The column of names in the tree is as wide as its names, and can be dragged; each collection path

@@ -26,6 +26,17 @@ pub(super) struct Change {
     pub was: Option<Timestamp>,
 }
 
+/// Whether a change says less than the row that was `held`: one that was read before what changed
+/// the document last, or a deletion of the version `was` before the row's.
+pub(super) fn is_late(
+    held: Option<Timestamp>,
+    now: Option<&Version>,
+    was: Option<Timestamp>,
+) -> bool {
+    let of = now.map_or(was, |now| Some(now.updated));
+    held.zip(of).is_some_and(|(held, of)| held > of)
+}
+
 impl Change {
     fn bytes(&self) -> usize {
         let fields = self.now.as_ref().map(|now| &now.fields);
@@ -70,11 +81,12 @@ impl Changes {
     pub(super) fn note(&mut self, spot: &Spot, mut change: Change) {
         if let Some(before) = self.all.get(spot) {
             let known = before.now.as_ref().map(|now| now.updated).max(before.was);
-            match &change.now {
-                // It is said late: a later one is known.
-                Some(now) if known.is_some_and(|known| known > now.updated) => return,
-                Some(_) => {}
-                None => change.was = change.was.max(known),
+            // It is said late: a later one is known.
+            if is_late(known, change.now.as_deref(), change.was) {
+                return;
+            }
+            if change.now.is_none() {
+                change.was = change.was.max(known);
             }
         }
         self.bytes = self.bytes.saturating_add(change.bytes());

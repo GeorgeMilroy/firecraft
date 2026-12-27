@@ -15,7 +15,7 @@ use firecraft_model::firestore::{DocumentPath, Timestamp};
 
 use super::{Body, Line, Plan, Several};
 use crate::app::front::firestore::changes::{
-    Change, are_too_many, deleted, place_among, was_read_after,
+    Change, are_too_many, deleted, is_late, place_among, was_read_after,
 };
 use crate::app::front::firestore::rows::changed_at;
 use crate::app::front::firestore::spot::Spot;
@@ -52,6 +52,8 @@ struct News<'a> {
     now: Option<&'a Arc<Version>>,
     /// When the version that was deleted was written, as far as that or a row says it.
     was: Option<Timestamp>,
+    /// The same, as far as the deletion itself says it.
+    went: Option<Timestamp>,
 }
 
 impl Line {
@@ -166,9 +168,7 @@ impl Body {
             let row = row.map(|place| self.start(at).saturating_add(place));
             let held = row.and_then(|row| self.rows.get(row));
             let read = held.and_then(|held| changed_at(held));
-            // A read that began before the last change brings what the document was.
-            let is_late = |now: &Arc<Version>| read.is_some_and(|read| read > now.updated);
-            if news.now.is_some_and(is_late) {
+            if is_late(read, news.now.map(|now| &**now), news.went) {
                 continue;
             }
             let place = match (row, news.now) {
@@ -324,14 +324,15 @@ impl Several {
         };
         // What is shown tells the refresh on its way, which has nothing of it yet, which version
         // went.
-        let was = was
-            .max(self.shown.written_at(spot))
-            .filter(|_| now.is_none());
+        let went = was.filter(|_| now.is_none());
+        let shown = || self.shown.written_at(spot).filter(|_| now.is_none());
+        let was = went.or_else(shown);
         let news = News {
             spot,
             path,
             now,
             was,
+            went,
         };
         for body in [Some(&mut self.shown), self.coming.as_mut()] {
             self.recounts |= body.is_some_and(|body| body.landed(&news, &judge));

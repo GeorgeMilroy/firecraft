@@ -791,7 +791,7 @@ impl Firestore {
                     collection.landed(&spot, &path, now.as_ref(), was);
                 }
                 Content::Document(document) if *document.spot() == spot => {
-                    document.landed(&path, now.as_deref());
+                    document.landed(&path, now.as_deref(), was);
                 }
                 Content::Document(_) => {}
             }
@@ -805,7 +805,7 @@ impl Firestore {
             && *peeked.spot() == spot
             && (peeked.found().is_some() || peeked.is_loading())
         {
-            peeked.landed(&path, now.as_deref());
+            peeked.landed(&path, now.as_deref(), was);
         }
         for listed in self.listed.values_mut() {
             listed.landed(&spot, now.is_some());

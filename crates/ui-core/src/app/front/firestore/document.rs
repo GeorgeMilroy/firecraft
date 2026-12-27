@@ -6,8 +6,9 @@ use std::collections::HashSet;
 use firecraft_engine::commands::firestore::{GetDocument, GetOutput, GetParams};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
-use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, document_size};
+use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Timestamp, document_size};
 
+use super::changes::is_late;
 use super::halted::{Halted, Why};
 use super::rows;
 use super::running::{Reader, Running};
@@ -237,10 +238,14 @@ impl Document {
     }
 
     /// It is `now`, or is not there any more: FireCraft changed it, or read it for another view.
-    /// A read that began before would bring what it was.
-    pub(super) fn landed(&mut self, path: &DocumentPath, now: Option<&Version>) {
-        let held = self.row().and_then(Version::of_row);
-        if now.is_some_and(|now| held.is_some_and(|held| held.updated > now.updated)) {
+    /// A read that began before would bring what it was. `was` is as for the rows of a collection.
+    pub(super) fn landed(
+        &mut self,
+        path: &DocumentPath,
+        now: Option<&Version>,
+        was: Option<Timestamp>,
+    ) {
+        if is_late(self.row().and_then(rows::changed_at), now, was) {
             return;
         }
         self.running = None;

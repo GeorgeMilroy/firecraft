@@ -11,7 +11,9 @@ use firecraft_model::firestore::{DatabaseName, DocumentPath, Timestamp};
 
 use super::loaded::{Lens, Loaded};
 use super::{Collection, Source};
-use crate::app::front::firestore::changes::{Change, deleted, place_among, was_read_after};
+use crate::app::front::firestore::changes::{
+    Change, deleted, is_late, place_among, was_read_after,
+};
 use crate::app::front::firestore::halted::Halted;
 use crate::app::front::firestore::query::check::collection_at;
 use crate::app::front::firestore::rows::{changed_at as written, path_of, stand};
@@ -123,10 +125,9 @@ impl Collection {
             self.redraw_tree();
         }
         let at = self.row_with(spot);
-        // A read that began before the last change brings what the document was.
         let held = at.and_then(|at| self.shown.rows.get(at));
         let held = held.and_then(|row| written(row));
-        if now.is_some_and(|now| held.is_some_and(|held| held > now.updated)) {
+        if is_late(held, now.map(|now| &**now), was) {
             return;
         }
         let was = was.max(held);

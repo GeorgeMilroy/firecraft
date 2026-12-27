@@ -657,6 +657,66 @@ mod what_is_below_a_document {
         }
     }
 
+    fn time(at: &str) -> Timestamp {
+        Timestamp::parse_rfc3339(at).unwrap()
+    }
+
+    /// The document with `n`, as it was written `at`.
+    fn version(n: i64, at: &str) -> Version {
+        Version {
+            fields: [("n".into(), Value::Integer(n))].into_iter().collect(),
+            created: None,
+            updated: time(at),
+        }
+    }
+
+    const THEN: &str = "2026-12-22T00:00:00Z";
+    const LATER: &str = "2026-12-23T00:00:00Z";
+
+    #[test]
+    fn that_was_written_anew_stays_when_an_older_deletion_is_told_late() {
+        covers!("FS-205");
+        let (mut rig, tab) = ada(12);
+        rig.load(tab, "0");
+        rig.load(tab, "0/orders");
+        let (row, deep) = ("users/bo", "users/ada/orders/o01");
+        rig.read(Reading::OpenInNewTab(rig.root().at(row)));
+        let alone = rig.front.firestore_tab().unwrap().0;
+        let there = |rig: &Rig| {
+            [
+                !rig.shows(tab).rows().get(1).unwrap().is_deleted(),
+                rig.listed_at(tab, "0/orders").contains(" o01 "),
+                rig.front.firestore.document(alone).unwrap().row().is_some(),
+            ]
+        };
+        for path in [row, deep] {
+            rig.lands("(default)", path, Now::Is(version(5, LATER)));
+            rig.lands("(default)", path, Now::Gone(Some(time(THEN))));
+        }
+        assert_eq!(there(&rig), [true; 3]);
+        assert_eq!(rig.n_at(tab, "0/orders", 1), 5);
+        // The deletion of the version that is shown, or of a later one, is one of it.
+        for path in [row, deep] {
+            rig.lands("(default)", path, Now::Gone(Some(time(LATER))));
+        }
+        assert_eq!(there(&rig), [false; 3]);
+    }
+
+    #[test]
+    fn that_comes_with_a_page_is_not_taken_for_the_one_that_was_deleted_before_it() {
+        covers!("FS-205");
+        let (mut rig, tab) = two_pages();
+        rig.read(Reading::PreviousInTab(tab));
+        rig.ask(Reading::MoreInTab(tab));
+        rig.spawner.run_until_stalled();
+        rig.lands("(default)", "users/z09", Now::Is(version(5, LATER)));
+        rig.lands("(default)", "users/z09", Now::Gone(Some(time(THEN))));
+        rig.settle();
+        let row = rig.shows(tab).rows().get(11).unwrap();
+        assert_eq!((&*row.id, row.is_deleted()), ("z09", false));
+        assert_eq!(row.fields.get("n"), Some(&Value::Integer(5)));
+    }
+
     #[test]
     fn is_not_given_for_a_later_row_that_holds_some_of_its_fields() {
         covers!("FS-205", "FS-140");

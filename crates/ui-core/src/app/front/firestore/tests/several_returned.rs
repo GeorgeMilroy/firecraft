@@ -426,6 +426,30 @@ mod a_later_page_of_a_target {
     }
 
     #[test]
+    fn keeps_a_document_that_was_written_anew_when_an_older_deletion_is_told_late() {
+        covers!("FS-205");
+        let (mut rig, _, result) = results(25);
+        let time = |at: &str| Timestamp::parse_rfc3339(at).unwrap();
+        let version = Version {
+            fields: Default::default(),
+            created: None,
+            updated: time("2026-12-23T00:00:00Z"),
+        };
+        let mut lands = |now| {
+            let news = landed(&rig, "a0001", now);
+            rig.front.firestore.land(news);
+            rig.settle();
+            row_in(&rig, result, 0, "a0001").unwrap().2
+        };
+        let is = Now::Is(version.clone());
+        assert_eq!(lands(is), None);
+        let older = Now::Gone(Some(time("2026-12-22T00:00:00Z")));
+        assert_eq!(lands(older), None);
+        let of_it = Now::Gone(Some(version.updated));
+        assert_eq!(lands(of_it), Some(Mark::Deleted));
+    }
+
+    #[test]
     fn has_a_document_that_was_written_anew_after_an_earlier_read_missed_it() {
         covers!("FS-205", "FS-012");
         let (mut rig, _, result) = results(25);

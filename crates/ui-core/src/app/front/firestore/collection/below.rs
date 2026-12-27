@@ -19,6 +19,7 @@ use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Timestamp};
 
+use super::super::changes::is_late;
 use super::super::halted::Halted;
 use super::super::rows;
 use super::super::running::{LargeRead, Reader, Running};
@@ -304,8 +305,7 @@ impl Branch {
             return false;
         };
         let held = documents.find(id).and_then(|row| rows::changed_at(row));
-        // A read that began before the last change brings what the document was.
-        if now.is_some_and(|now| held.is_some_and(|held| held > now.updated)) {
+        if is_late(held, now, was) {
             return false;
         }
         if self.running.is_some() {

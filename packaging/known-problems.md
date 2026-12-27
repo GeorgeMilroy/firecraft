@@ -11,22 +11,23 @@ How to keep it:
 - One list item (`- `) per problem. A problem that is fixed comes out in the same change as the fix.
 - When no problem is known, the text below the line is exactly `None known.`, on a line of its own.
   An empty text is refused, so that a file cut short is never read as "nothing known".
-- Before each release, read it again against the open issues, the latest runs of the `main` and
-  `nightly` workflows and the knowledge register's Open entries. The `main` workflow writes the
-  notes a release made now would carry on every commit, so a file without its text fails there.
+- Before each release, read it again against the open issues, the latest results of the
+  checks and the knowledge register's Open entries. `cargo xtask release-notes rehearsal` writes the
+  notes a release made now would carry, and fails on a file without its text.
 
 Where each item comes from, today: the unsigned builds (REL-014); macOS 11 and 12 untested
 (PRD-062); the keychain after an update on macOS (KC-093); Linux without a key store (KC-178 and
 `PRIVACY.md`); Safari and the emulators (KC-305); Safari's deletion after seven days (KC-339,
-KC-341 and `PRIVACY.md`); Safari after a reload (the web job in Safari of the latest `main` runs).
+KC-341 and `PRIVACY.md`); Safari after a reload (the runs of
+the web tests in Safari until 2026-12-27; nothing has run them there since, ADR-0020).
 
 ---
 
 - **The Windows and macOS builds are not signed.** Windows and macOS warn you before the first
   start, and on Windows 11 Smart App Control can block FireCraft with no way to allow it. The
   section "These builds are not signed" below says what you will see and what to do.
-- **macOS 11 and 12 are untested.** FireCraft is built to start on macOS 11 and later, but it is
-  tested only on macOS 15. If it does not start on your version, please report it.
+- **macOS 11 and 12 are untested.** FireCraft is built to start on macOS 11 and later. It
+  was last tested on macOS 15, and newer builds are not tested on a Mac at present. If it does not start on your version, please report it.
 - **macOS may ask about the keychain after an update.** After you replace FireCraft with a new
   version, macOS may ask whether FireCraft, or the command-line program `firecraft-cli`, may use
   the key it saved. This has not yet been tried on a Mac. The section "What FireCraft keeps in your

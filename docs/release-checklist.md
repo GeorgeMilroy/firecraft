@@ -8,7 +8,11 @@ above and add their entries.
 
 ## How to use it
 
-Run it after the `release` workflow has made the draft release, and before the draft is published
+**No release is made at present.** How releases are built is open since GitHub Actions was switched
+off ([ADR-0020](decisions/0020-no-github-actions.md), SEC-084); the steps below hold once the owner
+has decided it.
+
+Run it after the release process has made the draft release, and before the draft is published
 (step 4 of the release process in [Delivery](specs/013-delivery.md#7-the-release-process)). Use the
 files of the draft release, never a build of your own.
 
@@ -327,14 +331,12 @@ step 4 (each becomes an issue).
    `SHA256SUMS` lists every file of the draft and nothing else.
 3. Every artifact has a build provenance attestation and a software bill of materials. Check the
    provenance of each artifact with GitHub's CLI:
-   `gh attestation verify <file> --repo georgemilroy/firecraft`. Until the `release` workflow
-   makes them (it does not yet; see the note `TO ADD (SEC-084, M1)` in
-   `.github/workflows/release.yml`), this step fails, and so does the entry.
-4. In the run of the `release` workflow that made the draft, the jobs `package`, `checksums and
-   release notes` and `publish (owner approval)` passed, and the draft was made from the commit
-   the tag points at.
+   `gh attestation verify <file> --repo georgemilroy/firecraft`. Until a release process
+   makes them (none exists, ADR-0020), this step fails, and so does the entry.
+4. The run of the release process that made the draft passed every step, the owner's approval
+   among them, and the draft was made from the commit the tag points at.
 
-**Record:** the result of steps 2 and 3 for each file, and the address of the workflow run.
+**Record:** the result of steps 2 and 3 for each file, and where the run that made the draft is recorded.
 
 ### QA-034 · Every tier-1 platform is checked on the built artifacts
 
@@ -367,14 +369,16 @@ it.
 **Systems:** none; this is read from the records.
 
 1. `cargo xtask trace` on the tagged commit shows every requirement of the milestone verified.
-2. The latest runs of the `main` and `nightly` workflows on that commit are green.
+2. `cargo xtask ci` passed on that commit, and so did the proofs that no machine makes by itself
+   (spec 012, section 10): the gate on macOS and Linux, the web smoke tests in Firefox and Safari, the
+   keychain contract tests, the fuzz targets and the cross-origin canary.
 3. The security review before the release (QA-044) is recorded under its section below, "The
    review of everything since the previous release", and under `docs/evidence/QA-044/`, with no
    open finding of high or critical severity.
 4. Every entry of this checklist was done on every system it names, and passed.
 5. The performance budgets due by this milestone hold, as their benchmarks report.
 
-**Record:** each of the five, with the address of the run or the file that shows it.
+**Record:** each of the five, with the file that shows it.
 
 ## Other checks before the release
 
@@ -411,7 +415,7 @@ what the console did instead.
 
 **Systems:** none; read `packaging/known-problems.md` and the draft's notes.
 
-1. Read the list against the open issues, the latest `main` and `nightly` runs and the knowledge
+1. Read the list against the open issues, the latest results of the checks and the knowledge
    register's Open entries. Remove what is fixed; add what a user would meet.
 2. In the draft release's notes, the section **Known problems** says the same.
 

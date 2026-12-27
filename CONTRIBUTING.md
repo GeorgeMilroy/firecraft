@@ -28,13 +28,15 @@ The gates are the same; what a pull request would hold is recorded in the reposi
 - The commit message states the reason and names the requirement IDs, the specification sections
   read, the register entries relied on and what the search for the same work found.
 - The facts of a new dependency stand above its entry in `Cargo.toml`.
-- `cargo xtask ci` passes on the exact commit before it is pushed. A failing run on `main` is
-  repaired before any other change is pushed.
+- `cargo xtask ci` passes on the exact commit before it is pushed. Nothing runs after the push
+  ([ADR-0020](docs/decisions/0020-no-github-actions.md)), so a commit of `main` on which it is found
+  to fail is repaired before any other change is pushed.
 - A review independent of the author is recorded under [docs/reviews](docs/reviews/README.md):
   before the push for a change that meets a trigger of SEC-101, and otherwise before the stage that
   contains the change is completed. `cargo xtask trace` refuses to complete a stage while a commit
   is covered by no review record.
-- A change to a workflow, and the removal of a test, are each a commit with nothing else in it.
+- The removal of a test is a commit with nothing else in it, apart from its entry in the
+  [test ledger](docs/quality/test-ledger.md).
 
 This ends when a second maintainer joins, or earlier if the project owner asks.
 
@@ -60,7 +62,7 @@ adds `!` after the type and a `BREAKING CHANGE:` footer.
 | Cross-PR analysis | The change is compared with open pull requests and recent merges for overlap, conflicts, duplicated work and ordering problems |
 | Functional validation | Each acceptance criterion of the requirement is shown to hold by running the real app or CLI against the Firebase Local Emulator Suite |
 | Security review | The security checklist is answered; changes to credentials, storage, networking, parsers, dependencies or CI get a deeper review |
-| Tests | Unit, property, contract, UI and end-to-end tests appropriate to the change are added and pass on every supported platform |
+| Tests | Unit, property, contract, UI and end-to-end tests appropriate to the change are added and pass. The gate runs on Windows; say which other platforms you ran them on |
 
 ## Rules that never bend
 
@@ -109,30 +111,66 @@ values in a plain test with `property::draw`, not with a runner of your own.
 
 ## Local checks
 
-Run the required checks before asking for review. `cargo xtask ci` runs every check that the `pr`
-workflow requires, in the same order, and prints a table of what passed, what failed and what did
-not run:
+Nothing of this project runs on GitHub: no workflow checks a push or a pull request
+([ADR-0020](docs/decisions/0020-no-github-actions.md)). The checks run on your machine and, before a
+pull request is merged, on the maintainer's. Run them before asking for review. `cargo xtask ci` runs
+every required check and prints a table of what passed, what failed and what did not run:
 
 ```sh
 cargo xtask ci              # every required check; a missing tool is reported as "not run"
-cargo xtask ci --strict     # as continuous integration runs it: "not run" fails
+cargo xtask ci --strict     # "not run" fails; it also changes this machine's keychain and drive letters
 cargo xtask ci --fail-fast  # stop at the first failure
-cargo xtask ci --part tests # one part of it, as one job of continuous integration runs it
 cargo xtask help            # the individual checks, such as `cargo xtask layers`
 ```
 
-The toolchain and the WebAssembly target come from `rust-toolchain.toml`. Two checks need tools
-the lock file does not cover: install `cargo-nextest` and `cargo-deny` at the versions pinned in
-[the install action](.github/actions/install-tools/action.yml). Without them the tests fall back
-to `cargo test`, and the trace and dependency checks do not run. The registries and secrets checks
+The toolchain and the WebAssembly target come from `rust-toolchain.toml`. Some checks need
+[tools the lock file does not cover](#tools-the-checks-need). Without `cargo-nextest` the tests fall
+back to `cargo test` and the trace does not run; without `cargo-deny` the dependency check does not
+run. That check fetches the advisory database each time and fails without a network. The registries and secrets checks
 compare your branch with its merge base with `origin/main`, so they need a full clone with
 `origin/main` fetched.
 
-A pull request runs its own copy of the workflows, of `cargo xtask` and of the configuration
-they read. A change to `.github/`, `.cargo/`, `.config/`, `xtask/`, `registries/`, `Cargo.toml`,
-`Cargo.lock`, `clippy.toml`, `deny.toml`, `rustfmt.toml` or `rust-toolchain.toml` therefore decides
-what its own checks do: the reviewer reads those changes first, and a green result means nothing
-until that is done. Keep such a change in a pull request of its own where you can.
+On a pull request the maintainer reads the whole change before running anything of it: its build
+scripts, its tests and its copy of `cargo xtask` run with the rights of the maintainer's account. A
+change to `.cargo/`, `.config/`, `xtask/`, `registries/`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`,
+`deny.toml`, `rustfmt.toml` or `rust-toolchain.toml` also decides what the checks do, so a green
+result means nothing until it has been read. Keep such a change in a pull request of its own where
+you can. Before merging, the maintainer runs `cargo xtask cross-pr`, and `cargo xtask title` with the
+title in `XTASK_PR_TITLE`.
+
+### Tools the checks need
+
+Install these versions, and compare the SHA-256 of what you download with the table (SEC-081). It
+gives the archives for Windows x64, where the gate runs. Those for the other systems, and the
+versions of the tools that only ran on Linux, are in the history:
+`git show b4d73ab72365d397eee8e32abe4064a295861859:.github/actions/install-tools/action.yml`.
+
+| Tool | Version | Archive | SHA-256 |
+| --- | --- | --- | --- |
+| cargo-nextest | 0.9.154 | [x86_64-pc-windows-msvc.tar.gz](https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-pc-windows-msvc.tar.gz) | `f87b8ed439cdcee1a9d623a9535babf964ab02854904c8a25380d8bded267b40` |
+| cargo-deny | 0.22.3 | [x86_64-pc-windows-msvc.tar.gz](https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-pc-windows-msvc.tar.gz) | `244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c` |
+| Trunk | 0.22.2 | [x86_64-pc-windows-msvc.zip](https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-pc-windows-msvc.zip) | `d8bb35a396c6bc3df97ce108b945cb4b2f15f71b8be0972efd48b5e02664bcef` |
+| wasm-bindgen | 0.2.130 | [x86_64-pc-windows-msvc.tar.gz](https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc.tar.gz) | `844d23f1b56097549b936dd2e0d561fadebc1e8c9e985d5068b6b919654104ad` |
+| Binaryen (`wasm-opt`) | version_131 | [x86_64-windows.tar.gz](https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-windows.tar.gz) | `2f4edac1703a2f695254d6ff52ede03481e67db1f094915763d863158c17d9bc` |
+| Firebase CLI | 15.26.0 | [firebase-tools-win.exe](https://github.com/firebase/firebase-tools/releases/download/v15.26.0/firebase-tools-win.exe) | `d65253dfe3f7b6c2127c71adf32bd7ef0955a3d1f48693d08fb32d0050880cf0` |
+| Inno Setup, for the installer only | 6.7.1 | [innosetup-6.7.1.exe](https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe) | `4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0` |
+
+The emulator tests also need Java 21 and the emulators' own files. The Firebase CLI is found through
+`FIRECRAFT_FIREBASE_CLI` or `PATH`. The files' names, sizes and SHA-256 are in `EMULATOR_FILES`
+(`crates/testkit/src/emulators/cli.rs`); they come from
+`https://storage.googleapis.com/firebase-preview-drop/emulator/`, and `FIREBASE_EMULATORS_PATH` names
+their folder.
+
+By hand only: `cargo xtask coverage` needs cargo-llvm-cov 0.9.4; the fuzz targets need cargo-fuzz
+0.13.2 and the toolchain `nightly-2026-12-15`
+(`cargo +nightly-2026-12-15 fuzz run --fuzz-dir fuzz <target>`).
+
+### Looking for updates
+
+Nothing proposes updates by itself. Look for them at least before a stage is closed, and whenever the
+dependency check reports an advisory: `cargo deny check` for advisories and yanked versions,
+`cargo update --dry-run --verbose` for newer versions within and beyond what `Cargo.toml` allows, and
+the release pages of the tools above. An update is a change like any other (SEC-081, SEC-082).
 
 ## Licensing of contributions
 

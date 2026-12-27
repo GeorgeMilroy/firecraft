@@ -58,9 +58,9 @@ The gates are defined in docs/specs/012-quality-engineering.md.
 - [ ] Input from files, clipboard and remote data is validated and size-bounded
 - [ ] Destructive actions respect read-only connections and production confirmation
 - [ ] New or updated dependencies pass `cargo deny check` and are justified below
-- [ ] This change needs a deep security review (meets a trigger of SEC-101, such as auth, the vault, the store's encryption, the HTTP and listener adapters, a parser of external input, the update check, scripting, the automation interface, links and files, settings sync, the assistant, the browser companion, or a workflow that builds or releases): yes / no. If yes, record the threats considered, the tests added and whether the threat model needs updating
-- [ ] A workflow change is in a pull request of its own (QA-094)
-- [ ] This change does not touch what defines the required checks (`.github/`, `.cargo/`, `.config/`, `xtask/`, `registries/`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `deny.toml`, `rustfmt.toml`, `rust-toolchain.toml`), or it does and the reviewer read those changes before trusting the checks
+- [ ] This change needs a deep security review (meets a trigger of SEC-101, such as auth, the vault, the store's encryption, the HTTP and listener adapters, a parser of external input, the update check, scripting, the automation interface, links and files, settings sync, the assistant, the browser companion, or anything that builds or releases): yes / no. If yes, record the threats considered, the tests added and whether the threat model needs updating
+- [ ] It adds no workflow, action or Dependabot configuration: nothing runs on GitHub (ADR-0020, QA-095)
+- [ ] This change does not touch what defines the required checks (`.cargo/`, `.config/`, `xtask/`, `registries/`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `deny.toml`, `rustfmt.toml`, `rust-toolchain.toml`), or it does and the reviewer read those changes before trusting the checks
 
 Notes:
 
@@ -72,7 +72,8 @@ New dependencies (SEC-082). For each crate this change adds, or "none":
 
 ## Tests
 
-<!-- What you added, and which suites ran. Do not report a check that did not run as passed. -->
+<!-- What you added, and which suites ran. No check runs on this pull request (ADR-0020): run
+     `cargo xtask ci` on your machine and give its table, with the system you ran it on. Do not report a check that did not run as passed. -->
 
 | Suite | Ran | Result |
 | --- | --- | --- |
@@ -82,7 +83,7 @@ New dependencies (SEC-082). For each crate this change adds, or "none":
 | End-to-end |  |  |
 | Web build and smoke |  |  |
 
-- [ ] The tests the requirements name pass on every tier-1 platform (the `pr` checks on Windows, macOS and the web build) and appear in the trace matrix
+- [ ] The tests the requirements name pass in `cargo xtask ci`, on the systems named here, and appear in the trace matrix
 - [ ] No test was deleted, skipped, ignored or weakened to make a check pass (QA-072)
 - [ ] Each test removed together with the code it tested is named in its commit with the test that now proves that behavior, or with the statement that none does and why (QA-072)
 

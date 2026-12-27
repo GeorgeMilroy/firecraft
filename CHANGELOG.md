@@ -29,8 +29,6 @@ All notable changes to FireCraft are recorded here. The format follows
 - The engine's command registry and event stream, the first command `app.info`, a log facility
   that cannot hold a secret or a data value, and `firecraft-cli`, which lists commands and runs
   them by ID.
-- Continuous integration on Windows, macOS and Linux, with a nightly advisory check and a release
-  workflow that waits for the owner's approval. Nothing is built or published by it yet.
 - The design system: color, type and spacing tokens for the light and dark themes, two densities
   and an interface scale from 80% to 200%; the components with keyboard operation, a visible focus
   ring and names for assistive technology; and a component gallery with image snapshots at four
@@ -61,9 +59,7 @@ All notable changes to FireCraft are recorded here. The format follows
   rights and a portable archive, one disk image for Intel and Apple silicon Macs, a web archive
   with sample server headers, the third-party license bundle with every license text, and
   `SHA256SUMS`. Each artifact is unpacked, installed or mounted and the app is run from it
-  before it can be released, and the `main` workflow rehearses all of it on every commit. The
-  release workflow ends in a draft release that the owner publishes by hand. The builds are not
-  signed yet; the release notes (`cargo xtask release-notes`) say what Windows and macOS will
+  before it can be released. The builds are not signed yet; the release notes (`cargo xtask release-notes`) say what Windows and macOS will
   show and how to check a download.
 - Sign-in groundwork: service account key files are checked before import, with one stated reason
   when one is refused; token answers, `gcloud` results and pasted tokens are each read into a single
@@ -80,16 +76,14 @@ All notable changes to FireCraft are recorded here. The format follows
   specifications or a standard, each generator is shown to reach every outcome, and
   `cargo xtask rules` holds every property test to the test kit's configuration.
 - The web smoke tests and the desktop self-test run inside `cargo xtask ci`, before the trace
-  reads their reports, and continuous integration reruns the smoke tests in Firefox
-  (`cargo xtask wasm smoke --browser`). A check can be "not applicable" on a platform, with its
+  reads their reports; `cargo xtask wasm smoke --browser` runs the smoke tests in another browser. A check can be "not applicable" on a platform, with its
   reason and the stage that ends it: the desktop self-test on Linux until Linux is a desktop
   platform.
 
 - The web app shows its icon in the browser tab. The icon is a file of the build, named by a hash
   of its bytes like the script and the module.
 - On macOS the menu bar reads About FireCraft, Hide FireCraft and Quit FireCraft, `Cmd+M`
-  minimizes the window and `Cmd+W` closes it. The packaging workflow drives the packaged app's
-  window, menu bar and these keys on a Mac on every commit.
+  minimizes the window and `Cmd+W` closes it.
 - A shortcut acts only with its own modifiers: `Cmd+Shift+W` does not close the window, and
   `Ctrl+Shift+I`, which opens a browser's developer tools, does not toggle the inspector.
 - The desktop app follows the system's reduced-motion setting on Windows and macOS, and notices a

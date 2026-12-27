@@ -73,9 +73,8 @@ On the repository's page, open **Releases**, find the harmful release and choose
 The reference web app must serve the last good release instead of the harmful one.
 
 **Not possible yet.** No reference web deployment exists: the Firebase Hosting site is still to be
-created by the owner (OA-3), and the `deploy-web` job of the `release` workflow is still to be
-written (see the note `TO ADD` at the end of `.github/workflows/release.yml`). Until both exist
-there is nothing to roll back; skip this step, and say in the release's evidence that it was
+created by the owner (OA-3), and nothing deploys to it: how releases are built and deployed is open
+([ADR-0020](../decisions/0020-no-github-actions.md), OA-17). Until both exist there is nothing to roll back; skip this step, and say in the release's evidence that it was
 skipped and why.
 
 Once the site exists:

@@ -44,7 +44,7 @@ handwritten JavaScript in the repository.
 | EXT-005 | The companion MUST NOT collect telemetry, require an account, or contact any server, including FireCraft's, on install, update or uninstall. | M12 | R |
 | EXT-006 | Recordings and page data MUST be kept in memory while the panel or popup is open. The only things the companion stores are its settings and the per-project cost settings of EXT-041. | M12 | U, R |
 | EXT-007 | The companion's interface MUST follow FireCraft's design system and translation catalogs (UX-347), in the browser's language. | M12 | UI |
-| EXT-008 | Releases of the companion MUST be built by continuous integration from a tagged commit, with checksums and provenance like the app's (SEC-084), so that the store package can be compared with the source. | M12 | U, M |
+| EXT-008 | Releases of the companion MUST be built by continuous integration from a tagged commit, with checksums and provenance like the app's (SEC-084), so that the store package can be compared with the source. How that is built is open with SEC-084 (ADR-0020). | M12 | U, M |
 
 ## 4. Recorder
 

@@ -263,12 +263,16 @@ impl FieldsEditor {
     fn hint_line(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
         self.tools.hinted.then(|| {
             let hint = self.tools.hint.clone().unwrap_or_default();
-            div()
+            let text = div()
                 .id("hint-here")
                 .when(!hint.is_empty(), |el| {
                     let name = tr!("In the line of the caret: {hint}", hint = hint.as_ref());
                     el.semantics(Role::Label, name, States::default())
                 })
+                .min_w_0()
+                .truncate()
+                .child(hint);
+            div()
                 .flex_1()
                 .min_w(px(theme.widths.query.path[0]))
                 .h(theme.control_compact)
@@ -276,7 +280,7 @@ impl FieldsEditor {
                 .items_center()
                 .typeset(Type::Caption, theme)
                 .text_color(theme.colors.text_secondary)
-                .child(div().min_w_0().truncate().child(hint))
+                .child(text)
         })
     }
 }

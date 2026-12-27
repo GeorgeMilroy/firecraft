@@ -526,6 +526,40 @@ fn the_hint_of_the_caret_takes_the_same_room_wherever_it_is() {
     assert_eq!(place(&mut stage), top);
 }
 
+/// In a narrow window what is said is cut as well: the text of it is one line high and inside its
+/// room, and the text below does not move.
+#[test]
+fn a_long_hint_is_cut_in_a_narrow_window() {
+    covers!(UI: "FS-220");
+    let rig = stocked();
+    let mut stage = in_its_tab(&rig);
+    rig.click(&mut stage, "RadioButton", "JSON");
+    let hint = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let said = tree.starting("Label", "In the line of the caret: ");
+        said.bounds.expect("it is drawn")
+    };
+    let of = |id: &str| format!("{{\n\"r\": {{\"$reference\": \"teams/{id}\"}}}}");
+    for wide in [360.0, 1_280.0] {
+        rig.adapt(&mut stage, window(wide, 900.0));
+        let mut seen = Vec::new();
+        for id in ["a", &"long ".repeat(200)] {
+            paste(&mut stage, &of(id));
+            rig.settle(&mut stage);
+            let [left, above, right, below] = hint(&mut stage);
+            let text = stage.node("MultilineTextInput", TEXT).bounds;
+            let [_, top, ..] = text.expect("it is drawn");
+            assert!(left >= 0.0 && right <= wide, "{left} {right}");
+            assert!(below <= top, "{below} {top}");
+            seen.push([above, below, top]);
+        }
+        let [short, long] = seen.as_slice() else {
+            panic!("{seen:?}");
+        };
+        assert_eq!(short, long, "{wide}");
+    }
+}
+
 /// A document of 150,000 booleans, whose text is above a mebibyte while it is well within the
 /// limits of a document, is written in as any other.
 #[test]

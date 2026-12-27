@@ -1,0 +1,102 @@
+//! What happens to a question, a text and a selection while another window is in front (UX-121).
+
+use firecraft_gui::app::AppView;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::Stage;
+
+use crate::firestore::{collection, stocked};
+use crate::pictures::first;
+use crate::querying::building;
+use crate::say::has;
+
+const REMOVE: &str = "Remove connection";
+
+fn focused(stage: &mut Stage<AppView>) -> (String, String) {
+    let tree = stage.tree();
+    let now = tree.focused().expect("something has the focus");
+    (now.name.clone(), now.value.clone())
+}
+
+/// Goes on with Tab until what is named `name` has the focus.
+fn tab_to(stage: &mut Stage<AppView>, name: &str) {
+    for _ in 0..200 {
+        if focused(stage).0 == name {
+            return;
+        }
+        stage.press("tab");
+    }
+    panic!("Tab does not reach {name}");
+}
+
+/// A key acts when it is let go. One that was pressed before another window came to the front, or
+/// in that window, is not the answer to the question that is open here.
+#[test]
+fn a_key_that_was_pressed_in_another_window_answers_no_question() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    let before = rig.connections().len();
+    rig.click(&mut stage, "Button", "Actions for Shop, live");
+    rig.click(&mut stage, "MenuItem", "Remove");
+    rig.read(&mut stage);
+    tab_to(&mut stage, REMOVE);
+    for key in ["enter", "space"] {
+        stage.hold(key);
+        stage.go_away_and_back();
+        assert_eq!(focused(&mut stage).0, REMOVE, "the focus comes back");
+        stage.let_go(key);
+        rig.settle(&mut stage);
+        assert!(has(&mut stage, "Button", REMOVE), "{key} answered it");
+        assert_eq!(rig.connections().len(), before);
+    }
+    rig.press(&mut stage, "enter");
+    assert!(!has(&mut stage, "Button", REMOVE));
+    assert_eq!(rig.connections().len().checked_add(1), Some(before));
+}
+
+/// The part of a text that is selected is still selected after another window and after a dialog:
+/// what is typed on replaces that part and nothing else.
+#[test]
+fn the_selected_part_of_a_text_is_as_it_was() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    let limit = "Limit";
+    tab_to(&mut stage, limit);
+    stage.enter("1234");
+    stage.press("shift-left");
+    stage.press("shift-left");
+    stage.go_away_and_back();
+    assert_eq!(focused(&mut stage), (limit.to_owned(), "1234".to_owned()));
+    stage.enter("5");
+    assert_eq!(focused(&mut stage).1, "125");
+    stage.press("shift-left");
+    stage.press("shift-left");
+    rig.press(&mut stage, "secondary-k");
+    assert_ne!(focused(&mut stage).0, limit, "the palette has the focus");
+    rig.press(&mut stage, "escape");
+    stage.enter("6");
+    assert_eq!(focused(&mut stage), (limit.to_owned(), "16".to_owned()));
+}
+
+/// The rows that are selected, and the one that the keys act on, are the same afterwards.
+#[test]
+fn the_selected_rows_are_as_they_were() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "GridCell", "berto");
+    rig.press(&mut stage, "shift-down");
+    let selected = |stage: &mut Stage<AppView>| -> Vec<String> {
+        let tree = stage.tree();
+        let rows = tree.nodes.iter().filter(|it| it.selected == Some(true));
+        rows.map(|it| format!("{} {}", it.role, it.name)).collect()
+    };
+    let (before, focus) = (selected(&mut stage), focused(&mut stage));
+    assert!(before.len() > 2, "{before:?}");
+    stage.go_away_and_back();
+    assert_eq!(selected(&mut stage), before);
+    assert_eq!(focused(&mut stage), focus);
+    assert!(!stage.rings().is_empty(), "the focus is seen");
+}

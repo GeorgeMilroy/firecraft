@@ -6,7 +6,7 @@ use std::cell::Cell;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, Global, IntoElement, KeyBinding, KeyContext,
-    KeyDownEvent, Modifiers, Window, actions, div,
+    KeyDownEvent, KeyUpEvent, Modifiers, Window, actions, div,
 };
 
 use firecraft_i18n::tr;
@@ -194,6 +194,35 @@ fn named(key: Key) -> (&'static str, String) {
     }
 }
 
+/// The key that is held and makes a control act once it is let go.
+#[derive(Default)]
+struct Held {
+    key: Option<String>,
+    was_active: bool,
+}
+
+fn acts(key: &str) -> bool {
+    matches!(key, "enter" | "space")
+}
+
+impl Held {
+    /// Forgets the key when the window goes behind another.
+    fn comes_or_goes(&mut self, active: bool) {
+        if std::mem::replace(&mut self.was_active, active) && !active {
+            self.key = None;
+        }
+    }
+
+    fn press(&mut self, key: &str) {
+        self.key = acts(key).then(|| key.to_owned());
+    }
+
+    /// Whether `key` was pressed here, if it makes a control act.
+    fn let_go(&mut self, key: &str) -> bool {
+        !acts(key) || self.key.take().is_some_and(|held| held == key)
+    }
+}
+
 /// The outermost element of a window: `content`, with Tab and Shift+Tab moving the focus through
 /// the tab stops, round and round. While nothing has the focus it holds it itself, because keys
 /// reach only what lies on the way to the focus.
@@ -215,10 +244,24 @@ impl RenderOnce for Root {
         if window.focused(cx).is_none() {
             window.focus(&focus, cx);
         }
+        let held = window.use_keyed_state(ElementId::from("root-held"), cx, |_, _| Held::default());
+        held.update(cx, |held, _| held.comes_or_goes(window.is_window_active()));
+        let lets_go = held.clone();
         div()
             .size_full()
             .track_focus(&focus)
-            .capture_key_down(|event: &KeyDownEvent, window, cx| {
+            // A control acts when Enter or Space is let go. One that was pressed in another window,
+            // or here before another window came to the front, is not meant for what has the focus
+            // now.
+            .capture_key_up(move |event: &KeyUpEvent, _, cx| {
+                let key = &event.keystroke.key;
+                let is_ours = lets_go.update(cx, |held, _| held.let_go(key));
+                if !is_ours {
+                    cx.stop_propagation();
+                }
+            })
+            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                held.update(cx, |held, _| held.press(&event.keystroke.key));
                 if event.keystroke.key == "escape" && tooltip::escape(window, cx) {
                     cx.stop_propagation();
                 }

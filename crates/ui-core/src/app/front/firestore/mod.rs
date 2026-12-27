@@ -2329,6 +2329,7 @@ mod tests {
     mod peeking;
     mod placed;
     mod queries;
+    mod returned;
     mod session;
     mod several;
     mod several_columns;

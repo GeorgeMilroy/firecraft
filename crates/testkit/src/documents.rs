@@ -10,6 +10,9 @@
 //! in backticks names one field (KC-572), and a write that changes nothing keeps the document's
 //! update time (KC-612). A stored −0.0 is answered as 0.0 (KC-610).
 //!
+//! A query and its counts are read at the time the request names (KC-546, KC-568): as the documents
+//! were before the commits and the changes that came after it.
+//!
 //! A commit that is not well formed, or that holds what the limits of the model refuse, changes
 //! nothing and answers 400 INVALID_ARGUMENT. So does one that FireCraft never means to send,
 //! whatever a server makes of it: no write at all, an empty mask, paths of a mask that overlap, and
@@ -18,13 +21,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use firecraft_model::firestore::query::{
     Cursor, Direction, Order, Query, compare_values, document_name_field, field_value,
     filter_matches, read_pasted,
 };
 use firecraft_model::firestore::{
-    DatabaseName, Document, DocumentPath, Edition, FieldPath, Value as Held, rest, validate_write,
+    DatabaseName, Document, DocumentPath, Edition, FieldPath, Timestamp, Value as Held, rest,
+    validate_write,
 };
 use firecraft_model::json::{Limits, read};
 use serde_json::{Value, json};
@@ -50,6 +55,13 @@ pub enum Mood {
     Breaks(usize),
 }
 
+/// The documents as they were, and their times.
+#[derive(Clone, Debug)]
+struct Before {
+    held: BTreeMap<(String, String), Value>,
+    times: BTreeMap<(String, String), (Option<u32>, u32)>,
+}
+
 /// See the module documentation.
 #[derive(Clone, Debug, Default)]
 pub struct Documents {
@@ -69,11 +81,14 @@ pub struct Documents {
     times: BTreeMap<(String, String), (Option<u32>, u32)>,
     /// How many changes there were.
     changes: u32,
+    /// What there was before each of them, for the reads at an earlier time.
+    before: Vec<Arc<Before>>,
 }
 
 const INVALID: (u16, &str) = (400, "INVALID_ARGUMENT");
 
-/// The time every document a test put was created and changed, and every read was made.
+/// The time every document a test put was created and changed, and every read was made; a query is
+/// read at the time of the last change once there was one.
 const CREATED: &str = "2026-12-01T08:30:00Z";
 const CHANGED: &str = "2026-12-20T09:15:42.120934Z";
 const READ: &str = "2026-12-19T00:00:00Z";
@@ -270,8 +285,45 @@ impl Documents {
 
     /// Puts `fields` in the document `path` as another client's write does: with a new update time.
     pub fn change(&mut self, database: &str, path: &str, fields: Value) {
-        self.changes = self.changes.saturating_add(1);
+        self.begin_change();
         self.write((database.to_owned(), path.to_owned()), fields, self.changes);
+    }
+
+    /// Counts a change, and keeps what there was before it.
+    fn begin_change(&mut self) {
+        self.before.push(Arc::new(Before {
+            held: self.held.clone(),
+            times: self.times.clone(),
+        }));
+        self.changes = self.changes.saturating_add(1);
+    }
+
+    /// The time of the last change, or of every read while there was none.
+    fn latest(&self) -> String {
+        match self.changes {
+            0 => READ.to_owned(),
+            change => time_of(change),
+        }
+    }
+
+    /// The documents as they were at `time`; none when they are as they are now.
+    fn at(&self, time: &str) -> Option<Self> {
+        let micros = |time: &str| Timestamp::parse_rfc3339(time).ok().map(Timestamp::micros);
+        let asked = micros(time)?;
+        let changes = (0..self.changes).find(|change| {
+            let read = match change {
+                0 => READ.to_owned(),
+                change => time_of(*change),
+            };
+            micros(&read) == Some(asked)
+        })?;
+        let before = self.before.get(usize::try_from(changes).ok()?)?;
+        Some(Self {
+            held: before.held.clone(),
+            times: before.times.clone(),
+            before: Vec::new(),
+            ..self.clone()
+        })
     }
 
     /// The fields of the document `path`, as the REST API writes them.
@@ -343,7 +395,7 @@ impl Documents {
             _ => return refused(INVALID),
         };
         let mut after = self.clone();
-        after.changes = after.changes.saturating_add(1);
+        after.begin_change();
         let mut results = Vec::new();
         for write in writes {
             match after.apply(&name, write) {
@@ -448,8 +500,10 @@ impl Documents {
             return refused;
         }
         let body: Value = serde_json::from_slice(body).unwrap_or_default();
+        let time = body.get("readTime").and_then(Value::as_str);
+        let earlier = time.and_then(|time| self.at(time));
         let place = Place {
-            held: self,
+            held: earlier.as_ref().unwrap_or(self),
             name,
             database,
         };
@@ -457,7 +511,7 @@ impl Documents {
             "listCollectionIds" => place.collections(parent, &body),
             "batchGet" => place.get(&body),
             "runQuery" | "runAggregationQuery" => match place.asked(parent, &body) {
-                Some(query) if verb == "runQuery" => place.query(&query),
+                Some(query) if verb == "runQuery" => place.query(&query, time),
                 Some(query) => place.aggregate(&query, &body),
                 None => return refusal(Mood::Invalid, permission).unwrap_or_default(),
             },
@@ -695,9 +749,12 @@ impl Place<'_> {
             .collect()
     }
 
-    fn query(&self, query: &Query) -> Value {
+    /// The documents that `query` finds, read at `time` when the request names one.
+    fn query(&self, query: &Query, time: Option<&str>) -> Value {
         let fields: BTreeMap<&str, &Value> = self.documents().collect();
-        let read = self.held.queried_at.as_deref().unwrap_or(READ);
+        let latest = self.held.latest();
+        let own = self.held.queried_at.as_deref();
+        let read = time.or(own).unwrap_or(&latest);
         let mut answers: Vec<Value> = self
             .found(query)
             .iter()
@@ -902,5 +959,35 @@ mod tests {
         assert_eq!(documents.commit(COMMIT, body.as_bytes()).0, 200);
         let fields = documents.fields("(default)", "users/alice").unwrap();
         assert!(!fields.to_string().contains("-0"), "{fields}");
+    }
+
+    #[test]
+    fn a_query_at_an_earlier_time_finds_what_there_was() {
+        crate::covers!("QA-057");
+        let mut documents = held();
+        let read = |documents: &Documents, time: Option<&str>| {
+            let mut body = json!({"structuredQuery": {"from": [{"collectionId": "users"}]}});
+            if let Some(time) = time {
+                body["readTime"] = time.into();
+            }
+            let path = COMMIT.replace(":commit", ":runQuery");
+            let (status, answer) = documents.answer(&path, None, body.to_string().as_bytes());
+            assert_eq!(status, 200, "{answer}");
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            let time = answer[0]["readTime"].as_str().unwrap().to_owned();
+            (time, answer.to_string().matches("updateTime").count())
+        };
+        let first = read(&documents, None);
+        documents.change("(default)", "users/bob", json!({}));
+        let second = read(&documents, None);
+        let gone = json!({"writes": [{"delete": NAME}, {"delete": NAME.replace("alice", "bob")}]});
+        let (status, _) = documents.commit(COMMIT, gone.to_string().as_bytes());
+        assert_eq!((status, first.1, second.1), (200, 1, 2));
+        assert_eq!(read(&documents, None).1, 0);
+        // However the time is written.
+        assert_eq!(read(&documents, Some("2026-12-19T00:00:00.000000Z")).1, 1);
+        for then in [first, second] {
+            assert_eq!(read(&documents, Some(&then.0)), then);
+        }
     }
 }

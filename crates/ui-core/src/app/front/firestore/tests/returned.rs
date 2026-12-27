@@ -1,0 +1,334 @@
+//! A page that comes later than the first is read as the collection was when the first was. What
+//! FireCraft itself changed since then stays changed (FS-011, FS-044, FS-205).
+
+#[cfg(test)]
+mod a_later_page {
+    use firecraft_model::firestore::DocumentPath;
+    use firecraft_model::firestore::query::{Direction, FieldOperator};
+
+    use super::super::*;
+    use crate::app::front::firestore::many::Among;
+    use crate::app::front::firestore::versions::Version;
+    use crate::app::front::firestore::writing::{Answer, WriteDeed};
+    use crate::data_views::editors::Draft;
+    use crate::data_views::rows::Mark;
+    use crate::tokens::data::REMEMBERED_CHANGES;
+
+    /// What a row says: its ID, its number and its mark.
+    type Shown = (String, Option<Value>, Option<Mark>);
+
+    fn whole(number: &str) -> Draft {
+        Draft::Integer(number.to_owned())
+    }
+
+    impl Rig {
+        fn shown_in(&self, tab: TabId) -> Vec<Shown> {
+            let collection = self.front.firestore.collection(tab).unwrap();
+            let rows = collection.order().iter();
+            let rows = rows.map(|at| collection.rows().get(at).unwrap());
+            rows.map(|row| (row.id.clone(), row.fields.get("n").cloned(), row.mark))
+                .collect()
+        }
+
+        fn adds(&mut self, tab: TabId, id: &str) {
+            self.write(WriteDeed::Create(tab, self.root().at("users")));
+            self.making().unwrap().set_id(String::from(id));
+            self.answer_sheet(Answer::Yes);
+            assert!(self.held(&format!("users/{id}")).is_some(), "{id}");
+        }
+
+        fn deletes(&mut self, tab: TabId, id: &str) {
+            let spot = self.root().at(format!("users/{id}"));
+            self.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
+            self.agree();
+            assert!(self.held(&format!("users/{id}")).is_none(), "{id}");
+        }
+
+        fn sets(&mut self, tab: TabId, id: &str, n: &str) {
+            let spot = self.root().at(format!("users/{id}"));
+            let edit = self.edit(tab, &spot);
+            self.types(edit, "n", whole(n));
+            self.send(edit);
+            let held = self.held(&format!("users/{id}")).unwrap();
+            assert_eq!(held["n"], json!({"integerValue": n}), "{id}");
+        }
+
+        /// The tab of the document `id`, opened beside the others.
+        fn beside(&mut self, id: &str) -> TabId {
+            let spot = self.root().at(format!("users/{id}"));
+            self.read(Reading::OpenInNewTab(spot));
+            self.front.firestore_tab().unwrap().0
+        }
+
+        /// Goes `pages` back and as many forward again.
+        fn there_and_back(&mut self, tab: TabId, pages: usize) {
+            for _ in 0..pages {
+                self.read(Reading::PreviousInTab(tab));
+            }
+            for _ in 0..pages {
+                self.read(Reading::MoreInTab(tab));
+            }
+        }
+
+        fn row_in(&self, tab: TabId, id: &str) -> Option<Shown> {
+            self.shown_in(tab).into_iter().find(|row| row.0 == id)
+        }
+    }
+
+    fn number(row: Option<Shown>) -> Option<Value> {
+        row?.1
+    }
+
+    /// Fails with the rows that differ alone.
+    #[track_caller]
+    fn assert_same(now: &[Shown], before: &[Shown]) {
+        let only = |these: &[Shown], those: &[Shown]| -> Vec<Shown> {
+            let of_these = these.iter().filter(|row| !those.contains(row));
+            of_these.cloned().collect()
+        };
+        let (new, gone) = (only(now, before), only(before, now));
+        assert_eq!((new, gone), (Vec::new(), Vec::new()));
+        assert!(now == before, "their order or their number is another");
+    }
+
+    /// `users` with 120 documents, and a tab with two pages of it.
+    fn two_pages() -> (Rig, TabId) {
+        let mut rig = Rig::with_users(120);
+        let tab = rig.open("users");
+        rig.read(Reading::MoreInTab(tab));
+        (rig, tab)
+    }
+
+    #[test]
+    fn a_page_that_was_taken_out_comes_back_with_what_was_changed_since_it_was_read() {
+        covers!("FS-205", "FS-044", "FS-011");
+        let (mut rig, tab) = two_pages();
+        rig.deletes(tab, "u0060");
+        rig.sets(tab, "u0061", "7777");
+        rig.adds(tab, "u0062-new");
+        // Between the last of the first page and the first of the second.
+        rig.adds(tab, "u0049-new");
+        let before = rig.shown_in(tab);
+        assert_eq!(before.len(), 102);
+        assert_eq!(rig.row_in(tab, "u0060").unwrap().2, Some(Mark::Deleted));
+        assert_eq!(
+            number(rig.row_in(tab, "u0061")),
+            Some(Value::Integer(7_777))
+        );
+        rig.forget();
+        rig.there_and_back(tab, 1);
+        assert_eq!(rig.sent(), 1);
+        assert_same(&rig.shown_in(tab), &before);
+        // It is of one time still, and what is deleted is no document to anything.
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert!(collection.read_times().unwrap().1.is_none());
+        assert_eq!(collection.missing().len(), 1);
+        // As often as the user likes.
+        rig.there_and_back(tab, 1);
+        assert_same(&rig.shown_in(tab), &before);
+    }
+
+    #[test]
+    fn several_pages_come_back_with_what_was_changed_before_and_after_they_were_taken_out() {
+        covers!("FS-205", "FS-044");
+        let mut rig = Rig::with_users(170);
+        let tab = rig.open("users");
+        for _ in 0..2 {
+            rig.read(Reading::MoreInTab(tab));
+        }
+        rig.sets(tab, "u0010", "1010");
+        rig.deletes(tab, "u0070");
+        rig.adds(tab, "u0120-new");
+        let before = rig.shown_in(tab);
+        rig.there_and_back(tab, 2);
+        assert_same(&rig.shown_in(tab), &before);
+        // While they are out, from other tabs.
+        for _ in 0..2 {
+            rig.read(Reading::PreviousInTab(tab));
+        }
+        let other = rig.beside("u0080");
+        rig.sets(other, "u0080", "8080");
+        let other = rig.beside("u0130");
+        rig.deletes(other, "u0130");
+        rig.adds(tab, "u0099-new");
+        for _ in 0..2 {
+            rig.read(Reading::MoreInTab(tab));
+        }
+        let ids = rig.ids(tab);
+        let at = ids.iter().position(|id| id == "u0099-new").unwrap();
+        assert_eq!((ids.len(), ids[at + 1].as_str()), (152, "u0100"));
+        assert_eq!(
+            number(rig.row_in(tab, "u0080")),
+            Some(Value::Integer(8_080))
+        );
+        assert_eq!(rig.row_in(tab, "u0130").unwrap().2, Some(Mark::Deleted));
+        assert_eq!(rig.row_in(tab, "u0070").unwrap().2, Some(Mark::Deleted));
+        assert!(ids.contains(&String::from("u0120-new")));
+    }
+
+    #[test]
+    fn a_page_that_was_never_there_comes_with_what_was_changed_since_the_first() {
+        covers!("FS-205", "FS-011");
+        let mut rig = Rig::with_users(120);
+        let tab = rig.open("users");
+        rig.adds(tab, "u0062-new");
+        let other = rig.beside("u0070");
+        rig.deletes(other, "u0070");
+        assert_eq!(rig.ids(tab).len(), 50, "they are of a later page");
+        rig.read(Reading::MoreInTab(tab));
+        assert!(rig.row_in(tab, "u0062-new").is_some());
+        assert_eq!(rig.row_in(tab, "u0070").unwrap().2, Some(Mark::Deleted));
+    }
+
+    #[test]
+    fn what_was_undone_comes_back_as_it_is_after_it() {
+        covers!("FS-205", "FS-044");
+        let (mut rig, tab) = two_pages();
+        let untouched = rig.shown_in(tab);
+        rig.deletes(tab, "u0060");
+        rig.undo_last();
+        rig.agree();
+        rig.sets(tab, "u0061", "7777");
+        rig.undo_last();
+        rig.agree();
+        assert_same(&rig.shown_in(tab), &untouched);
+        rig.there_and_back(tab, 1);
+        assert_same(&rig.shown_in(tab), &untouched);
+        // What was undone while the page was out.
+        rig.deletes(tab, "u0060");
+        rig.adds(tab, "u0062-new");
+        rig.read(Reading::PreviousInTab(tab));
+        rig.undo_last();
+        rig.agree();
+        assert!(rig.held("users/u0062-new").is_none());
+        rig.read(Reading::MoreInTab(tab));
+        assert!(rig.row_in(tab, "u0062-new").is_none());
+        assert_eq!(rig.row_in(tab, "u0060").unwrap().2, Some(Mark::Deleted));
+    }
+
+    #[test]
+    fn the_pages_of_a_query_with_a_filter_and_an_order_come_back_the_same() {
+        covers!("FS-205", "FS-044");
+        let mut rig = Rig::with_users(120);
+        let tab = rig.open("users");
+        rig.only(
+            tab,
+            "n",
+            crate::app::front::firestore::query::form::Operator::Compares(
+                FieldOperator::GreaterThan,
+            ),
+            whole("5"),
+        );
+        rig.change(tab, |form| {
+            let order = form.add_order();
+            form.set_text(order, "n");
+            form.set_direction(order, Direction::Descending);
+        });
+        rig.read(Reading::Run(tab));
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.ids(tab).len(), 100);
+        // One that the query finds no more, one that it would find elsewhere, and one that is gone.
+        rig.sets(tab, "u0070", "1");
+        rig.sets(tab, "u0071", "7777");
+        rig.deletes(tab, "u0072");
+        // Whether a query finds a new one is the server's to say.
+        rig.adds(tab, "u0073-new");
+        let before = rig.shown_in(tab);
+        assert_eq!(rig.row_in(tab, "u0070").unwrap().2, Some(Mark::Unmatched));
+        rig.there_and_back(tab, 1);
+        assert_same(&rig.shown_in(tab), &before);
+    }
+
+    #[test]
+    fn a_refresh_reads_what_there_is_and_keeps_nothing_of_the_changes_before_it() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, tab) = two_pages();
+        rig.deletes(tab, "u0060");
+        rig.adds(tab, "u0062-new");
+        // One that did not succeed leaves everything as it was, the changes included.
+        rig.mood(Mood::Refuses);
+        rig.read(Reading::Refresh(tab));
+        rig.mood(Mood::Answers);
+        let before = rig.shown_in(tab);
+        rig.there_and_back(tab, 1);
+        assert_same(&rig.shown_in(tab), &before);
+        rig.read(Reading::Refresh(tab));
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!(collection.changes_kept(), 0);
+        assert!(rig.row_in(tab, "u0060").is_none());
+        // Somebody else's change is seen after a refresh, and not undone by what was known before.
+        rig.network
+            .documents
+            .lock()
+            .unwrap()
+            .remove("(default)", "users/u0062-new");
+        rig.read(Reading::Refresh(tab));
+        rig.there_and_back(tab, 1);
+        assert!(rig.row_in(tab, "u0062-new").is_none());
+    }
+
+    #[test]
+    fn after_more_changes_than_are_kept_the_next_page_is_read_now_and_both_times_are_said() {
+        covers!("FS-205", "FS-011");
+        let (mut rig, tab) = two_pages();
+        rig.deletes(tab, "u0060");
+        rig.sets(tab, "u0061", "7777");
+        rig.adds(tab, "u0062-new");
+        let updated = {
+            let documents = rig.network.documents.lock().unwrap();
+            documents.update_time("(default)", "users/u0061").unwrap()
+        };
+        let version = Version {
+            fields: Default::default(),
+            created: None,
+            updated: firecraft_model::firestore::Timestamp::parse_rfc3339(&updated).unwrap(),
+        };
+        let root = rig.root();
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        let mut most = 0;
+        for at in 0..REMEMBERED_CHANGES {
+            let path = format!("users/z{at:05}");
+            let spot = root.at(&path);
+            let path = DocumentPath::from_text(&path).unwrap();
+            collection.landed(&spot, &path, Some(&version), None);
+            most = most.max(collection.changes_kept());
+        }
+        assert!(most <= REMEMBERED_CHANGES, "{most}");
+        assert_eq!(collection.changes_kept(), 0);
+        // Nothing that is shown was read at another time yet.
+        assert!(collection.read_times().unwrap().1.is_none());
+        rig.there_and_back(tab, 1);
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        let (last, first) = collection.read_times().unwrap();
+        assert_ne!(Some(last), first);
+        assert!(first.is_some());
+        assert!(rig.row_in(tab, "u0060").is_none());
+        assert!(rig.row_in(tab, "u0062-new").is_some());
+        assert_eq!(
+            number(rig.row_in(tab, "u0061")),
+            Some(Value::Integer(7_777))
+        );
+        // Without the page, it is of one time again.
+        rig.read(Reading::PreviousInTab(tab));
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert!(collection.read_times().unwrap().1.is_none());
+    }
+
+    #[test]
+    fn what_was_created_in_a_page_that_broke_off_stands_in_its_place_once_the_page_is_whole() {
+        covers!("FS-205", "FS-044");
+        let mut rig = Rig::with_users(120);
+        let tab = rig.open("users");
+        rig.mood(Mood::Breaks(10));
+        rig.read(Reading::MoreInTab(tab));
+        rig.mood(Mood::Answers);
+        assert_eq!(rig.ids(tab).len(), 60);
+        rig.adds(tab, "u0055-new");
+        let place = |rig: &Rig| rig.ids(tab).iter().position(|id| id == "u0055-new");
+        assert_eq!(place(&rig), Some(56));
+        rig.read(Reading::MoreInTab(tab));
+        let mut sorted = rig.ids(tab);
+        sorted.sort();
+        assert_eq!((place(&rig), rig.ids(tab)), (Some(56), sorted));
+    }
+}

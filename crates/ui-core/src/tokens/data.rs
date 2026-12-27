@@ -70,6 +70,10 @@ pub const LISTED_IMPORTS: usize = 50;
 pub const LISTED_UNSURE: usize = 10;
 pub const LISTED_CANDIDATES: usize = 20;
 pub const TAKEN_BYTES: usize = 256 * 1_024;
+/// How many changes, and how many bytes of documents, a collection remembers since its first page was
+/// read, to show them again on the pages that are read at that time.
+pub const REMEMBERED_CHANGES: usize = 1_000;
+pub const REMEMBERED_CHANGE_BYTES: usize = 8 * 1_024 * 1_024;
 /// How many documents that others took the place of are let go before the interface goes on.
 pub const LET_GO_AT_ONCE: usize = 1_000;
 

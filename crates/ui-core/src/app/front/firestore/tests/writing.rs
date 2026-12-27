@@ -108,7 +108,7 @@ mod a_change {
             self.front.mark_unsaved();
         }
 
-        fn making(&mut self) -> Option<&mut Making> {
+        pub(in super::super) fn making(&mut self) -> Option<&mut Making> {
             let number = self.sheet()?.number();
             self.front.firestore.writing.making_mut(number)
         }
@@ -1208,10 +1208,10 @@ mod a_change {
         let ids = rig.rows(tab);
         assert_eq!((ids.len(), ids[11].as_str()), (51, "u0010-new"));
         assert_eq!(ids[50], "u0049");
-        // The one between them is read with the page after it.
+        // The one between them comes with the page after it, which is read as it was before.
         rig.read(Reading::MoreInTab(tab));
         let ids = rig.rows(tab);
-        assert_eq!((ids.len(), ids[51].as_str()), (101, "u0049-new"));
+        assert_eq!((ids.len(), ids[51].as_str()), (102, "u0049-new"));
     }
 
     #[test]

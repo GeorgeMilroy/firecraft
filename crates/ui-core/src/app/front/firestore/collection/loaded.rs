@@ -12,6 +12,7 @@ use super::super::query::local::LocalFilter;
 use super::super::rows::{PATH, metadata};
 use super::super::running::LargeRead;
 use super::super::spot::Spot;
+use super::landing::Changes;
 use super::{Column, Source};
 use crate::data_views::layout::{ColumnKey, ColumnLayout, Discovery, value_at};
 use crate::data_views::list::List;
@@ -566,6 +567,8 @@ pub(super) struct Loaded {
     /// How many of the page on its way, as far as it is shown.
     pub unread_coming: u64,
     pub confirmed: Option<LargeRead>,
+    /// What FireCraft changed since the first page was read.
+    pub changes: Changes,
 
     pub tally: Tally,
     pub sort: Vec<SortKey>,
@@ -773,11 +776,16 @@ impl Loaded {
             self.first = self.first.saturating_add(1);
         }
         for end in &mut self.ends {
-            // One between two pages is of the later, which is read again after the earlier.
+            // One between two pages is of the later, and comes back with it.
             if new < end.whole {
                 end.whole = end.whole.saturating_add(1);
             }
         }
+    }
+
+    /// Where the last whole page begins.
+    pub(super) fn last_page(&self) -> usize {
+        self.ends.last().map_or(0, |end| end.whole)
     }
 
     /// Whether a part of a page is there whose end is not.

@@ -2,7 +2,8 @@
 //! (`docs/specs/007-firestore.md`, section 12), each played to its end by a user of the desktop
 //! interface: the keyboard, the pointer and the accessibility tree on one side, the real engine,
 //! store and client between, and the pinned emulator on the other (QA-052). Each test starts a
-//! suite of its own, so none meets the data of another.
+//! suite of its own, so none meets the data of another. One test more plays what A2 and A7 do
+//! together: a page that comes back after the user changed what it held.
 //!
 //! The browser's half of FS-170, the same scenarios in the web app, is not proven here.
 
@@ -114,6 +115,66 @@ fn paging_and_counting() {
     // The estimate of the count makes the sum one.
     let counted = of_orders(&mut play);
     assert!(counted.contains(r#"GridCell "about 101""#), "{counted}");
+    play.end();
+}
+
+#[test]
+#[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
+fn a_page_that_comes_back_shows_what_the_user_changed() {
+    covers!(E: "FS-205");
+    covers!(C: "FS-044");
+    let mut play = Play::start(&orders());
+    let size = json!({"key": "behavior.firestore_page_size", "value": 10});
+    play.command("settings.set", &size);
+    play.settle();
+    play.open_database();
+    play.go_to("orders");
+    play.click("Button", "Load more");
+    assert_eq!(play.ids(), names(0..20));
+
+    play.act("n015", "Delete the document…");
+    play.click("Button", "Delete the document");
+    assert!(play.held("orders/n015").is_none());
+    // One among the second page, and one between the last of the first page and it.
+    for id in ["n017-new", "n009-new"] {
+        play.select("n002", Modifiers::none());
+        play.keys("secondary-n");
+        play.fill("Document ID", id);
+        play.click("Button", "Create");
+        assert!(play.held(&format!("orders/{id}")).is_some(), "{id}");
+    }
+    play.act("n016", "Open in a new tab");
+    play.click("Button", "Edit");
+    let tree = play.stage.tree();
+    let row = tree.get("Group", "total");
+    let mut values = tree.all("TextInput").filter(|it| it.name == "Value");
+    let value = values.find(|it| tree.is_inside(it, row)).unwrap().clone();
+    play.press_on(&value);
+    play.keys("secondary-a");
+    play.types("7777");
+    play.keys("secondary-s");
+    play.click("Button", "Save");
+    assert_eq!(play.held("orders/n016").unwrap()["total"], whole(7_777));
+    play.click("Tab", "orders");
+
+    let shown = |play: &mut Play| (play.ids(), play.column(Some("total")));
+    let before = shown(&mut play);
+    let mut there = names(0..20);
+    there.insert(18, "n017-new".to_owned());
+    there.insert(10, "n009-new".to_owned());
+    let plain = |id: &String| id.split([' ', ',']).next().unwrap().to_owned();
+    assert_eq!(before.0.iter().map(plain).collect::<Vec<_>>(), there);
+    assert!(before.0[16].contains("Deleted"), "{:?}", before.0);
+    assert!(before.1.iter().any(|total| total.contains("7777")));
+    play.forget_sent();
+    play.click("Button", "Previous");
+    assert_eq!(play.ids(), names(0..10));
+    play.click("Button", "Load more");
+    let sent = play.sent();
+    assert_eq!(play.calls(), ["runQuery"]);
+    let time = &sent[0].body["readTime"];
+    assert!(time.is_string(), "the page is of the time of the first");
+    assert_eq!(shown(&mut play), before);
     play.end();
 }
 

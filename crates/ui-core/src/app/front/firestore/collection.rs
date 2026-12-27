@@ -446,8 +446,6 @@ pub struct Collection {
     /// The last refresh that brought nothing, until one succeeds.
     not_refreshed: Option<Halted>,
     asks: Option<LargeRead>,
-    /// The changes that were made while a page was on its way.
-    patches: Vec<landing::Patch>,
     /// The fields of the loaded rows, and the revision they are of.
     known: RefCell<KnownSoFar>,
     /// Their JSON, once it was looked at.
@@ -983,7 +981,6 @@ impl Collection {
             halted: None,
             not_refreshed: None,
             asks: None,
-            patches: Vec::new(),
             known: RefCell::default(),
             written: None,
             behind: false,
@@ -1350,7 +1347,7 @@ impl Collection {
                     place: Default::default(),
                     page_size: engine.page_size(),
                     loaded,
-                    read_time: into.first_read_time.clone().filter(|_| next.is_some()),
+                    read_time: into.time_of_pages().filter(|_| next.is_some()),
                     after: next,
                     record_history: run,
                 };
@@ -1415,7 +1412,7 @@ impl Collection {
         if read {
             self.install(engine);
         }
-        if self.running.is_none() && self.patch() {
+        if self.running.is_none() && self.make_good() {
             self.show();
         }
         Some(read)
@@ -1484,6 +1481,7 @@ impl Collection {
             this: &self.this,
         };
         let into = self.coming.as_mut().unwrap_or(&mut self.shown);
+        let rows = into.with_changes(rows, lens);
         into.append(rows, lens);
     }
 
@@ -1604,6 +1602,11 @@ impl Collection {
         self.take_rows(arrived.into_iter().map(|row| (row, false)).collect());
         let page_read = self.page_read.clone();
         let into = self.reading_mut();
+        // A later page can have been asked for without the time of the first.
+        let apart = into.pages > 0
+            && into.first_read_time.is_some()
+            && into.time_of_pages().is_none()
+            && output.read_time != into.first_read_time;
         if into.pages == 0 {
             into.first_read_time = output.first_read_time;
         }
@@ -1628,7 +1631,7 @@ impl Collection {
         };
         let by_read = into.sort.iter().any(is_by_read);
         into.read_time = output.read_time;
-        into.spans_two_times |= output.spans_two_times;
+        into.spans_two_times |= output.spans_two_times || apart;
         if by_read {
             // They came before it was known.
             self.reorder();

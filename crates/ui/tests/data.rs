@@ -1580,8 +1580,8 @@ fn an_imported_google_sign_in_connection_asks_for_its_client_and_a_sign_in() {
     assert!(
         home_says(
             &harness,
-            "Credential needed: Its Google sign-in is not on this device. Give it an \
-             account with Sign in, from its menu or its overview."
+            "Credential needed: Its Google sign-in is not on this device. This window cannot give \
+             it one: sign in and add its project again, then remove this connection."
         ),
         "{}",
         everything(&harness)

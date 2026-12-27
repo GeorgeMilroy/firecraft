@@ -43,7 +43,7 @@ const LOCK: Ink = Ink::graphic(Token::TextSecondary, &[Token::Raised, Token::Hov
 fn item(ui: &mut Ui, view: &ConnectionView, palette: &Palette) -> Response {
     let look = Look::of(ui.ctx());
     let environment = connections::environment(view);
-    let said = connections::said(view);
+    let said = super::overview::said(view);
     let mut atoms: Vec<Atom<'_>> = vec![
         environment
             .icon()

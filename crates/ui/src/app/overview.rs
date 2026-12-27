@@ -18,8 +18,8 @@ use firecraft_engine::commands::gcloud::{
 use firecraft_engine::commands::projects::{List, ListOutput, ListParams};
 use firecraft_engine::connections::gcloud::NO_SWITCH_OFFERED;
 use firecraft_engine::connections::view::{
-    ConnectionState, ConnectionView, LastTest, MethodName, Outcome, ServiceName, ServiceReport,
-    Shown,
+    ConnectionState, ConnectionView, CredentialNeed, LastTest, MethodName, Outcome, ServiceName,
+    ServiceReport, Shown,
 };
 use firecraft_i18n::tr;
 use firecraft_model::Category;
@@ -44,6 +44,22 @@ use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::Ink;
 use crate::tokens::{self, space};
 use crate::wire;
+
+/// The state of `view` in words, or `None` when it is ready. A Google sign-in in this interface adds
+/// projects, and gives its account to no connection that is there already (LOC-041).
+pub(super) fn said(view: &ConnectionView) -> Option<connections::Said> {
+    let mut said = connections::said(view)?;
+    let needs = ConnectionState::CredentialNeeded {
+        reason: CredentialNeed::Missing,
+    };
+    if view.method == MethodName::GoogleSignIn && view.state == needs {
+        said.next_step = tr!(
+            "Its Google sign-in is not on this device. This window cannot give it one: sign in and \
+             add its project again, then remove this connection."
+        );
+    }
+    Some(said)
+}
 
 pub(crate) use firecraft_ui_core::app::overview::*;
 
@@ -556,7 +572,7 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens, id: &str) {
     credential(ui, screens, &view, &palette);
     ui.add_space(space::L);
     heading(ui, &palette, &tr!("Connection test"));
-    if let Some(said) = connections::said(&view) {
+    if let Some(said) = said(&view) {
         // The reason and the next step, in place of the results (UX-361, UX-006).
         let action = credential_action(&view);
         let mut sentence = tr!(

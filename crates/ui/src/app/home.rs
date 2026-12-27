@@ -490,7 +490,7 @@ fn entry(
     times: Option<&str>,
     palette: &Palette,
 ) -> (Response, Option<Action>) {
-    let said = connections::said(view);
+    let said = super::overview::said(view);
     let name = super::editing::colour::named(connections::accessible_name(view), view.colour);
     let mut action = None;
     let scope = ui.scope_builder(

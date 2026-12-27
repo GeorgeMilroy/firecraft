@@ -11,6 +11,7 @@ mod a_result {
     use serde_json::json;
 
     use super::super::super::Reading;
+    use super::super::super::collection::{DataView, Item};
     use super::super::super::columns::Arrange;
     use super::super::super::remember::Scrolled;
     use super::super::super::several::goal::{Goal, Way, kept, read_kept};
@@ -247,6 +248,30 @@ mod a_result {
         rig.does(ViewDeed::Apply(tab, "Columns".into()));
         let laid = rig.front.firestore.laid(tab).unwrap();
         assert!(laid.preview().is_none(), "a result saves the columns alone");
+    }
+
+    #[test]
+    fn replaces_no_view_that_shows_panels_and_says_what_it_leaves_out() {
+        covers!("UX-213");
+        let (mut rig, tab) = Rig::with_orders_in_two();
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.looks.view = DataView::Panels;
+        collection.choose_in_panel(0, Some(Item::Document("a1".into())));
+        rig.saves_view(tab, "Mine", false);
+        let result = rig.run_on(tab, &BOTH);
+        let _ = rig.said();
+        rig.does(ViewDeed::Apply(result, "Mine".into()));
+        let said = rig.said();
+        assert!(said.contains("panels"), "{said}");
+        rig.saves_view(result, "Mine", true);
+        let refused = rig.front.firestore.views.refused.take().unwrap();
+        assert!(refused.message.contains("panels") && !refused.taken);
+        // The path is still in it.
+        rig.act(Action::ShowTab(tab));
+        rig.does(ViewDeed::Leave(tab));
+        rig.does(ViewDeed::Apply(tab, "Mine".into()));
+        let collection = rig.front.firestore.collection(tab).unwrap();
+        assert_eq!(collection.shown_panels().panels.len(), 2);
     }
 
     #[test]

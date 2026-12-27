@@ -659,10 +659,11 @@ impl std::fmt::Debug for Several {
     }
 }
 
-/// Whether `view` holds an order or a local filter, which the table of a collection has and that of
-/// a result has not.
+/// Whether `view` holds an order or a local filter or shows panels, which the tab of a collection
+/// has and that of a result has not.
 pub(super) fn is_more_than_columns(view: &SavedViewShown) -> bool {
-    view.view.filter.is_some() || !outlook_of(&view.view).sort.is_empty()
+    let looked = outlook_of(&view.view);
+    view.view.filter.is_some() || !looked.sort.is_empty() || looked.view == DataView::Panels
 }
 
 /// Whether `view` says what a closed document of the tree shows, which a result has not either.

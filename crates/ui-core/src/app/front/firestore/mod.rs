@@ -1120,8 +1120,8 @@ impl Firestore {
         if let Some(several) = self.results.get_mut(&tab) {
             if !several.show_view(&view) {
                 self.views.said.push(Ok(tr!(
-                    "The view is shown without its order and local filter: a result of several \
-                     targets takes its columns only."
+                    "The view is shown without its order, local filter and panels: a result of \
+                     several targets takes its columns only."
                 )));
             }
             return;
@@ -1183,9 +1183,9 @@ impl Firestore {
                     if replace && before.is_some_and(is_more) {
                         // What a result does not have would be lost without a word.
                         Some(Err(tr!(
-                            "This view also keeps an order, a local filter or a preview of the \
-                             documents, which a result of several targets has not. Enter another name, or replace the view from \
-                             the tab of a collection."
+                            "This view also keeps an order, a local filter, panels or a preview \
+                             of the documents, which a result of several targets has not. Enter \
+                             another name, or replace the view from the tab of a collection."
                         )))
                     } else {
                         Some(Ok((several.as_view(), None)))

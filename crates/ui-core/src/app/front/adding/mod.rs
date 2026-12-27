@@ -499,7 +499,7 @@ impl Adding {
     pub fn asks(&self) -> (Vec<Field>, Vec<Secret>) {
         match self.page() {
             Page::Methods | Page::Testing | Page::Account(_) => Default::default(),
-            Page::Key => (Vec::new(), vec![Secret::Key]),
+            Page::Key => (vec![Field::Project], vec![Secret::Key]),
             Page::KeyDetails | Page::Project(_) => (vec![Field::Project, Field::Name], Vec::new()),
             Page::Token => (
                 vec![Field::Project, Field::Label, Field::Name],

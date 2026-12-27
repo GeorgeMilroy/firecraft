@@ -621,7 +621,7 @@ impl AppView {
                 Type::MonoSmall,
             ));
         }
-        let (sentence, page) = revoking(view.method);
+        let (sentence, page) = revoking(view.method, &view.project_id);
         part(&tr!("Credential"), theme)
             .children(self.gcloud(view, theme, cx))
             .child(facts(
@@ -630,7 +630,7 @@ impl AppView {
                 theme,
             ))
             .child(say(&sentence, Type::Small, c.text_secondary, theme).pt(theme.space.xs))
-            .children(page.map(|page| self.page(page, theme, cx)))
+            .children(page.map(|page| self.page(&page, theme, cx)))
             .children(self.saved_here(view, theme, cx))
     }
 

@@ -730,12 +730,12 @@ fn credential(ui: &mut Ui, screens: &Screens, view: &ConnectionView, palette: &P
         ],
     );
     ui.add_space(space::S);
-    let (sentence, page) = revoking(view.method);
+    let (sentence, page) = revoking(view.method, &view.project_id);
     ui.add(
         egui::Label::new(Type::Body.wrapped(sentence).color(TEXT.color(palette))).selectable(true),
     );
     if let Some(page) = page {
-        super::add::address(ui, &screens.links(), page, TEXT);
+        super::add::address(ui, &screens.links(), &page, TEXT);
     }
 }
 

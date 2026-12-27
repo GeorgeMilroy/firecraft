@@ -6,7 +6,7 @@ use firecraft_testkit::gui::Stage;
 
 use crate::pictures::furnished;
 use crate::rig::network::Answer;
-use crate::rig::{Rig, window};
+use crate::rig::{PROJECT, Rig, window};
 
 fn open(rig: &Rig, name: &str) -> Stage<AppView> {
     let mut stage = rig.mount(window(1_280.0, 1_000.0));
@@ -93,10 +93,11 @@ fn a_page_is_copied_or_opened_and_the_credential_is_never_shown() {
     assert!(fact("Added: ").contains("UTC"));
     assert!(fact("Last used: ").contains("UTC"));
     rig.click(&mut stage, "Button", "Copy the address");
-    let page = "https://console.cloud.google.com/iam-admin/serviceaccounts";
-    assert_eq!(stage.clipboard().as_deref(), Some(page));
+    let page =
+        format!("https://console.cloud.google.com/iam-admin/serviceaccounts?project={PROJECT}");
+    assert_eq!(stage.clipboard().as_deref(), Some(page.as_str()));
     rig.click(&mut stage, "Button", "Open in your browser");
-    assert_eq!(rig.opener.opened().len(), 1);
+    assert_eq!(rig.opener.opened()[0].as_str(), page);
     assert!(!says(&mut stage, "PRIVATE"));
 
     let mut stage = open(&rig, "Shop, staging");

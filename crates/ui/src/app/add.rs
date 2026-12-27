@@ -1045,7 +1045,8 @@ impl Add {
                  bring the file here."
             ),
         );
-        address(ui, &screens.links(), SERVICE_ACCOUNTS_PAGE, DATA);
+        let page = service_accounts_page(self.form.project().as_deref());
+        address(ui, &screens.links(), &page, DATA);
         ui.add_space(space::S);
         if let Some(path) = self.suggested_key.clone() {
             self.suggested_input(ui, screens, path);

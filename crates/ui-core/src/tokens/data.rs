@@ -270,6 +270,8 @@ pub const LINE_NUMBER_WIDTH: f32 = 56.0;
 /// Typed JSON writes bytes in base64 and adds markers and indentation, so a document within its
 /// limit is written in a few times its size.
 pub const JSON_TEXT_PER_DOCUMENT_BYTE: usize = 4;
+/// The most bytes of a project ID that goes into the address of a console page (SEC-011).
+pub const PROJECT_IN_ADDRESS: usize = 128;
 /// The largest file that is loaded into the editor of a document of a Standard database, in bytes,
 /// and the same for an Enterprise one (FS-221).
 pub const DOCUMENT_FILE_STANDARD: usize = 16 * 1_024 * 1_024;

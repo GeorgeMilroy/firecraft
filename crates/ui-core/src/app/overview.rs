@@ -189,8 +189,8 @@ pub fn credential_kind(method: MethodName) -> String {
 }
 
 /// How the credential of a method is revoked where it was issued (SEC-009): the sentence, the
-/// page that does it, if any.
-pub fn revoking(method: MethodName) -> (String, Option<&'static str>) {
+/// page that does it, if any. For a key it is the page of its `project`.
+pub fn revoking(method: MethodName, project: &str) -> (String, Option<String>) {
     match method {
         MethodName::ServiceAccountKey => (
             tr!(
@@ -198,14 +198,14 @@ pub fn revoking(method: MethodName) -> (String, Option<&'static str>) {
                  console. Removing the connection does not do that: the key stays valid until it \
                  is deleted there."
             ),
-            Some(super::add::SERVICE_ACCOUNTS_PAGE),
+            Some(super::add::service_accounts_page(Some(project))),
         ),
         MethodName::GoogleSignIn => (
             tr!(
                 "To revoke FireCraft's access, remove FireCraft from the third-party access of \
                  your Google Account. Removing the connection does not do that."
             ),
-            Some(GOOGLE_PERMISSIONS_PAGE.as_str()),
+            Some(GOOGLE_PERMISSIONS_PAGE.as_str().to_owned()),
         ),
         MethodName::Gcloud => (
             tr!(

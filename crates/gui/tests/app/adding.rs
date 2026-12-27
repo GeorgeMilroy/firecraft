@@ -449,6 +449,26 @@ fn another_project_is_added_with_the_credential_of_a_connection() {
     assert_eq!(rig.connections().len(), 2);
 }
 
+/// The project named for the page of its keys does not have to be named again.
+#[test]
+fn a_project_named_before_its_key_is_the_one_that_is_added() {
+    covers!(UI: "CON-100");
+    let rig = Rig::open();
+    let mut stage = rig.mount(tall());
+    press(&rig, &mut stage, "Add project");
+    press(&rig, &mut stage, "Use a service account key");
+    rig.click(&mut stage, "TextInput", "Project ID");
+    stage.enter(OTHER_PROJECT);
+    rig.settle(&mut stage);
+    let key = key_file(OTHER_ACCOUNT, 7);
+    pick(&rig, &mut stage, "Choose a key file", "key.json", &key);
+    assert_eq!(stage.node("TextInput", "Project ID").value, OTHER_PROJECT);
+    choose(&rig, &mut stage, "Development");
+    press(&rig, &mut stage, ADD);
+    press(&rig, &mut stage, "Done");
+    assert_eq!(rig.connections()[0].project_id, OTHER_PROJECT);
+}
+
 #[test]
 fn a_key_of_another_account_replaces_only_after_a_question() {
     covers!(UI: "CON-101", "CON-012");
@@ -457,6 +477,9 @@ fn a_key_of_another_account_replaces_only_after_a_question() {
     let mut stage = rig.mount(tall());
     offer(&rig, &mut stage, "Shop", REPLACE);
     assert_says(&mut stage, "New credential for Shop");
+    // The page where a key is made, for the project of the connection (CON-100).
+    let page = "https://console.cloud.google.com/iam-admin/serviceaccounts?project=";
+    assert_says(&mut stage, &format!("{page}{PROJECT}"));
     let next = key_file(OTHER_ACCOUNT, 7);
     pick(&rig, &mut stage, "Choose a key file", "next.json", &next);
     assert_says(&mut stage, "Replace the credential of Shop?");

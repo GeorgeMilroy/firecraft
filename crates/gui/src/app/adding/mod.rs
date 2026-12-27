@@ -18,7 +18,7 @@ use firecraft_ports::PlatformKind;
 use firecraft_ui_core::app::add::google::shown_address;
 use firecraft_ui_core::app::add::methods::{self, Method};
 use firecraft_ui_core::app::add::{
-    KEY_FILE_LIMIT, SERVICE_ACCOUNTS_PAGE, principal_shown, words as said,
+    KEY_FILE_LIMIT, principal_shown, service_accounts_page, words as said,
 };
 use firecraft_ui_core::app::capability::safer_choice;
 use firecraft_ui_core::app::connections;
@@ -157,6 +157,10 @@ fn field_words(field: Field, page: &Page<'_>) -> (String, String) {
         Field::Project => (
             tr!("Project ID"),
             match page {
+                Page::Key => tr!(
+                    "The page opens for this project, and it is the one you add. You can leave it \
+                     empty: the page then asks for the project, and the key names one."
+                ),
                 Page::KeyDetails => tr!(
                     "Leave empty to use the project named in the key, or type another project the \
                      service account can reach."
@@ -959,7 +963,12 @@ impl AppView {
                 ),
                 theme,
             ))
-            .child(self.page(SERVICE_ACCOUNTS_PAGE, theme, cx))
+            .child(rows_of(any(inputs.text(Field::Project)), theme))
+            .child(self.page(
+                &service_accounts_page(adding.form.project().as_deref()),
+                theme,
+                cx,
+            ))
     }
 
     fn long_lived(&self, theme: &Theme) -> gpui::Stateful<Div> {
@@ -1214,6 +1223,7 @@ impl AppView {
         ))
         .children(self.old_key(adding.old_key(), theme))
         .child(self.long_lived(theme))
+        .child(self.page(&service_accounts_page(Some(&view.project_id)), theme, cx))
         .map(|el| self.key_input(el, adding, inputs, theme, cx))
     }
 

@@ -62,6 +62,20 @@ fn a_key_is_explained_with_its_page_and_with_what_is_safer() {
     assert!(opened(&rig).is_empty(), "no page opens by itself");
     open_all(&rig, &mut stage);
     assert_eq!(opened(&rig), [ACCOUNTS]);
+    // For the project that is named, which is the one that is added then.
+    rig.click(&mut stage, "TextInput", "Project ID");
+    stage.enter("demo-other");
+    rig.settle(&mut stage);
+    let page = format!("{ACCOUNTS}?project=demo-other");
+    assert_says(&mut stage, &page);
+    open_all(&rig, &mut stage);
+    assert_eq!(opened(&rig), [ACCOUNTS, &page]);
+    // What is typed is one value of the address, whatever it holds.
+    rig.click(&mut stage, "TextInput", "Project ID");
+    stage.press("end");
+    stage.enter("&x=1#y");
+    rig.settle(&mut stage);
+    assert_says(&mut stage, &format!("{page}%26x%3D1%23y"));
     assert!(rig.network.sent().is_empty());
 }
 

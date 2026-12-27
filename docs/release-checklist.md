@@ -191,7 +191,7 @@ keychain), and whether `release-check` was listed after the update.
 
 **Record:** each offer as worded on the installer's pages, and whether steps 3 to 5 worked.
 
-### UX-007 · The window behaves as on the platform, and comes back where it was
+### UX-007 · The window behaves as on the platform
 
 **Systems:** Windows 11 and macOS 15.
 
@@ -199,8 +199,6 @@ On Windows:
 
 1. Start FireCraft. The window has the system's title bar with minimize, maximize and close.
 2. **Win+Up** maximizes it, **Win+Down** restores it, **Alt+F4** closes it.
-3. Start it again, move the window and change its size, and quit. Start it again: it opens at the
-   same place and size.
 
 On macOS:
 
@@ -209,10 +207,21 @@ On macOS:
 2. **Cmd+M** minimizes the window to the Dock. Click it in the Dock: the window comes back and
    answers clicks and keys at once.
 3. **Cmd+W** closes the window.
-4. Start it again, move the window and change its size, and quit with **Cmd+Q**. Start it again:
-   it opens at the same place and size.
 
 **Record:** each step that did not behave as written, with what happened instead.
+
+### UX-368 · The window comes back where it was
+
+**Systems:** Windows 11 and macOS 15.
+
+1. Start FireCraft, move the window and change its size, and quit. Start it again: it opens at the
+   same place and size.
+2. Maximize it and quit. Start it again: it opens maximized, and restored it has the size it had.
+3. On Windows, maximize it, minimize it, and close it from its button in the taskbar. Start it
+   again: it opens maximized.
+
+**Record:** each step that did not behave as written, with what happened instead, and the scale of
+the screen.
 
 ### SEC-033 · Paste from another program, and copy out of FireCraft
 

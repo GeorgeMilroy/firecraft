@@ -37,7 +37,7 @@ pub struct Screen {
     pub free: Frame,
 }
 
-/// Where the window was, as it is kept from one start to the next (UX-007).
+/// Where the window was, as it is kept from one start to the next (UX-368).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
     /// The name of its screen.
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn the_window_opens_where_it_was() {
-        covers!("UX-007");
+        covers!("UX-367");
         let was = frame(-2_000.0, 300.0, 1_100.0, 700.0);
         for maximized in [false, true] {
             let kept = kept(was, maximized, &two()[1]);
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn a_window_whose_screen_is_gone_opens_in_the_middle_of_the_main_one() {
-        covers!("UX-007");
+        covers!("UX-367");
         let kept = kept(frame(-300.0, 1_300.0, 1_100.0, 700.0), true, &two()[1]);
         let left = &two()[..1];
         let placed = place(Some(&kept), left, 0).unwrap();
@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn a_window_is_whole_on_a_screen_of_another_scale_or_size() {
-        covers!("UX-007", "ARC-004");
+        covers!("UX-367", "ARC-004");
         let was = kept(frame(800.0, 340.0, 1_100.0, 700.0), false, &two()[0]);
         // At twice the scale the same screen has half the points.
         let half = [screen("main", frame(0.0, 20.0, 960.0, 520.0))];
@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_first_window_is_in_the_middle_of_the_main_screen_and_fits_on_it() {
-        covers!("UX-007");
+        covers!("UX-367");
         let placed = place(None, &two(), 0).unwrap();
         assert_eq!((placed.frame.size, placed.maximized), (FIRST, false));
         let [x, y] = placed.frame.at;

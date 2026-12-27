@@ -45,7 +45,7 @@ use crate::platform::{self, NO_WINDOW};
 use crate::view::{Desktop, system};
 use crate::{menu, reading};
 
-/// Where the place of the window is kept from one start to the next (UX-007). It is read before
+/// Where the place of the window is kept from one start to the next (UX-368). It is read before
 /// there is a window, and so before the store is open.
 trait Memory {
     fn last(&self) -> Option<Kept>;
@@ -160,10 +160,10 @@ pub fn points([width, height]: [f32; 2]) -> Size<Pixels> {
     size(px(width), px(height))
 }
 
-/// The window's own properties (UX-007, UX-042). The toolkit takes the smallest size once, when
-/// the window is made, and has no call to change it while the window is open (`gpui` 0.3.0). So it
-/// holds for an interface scale of 100% and does not grow with the scale, which UX-042 asks of the
-/// host: to be settled before this program replaces the one that ships.
+/// The window's own properties (UX-007, UX-042, UX-367). The toolkit takes the smallest size once,
+/// when the window is made, and has no call to change it while the window is open (`gpui` 0.3.0).
+/// So it holds for an interface scale of 100% and does not grow with the scale, which UX-042 asks
+/// of the host: to be settled before this program replaces the one that ships.
 ///
 /// It opens where it was `last`, on a screen that is there now.
 fn options(mode: Mode, last: Option<&Kept>, cx: &App) -> WindowOptions {
@@ -497,7 +497,7 @@ mod tests {
 
     #[test]
     fn the_window_opens_again_where_it_was_when_the_app_quit() {
-        covers!("UX-007");
+        covers!("UX-367");
         let memory = Remembers::default();
         let cx = TestAppContext::single();
         let mut open = cx.update(|cx| options(Mode::Window, None, cx));
@@ -554,7 +554,7 @@ mod tests {
 
     #[test]
     fn the_window_opens_on_a_screen_that_is_there() {
-        covers!("UX-007");
+        covers!("UX-367");
         let cx = TestAppContext::single();
         let second = DisplayId::new(7);
         cx.simulate_display_added(second, None);

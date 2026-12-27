@@ -216,6 +216,30 @@ fn a_text_is_scrolled_away_from_a_caret_at_any_place() {
     }
 }
 
+/// What is done at a caret that is out of view is seen, also where the caret stays at its place.
+#[test]
+fn a_caret_comes_back_into_view_with_whatever_is_done_at_it() {
+    covers!(UI: "UX-216");
+    let rig = stocked();
+    let [_, text] = scrolled_texts();
+    // With a space at its beginning, which can be taken out without a word about it.
+    let mut stage = at_the_end_of(&rig, &format!(" {text}"));
+    // Nothing is after the end, which is as far as the text can be scrolled.
+    let last = top(&mut stage);
+    wheel(&rig, &mut stage, 2_000.0);
+    rig.press(&mut stage, "delete");
+    assert!((top(&mut stage) - last).abs() < 30.0, "delete at the end");
+    stage.press("ctrl-home");
+    rig.settle(&mut stage);
+    let first = top(&mut stage);
+    for key in ["ctrl-home", "home", "left", "delete", "ctrl-z", "ctrl-y"] {
+        wheel(&rig, &mut stage, -2_000.0);
+        assert!(top(&mut stage) < first - 1_000.0, "before {key}");
+        rig.press(&mut stage, key);
+        assert!((top(&mut stage) - first).abs() < 30.0, "{key}");
+    }
+}
+
 /// The lines below a long one are in view too when the user scrolls down from its end.
 #[test]
 fn the_lines_below_a_long_one_are_seen_from_its_end() {

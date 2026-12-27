@@ -292,6 +292,8 @@ pub struct TextField {
     bounds: Option<Bounds<Pixels>>,
     /// How far the text is scrolled to the left.
     scrolled: f32,
+    /// How often the caret was to be brought into view.
+    asked: usize,
     dragging: bool,
     _focus: [Subscription; 2],
 }
@@ -351,6 +353,7 @@ impl TextField {
             line: None,
             bounds: None,
             scrolled: 0.0,
+            asked: 0,
             dragging: false,
             _focus: subscriptions,
         }
@@ -469,6 +472,7 @@ impl TextField {
         self.refused = None;
         self.history = History::default();
         self.scrolled = 0.0;
+        self.ask_for_caret();
         cx.notify();
     }
 
@@ -477,6 +481,7 @@ impl TextField {
         let from = self.text.floor_char_boundary(from);
         self.selected = from..self.text.len();
         self.reversed = false;
+        self.ask_for_caret();
         cx.notify();
     }
 
@@ -546,6 +551,7 @@ impl TextField {
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.selected = 0..self.text.len();
         self.reversed = false;
+        self.ask_for_caret();
         cx.notify();
     }
 
@@ -736,7 +742,13 @@ impl TextField {
         self.moved(window, cx);
     }
 
+    /// Whatever is done at the caret is seen, also where it changes no place.
+    const fn ask_for_caret(&mut self) {
+        self.asked = self.asked.wrapping_add(1);
+    }
+
     fn moved(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.ask_for_caret();
         self.leave_column();
         self.history.last = None;
         window.notify_text_selection_changed(&self.focus);
@@ -775,7 +787,12 @@ impl TextField {
         cx: &mut Context<Self>,
     ) -> bool {
         let range = self.within(&range);
-        if !self.usable.is_ready() || (range.is_empty() && new.is_empty()) {
+        if !self.usable.is_ready() {
+            return false;
+        }
+        self.ask_for_caret();
+        cx.notify();
+        if range.is_empty() && new.is_empty() {
             return false;
         }
         let cut = self.text.get(range.clone()).unwrap_or_default();
@@ -843,6 +860,7 @@ impl TextField {
             self.history.future.pop()
         };
         let Some(moment) = from else { return };
+        self.ask_for_caret();
         let now = self.moment();
         if back {
             self.history.future.push(now);

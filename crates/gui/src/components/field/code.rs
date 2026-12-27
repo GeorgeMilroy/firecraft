@@ -1061,7 +1061,7 @@ impl Element for Lines {
                 point(bounds.left(), down(head_row.number)),
                 size(px(caret_width), px(high)),
             );
-            reveal::at(row, head, cx);
+            reveal::at(row, field.asked, cx);
         }
         Some(Prepared {
             first,

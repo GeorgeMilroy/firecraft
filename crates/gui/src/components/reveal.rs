@@ -7,8 +7,8 @@
 use gpui::prelude::*;
 use gpui::{App, Bounds, Global, IntoElement, Pixels, canvas};
 
-/// What is to be kept in view: where it is, and at which place of its text a caret stands. A caret
-/// that goes on in its own row is brought into view again, and one that is scrolled away from not.
+/// What is to be kept in view: where it is, and how often that was asked for. A caret is brought
+/// into view again by whatever is done at it, and one that is scrolled away from is not.
 pub(crate) type Ring = (Bounds<Pixels>, usize);
 
 /// Where the focus ring is in this frame, as far as the frame is laid out.
@@ -33,10 +33,10 @@ pub(crate) fn mark() -> impl IntoElement {
     .inset_0()
 }
 
-/// Says that `bounds` is what is to be kept in view, as the row of a caret is that stands at
-/// `place` in its text.
-pub(crate) fn at(bounds: Bounds<Pixels>, place: usize, cx: &mut App) {
-    swap(Some((bounds, place)), cx);
+/// Says that `bounds` is what is to be kept in view, as the row of a caret is. It is
+/// brought there again when `asked` is another number than before.
+pub(crate) fn at(bounds: Bounds<Pixels>, asked: usize, cx: &mut App) {
+    swap(Some((bounds, asked)), cx);
 }
 
 /// What an area keeps while its content is laid out: the ring drawn before it.

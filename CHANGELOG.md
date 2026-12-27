@@ -1055,8 +1055,9 @@ All notable changes to FireCraft are recorded here. The format follows
   a page above it asks for a smaller page or fewer fields. Before, both asked for something else.
 - JSON without line breaks that is pasted into the editor of a document no longer makes the window
   stand still: while a line is longer than 16 KiB, long lines go on in the next row.
-- A text of several lines can be scrolled away from the caret in the middle of a line. It went back to
-  the caret at once.
+- A text of several lines stays where it is scrolled to, wherever the caret stands. It went back to
+  the caret at once. Any key that moves the caret or changes the text brings the caret back into
+  view.
 - A file that is loaded into an editor whose text was scrolled is shown from its beginning. A long one
   was not shown at all before.
 - Undoing in a large Typed JSON text no longer leaves its marks at places of the text that was, and a

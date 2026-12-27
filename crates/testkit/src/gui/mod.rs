@@ -17,7 +17,7 @@
 mod render;
 pub mod tree;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,11 +26,11 @@ use std::time::Duration;
 use firecraft_gui::keys;
 use firecraft_gui::theme::{Appearance, Density, Mode, Pointer, Theme};
 use gpui::{
-    AnyWindowHandle, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FileDropEvent,
-    HeadlessAppContext, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point,
-    Render, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, Window,
-    point, px, size,
+    AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths,
+    FileDropEvent, HeadlessAppContext, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
+    PlatformInput, Point, Render, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
+    VisualTestContext, Window, point, px, size,
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use image::RgbaImage;
@@ -156,15 +156,15 @@ impl Setup {
         });
         let extent = size(px(self.width), px(self.height));
         let mut view = None;
-        let drawn = Rc::<Cell<usize>>::default();
-        let count = Rc::clone(&drawn);
+        let frames = Rc::<Frames>::default();
+        let count = Rc::clone(&frames);
         let window: AnyWindowHandle = headless
             .open_window(extent, |window, cx| {
                 let built = cx.new(|cx| build(window, cx));
                 view = Some(built.clone());
                 cx.new(|_| Counted {
                     view: built,
-                    drawn: count,
+                    frames: count,
                 })
             })
             .unwrap_or_else(|error| panic!("cannot mount the view: {error:#}"))
@@ -184,7 +184,7 @@ impl Setup {
             cx: VisualTestContext::from_window(window, &cx),
             headless,
             window,
-            drawn,
+            frames,
         };
         stage.cx.simulate_accessibility_activation();
         stage.settle();
@@ -192,15 +192,30 @@ impl Setup {
     }
 }
 
+/// What is known of the frames of a window.
+#[derive(Default)]
+struct Frames {
+    drawn: Cell<usize>,
+    /// The number of the frame whose accessibility tree is wanted, though another one follows it
+    /// at once.
+    wanted: Cell<Option<usize>>,
+    tree: RefCell<Option<String>>,
+}
+
 /// The root of a window, which counts how often the window is drawn.
 struct Counted<V: 'static> {
     view: Entity<V>,
-    drawn: Rc<Cell<usize>>,
+    frames: Rc<Frames>,
 }
 
 impl<V: Render> Render for Counted<V> {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.drawn.set(self.drawn.get().saturating_add(1));
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let drawn = self.frames.drawn.get();
+        if self.frames.wanted.get() == Some(drawn) {
+            self.frames.wanted.set(None);
+            self.frames.tree.replace(window.debug_a11y_tree_json());
+        }
+        self.frames.drawn.set(drawn.saturating_add(1));
         self.view.clone()
     }
 }
@@ -212,7 +227,7 @@ pub struct Stage<V: 'static> {
     cx: VisualTestContext,
     headless: HeadlessAppContext,
     window: AnyWindowHandle,
-    drawn: Rc<Cell<usize>>,
+    frames: Rc<Frames>,
 }
 
 impl<V: Render + 'static> Stage<V> {
@@ -231,7 +246,7 @@ impl<V: Render + 'static> Stage<V> {
     /// How often the window was drawn so far.
     #[must_use]
     pub fn drawn(&self) -> usize {
-        self.drawn.get()
+        self.frames.drawn.get()
     }
 
     /// Lets `by` pass without touching the window, a tenth of a second at a time, and gives it
@@ -251,6 +266,55 @@ impl<V: Render + 'static> Stage<V> {
         }
         self.cx.run_until_parked();
         self.drawn().saturating_sub(before).saturating_add(asked)
+    }
+
+    /// Presses `key` and looks at once: the accessibility tree of the first frame after it, drawn
+    /// before anything that waits had its turn. None when no frame was drawn.
+    ///
+    /// # Panics
+    /// The key is not one the toolkit knows.
+    pub fn press_and_look(&mut self, key: &str) -> Option<Tree> {
+        // The first key after the pointer has the toolkit draw what was there before once more,
+        // which no screen shows. A key that means nothing takes that frame.
+        self.press("f24");
+        let keystroke = self.stroke(key);
+        self.look(|window, cx| {
+            window.dispatch_keystroke(keystroke, cx);
+        })
+    }
+
+    /// The same for the primary button, whose press is already over: only its release counts.
+    pub fn click_and_look(&mut self, node: &Node) -> Option<Tree> {
+        let at = node.middle();
+        self.push(at, MouseButton::Left, Modifiers::default(), 1);
+        self.look(|window, cx| {
+            let released = MouseUpEvent {
+                button: MouseButton::Left,
+                position: place(at),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            };
+            window.dispatch_event(PlatformInput::MouseUp(released), cx);
+        })
+    }
+
+    fn look(&mut self, input: impl FnOnce(&mut Window, &mut App)) -> Option<Tree> {
+        // What came before is drawn, so that the next frame is the input's.
+        self.cx.run_until_parked();
+        let first = self.drawn().saturating_add(1);
+        self.frames.wanted.set(Some(first));
+        self.frames.tree.replace(None);
+        self.cx.update(input);
+        self.frames.wanted.set(None);
+        if self.drawn() < first {
+            return None;
+        }
+        let kept = self.frames.tree.take();
+        Some(match kept {
+            Some(json) => Tree::read(&json, self.scale)
+                .unwrap_or_else(|error| panic!("cannot read the tree: {error}")),
+            None => self.tree(),
+        })
     }
 
     /// Reads the view.

@@ -1276,6 +1276,7 @@ fn what_began_last_decides_whether_a_credential_is_good() {
         CredentialKind::GoogleSignIn,
         &rig.clock,
     );
+    let script = Arc::clone(&source);
     rig.driver.add("shop", source);
     let held = rig.driver.source(&"shop").unwrap();
     let attention = || rig.driver.needs_attention(&"shop", scopes());
@@ -1296,6 +1297,20 @@ fn what_began_last_decides_whether_a_credential_is_good() {
     // The token held is not used on: the next request asks, and its token ends the refusal.
     assert_eq!(drive(&rig.spawner, using(&rig, "shop")).unwrap(), "tok-2");
     assert_eq!(attention(), None);
+
+    // A renewal that began before is refused after a later one was good: the request that waited
+    // gets the refusal, and the credential needs nobody. One that began later says so.
+    let refusal = || Script::Fail(RenewalFailure::NeedsAttention(refused.clone()));
+    script.then(refusal());
+    rig.driver.renewal_required(&"shop", scopes()).unwrap();
+    let later = rig.driver.moment();
+    rig.driver.told(&"shop", &held, later, Ok(()));
+    let error = drive(&rig.spawner, using(&rig, "shop")).unwrap_err();
+    assert_eq!((error, attention()), (refused.clone(), None));
+    script.then(refusal());
+    rig.driver.renewal_required(&"shop", scopes()).unwrap();
+    assert!(drive(&rig.spawner, using(&rig, "shop")).is_err());
+    assert_eq!(attention(), Some(refused.clone()));
 
     // What is told of an earlier source is not of the credential that replaced it.
     let next = TestSource::new(

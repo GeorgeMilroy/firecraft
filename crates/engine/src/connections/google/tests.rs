@@ -122,6 +122,8 @@ struct GoogleState {
     /// Renewals with this client secret are answered `invalid_client`: the client was deleted
     /// or its secret reset in Google Cloud.
     refused_secret: Option<String>,
+    /// This many more renewals are answered with a token, and `invalid_grant` after them.
+    grant_lasts: Option<u32>,
     revoke: Revoke,
     projects: Vec<String>,
     /// The display name of every project, as JSON text.
@@ -214,6 +216,7 @@ impl Google {
                 holds_renewals: false,
                 holds_services: false,
                 refused_secret: None,
+                grant_lasts: None,
                 revoke: Revoke::Confirms,
                 projects: vec![String::from("demo-project"), String::from("demo-other")],
                 display_name: String::from("Name"),
@@ -296,6 +299,12 @@ impl Google {
                         id_token(&state.sub, &state.email)
                     ),
                 ));
+            }
+            if let Some(left) = &mut state.grant_lasts {
+                match left.checked_sub(1) {
+                    Some(fewer) => *left = fewer,
+                    None => state.ends_grants = true,
+                }
             }
             if state.ends_grants {
                 return Some(response(400, r#"{"error":"invalid_grant"}"#));
@@ -3010,6 +3019,91 @@ fn a_listing_the_user_asks_for_asks_google_again() {
             .count()
             == 2
     );
+}
+
+/// Without an answer from Google nothing is known to have changed: what it refused before stands,
+/// after the user's listing and after the user's test (CON-053).
+#[test]
+fn asking_again_without_an_answer_leaves_the_refusal() {
+    covers!("CON-053", "CON-130", "CON-051");
+    for command in ["projects.list", "connections.test"] {
+        let rig = rig();
+        rig.set_client();
+        rig.google
+            .set(|google| google.granted = scopes_of(&SignInService::ALL));
+        let account = rig.keep_account();
+        let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+        let params = if command == "projects.list" {
+            json!({ "account": account })
+        } else {
+            json!({ "connection": shop })
+        };
+        rig.google.set(|google| google.ends_grants = true);
+        let rig = rig.restarted();
+        let _ = rig.run(command, &params);
+        assert_eq!(standing(&rig).0, "needs_attention", "{command}");
+        rig.google.set(|google| google.unreachable = true);
+        let _ = rig.engine.take_changes();
+        let answer = rig.run(command, &params);
+        if command == "projects.list" {
+            assert_eq!(code(answer), "network.connect");
+        }
+        assert_eq!(standing(&rig).0, "needs_attention", "{command}");
+        let announced = rig.engine.take_changes().connections.accounts;
+        assert!(announced.is_empty(), "{command}");
+    }
+}
+
+/// An account with two connections that both had what they need, where Google then refused a renewal
+/// of the second alone; the first and the account hold a token when `held`, and else none.
+fn one_refused(held: bool) -> (Rig, String, String) {
+    let rig = rig();
+    rig.set_client();
+    rig.google
+        .set(|google| google.granted = scopes_of(&SignInService::ALL));
+    let account = rig.keep_account();
+    let id = |added: &Value| added["connection"]["id"].as_str().unwrap().to_owned();
+    let first = id(&rig.add_project(&account, "demo-project"));
+    let second = id(&rig.add_project(&account, "demo-other"));
+    rig.clock.advance(Duration::from_secs(2 * 60 * 60));
+    if held {
+        rig.run("connections.test", &json!({ "connection": first }))
+            .unwrap();
+        rig.run("projects.list", &json!({ "account": account }))
+            .unwrap();
+    }
+    rig.google.set(|google| google.ends_grants = true);
+    let asked = rig.run("firestore.databases.list", &json!({ "connection": second }));
+    assert!(asked.is_err());
+    rig.google.set(|google| google.ends_grants = false);
+    let (of_account, connections) = standing(&rig);
+    assert_eq!(of_account, "needs_attention");
+    assert_eq!(connections["demo-project"], "ready");
+    assert_eq!(connections["demo-other"], "needs_attention");
+    (rig, first, account)
+}
+
+/// The account holds a token when Google refuses one of its connections: a listing of the user
+/// asks for a new one, which ends the refusal, and a script's uses the one held, which says nothing
+/// (CON-130).
+#[test]
+fn a_listing_ends_a_refusal_only_with_a_new_token() {
+    covers!("CON-130", "CON-051");
+    let (rig, _, account) = one_refused(true);
+    let listing = json!({ "account": account });
+    let asked = rig.google.to("/token").len();
+    let mut script =
+        rig.engine
+            .by(Caller::Script)
+            .invoke_with("projects.list", &listing, Options::default());
+    rig.spawner.run_until_stalled();
+    block_on(script.outcome()).unwrap().unwrap();
+    assert_eq!(rig.google.to("/token").len(), asked);
+    assert_eq!(standing(&rig).0, "needs_attention");
+    rig.run("projects.list", &listing).unwrap();
+    assert_eq!(rig.google.to("/token").len(), asked + 1);
+    assert_eq!(standing(&rig).0, "ready");
+    assert_eq!(standing(&rig).1["demo-other"], "ready");
 }
 
 /// What was said of the account holds back no request of a connection that Google did not refuse

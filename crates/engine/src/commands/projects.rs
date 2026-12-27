@@ -345,15 +345,14 @@ impl Command for List {
                 }
                 _ => None,
             };
-            // The user asks again: Google does too, whatever it said of the account before
-            // (CON-051). A script or an automation client waits as any other.
+            // The user asks again: so does this of Google, whatever it said of the account or of one
+            // of its connections before (CON-051), and with a token of now, which shows whether that
+            // still stands. A script or an automation client waits as any other.
             let scopes = scopes_for(ScopeNeed::FirebaseProjects, target.access);
-            if sources.is_some()
-                && context.caller().is_interactive()
-                && net.driver.needs_attention(&id, scopes).is_some()
-            {
+            let in_need = matches!(&account, Some((_, Some(_))));
+            if in_need && context.caller().is_interactive() {
                 // A failure here is the listing's to report.
-                let _ = net.driver.renewal_requested(&id, scopes);
+                let _ = net.driver.renewal_required(&id, scopes);
             }
             let watched = context.clone();
             let gate = match target.concurrency {

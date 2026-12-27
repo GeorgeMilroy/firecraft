@@ -170,6 +170,8 @@ pub struct TokenSlot {
     attention: Option<Error>,
     /// The renewal whose refusal is `attention`; `None` for a pasted token's rejection.
     refused: Option<Ticket>,
+    /// The user asked again since `attention`: it holds no request back until a renewal has ended.
+    asked: bool,
     last_failure: Option<Error>,
     /// When `last_failure` happened: no renewal starts within [`FAILED_RENEWAL_PAUSE`] of it.
     last_failed_at: Option<MonotonicTime>,
@@ -226,6 +228,7 @@ impl TokenSlot {
             counter,
             attention: None,
             refused: None,
+            asked: false,
             last_failure: None,
             last_failed_at: None,
             last_gcloud_run: None,
@@ -282,6 +285,13 @@ impl TokenSlot {
             .filter(|_| within(self.last_failed_at, FAILED_RENEWAL_PAUSE, now))
     }
 
+    /// The refusal that holds a request back at `now`, unless the user asked again since. When the
+    /// renewal asked for has just failed for another reason, that reason is told instead.
+    fn stands(&self, now: MonotonicTime) -> Option<&Error> {
+        let refusal = self.attention.as_ref().filter(|_| !self.asked)?;
+        Some(self.paused(now).unwrap_or(refusal))
+    }
+
     fn fail_renewal(&mut self, now: MonotonicTime, error: Error) -> Decision {
         self.last_failure = Some(error.clone());
         self.last_failed_at = Some(now);
@@ -309,7 +319,7 @@ impl TokenSlot {
 
     /// A request needs a token at `now`.
     pub fn need_token(&mut self, now: MonotonicTime) -> Decision {
-        if let Some(error) = &self.attention {
+        if let Some(error) = self.stands(now) {
             return Decision::Fail(error.clone());
         }
         if self.renewing.is_some() {
@@ -355,7 +365,7 @@ impl TokenSlot {
         generation: Generation,
         retried: bool,
     ) -> Decision {
-        if let Some(error) = &self.attention {
+        if let Some(error) = self.stands(now) {
             return Decision::Fail(error.clone());
         }
         let current = self.held.as_ref().map(|held| held.generation);
@@ -399,17 +409,18 @@ impl TokenSlot {
 
     /// The user asked for a renewal at `now`, with a retry action or the connection test
     /// (CON-051). It enters the state machine as a rejection does: the pause after a failed
-    /// renewal and the "needs attention" state no longer hold, and a renewal starts unless one is
-    /// running. The token held is kept and used meanwhile. `gcloud` still runs at most once a
+    /// renewal ends, "needs attention" holds no request back, and a renewal starts unless one is
+    /// running. The connection still needs attention until a renewal succeeds: only that shows that
+    /// the refusal has ended, and a renewal that got no answer says nothing of it (CON-053). The token held is kept and used meanwhile. `gcloud` still runs at most once a
     /// minute (CON-050): within that minute the answer is to ask again at the time given.
     pub fn renewal_requested(&mut self, now: MonotonicTime) -> Decision {
-        self.attention = None;
         self.last_failure = None;
         self.last_failed_at = None;
         if self.renewal == Renewal::Never {
             // A pasted token is never renewed: the user supplies the next one (CON-028).
             return Decision::Fail(paste_needed());
         }
+        self.asked = true;
         if self.renewing.is_some() {
             return Decision::Wait;
         }
@@ -439,6 +450,7 @@ impl TokenSlot {
             ));
         }
         self.renewing = None;
+        self.asked = false;
         match result {
             Ok(renewed) if renewed.deadline <= now => {
                 // A token already expired would have the waiting requests renew again at once.
@@ -458,12 +470,16 @@ impl TokenSlot {
                 });
                 self.last_failure = None;
                 self.last_failed_at = None;
+                self.attention = None;
+                self.refused = None;
                 Decision::Use(generation)
             }
             Err(RenewalFailure::NeedsAttention(error)) => {
                 self.held = None;
                 self.attention = Some(error.clone());
                 self.refused = Some(ticket);
+                self.last_failure = None;
+                self.last_failed_at = None;
                 Decision::Fail(error)
             }
             Err(RenewalFailure::Other(error)) => self.fail_renewal(now, error),
@@ -506,6 +522,7 @@ impl TokenSlot {
         self.last_failure = None;
         self.last_failed_at = None;
         self.renewing = None;
+        self.asked = false;
         self.last_forced = None;
     }
 }

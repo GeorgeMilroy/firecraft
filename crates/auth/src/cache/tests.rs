@@ -457,17 +457,26 @@ fn the_user_asking_for_a_renewal_ends_the_pause() {
     assert_eq!(slot.renewal_requested(t(1)), Decision::Wait);
     let generation = used(&slot.renewal_finished(t(2), ticket(&asked), renewed(1, t(3600))));
     assert_eq!(slot.need_token(t(3)), Decision::Use(generation));
-    // It also ends "needs attention".
+    // A refusal then holds no request back, and ends once a renewal succeeds, not before.
     let refused = Error::new(Category::Auth, error_code!("test.refused"));
     let renew = slot.renewal_requested(t(4));
     let _ = slot.renewal_finished(
         t(4),
         ticket(&renew),
-        Err(RenewalFailure::NeedsAttention(refused)),
+        Err(RenewalFailure::NeedsAttention(refused.clone())),
     );
-    assert!(slot.needs_attention().is_some());
-    assert!(matches!(slot.renewal_requested(t(5)), Decision::Renew(_)));
-    assert!(slot.needs_attention().is_none());
+    assert_eq!(slot.need_token(t(5)), Decision::Fail(refused.clone()));
+    let renew = slot.renewal_requested(t(5));
+    assert_eq!(slot.needs_attention(), Some(&refused));
+    assert_eq!(slot.need_token(t(5)), Decision::Wait);
+    let failed = Err(RenewalFailure::Other(offline.clone()));
+    slot.renewal_finished(t(6), ticket(&renew), failed);
+    assert_eq!(slot.needs_attention(), Some(&refused), "nothing was said");
+    assert_eq!(slot.need_token(t(7)), Decision::Fail(offline.clone()));
+    assert_eq!(slot.need_token(t(16)), Decision::Fail(refused));
+    let renew = slot.renewal_requested(t(17));
+    used(&slot.renewal_finished(t(18), ticket(&renew), renewed(2, t(3600))));
+    assert_eq!(slot.needs_attention(), None);
     // `gcloud` ran less than a minute ago: the answer is when to ask again.
     let mut gcloud = TokenSlot::new(Renewal::Gcloud);
     let renew = gcloud.need_token(t(0));

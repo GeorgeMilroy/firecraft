@@ -195,6 +195,12 @@ impl<C> std::fmt::Debug for TokenDriver<C> {
 }
 
 impl<C: Clone + Eq + Hash> State<C> {
+    /// Whether what last spoke of `connection`'s credential began after `began` and found it good.
+    fn good_since(&self, connection: &C, began: Ticket) -> bool {
+        let heard = self.heard.get(connection);
+        heard.is_some_and(|heard| heard.began > began && heard.refused.is_none())
+    }
+
     /// Keeps what began at `began` found out about `connection`, unless what began later has
     /// spoken. Whether it was kept.
     fn hear(&mut self, connection: &C, began: Ticket, refused: Option<Error>) -> bool {
@@ -292,6 +298,16 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> Inner<C> {
         let now = self.clock.monotonic();
         let outcome = {
             let mut state = self.lock();
+            // What began later found the credential good: this refusal is not of what it is now. The
+            // requests that waited get it, and the next one asks again (CON-130).
+            let result = match result {
+                Err(RenewalFailure::NeedsAttention(error))
+                    if state.good_since(&connection, ticket) =>
+                {
+                    Err(RenewalFailure::Other(error))
+                }
+                result => result,
+            };
             let decision = state
                 .cache
                 .get_mut(&connection, scopes)
@@ -376,9 +392,7 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     /// began later was told of it.
     #[must_use]
     pub fn renewed_since(&self, connection: &C, began: Ticket) -> bool {
-        let state = self.inner.lock();
-        let heard = state.heard.get(connection);
-        heard.is_some_and(|heard| heard.began > began && heard.refused.is_none())
+        self.inner.lock().good_since(connection, began)
     }
 
     /// What began at `began` found out about the credential of `connection` through another entry:
@@ -443,7 +457,8 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     }
 
     /// The user asked for a renewal, with a retry action or the connection test (CON-051): the
-    /// pause and "needs attention" end, and a renewal starts unless one is running.
+    /// pause ends, "needs attention" holds no request back, and a renewal starts unless one is
+    /// running.
     ///
     /// # Errors
     ///
@@ -471,6 +486,17 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
             Decision::WaitUntil(at) => Err(renew_later(now, at)),
             Decision::Use(_) | Decision::Wait => Ok(()),
         }
+    }
+
+    /// [`TokenDriver::renewal_requested`], after the tokens held for `connection` are dropped: its
+    /// next request waits for the renewal, and so learns whether the credential is good.
+    ///
+    /// # Errors
+    ///
+    /// As [`TokenDriver::renewal_requested`].
+    pub fn renewal_required(&self, connection: &C, scopes: ScopeSet) -> Result<(), Error> {
+        self.inner.lock().cache.drop_tokens(connection);
+        self.renewal_requested(connection, scopes)
     }
 
     /// Calls `use_token` with `connection`'s token for `scopes`, its generation and its source,

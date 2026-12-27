@@ -808,6 +808,18 @@ All notable changes to FireCraft are recorded here. The format follows
   one into the editor, which sends nothing before it is saved. What is typed is replaced only after a
   question.
 - The editor of a bytes value loads the bytes of a file, up to the size a value may have.
+- **Expand all** and **Collapse all** in the menu of anything in the tree that can be opened. Expand
+  all also loads what is not there yet. It asks before it sends more than 20 requests, a number that
+  Settings changes, and can be stopped, which keeps what has come.
+- A value is edited in its cell of the tree, as in the table: with `Enter` or `F2` on its name or its
+  value. Nothing is saved before the question that shows the change.
+- **Select across parents** over the tree selects documents and values of different collections
+  together. Every action on them says that it is for each selected path; documents that are selected
+  together are changed or deleted in one step.
+- A change of several documents in the tree says how many of the selected paths have no document and
+  are left out.
+- The column of names in the tree is as wide as its names, and can be dragged; each collection path
+  keeps its width. A double click makes it follow the names again.
 
 ### Changed
 

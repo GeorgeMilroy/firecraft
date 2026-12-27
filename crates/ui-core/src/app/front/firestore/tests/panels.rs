@@ -290,6 +290,12 @@ mod the_panels_of_a_tab {
         rig.set("safety.large_read_items", 15);
         goes(&mut rig, tab, &[document("ada"), group("orders")]);
         rig.forget();
+        // A stop takes the question back.
+        rig.read(Reading::Panel(tab, 2));
+        assert!(rig.front.firestore.question(Some(tab)).is_some());
+        rig.read(Reading::Tree(tab, TreeDeed::Stop));
+        assert!(rig.front.firestore.question(Some(tab)).is_none());
+        assert!(last(&rig, tab).ends_with("o09 +more"));
         for yes in [false, true] {
             rig.read(Reading::Panel(tab, 2));
             let question = rig.front.firestore.question(Some(tab)).unwrap();
@@ -383,6 +389,12 @@ mod the_panels_of_a_tab {
         rig.read(Reading::Panel(tab, 1));
         rig.read(Reading::Panel(tab, 2));
         assert_eq!(shown(&rig, tab)[2..], ["o00 o02", "absent"]);
+
+        // So it is where the document was in the first panel.
+        deletes(&mut rig, tab, "users/ada");
+        let mut shown_now = panels(&mut rig, tab).shown_panels().panels;
+        let of = shown_now.swap_remove(1).of;
+        assert!(matches!(of, PanelOf::Document { there: false, .. }));
 
         // The page of the chosen document goes, and comes again.
         for at in 0..10 {
@@ -577,6 +589,39 @@ mod the_panels_of_a_tab {
         assert!(!matches!(shown.panels[count - 1].of, PanelOf::Absent));
     }
 
+    #[test]
+    fn end_at_the_first_that_is_not_loaded_and_keep_the_path() {
+        covers!("FS-205");
+        let (mut rig, tab) = ada(3);
+        let path = [document("ada"), group("orders"), document("o01")];
+        goes(&mut rig, tab, &path);
+        let gone = |rig: &Rig| {
+            let mut documents = rig.network.documents.lock().unwrap();
+            documents.remove("(default)", "users/ada");
+        };
+        gone(&rig);
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(shown(&rig, tab), ["bo", "absent"]);
+        rig.put("users/ada", json!({"n": {"integerValue": "1"}}));
+        rig.read(Reading::Refresh(tab));
+        rig.read(Reading::Panel(tab, 1));
+        rig.read(Reading::Panel(tab, 2));
+        let whole = ["ada* bo", "notes orders* n", "o00 o01* o02", "n unasked"];
+        assert_eq!(shown(&rig, tab), whole);
+    }
+
+    #[test]
+    fn keep_what_was_typed_in_them_while_the_tab_shows_a_table() {
+        covers!("UX-023");
+        let (mut rig, tab) = ada(0);
+        panels(&mut rig, tab).filter_panel(0, "bo");
+        panels(&mut rig, tab).looks.view = DataView::Table;
+        rig.read(Reading::Open(rig.root().at("users/bo")));
+        rig.read(Reading::Back(tab));
+        rig.read(Reading::Load(tab));
+        assert_eq!(shown(&rig, tab), ["bo"]);
+    }
+
     fn views_at(rig: &Rig, connection: &str) -> ListOutput {
         rig.call::<List>(ListParams {
             service: Service::Firestore,
@@ -613,6 +658,19 @@ mod the_panels_of_a_tab {
             ["ada* bo", "notes orders* m n", "o00 o01 o02"]
         );
 
+        // Going from one view to another is seen, though neither was changed since.
+        rig.does(ViewDeed::Leave(tab));
+        panels(&mut rig, tab).looks.view = DataView::Panels;
+        rig.saves_view(tab, "First", false);
+        let _ = rig.front.firestore.views.said.drain(..);
+        let mut seen = Vec::new();
+        for name in ["First", "Path"] {
+            assert_eq!(apply(&mut rig, tab, name), None);
+            seen.push(panels(&mut rig, tab).panels_seen());
+        }
+        assert_ne!(seen[0], seen[1]);
+        assert_eq!(shown(&rig, tab).len(), 3);
+
         let there = rig.add_emulator("demo-other", "There");
         rig.settle();
         let views = views_at(&rig, &there);
@@ -625,7 +683,7 @@ mod the_panels_of_a_tab {
         let withheld = withheld.map(|view| (&*view.name, view.filter_values_withheld));
         assert_eq!(
             withheld.collect::<Vec<_>>(),
-            [("Path", true), ("Rows", false)]
+            [("First", false), ("Path", true), ("Rows", false)]
         );
         let users = Spot::database(&there, "(default)").at("users");
         rig.read(Reading::Open(users));

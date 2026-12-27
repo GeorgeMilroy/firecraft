@@ -110,7 +110,6 @@ impl Collection {
         self.looks.previews = looked.previews;
         self.looks.section = looked.section;
         self.panels = Panels::at(&looked.panels);
-        self.redraw_tree();
         self.arranged.forget_own();
         self.lay(looked.columns);
         self.sort_by(looked.sort);

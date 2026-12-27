@@ -510,7 +510,8 @@ impl Collection {
     }
 
     /// What each panel is of. A chosen value that holds nothing has no panel, even where more was
-    /// chosen in it when it was a map.
+    /// chosen in it when it was a map, and nothing follows an item that is not among what is
+    /// loaded. What was chosen further on is kept, and is shown once that item comes.
     fn places(&self) -> Vec<PanelOf> {
         let mut places = Vec::new();
         let mut here = PanelOf::Documents(self.spot.clone());
@@ -520,7 +521,11 @@ impl Collection {
                 Leads::Missing => PanelOf::Absent,
                 Leads::Nowhere => break,
             };
+            let is_last = matches!(next, PanelOf::Absent);
             places.push(std::mem::replace(&mut here, next));
+            if is_last {
+                break;
+            }
         }
         places.push(here);
         places

@@ -725,13 +725,14 @@ impl Below {
         }
     }
 
-    /// Stops every page that is on its way. Whether there was one.
+    /// Stops every page that is on its way, and takes back the questions before those that wait for
+    /// an answer. Whether there was one.
     pub(super) fn stop_all(&mut self) -> bool {
-        let awaited = self.awaited.clone();
-        for path in &awaited {
+        let due: Vec<_> = self.awaited.iter().chain(&self.asking).cloned().collect();
+        for path in &due {
             self.stop(path);
         }
-        !awaited.is_empty()
+        !due.is_empty()
     }
 
     /// Whether any page is on its way.

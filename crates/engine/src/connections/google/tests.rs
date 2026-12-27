@@ -2671,7 +2671,12 @@ fn the_account_that_a_file_names_is_not_taken_for_the_one_before() {
 #[test]
 fn a_use_of_the_account_before_is_none_of_an_imported_connection() {
     covers!("CON-101", "LOC-041", "SEC-009");
-    for command in ["connections.test", "firestore.databases.list", "the write"] {
+    for command in [
+        "connections.test",
+        "firestore.databases.list",
+        "projects.list",
+        "the write",
+    ] {
         let rig = rig();
         rig.set_client();
         rig.google

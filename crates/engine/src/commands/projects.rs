@@ -188,6 +188,9 @@ struct Target {
     /// The concurrency of a saved connection (ARC-044); `None` for an account or a decision,
     /// which have the default.
     concurrency: Option<u8>,
+    /// The credential that a saved connection had as the listing began, as its uses are told apart
+    /// by (SEC-009).
+    used: Option<crate::connections::uses::Credential>,
 }
 
 /// `projects.list` (CON-024, CON-110).
@@ -219,6 +222,7 @@ fn gcloud_target(context: &Context, decision: &str) -> Result<Target, Error> {
         google_sign_in: false,
         gcloud: true,
         concurrency: None,
+        used: None,
     })
 }
 
@@ -264,9 +268,9 @@ impl Command for List {
                 (None, None, Some(decision)) => gcloud_target(&context, decision)?,
                 (Some(connection), None, None) => {
                     let id = parse_id(connection)?;
-                    let held = {
+                    let (held, used) = {
                         let mut slot = open(&context).await?;
-                        meant(&context, &mut slot, &id)?
+                        (meant(&context, &mut slot, &id)?, net.uses.now(&id))
                     };
                     if !usable(held.holding) {
                         return Err(Error::new(Category::InvalidInput, NOT_READY));
@@ -280,6 +284,7 @@ impl Command for List {
                         google_sign_in: held.record.method == Method::GoogleSignIn,
                         gcloud: false,
                         concurrency: Some(held.record.request_concurrency),
+                        used: Some(used),
                     }
                 }
                 (None, Some(account), None) => {
@@ -318,6 +323,7 @@ impl Command for List {
                         google_sign_in: true,
                         gcloud: false,
                         concurrency: None,
+                        used: None,
                     }
                 }
                 _ => return Err(Error::new(Category::InvalidInput, SETTING_INVALID)),
@@ -393,17 +399,20 @@ impl Command for List {
                         && listed.state != ProjectState::Deleted
                 })
             };
+            // Whether the connection the listing went through still has the credential it used: it
+            // may have been given another meanwhile, or replaced by one that has none.
+            let still = target.used.is_some_and(|used| net.uses.is(&id, used));
             let same_credential = |other: &crate::connections::Held| match &target.credential {
                 _ if target.gcloud => other.record.method == Method::Gcloud,
                 Some(credential) => other.record.credential.as_ref() == Some(credential),
-                None => other.record.id == id,
+                None => still && other.record.id == id,
             };
             let mut gone = Vec::new();
             let mut flipped = Vec::new();
             let listed_at = context.ports().clock.now_utc();
             for other in book.entries.values_mut() {
                 // The connection the listing went through used its credential now (SEC-009).
-                if other.record.id == id {
+                if still && other.record.id == id {
                     other.last_used = Some(listed_at);
                     flipped.push(other.record.id.as_str().to_owned());
                 }

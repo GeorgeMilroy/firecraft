@@ -46,9 +46,11 @@ tag.
   build tools' versions are in [CONTRIBUTING.md](../../CONTRIBUTING.md) and are compared with their
   release pages.
 - A change from anyone but the maintainer still arrives by pull request. No check runs on it. The
-  maintainer reads all of it first, its build scripts, tests and check tools above all, and only then
-  runs the gate on the result of the merge, because the gate runs the author's code on the
-  maintainer's machine.
+  maintainer reads all of it first, its build scripts, tests and check tools above all, on GitHub's
+  page or as plain text: an editor with a language server runs build scripts and macros as soon as
+  the folder is opened. Only then does the gate run on the result of the merge, in a separate account
+  or a virtual machine without credentials, because it runs the author's code
+  ([spec 003](../specs/003-security-privacy.md), section 4).
 
 ## Consequences
 
@@ -75,6 +77,11 @@ hand, nothing shows any of these:
 | The dry run of the packaging and the rehearsal of the comparison of digests on every commit | `cargo xtask package` with its subcommands, for the machine's own system |
 | That the gate passes on a clean machine | A fresh clone, or another machine |
 
+- The maintainer's machine becomes worth attacking. The code of dependencies and of pull requests
+  runs there beside the credential that pushes, and whoever controls it can change `main` and show a
+  green gate (spec 003, sections 4 and 13).
+- No program verifies the checksums of the tools the checks use; whoever installs one compares them
+  with the table in CONTRIBUTING.md (SEC-081).
 - Nothing outside the maintainer's machine shows that the gate was run before a push. Whoever wants
   to know runs it on the commit.
 - Requirements whose proof ran only in a workflow are no longer verified. They keep their aim and are

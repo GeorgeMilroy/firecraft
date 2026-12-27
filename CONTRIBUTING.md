@@ -123,24 +123,25 @@ cargo xtask ci --fail-fast  # stop at the first failure
 cargo xtask help            # the individual checks, such as `cargo xtask layers`
 ```
 
-The toolchain and the WebAssembly target come from `rust-toolchain.toml`. Some checks need
-[tools the lock file does not cover](#tools-the-checks-need). A missing
-one fails the gate: no other machine makes up for it. Two proofs may be missing from a plain run, and
-its end names them as "not proven here": the contract tests that change the machine's keychain and
-drive letters (`cargo xtask keychain`), and the web smoke tests where no WebDriver is installed.
-Without `cargo-nextest` the tests fall back to `cargo test`, which shows failures but writes no
-report, so the gate fails at the trace. The dependency check fetches the advisory database each time
-and fails without a network. The registries and secrets checks
-compare your branch with its merge base with `origin/main`, so they need a full clone with
-`origin/main` fetched.
+The toolchain and the WebAssembly target come from `rust-toolchain.toml`. Some checks need [tools
+the lock file does not cover](#tools-the-checks-need). A missing one fails the gate: no other
+machine makes up for it. Two proofs may be missing from a plain run, and its end names them as "not
+proven here": the contract tests that change the machine's keychain and drive letters (`cargo xtask
+keychain`), and the web smoke tests where no WebDriver is installed. Without `cargo-nextest` the
+tests fall back to `cargo test`, which shows failures but writes no report, so the gate fails at the
+trace. The dependency check fetches the advisory database each time and fails without a network. The
+registries and secrets checks compare your branch with its merge base with `origin/main`, so they
+need a full clone with `origin/main` fetched.
 
-On a pull request the maintainer reads the whole change before running anything of it: its build
-scripts, its tests and its copy of `cargo xtask` run with the rights of the maintainer's account. A
-change to `.cargo/`, `.config/`, `xtask/`, `registries/`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`,
-`deny.toml`, `rustfmt.toml` or `rust-toolchain.toml` also decides what the checks do, so a green
-result means nothing until it has been read. Keep such a change in a pull request of its own where
-you can. Before merging, the maintainer runs `cargo xtask cross-pr`, and `cargo xtask title` with the
-title in `XTASK_PR_TITLE`.
+On a pull request the maintainer reads the whole change before running anything of it, on GitHub's
+page or as plain text: its build scripts, its macros, its tests and its copy of `cargo xtask` run
+with the rights of the account that starts them, and an editor with rust-analyzer runs the first two
+as soon as the folder is opened. The gate on it then runs in a separate account or a virtual machine
+without credentials. A change to `.cargo/`, `.config/`, `xtask/`, `registries/`, `Cargo.toml`,
+`Cargo.lock`, `clippy.toml`, `deny.toml`, `rustfmt.toml` or `rust-toolchain.toml` also decides what
+the checks do, so a green result means nothing until it has been read. Keep such a change in a pull
+request of its own where you can. Before merging, the maintainer runs `cargo xtask cross-pr`, and
+`cargo xtask title` with the title in `XTASK_PR_TITLE`.
 
 ### Tools the checks need
 

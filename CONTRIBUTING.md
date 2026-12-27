@@ -133,11 +133,11 @@ trace. The dependency check fetches the advisory database each time and fails wi
 registries and secrets checks compare your branch with its merge base with `origin/main`, so they
 need a full clone with `origin/main` fetched.
 
-On a pull request the maintainer reads the whole change before running anything of it, on GitHub's
-page or as plain text: its build scripts, its macros, its tests and its copy of `cargo xtask` run
+The whole change of a pull request is to be read before anything of it runs, on GitHub's page or as
+plain text: its build scripts, its macros, its tests and its copy of `cargo xtask` run
 with the rights of the account that starts them, and an editor with rust-analyzer runs the first two
-as soon as the folder is opened. The gate on it then runs in a separate account or a virtual machine
-without credentials. A change to `.cargo/`, `.config/`, `xtask/`, `registries/`, `Cargo.toml`,
+as soon as the folder is opened. The gate on it is then to be run in a separate account or a virtual
+machine without credentials. A change to `.cargo/`, `.config/`, `xtask/`, `registries/`, `Cargo.toml`,
 `Cargo.lock`, `clippy.toml`, `deny.toml`, `rustfmt.toml` or `rust-toolchain.toml` also decides what
 the checks do, so a green result means nothing until it has been read. Keep such a change in a pull
 request of its own where you can. Before merging, the maintainer runs `cargo xtask cross-pr`, and

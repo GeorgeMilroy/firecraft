@@ -45,11 +45,11 @@ tag.
   `cargo update --dry-run --verbose` lists what newer versions exist, without changing anything. The
   build tools' versions are in [CONTRIBUTING.md](../../CONTRIBUTING.md) and are compared with their
   release pages.
-- A change from anyone but the maintainer still arrives by pull request. No check runs on it. The
-  maintainer reads all of it first, its build scripts, tests and check tools above all, on GitHub's
-  page or as plain text: an editor with a language server runs build scripts and macros as soon as
-  the folder is opened. Only then does the gate run on the result of the merge, in a separate account
-  or a virtual machine without credentials, because it runs the author's code
+- A change from anyone but the maintainer still arrives by pull request. No check runs on it. All
+  of it is to be read first, its build scripts, tests and check tools above all, on GitHub's page or
+  as plain text: an editor with a language server runs build scripts and macros as soon as
+  the folder is opened. Only then is the gate to be run on the result of the merge, in a separate
+  account or a virtual machine without credentials, because it runs the author's code
   ([spec 003](../specs/003-security-privacy.md), section 4).
 
 ## Consequences

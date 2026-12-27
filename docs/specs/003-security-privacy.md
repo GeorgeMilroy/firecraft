@@ -146,7 +146,7 @@ the user's own databases, which other people and programs wrote.
 
 The project's own checks are a second boundary. They run on the maintainer's machine and nowhere else
 ([ADR-0020](../decisions/0020-no-github-actions.md)), with the rights of the maintainer's account.
-Code that somebody else wrote runs there in three ways:
+Code that somebody else wrote runs there in these ways, among others:
 
 - **A pull request** brings its own build scripts, macros, tests and check tools. Running the gate on
   it runs what its author wrote.
@@ -156,6 +156,10 @@ Code that somebody else wrote runs there in three ways:
   advisory check that nobody has reported it yet; neither shows that it is harmless.
 - **An editor** with a language server such as rust-analyzer runs the build scripts and the macros of
   a folder when the folder is opened, before anybody has started a command.
+- **The installed tools** are programs of others too: the toolchain, cargo-nextest, cargo-deny, Trunk,
+  the Firebase CLI with its emulators, a WebDriver. Section 13 says what nobody checks about them.
+- **Automated tools that write or review changes** read text from outside and can start commands with
+  the rights of the account they run in.
 
 Whoever gets code to run there gains what that account holds: the credential that pushes to the
 repository, the key that signs release tags where it is kept there, the sign-in of `gcloud`, what the
@@ -163,11 +167,11 @@ keychain gives to a program of the user (FireCraft's own device-bound key among 
 toolchain and tools that every later build uses. With these an attacker can change `main`, sign a tag,
 and fake a green gate: the gate is a program on the same machine, and no other machine repeats it.
 
-Therefore the maintainer reads all of a change from outside first, on GitHub's page of the
-differences or as plain text, and neither opens it in an editor with a language server nor runs
-anything of it before that. The gate on it is then run in a separate account or a virtual machine
-that holds none of these credentials. An update of dependencies is read and first built in the same
-way. Nothing enforces this; it is a habit of the maintainer, and section 13 names it as a limit.
+Therefore all of a change from outside is to be read first, on GitHub's page of the differences or as
+plain text, before it is opened in an editor with a language server and before anything of it runs.
+The gate on it is then to be run in a separate account or a virtual machine that holds none of these
+credentials. An update of dependencies is to be read, and first built, in the same way. Nothing
+enforces or records this, and section 13 names it as a limit.
 
 What the checks may trust is fixed outside any pull request, in the repository's settings: who may
 merge or push to `main`, and who may create a release tag (SEC-087, REL-003). They do not hold

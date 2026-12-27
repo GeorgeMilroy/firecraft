@@ -127,7 +127,8 @@ impl AppView {
             .py(theme.space.s)
             .children(content);
         div()
-            .id("query-runs")
+            // As the query itself, in whose place it is, so that the focus stays on the ways.
+            .id("query-builder")
             .semantics(Role::Group, tr!("Query history"), States::default())
             .flex_none()
             .w_full()
@@ -177,7 +178,7 @@ impl AppView {
                 this.settle(window, cx);
             }));
         let connection = collection.spot().connection.clone();
-        strip("runs-bar", theme)
+        strip("query-bar", theme)
             .semantics(Role::Toolbar, tr!("History actions"), States::default())
             .border_b(theme.hairline)
             .child(self.written_ways(tab, collection, cx))

@@ -496,13 +496,10 @@ impl AppView {
                 (SharedString::default(), div().into_any_element())
             }
             Destination::Start => (SharedString::default(), self.home(theme, window, cx)),
-            Destination::Settings => {
-                // Each section begins at its top.
-                let place = (self.settings.as_ref())
-                    .map(|page| page.section.title())
-                    .unwrap_or_default();
-                (SharedString::from(place), self.settings(theme, window, cx))
-            }
+            Destination::Settings => (
+                SharedString::from("settings"),
+                self.settings(theme, window, cx),
+            ),
         };
         let compact = self.class == LayoutClass::Compact;
         let side = if compact {
@@ -514,6 +511,7 @@ impl AppView {
         let widest = (self.front.destination != Destination::Start).then(|| px(theme.widths.list));
         let notice = self.store_notice(theme, cx);
         let revoke = self.revoke_notice(theme, cx);
+        let settings = self.settings.as_ref().map(|page| page.scroll.clone());
         self.workspace_region(theme, cx).child(
             ScrollArea::new(
                 id_of("workspace-scroll", &key),
@@ -532,6 +530,7 @@ impl AppView {
                         .child(content),
                 ),
             )
+            .when_some(settings, ScrollArea::handle)
             .down_only(),
         )
     }

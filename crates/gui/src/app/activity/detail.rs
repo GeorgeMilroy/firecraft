@@ -387,11 +387,12 @@ impl AppView {
         let view = self.front.connections.get(&logged.connection);
         let count = logged.paths.len();
         let mut parts = Vec::new();
+        let mut reading = None;
         if let Some(looking) = looking {
             if looking.is_reading() {
                 let said = tr!("Reading the documents");
                 parts.push(loading("looking", &said, theme).into_any_element());
-                return parts;
+                reading = Some(said);
             }
             if let Some(report) = &looking.failed {
                 let failed = failure("not-found-out", report, Vec::new(), theme);
@@ -425,6 +426,8 @@ impl AppView {
             button
         };
         let why = why_not_read(self.front.connections.view(&logged.connection), &logged);
+        // The button stays while its documents are read, and the focus on it.
+        let why = reading.or(why);
         let press = self.on(deed(ActivityDeed::LookUp(logged)), cx);
         parts.push(guarded(button.on_click(press), why.as_deref()).into_any_element());
         parts

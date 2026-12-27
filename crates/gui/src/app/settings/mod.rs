@@ -21,7 +21,9 @@ use firecraft_ui_core::app::{preferences::Preferences, stored};
 use firecraft_ui_core::appearance::Appearance;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Entity, Stateful, Subscription, Window, div, px};
+use gpui::{
+    AnyElement, Context, Div, Entity, ScrollHandle, Stateful, Subscription, Window, div, px,
+};
 
 use super::AppView;
 use super::firestore::previewing::Of;
@@ -40,6 +42,8 @@ use crate::theme::Theme;
 /// What the screen keeps itself while it is open.
 pub(super) struct Page {
     pub(super) section: Section,
+    /// Another one for each section, which so begins at its top.
+    pub(super) scroll: ScrollHandle,
     pub(super) search: Entity<TextField>,
     /// The field of each setting that is a number, and the number it was given last.
     numbers: Vec<(Setting, Entity<TextField>, u32)>,
@@ -51,6 +55,15 @@ pub(super) struct Page {
     /// Whether the diagnostics were copied; none before that is tried.
     copied: Option<bool>,
     _events: Vec<Subscription>,
+}
+
+impl Page {
+    fn turn_to(&mut self, section: Section) {
+        if section != self.section {
+            self.section = section;
+            self.scroll = ScrollHandle::new();
+        }
+    }
 }
 
 impl AppView {
@@ -69,7 +82,7 @@ impl AppView {
             return;
         };
         if let Some(section) = asked {
-            page.section = section;
+            page.turn_to(section);
             let text = sought.map(Setting::label).unwrap_or_default();
             page.search.update(cx, |search, cx| search.set(text, cx));
         }
@@ -159,6 +172,7 @@ impl AppView {
             .collect();
         Page {
             section: Section::Appearance,
+            scroll: ScrollHandle::new(),
             search,
             numbers,
             texts,
@@ -354,7 +368,7 @@ impl AppView {
                 };
                 place.on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(page) = &mut this.settings {
-                        page.section = section;
+                        page.turn_to(section);
                     }
                     cx.notify();
                 }))

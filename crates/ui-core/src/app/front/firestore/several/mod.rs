@@ -290,6 +290,12 @@ impl Line {
         self.next.is_some() && !self.is_loading() && !self.gone && self.away.is_none()
     }
 
+    /// Whether the page after what it shows is on its way.
+    #[must_use]
+    pub const fn reads_on(&self) -> bool {
+        self.next.is_some() && self.is_loading()
+    }
+
     /// Why its connection cannot be read now, though it was not removed (LOC-015).
     #[must_use]
     pub fn away(&self) -> Option<&str> {

@@ -124,7 +124,9 @@ impl AppView {
                         .gap(theme.space.m)
                         .child(loading("listing", &tr!("Listing the collections"), theme))
                         .child(
-                            Button::new("stop", tr!("Stop"))
+                            // It has the ID of the one below, so that the focus goes from one to
+                            // the other.
+                            Button::new("more-collections", tr!("Stop"))
                                 .height(Height::Compact)
                                 .on_click(self.on(read(Reading::StopListing(spot.clone())), cx)),
                         ),
@@ -141,7 +143,7 @@ impl AppView {
             // Nothing asked for the listing yet.
             content = content.child(
                 div().flex().child(
-                    Button::new("list-collections", tr!("List the collections"))
+                    Button::new("more-collections", tr!("List the collections"))
                         .icon(Icon::RefreshCw)
                         .on_click(self.on(read(Reading::List(spot.clone(), Some(tab))), cx)),
                 ),

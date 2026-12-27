@@ -1589,15 +1589,18 @@ impl AppView {
         // What stays of one that was not read again, or whose changed document was not, can be gone
         // on from where it ends.
         let can_go_on = line.halted.is_none() || line.is_stale();
-        let more = line.has_next() && can_go_on && !several.is_running();
-        let more = more.then(|| {
-            Button::new(
+        // While its page is on its way the button stays, and the focus on it.
+        let more = (line.has_next() && can_go_on) || line.reads_on();
+        let more = (more && !several.is_running()).then(|| {
+            let reads = line.reads_on().then(|| tr!("A page is being read."));
+            let button = Button::new(
                 ("load-more", at),
                 tr!("Load more from {name}", name = &name),
             )
             .shown(tr!("Load more"))
             .height(Height::Compact)
-            .on_click(self.on(read(Reading::MoreOf(tab, at)), cx))
+            .on_click(self.on(read(Reading::MoreOf(tab, at)), cx));
+            guarded(button, reads.as_deref())
         });
         // What was agreed to was read before it was its turn, or its connection was away then.
         let not_read = several.can_read_alone(at) && line.halted.is_none();

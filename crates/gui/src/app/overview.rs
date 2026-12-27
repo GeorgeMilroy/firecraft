@@ -336,7 +336,9 @@ impl AppView {
                     .p(theme.space.l)
                     .child(loading("testing", &tr!("Testing the connection"), theme))
                     .child(
-                        Button::new("cancel-test", tr!("Cancel the test"))
+                        // It has the ID of the one that begins it, so that the focus goes from one
+                        // to the other.
+                        Button::new("test", tr!("Cancel the test"))
                             .height(Height::Compact)
                             .on_click(self.on(Action::CancelTest(view.id.clone()), cx)),
                     ),
@@ -560,15 +562,20 @@ impl AppView {
             .filter(|(id, _, _)| *id == view.id && !refreshing)
             .map(|(_, status, sentence)| banner("refreshed", *status, sentence, Vec::new(), theme));
         let refresh = lists_projects(view).then(|| {
-            if refreshing {
-                loading("refreshing", &tr!("Reading the project list"), theme).into_any_element()
-            } else {
-                Button::new("refresh-projects", tr!("Refresh the project list"))
-                    .icon(Icon::RefreshCw)
-                    .height(Height::Compact)
-                    .on_click(self.on(Action::RefreshProjects(view.id.clone()), cx))
-                    .into_any_element()
-            }
+            let reading = tr!("Reading the project list");
+            let button = Button::new("refresh-projects", tr!("Refresh the project list"))
+                .icon(Icon::RefreshCw)
+                .height(Height::Compact)
+                .on_click(self.on(Action::RefreshProjects(view.id.clone()), cx));
+            // The button stays, and the focus on it.
+            let button = guarded(button, refreshing.then_some(reading.as_str()));
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme.space.m)
+                .child(button)
+                .children(refreshing.then(|| loading("refreshing", &reading, theme)))
         });
         part(&tr!("Project"), theme)
             .children(gone)

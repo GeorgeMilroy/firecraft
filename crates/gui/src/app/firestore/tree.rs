@@ -9,6 +9,7 @@ use firecraft_ui_core::app::front::firestore::collection::{Collection, Expansion
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::tree_nodes::{NodePath, Step, holders, holders_in};
+use firecraft_ui_core::dates::number;
 use gpui::{Context, Window};
 
 use super::super::AppView;
@@ -210,8 +211,8 @@ impl AppView {
         let said = match collection.expansion() {
             Some(Expansion::Runs { sent, due }) => tr!(
                 "Expanding: request {number} of at least {all}",
-                number = sent,
-                all = sent.saturating_add(due)
+                number = number(sent),
+                all = number(sent.saturating_add(due))
             ),
             Some(Expansion::Asks { .. }) => tr!("Expand all waits for your answer"),
             None => tr!("Loading what is below"),

@@ -10,11 +10,12 @@ use firecraft_testkit::gui::Stage;
 use gpui::Modifiers;
 use serde_json::json;
 
+use crate::below::{expand, on};
 use crate::firestore::{DEFAULT, collection, menu_of, select, stocked};
 use crate::library::older;
 use crate::pictures::{first, pictures};
 use crate::querying::{building, condition, run};
-use crate::rig::Rig;
+use crate::rig::{Rig, window};
 use crate::say::{assert_says, has, says};
 use crate::several::{LOCAL, asks_where, confirm, peopled, result};
 
@@ -103,6 +104,60 @@ fn what_is_no_plain_address_is_never_offered() {
             !has(&mut stage, "MenuItem", "Open the web address…"),
             "{text}"
         );
+        rig.press(&mut stage, "escape");
+    }
+}
+
+/// In the tree a value of a document asks the same, and so does one of a document below it.
+#[test]
+fn an_address_in_the_tree_is_opened_after_the_same_question() {
+    covers!(UI: "SEC-032", "UX-211");
+    let rig = linked();
+    let long = format!("https://example.com/{}", "long".repeat(2_000));
+    rig.network.firestore(|firestore| {
+        let fields = json!({
+            "deep": {"mapValue": {"fields": {"link": {"stringValue": "http://example.org/below"}}}},
+            "long": {"stringValue": long},
+        });
+        firestore.put(DEFAULT, "pages/a-page/more/x", fields);
+    });
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(&rig, &mut stage, "pages");
+    rig.click(&mut stage, "RadioButton", "Tree");
+    expand(&rig, &mut stage, "a-page");
+    for (shown, whole) in [
+        ("https://example.com@", PAGE),
+        ("http://example.org/below", "http://example.org/below"),
+    ] {
+        menu_of(&rig, &mut stage, "GridCell", shown);
+        rig.click(&mut stage, "MenuItem", "Open the web address…");
+        assert!(has(&mut stage, "Dialog", ASKS));
+        assert_says(&mut stage, whole);
+        rig.click(&mut stage, "Button", "Cancel");
+    }
+    assert_eq!(opened(&rig), Vec::<String>::new(), "nothing by itself");
+    menu_of(&rig, &mut stage, "GridCell", "http://example.org/below");
+    rig.click(&mut stage, "MenuItem", "Open the web address…");
+    rig.click(&mut stage, "Button", "Open in the browser");
+    assert_eq!(opened(&rig), ["http://example.org/below"]);
+    menu_of(&rig, &mut stage, "GridCell", "https://example.com/long");
+    let offer = stage.node("MenuItem", "Open the web address…");
+    let why = "longer than 4,096 characters";
+    assert!(
+        offer.disabled && offer.description.contains(why),
+        "{offer:?}"
+    );
+    rig.press(&mut stage, "escape");
+    // One of another scheme or with a hidden character is not offered.
+    for (id, shown) in [
+        ("c-script", "javascript:"),
+        ("b-hidden", "https://example.com/"),
+    ] {
+        on(&rig, &mut stage, "a-page", "left");
+        on(&rig, &mut stage, id, "right");
+        menu_of(&rig, &mut stage, "GridCell", shown);
+        assert!(has(&mut stage, "MenuItem", "Copy the value"), "{shown}");
+        assert!(!has(&mut stage, "MenuItem", "Open the web address…"));
         rig.press(&mut stage, "escape");
     }
 }

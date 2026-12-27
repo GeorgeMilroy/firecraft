@@ -1378,7 +1378,7 @@ impl AppView {
                                 "If you go on, FireCraft asks again before it has sent more than \
                                  {requests} requests for this. You can stop it at any time, and \
                                  what was loaded stays.",
-                                requests = asked.up_to
+                                requests = number(asked.up_to)
                             )))
                     }
                     None => el,

@@ -8,7 +8,9 @@ use firecraft_testkit::gui::Stage;
 use gpui::Modifiers;
 use serde_json::json;
 
+use crate::below::{deep, expand, on, tree};
 use crate::columns::wide;
+use crate::editing::part;
 use crate::firestore::{cells, collection, menu_of, select, stocked};
 use crate::pictures::{first, pictures};
 use crate::rig::{Rig, window};
@@ -145,6 +147,79 @@ fn what_is_copied_is_the_value_and_not_how_it_is_shown() {
     menu_of(&rig, &mut stage, "GridCell", "1,234,567");
     rig.click(&mut stage, "MenuItem", "Copy the value");
     assert_eq!(stage.clipboard().as_deref(), Some("1234567"));
+}
+
+/// What is loaded below a document is written as the documents of the table are, and so are its
+/// tips, its copies and what is typed in its cells.
+#[test]
+fn what_is_below_a_document_of_the_tree_follows_the_display_settings() {
+    covers!(UI: "UX-212", "UX-066", "UX-211");
+    let rig = deep();
+    let long = "a-rather-long-identifier";
+    rig.network.firestore(|firestore| {
+        firestore.put(
+            crate::firestore::DEFAULT,
+            &format!("users/ada/notes/{long}"),
+            json!({
+                "exact": {"doubleValue": 1234.5678},
+                "seen": {"timestampValue": "2024-02-11T09:30:00.123456Z"},
+                "text": {"stringValue": "word"},
+            }),
+        );
+    });
+    let mut stage = tree(&rig);
+    expand(&rig, &mut stage, "ada");
+    for text in [long, "1234.5678", "word"] {
+        assert!(shows(&mut stage, text), "{text}");
+    }
+    rig.network.forget_sent();
+    all_changed(&rig);
+    rig.follow(&mut stage);
+    rig.settle(&mut stage);
+    for text in ["1,234.6", "11.02.2024 at 09", "\"word\""] {
+        assert!(shows(&mut stage, text), "{text}: {:?}", cells(&mut stage));
+    }
+    let cut = stage.tree().starting("GridCell", "a-rat");
+    assert!(!cut.name.contains(long), "{}", cut.name);
+    let tip = stage.tree().starting("GridCell", "1,234.6").description;
+    assert!(tip.contains("Shown approximately"), "{tip}");
+    for (shown, exact) in [("1,234.6", "1234.5678"), ("a-rat", long)] {
+        on(&rig, &mut stage, shown, "secondary-c");
+        assert_eq!(stage.clipboard().as_deref(), Some(exact), "{shown}");
+    }
+    menu_of(&rig, &mut stage, "GridCell", "1,234.6");
+    rig.click(&mut stage, "MenuItem", "Copy the value");
+    assert_eq!(stage.clipboard().as_deref(), Some("1234.5678"));
+    // What is typed is the value itself.
+    on(&rig, &mut stage, "1,234.6", "enter");
+    let of = format!("exact of {long}");
+    let typed = part(&mut stage, &of, "TextInput", "Value").value;
+    assert_eq!(typed, "1234.5678");
+    rig.press(&mut stage, "escape");
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+}
+
+/// The names have the room that their text takes as Settings has it written.
+#[test]
+fn the_names_of_the_tree_are_as_wide_as_settings_has_them_written() {
+    covers!(UI: "UX-208", "UX-212", "UX-346");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        let id = "users/an-identifier-of-25-signs";
+        firestore.put(crate::firestore::DEFAULT, id, json!({}));
+    });
+    let mut stage = tree(&rig);
+    let mut width = |key: &str, value: serde_json::Value| {
+        rig.set(&format!("appearance.{key}"), value);
+        rig.follow(&mut stage);
+        rig.settle(&mut stage);
+        stage.node("ColumnHeader", "Name").width()
+    };
+    let small = width("data_text_size", json!(12));
+    let large = width("data_text_size", json!(16));
+    assert!(large > small * 1.2, "{small} {large}");
+    let cut = width("id_length", json!(8));
+    assert!(cut < large - 60.0, "{cut} {large}");
 }
 
 #[test]

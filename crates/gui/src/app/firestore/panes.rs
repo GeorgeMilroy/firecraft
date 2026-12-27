@@ -747,9 +747,13 @@ impl AppView {
                     }
                 }
                 Way::Tree => {
+                    // An ID is no wider than Settings lets it be, and the sign that it is cut.
+                    let most = show.settings.id_length();
+                    let most = most.map_or(usize::MAX, |most| most.saturating_add(1));
                     let nodes = Nodes::of(collection, self.preview_in(tab), show);
                     let nodes = Rc::new(nodes.across(seen.across));
-                    let widest = collection.widest_id().max(nodes.widest(indent(&theme)));
+                    let ids = collection.widest_id().min(most);
+                    let widest = ids.max(nodes.widest(indent(&theme)));
                     let columns = tree_columns(widest, seen.names, seen.compact, &theme);
                     let held = Held::Nodes(nodes.clone());
                     self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);

@@ -26,6 +26,8 @@ fn focused(stage: &mut Stage<AppView>) -> String {
     node.unwrap_or_default()
 }
 
+const TYPED: &str = "Fields as Typed JSON";
+
 /// The value that the row of `name` shows.
 fn value_of(stage: &mut Stage<AppView>, name: &str) -> String {
     let tree = stage.tree();
@@ -151,6 +153,52 @@ fn what_is_not_typed_in_a_cell_of_the_tree_says_so() {
     on(&rig, &mut stage, "list", "enter");
     assert!(!has(&mut stage, "GridCell", "[0]"));
     assert_eq!(tabs(&mut stage), before);
+    assert_eq!(rig.network.commits(), 0);
+}
+
+/// A text that is too long for a line is not typed in its cell, and what was typed of its document
+/// as a large text, which is judged after a pause, is gone on with where it is typed.
+#[test]
+fn a_large_text_is_not_typed_in_a_cell_of_the_tree() {
+    covers!(UI: "UX-211", "UX-112", "UX-365");
+    let rig = deep();
+    rig.network.firestore(|firestore| {
+        let large = "large ".repeat(60_000);
+        let fields = json!({"bio": {"stringValue": large}, "size": {"integerValue": "1"}});
+        firestore.put(DEFAULT, "users/zoe", fields);
+    });
+    let mut stage = tree(&rig);
+    on(&rig, &mut stage, "zoe", "right");
+    on(&rig, &mut stage, "bio", "enter");
+    assert_says(&mut stage, "This value is not typed in its cell.");
+    assert!(!has(&mut stage, "Group", "bio of zoe"));
+    // Another value of the same document is.
+    on(&rig, &mut stage, "size", "enter");
+    assert!(has(&mut stage, "Group", "size of zoe"));
+    rig.press(&mut stage, "escape");
+    // It is typed as JSON in a tab of the document.
+    act(&rig, &mut stage, "zoe", "Open in a new tab");
+    let goes_to = |stage: &mut Stage<AppView>, tab: &str| {
+        let tab = stage.tree().starting("Tab", tab);
+        stage.click(&tab);
+        rig.settle(stage);
+    };
+    goes_to(&mut stage, "zoe");
+    rig.click(&mut stage, "Button", "Edit");
+    let json = last(&mut stage, "RadioButton", "JSON");
+    stage.click(&json);
+    rig.settle(&mut stage);
+    let [left, top, ..] = stage.node("MultilineTextInput", TYPED).bounds.unwrap();
+    stage.click_at((left + 20.0, top + 12.0));
+    stage.press("ctrl-home");
+    stage.press("right");
+    // Nothing judges it before the tree is asked, since no time passes.
+    stage.enter("\"a\": 1,");
+    goes_to(&mut stage, "users");
+    on(&rig, &mut stage, "size", "enter");
+    assert!(!has(&mut stage, "Group", "size of zoe"), "no second edit");
+    let text = stage.node("MultilineTextInput", TYPED).value;
+    assert!(text.starts_with("{\"a\": 1,"), "what was typed stays");
     assert_eq!(rig.network.commits(), 0);
 }
 

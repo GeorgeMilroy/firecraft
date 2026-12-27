@@ -342,11 +342,14 @@ impl AppView {
             report.detail = format!("{} {hint}", report.detail).trim_start().to_owned();
         }
         let link = halted.link.clone().map(|address| {
-            Button::new("open-link", tr!("Open the address in the answer…"))
+            let open = Button::new("open-link", tr!("Open the address in the answer…"))
                 .icon(Icon::ExternalLink)
-                .height(Height::Compact)
-                .on_click(self.on(Action::OpenLink(address), cx))
-                .into_any_element()
+                .height(Height::Compact);
+            let open = match address {
+                Ok(address) => open.on_click(self.on(Action::OpenLink(address), cx)),
+                Err(why) => open.disabled(why),
+            };
+            open.into_any_element()
         });
         let mut actions = vec![self.again(again, cx)];
         actions.extend(link);

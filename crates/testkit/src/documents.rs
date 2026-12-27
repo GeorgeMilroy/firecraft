@@ -51,6 +51,8 @@ pub enum Mood {
     Invalid,
     /// 400 for a query that needs an index, with the console's address in the message (KC-475).
     Unindexed,
+    /// The same with an address of more than 5,000 characters.
+    UnindexedAtLength,
     /// 400, as the emulator refuses to read documents downwards by their ID alone (KC-544).
     NoKeyScans,
     /// 200, and the stream of a query ends in an error after this many documents (KC-468).
@@ -225,6 +227,12 @@ fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
         }
         _ => "The request was refused.",
     };
+    let message = if mood == Mood::UnindexedAtLength {
+        let long = "ClNwcm9q".repeat(700);
+        format!("The query requires an index: https://console.firebase.google.com/{long}")
+    } else {
+        message.to_owned()
+    };
     let (status, name, details) = match mood {
         Mood::Answers | Mood::Breaks(_) => return None,
         Mood::Refuses => (
@@ -244,7 +252,9 @@ fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
         Mood::Busy => (429, "RESOURCE_EXHAUSTED", json!([])),
         Mood::NoDatabase => (404, "NOT_FOUND", json!([])),
         Mood::Invalid => (400, "INVALID_ARGUMENT", json!([])),
-        Mood::NoKeyScans | Mood::Unindexed => (400, "FAILED_PRECONDITION", json!([])),
+        Mood::NoKeyScans | Mood::Unindexed | Mood::UnindexedAtLength => {
+            (400, "FAILED_PRECONDITION", json!([]))
+        }
     };
     let error = json!({"error": {"code": status, "status": name,
         "message": message, "details": details}});

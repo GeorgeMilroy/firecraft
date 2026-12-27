@@ -60,8 +60,10 @@ pub const ERROR_ANSWER_LIMITS: Limits = Limits {
 pub const MAX_DETAIL_LEN: usize = 512;
 
 /// The longest `error.message` kept: far above the messages the register records, a missing
-/// index's with its link included (KC-474). A longer message is dropped rather than cut.
-pub const MAX_MESSAGE_LEN: usize = 4096;
+/// index's with its link included (KC-474), and above the longest address that is opened
+/// (SEC-032), so that a longer one is seen and the reason said. A longer message is dropped
+/// rather than cut.
+pub const MAX_MESSAGE_LEN: usize = 16_384;
 
 /// The domain of the `ErrorInfo` reasons the register records (KC-182, KC-273, KC-275).
 const GOOGLEAPIS_DOMAIN: &str = "googleapis.com";

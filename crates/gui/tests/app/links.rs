@@ -154,6 +154,24 @@ fn a_link_in_the_answer_of_the_server_is_asked_about_as_any_other() {
     assert!(is_whole(&opened(&rig)));
 }
 
+/// An address that nobody reads to its end is named, and why it is not opened.
+#[test]
+fn a_link_of_the_server_that_is_too_long_says_why_it_is_not_opened() {
+    covers!(UI: "SEC-032", "FS-051");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    condition(&rig, &mut stage, "name", "==", "Ada Example");
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::UnindexedAtLength);
+    run(&rig, &mut stage);
+    let button = stage.node("Button", "Open the address in the answer…");
+    let why = "longer than 4,096 characters";
+    assert!(
+        button.disabled && button.description.contains(why),
+        "{button:?}"
+    );
+}
+
 /// Whether the page of the index was opened, to the last sign of its long address.
 fn is_whole(opened: &[String]) -> bool {
     let begins = "https://console.firebase.google.com/v1/r/";

@@ -75,9 +75,14 @@ impl From<&IndexNeeded> for Index {
 pub(in crate::app::front::firestore) struct Refusal {
     /// What the server said, cleaned.
     pub said: Option<String>,
-    /// The web address in the whole of it, of which `said` may be a part only.
-    pub link: Option<String>,
+    /// The web address in the whole of it, of which `said` may be a part only, or why that is not
+    /// opened.
+    pub link: Option<Result<String, String>>,
     pub index: Option<Index>,
+}
+
+fn address_in(said: &str) -> Option<Result<String, String>> {
+    link_in(said).map(|link| link.map(str::to_owned))
 }
 
 impl Refusal {
@@ -86,7 +91,7 @@ impl Refusal {
         let message = error.message.as_ref();
         Self {
             said: message.map(|message| message.shown.clone()),
-            link: message.and_then(|message| link_in(&message.details).map(str::to_owned)),
+            link: message.and_then(|message| address_in(&message.details)),
             index: error.index.as_ref().map(Index::from),
         }
     }
@@ -111,8 +116,7 @@ pub(in crate::app::front::firestore) fn refusal_in(part: &Json) -> Option<Refusa
     let refusal = member(part, wire!("refusal"))?;
     let message = |name| text(member(refusal, wire!("message"))?, name);
     let said = message(wire!("shown")).map(str::to_owned);
-    let link = message(wire!("details")).and_then(link_in);
-    let link = link.map(str::to_owned);
+    let link = message(wire!("details")).and_then(address_in);
     let index = member(refusal, wire!("index")).and_then(|index| {
         let collection = text(index, wire!("collection_id"))?;
         let group = text(index, wire!("scope"))? == wire!("collection_group");

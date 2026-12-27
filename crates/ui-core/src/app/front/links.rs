@@ -117,13 +117,17 @@ impl Links {
 
 /// The first web address in the words of a server, to be asked about: what stands around it ends
 /// it, and so does the sign that ends a sentence. One that was cut leads elsewhere, so it is none.
+/// One that is too long to be opened is the reason why it is not.
 #[must_use]
-pub fn link_in(said: &str) -> Option<&str> {
+pub fn link_in(said: &str) -> Option<Result<&str, String>> {
     let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '(' | ')');
     said.split(ends)
         .filter(|word| !word.contains(ELLIPSIS))
         .map(|word| word.trim_end_matches(['.', ',', ';', ':', '!', '?']))
-        .find_map(link)
+        .find_map(|word| match link(word) {
+            Some(address) => Some(Ok(address)),
+            None => is_long_link(word).then(|| Err(long_link_words())),
+        })
 }
 
 impl Front {
@@ -231,11 +235,13 @@ mod tests {
                     https://console.firebase.google.com/v1/r/project/demo-project/x?c=Ab_1.";
         assert_eq!(
             link_in(said),
-            Some("https://console.firebase.google.com/v1/r/project/demo-project/x?c=Ab_1")
+            Some(Ok(
+                "https://console.firebase.google.com/v1/r/project/demo-project/x?c=Ab_1"
+            ))
         );
         assert_eq!(
             link_in("(see <http://example.com/a>)"),
-            Some("http://example.com/a")
+            Some(Ok("http://example.com/a"))
         );
         assert_eq!(link_in("javascript:alert(1) and nothing"), None);
         // What was cut, and what holds a mark, leads elsewhere.
@@ -246,6 +252,11 @@ mod tests {
         ] {
             assert_eq!(link_in(said), None, "{said}");
         }
+        // One that nobody reads to its end is there, and is not opened.
+        let long = "a".repeat(LINK_CHARACTERS);
+        let of = |end: &str| format!("Create it here: https://example.com/{long}{end}");
+        assert_eq!(link_in(&of(".")), Some(Err(long_link_words())));
+        assert_eq!(link_in(&of("\u{2026}")), None);
     }
 
     #[test]

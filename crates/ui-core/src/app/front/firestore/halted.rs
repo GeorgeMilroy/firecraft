@@ -34,7 +34,7 @@ pub struct Halted {
     pub said: Option<String>,
     /// The web address in that, whole even where `said` is cut. It is opened after a question
     /// alone (SEC-032).
-    pub link: Option<String>,
+    pub link: Option<Result<String, String>>,
     /// The index that a refused query may need.
     pub index: Option<Index>,
 }

@@ -553,3 +553,23 @@ fn the_number_of_a_row_is_grouped_as_settings_say() {
         assert!(stage.tree().find("Row", name).is_some(), "{name}");
     }
 }
+
+/// One press opens a row or changes what is selected once, however long the key is held, and none
+/// that was pressed in another window does.
+#[test]
+fn a_key_that_is_held_acts_on_a_row_once() {
+    covers!(UI: "UX-121");
+    let mut stage = stage(10, 3, &Rc::default());
+    stage.press("tab down");
+    let _ = events(&mut stage);
+    for key in ["enter", "space"] {
+        stage.hold(key);
+        stage.repeat(key);
+        stage.repeat(key);
+        assert_eq!(events(&mut stage).len(), 1, "{key}");
+        stage.go_away_and_back();
+        stage.repeat(key);
+        stage.let_go(key);
+        assert_eq!(events(&mut stage), [], "{key}");
+    }
+}

@@ -136,15 +136,25 @@ fn the_keys_go_through_a_menu_and_its_submenus() {
 #[test]
 fn a_key_that_is_held_chooses_nothing() {
     covers!(UI: "UX-086", "UX-121");
-    let mut stage = stage(900.0);
-    stage.press("tab enter");
     for key in ["enter", "space"] {
+        let mut stage = stage(900.0);
+        stage.press("tab enter down");
+        stage.hold(key);
+        assert_eq!(now(&mut stage), "JSON", "{key} opens the submenu");
         stage.repeat(key);
-        assert_eq!(now(&mut stage), "Open", "{key}");
+        assert_eq!(now(&mut stage), "JSON", "{key}");
+        stage.go_away_and_back();
+        stage.repeat(key);
+        stage.let_go(key);
         assert!(chosen(&mut stage).is_empty(), "{key}");
     }
+    let mut stage = stage(900.0);
+    stage.press("tab enter");
     stage.hold("enter");
+    stage.repeat("enter");
+    stage.let_go("enter");
     assert_eq!(chosen(&mut stage).len(), 1);
+    assert!(stage.tree().all("Menu").next().is_none());
 }
 
 #[test]

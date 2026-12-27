@@ -15,13 +15,7 @@ use super::super::offers::{Does, Offer, meaning};
 use super::meant::Meant;
 use super::panes::{Held, Surface, Way};
 use super::tab::read;
-use crate::keys;
-
-/// Whether a text field has the focus, where these keys change the text.
-pub(in crate::app) fn is_typing(window: &Window) -> bool {
-    let focused = window.context_stack();
-    focused.iter().any(|context| context.contains("TextField"))
-}
+use crate::keys::{self, is_typing};
 
 impl AppView {
     /// Does what `event` asks of what has the focus. Whether it was one of these keys.

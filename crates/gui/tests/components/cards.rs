@@ -93,3 +93,23 @@ fn the_keys_move_between_the_cards_and_open_one() {
         ]
     );
 }
+
+/// One press opens a card once, however long the key is held, and none that was pressed in
+/// another window does.
+#[test]
+fn a_key_that_is_held_opens_a_card_once() {
+    covers!(UI: "UX-121");
+    let mut stage = stage(&Rc::default());
+    let opened =
+        |stage: &mut Stage<Page>| stage.change(|page, _, _| std::mem::take(&mut page.events).len());
+    stage.press("tab");
+    for key in ["enter", "space"] {
+        stage.hold(key);
+        stage.repeat(key);
+        assert_eq!(opened(&mut stage), 1, "{key}");
+        stage.go_away_and_back();
+        stage.repeat(key);
+        stage.let_go(key);
+        assert_eq!(opened(&mut stage), 0, "{key}");
+    }
+}

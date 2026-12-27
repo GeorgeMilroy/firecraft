@@ -202,6 +202,10 @@ impl Cards {
             "end" => last,
             "enter" | "space" => {
                 cx.stop_propagation();
+                // One press opens it once.
+                if event.is_held {
+                    return;
+                }
                 self.pointed = true;
                 cx.emit(Event::Opened(at));
                 return;

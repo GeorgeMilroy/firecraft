@@ -615,3 +615,27 @@ fn tab_on_the_only_stop_selects_nothing_later() {
     stage.enter("/ada");
     assert_eq!(value(&mut stage), "orders/ada");
 }
+
+/// One press of Enter submits once, however long it is held, and none that was pressed in another
+/// window does. In a text of several lines it goes on.
+#[test]
+fn an_enter_that_is_held_submits_once() {
+    covers!(UI: "UX-121");
+    let mut stage = form(|field| field.text("users"));
+    let submitted = |stage: &mut Stage<Form>| {
+        let all = stage.change(|form, _, _| std::mem::take(&mut form.events));
+        all.iter().filter(|it| **it == Event::Submitted).count()
+    };
+    stage.hold("enter");
+    stage.repeat("enter");
+    assert_eq!(submitted(&mut stage), 1);
+    stage.go_away_and_back();
+    stage.repeat("enter");
+    stage.let_go("enter");
+    assert_eq!(submitted(&mut stage), 0);
+    let mut stage = wrapped("");
+    stage.hold("enter");
+    stage.repeat("enter");
+    stage.repeat("enter");
+    assert_eq!(value(&mut stage), "\n\n\n");
+}

@@ -1821,6 +1821,11 @@ impl Table {
         let id = self.column_id(column);
         let key = event.keystroke.key.as_str();
         let menu = asks_for_menu(event);
+        // One press opens, sorts or selects once.
+        if event.is_held && matches!(key, "space" | "enter" | "f2") {
+            cx.stop_propagation();
+            return;
+        }
         self.pointed |= matches!(key, "space" | "enter" | "f2") || menu;
         match (key, row) {
             ("a", _) if secondary => {

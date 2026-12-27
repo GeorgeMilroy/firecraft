@@ -9,7 +9,6 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Focusable as _, Role, Subscription, Window, div};
 
 use super::AppView;
-use super::firestore::pressing::is_typing;
 use super::offers::{Deed, Offer};
 use super::parts::say;
 use crate::clipboard;
@@ -18,6 +17,7 @@ use crate::components::choice::{Choice, Item};
 use crate::components::dialog::{self, Dialog, Dismissed};
 use crate::components::field::{self, Breaks, Insert, TextField};
 use crate::icons::Icon;
+use crate::keys::is_typing;
 use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::Theme;

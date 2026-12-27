@@ -66,3 +66,34 @@ fn a_click_and_space_change_it_and_the_tree_says_so() {
         assert!(node.height() >= 24.0 && node.width() >= 24.0, "{node}");
     }
 }
+
+/// A key that went down on another control, and repeats after the focus moved, was not pressed on
+/// the one that has the focus when it is let go.
+#[test]
+fn a_key_that_went_down_elsewhere_changes_nothing() {
+    covers!(UI: "UX-121");
+    let on = Rc::new(Cell::new(0_i32));
+    let state = on.clone();
+    let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+        let state = state.clone();
+        div()
+            .child(Toggle::checkbox("wrap", "Wrap lines", false))
+            .child(
+                Toggle::checkbox("live", "Listen for changes", false)
+                    .on_change(move |_, _, _| state.set(state.get().saturating_add(1))),
+            )
+            .into_any_element()
+    });
+    stage.press("tab");
+    stage.hold("space");
+    stage.change(|_, window, cx| window.focus_next(cx));
+    assert_eq!(stage.tree().focused().unwrap().name, "Listen for changes");
+    stage.repeat("space");
+    stage.repeat("space");
+    stage.let_go("space");
+    assert_eq!(on.get(), 0);
+    stage.hold("space");
+    stage.repeat("space");
+    stage.let_go("space");
+    assert_eq!(on.get(), 1, "one press changes it once");
+}

@@ -113,10 +113,14 @@ pub fn types(event: &KeyDownEvent, window: &Window) -> bool {
     let held = event.keystroke.modifiers;
     let sign = event.keystroke.key_char.as_ref();
     let composed = held.control && held.alt && sign.is_some_and(|sign| !sign.is_empty());
-    (event.prefer_character_input || composed) && {
-        let focused = window.context_stack();
-        focused.iter().any(|context| context.contains("TextField"))
-    }
+    (event.prefer_character_input || composed) && is_typing(window)
+}
+
+/// Whether a text field has the focus, where these keys change the text.
+#[must_use]
+pub(crate) fn is_typing(window: &Window) -> bool {
+    let focused = window.context_stack();
+    focused.iter().any(|context| context.contains("TextField"))
 }
 
 /// The shortcut as the system writes it, such as Ctrl+B.
@@ -213,8 +217,14 @@ impl Held {
         }
     }
 
-    fn press(&mut self, key: &str) {
+    /// Whether what goes down is meant for this window. A repeat is no press: it is meant for it
+    /// only when the key went down here.
+    fn press(&mut self, key: &str, repeats: bool) -> bool {
+        if repeats && acts(key) {
+            return self.key.as_deref() == Some(key);
+        }
         self.key = acts(key).then(|| key.to_owned());
+        true
     }
 
     /// Whether `key` was pressed here, if it makes a control act.
@@ -250,9 +260,9 @@ impl RenderOnce for Root {
         div()
             .size_full()
             .track_focus(&focus)
-            // A control acts when Enter or Space is let go. One that was pressed in another window,
-            // or here before another window came to the front, is not meant for what has the focus
-            // now.
+            // Most controls act when Enter or Space is let go, others when it goes down. One that
+            // was pressed in another window, or here before another window came to the front, is not
+            // meant for what has the focus now, whether it repeats or is let go.
             .capture_key_up(move |event: &KeyUpEvent, _, cx| {
                 let key = &event.keystroke.key;
                 let is_ours = lets_go.update(cx, |held, _| held.let_go(key));
@@ -261,7 +271,16 @@ impl RenderOnce for Root {
                 }
             })
             .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-                held.update(cx, |held, _| held.press(&event.keystroke.key));
+                let key = event.keystroke.key.as_str();
+                if !held.update(cx, |held, _| held.press(key, event.is_held)) {
+                    cx.stop_propagation();
+                    return;
+                }
+                // The toolkit takes a repeat for a press of whatever has the focus by now, which
+                // the press itself may have opened. A text takes repeats.
+                if event.is_held && acts(key) && !is_typing(window) {
+                    window.prevent_default();
+                }
                 if event.keystroke.key == "escape" && tooltip::escape(window, cx) {
                     cx.stop_propagation();
                 }

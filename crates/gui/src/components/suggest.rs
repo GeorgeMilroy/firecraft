@@ -189,7 +189,9 @@ impl SuggestField {
                 cx.notify();
             }
             "enter" => match open.current {
-                Some(at) => self.take(at, cx),
+                // One press takes one, and not what is offered after it.
+                Some(at) if !event.is_held => self.take(at, cx),
+                Some(_) => {}
                 None => return,
             },
             "escape" => {

@@ -17,9 +17,9 @@ use super::super::offers::{Deed, Does};
 use super::copying::Cells;
 use super::meant::Begins;
 use super::panes::{Surface, Way};
-use super::pressing::is_typing;
 use super::tab::read;
 use crate::components::paste;
+use crate::keys::is_typing;
 use crate::{clipboard, keys};
 
 impl AppView {

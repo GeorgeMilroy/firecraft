@@ -273,6 +273,10 @@ impl Select {
             .filter(|typed| is_plain(event) && !typed.trim().is_empty());
         if opens || typed.is_some() {
             cx.stop_propagation();
+            // The press that chose an option does not open the list again.
+            if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                return;
+            }
             self.open(window, cx);
             if let Some(typed) = typed.filter(|_| !opens) {
                 self.type_in(&typed, cx);

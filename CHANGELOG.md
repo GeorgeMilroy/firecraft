@@ -1074,6 +1074,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - A key that is held down no longer answers a question. With the project ID typed, an Enter that was
   still held from another window deleted the documents at once. Neither does a held key choose an
   entry of a menu or a list, or close one tab after another.
+- Enter or Space that was pressed before another window came to the front, or in that window, does
+  nothing when FireCraft is in front again. A button took it for its own press, so that a question
+  could be answered by it. A key that is held opens a row or a card once.
 
 ### Security
 

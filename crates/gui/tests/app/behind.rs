@@ -4,9 +4,12 @@ use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 
-use crate::firestore::{collection, stocked};
+use crate::changing::{act, select_to};
+use crate::editing::{beside, held};
+use crate::firestore::{collection, menu_of, stocked};
 use crate::pictures::first;
 use crate::querying::building;
+use crate::rig::PROJECT;
 use crate::say::has;
 
 const REMOVE: &str = "Remove connection";
@@ -40,10 +43,16 @@ fn a_key_that_was_pressed_in_another_window_answers_no_question() {
     rig.click(&mut stage, "MenuItem", "Remove");
     rig.read(&mut stage);
     tab_to(&mut stage, REMOVE);
-    for key in ["enter", "space"] {
+    let ways = [("enter", false), ("enter", true), ("space", true)];
+    for (key, repeats) in ways {
         stage.hold(key);
+        stage.repeat(key);
         stage.go_away_and_back();
         assert_eq!(focused(&mut stage).0, REMOVE, "the focus comes back");
+        // It may still be down, and repeat here.
+        if repeats {
+            stage.repeat(key);
+        }
         stage.let_go(key);
         rig.settle(&mut stage);
         assert!(has(&mut stage, "Button", REMOVE), "{key} answered it");
@@ -52,6 +61,65 @@ fn a_key_that_was_pressed_in_another_window_answers_no_question() {
     rig.press(&mut stage, "enter");
     assert!(!has(&mut stage, "Button", REMOVE));
     assert_eq!(rig.connections().len().checked_add(1), Some(before));
+}
+
+/// The project ID is typed, and the field has the focus. An Enter that goes down in another window
+/// and is still held repeats here, and deletes nothing. One that is pressed here deletes once.
+#[test]
+fn an_enter_that_is_still_held_from_another_window_deletes_nothing() {
+    covers!(UI: "SEC-052", "FS-216", "UX-121");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    select_to(&rig, &mut stage, "berto", "dana");
+    act(&rig, &mut stage, "chidi", "Delete 3 documents…");
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    stage.go_away_and_back();
+    for _ in 0..3 {
+        stage.repeat("enter");
+        rig.settle(&mut stage);
+    }
+    stage.let_go("enter");
+    rig.settle(&mut stage);
+    assert_eq!(rig.network.commits(), 0);
+    assert!(held(&rig, "users/berto").is_some());
+    stage.hold("enter");
+    for _ in 0..3 {
+        stage.repeat("enter");
+        rig.settle(&mut stage);
+    }
+    stage.let_go("enter");
+    rig.settle(&mut stage);
+    assert_eq!(rig.network.commits(), 1);
+    assert!(held(&rig, "users/berto").is_none());
+}
+
+/// The Enter that chose the entry of a menu is still held when the question comes up. It is no
+/// answer to it.
+#[test]
+fn the_key_that_opened_a_question_does_not_answer_it() {
+    covers!(UI: "UX-121", "SEC-052");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    menu_of(&rig, &mut stage, "GridCell", "chidi");
+    for _ in 0..50 {
+        if focused(&mut stage).0 == "Delete the document…" {
+            break;
+        }
+        stage.press("down");
+    }
+    stage.hold("enter");
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Button", "Delete the document"));
+    let asked = focused(&mut stage);
+    for _ in 0..3 {
+        stage.repeat("enter");
+        rig.settle(&mut stage);
+    }
+    stage.let_go("enter");
+    rig.settle(&mut stage);
+    assert_eq!(focused(&mut stage), asked, "the question is still there");
+    assert_eq!(rig.network.commits(), 0);
 }
 
 /// The part of a text that is selected is still selected after another window and after a dialog:

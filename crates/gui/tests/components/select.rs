@@ -83,17 +83,23 @@ fn the_keys_open_it_and_choose() {
 #[test]
 fn a_key_that_is_held_chooses_nothing() {
     covers!(UI: "UX-086", "UX-121");
-    let mut stage = stage();
-    stage.press("tab");
-    stage.hold("enter");
-    stage.press("home");
     for key in ["enter", "space"] {
+        let mut stage = stage();
+        stage.press("tab");
+        stage.hold(key);
         stage.repeat(key);
-        assert_eq!(now(&mut stage), "Iowa", "{key}");
+        assert_eq!(now(&mut stage), "Belgium", "{key}");
+        stage.go_away_and_back();
+        stage.repeat(key);
+        stage.let_go(key);
         assert!(chosen(&mut stage).is_empty(), "{key}");
     }
+    let mut stage = stage();
+    stage.press("tab enter home");
     stage.hold("enter");
+    stage.repeat("enter");
     assert_eq!(chosen(&mut stage), [0]);
+    assert_eq!(now(&mut stage), "Location", "it is not opened again");
 }
 
 #[test]

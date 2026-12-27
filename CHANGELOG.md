@@ -184,9 +184,8 @@ All notable changes to FireCraft are recorded here. The format follows
   ends the wait. A Google sign-in's five-minute wait and a revocation's ten seconds are timed the
   same way.
 - Fuzz targets for every parser of outside input (22, in `fuzz/`), each with a seed corpus and
-  an ordinary test that runs the same checks on every commit; the nightly workflow runs each
-  target for 60 seconds on a pinned nightly toolchain and uploads the input of any crash or
-  hang.
+  an ordinary test that runs the same checks over it. The targets themselves are run by hand, with
+  `cargo-fuzz` on a pinned nightly toolchain.
 - Finding running emulators, the part below the interface: FireCraft asks the Emulator Hub at
   the port set in Settings, reads the locator files the Firebase CLI leaves in its temporary
   folder, and asks each service's default port when no hub answers. A host named in an answer
@@ -324,8 +323,8 @@ All notable changes to FireCraft are recorded here. The format follows
   and 12 are untested; packaging refuses a Mac program built for a later macOS, and a Windows
   installer that would ask for administrator rights.
 - The desktop app's `--self-test` also checks that no test-only code is built in and a request
-  over loopback, and on the release runners a store of its own and a keychain round trip on an
-  item of its own; it exits with code 16 when one of them fails.
+  over loopback, and, where it is asked to on a machine made for the run, a store of its own and a
+  keychain round trip on an item of its own; it exits with code 16 when one of them fails.
 - Review records under `docs/reviews/`: while the project has one maintainer, `cargo xtask trace`
   refuses to complete a stage while a commit made before that is covered by no recorded review.
 - `cargo xtask cross-pr` reports the other open pull requests that touch the same crates, files
@@ -406,8 +405,6 @@ All notable changes to FireCraft are recorded here. The format follows
 - A procedure for withdrawing a harmful release (`docs/guide/withdrawing-a-release.md`): who
   decides, how the release page is marked, how the web app goes back to the last good release,
   and when an advisory is published. A published release is never deleted.
-- The `main` workflow writes the release notes on every commit, and reports how long the checks
-  took against the 20-minute target.
 - A user guide (`docs/guide/`): connecting, each method, what the device keeps, `firecraft-cli`.
 - A refused service account key says the step to take: set the clock, replace the key, use
   another service account, or enable it.
@@ -423,9 +420,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - A settings file carries your connections, never their credentials: on import you choose for
   each one to add it, skip it, replace the saved one or add a copy, and confirm each change that
   makes a replaced connection less safe; an added connection asks for its credential.
-- The nightly workflow checks that every Google host the web app calls still answers a browser's
-  cross-origin requests: `cargo xtask canary` sends each host one preflight without any
-  credential, for the method and headers the web app's request needs, and names any host whose
+- `cargo xtask canary` checks, when someone runs it, that every Google host the web app calls still
+  answers a browser's cross-origin requests: it sends each host one preflight without any credential,
+  for the method and headers the web app's request needs, and names any host whose
   answer no longer allows them.
 - The setting `network.retry_attempts` (5 by default, from 1, which means no retry, to 10), set
   with `settings.set` and carried by a settings file like the others: how many attempts a request
@@ -902,6 +899,15 @@ All notable changes to FireCraft are recorded here. The format follows
   columns fit in a window; **Settings → Appearance** has the smaller sizes.
 - FireCraft writes its own counts with their digits in groups, such as 1,000.
 
+### Removed
+
+- Everything that ran on GitHub's machines: the workflows for pull requests, `main`, every night,
+  packaging and releases, the actions they used, code scanning and Dependabot's configuration
+  (ADR-0020). `cargo xtask ci`, on the machine that pushes and on the exact commit, is the one check
+  of a change. `cargo xtask workflows` now fails when a workflow comes back, and its option
+  `--print-digests` is gone, as are `cargo xtask ci --part` and `cargo xtask durations`. How releases
+  are built is open, and none is made until that is decided.
+
 ### Fixed
 
 - **Erase all data** whose keychain does not answer in time no longer lets you go on saving under a
@@ -1118,9 +1124,7 @@ All notable changes to FireCraft are recorded here. The format follows
 - `firecraft-cli --version` says in a line of its own when the test kit's endpoint redirection is
   compiled in, and packaging refuses a CLI whose answer holds more than the four lines of a
   release build.
-- The check of the workflows holds the order of every job's steps, so that a step which checks
-  cannot be moved behind the step it guards, and the reader of release archives bounds its memory
-  by the sizes the entries declare.
+- The reader of release archives bounds its memory by the sizes the entries declare.
 - Log messages, fact names and error codes can be built only from text written in the source
   code, so a value met at run time cannot reach a log through them; the check that enforces it
   also reads raw identifiers, macro-filled traits and attributes, and included files. A crash
@@ -1145,25 +1149,10 @@ All notable changes to FireCraft are recorded here. The format follows
   prefix and separators are written.
 - The web app keeps a response when one of its headers is malformed: that header is dropped,
   and the log records only how many were.
-- The release publishes exactly the files it compared with the digests of the jobs that built
-  them, and refuses a folder or a link among them. Every commit of `main` rehearses those
-  comparisons. The workflow check holds every value of the workflow files, not only their keys,
-  and the reader of the packaged archives accepts only what its own writer produces.
-- The install action of the workflows refuses an archive member that would be unpacked outside
-  its directory, and any member that is not a plain file or a directory.
-- The required checks in continuous integration cannot be skipped, made conditional or
-  redirected by a workflow setting or an environment variable without `cargo xtask workflows`
-  failing, and what a tool prints while the checks run cannot issue workflow commands. The
-  temporary directories of tests are private to their owner on macOS and Linux.
-- Release artifacts are bound to the jobs that built them: each packaging job records the
-  SHA-256 of what it uploads, and the release compares every file it downloads, by exact name,
-  with those records before it writes `SHA256SUMS` and again before it creates the draft. The
-  macOS disk image must hold exactly the files that were signed.
-- `cargo xtask workflows` holds every workflow, action and script to a table of what is there
-  today (`--print-digests`), so that any change to the pipeline changes that table in the same
-  review.
-- The release refuses an environment that admits anything but `v*.*.*` tags, and a re-run of
-  its publish job cannot create a second draft.
+- The reader of the packaged archives accepts only what its own writer produces.
+- The temporary directories of tests are private to their owner on macOS and Linux.
+- `cargo xtask package` can record the SHA-256 of what it built and compare a set of files with
+  such records by exact name. The macOS disk image must hold exactly the files that were signed.
 - `package verify web` compares the header samples byte for byte with the ones made for the
   origin they name, and refuses samples whose origins differ or cannot be read. The archive
   reader checks every local header against the central directory, requires the entries to fill

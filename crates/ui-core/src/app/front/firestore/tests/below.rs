@@ -2,13 +2,13 @@
 
 #[cfg(test)]
 mod what_is_below_a_document {
-    use firecraft_model::firestore::{DocumentPath, Timestamp, Value};
+    use firecraft_model::firestore::{DatabaseName, DocumentPath, Timestamp, Value};
     use firecraft_testkit::covers;
     use serde_json::json;
 
     use super::super::super::collection::{Collection, DataView, Expansion, TreeDeed};
     use super::super::super::many::Among;
-    use super::super::super::writing::{Answer, New, WriteDeed};
+    use super::super::super::writing::{Answer, Landed, New, Now, WriteDeed};
     use super::super::super::{Asker, Reading};
     use super::super::{Mood, Rig, SECRET};
     use crate::app::front::firestore::columns::Arrange;
@@ -454,6 +454,125 @@ mod what_is_below_a_document {
         rig.settle();
         assert_eq!(rig.listed_at(tab, "0/orders"), "o00 o01 (o02) o03 o04");
         assert_eq!(rig.n_at(tab, "0/orders", 1), 9);
+    }
+
+    /// As [`ada`], with ten documents more: `users/z07` is on the second page, with the
+    /// collection `orders` of three below it, the first of which cannot be read.
+    fn two_pages() -> (Rig, TabId) {
+        let (mut rig, tab) = ada(3);
+        for at in 0..10 {
+            rig.put(
+                &format!("users/z{at:02}"),
+                json!({"n": {"integerValue": "1"}}),
+            );
+        }
+        for at in 0..3 {
+            let path = format!("users/z09/orders/o{at:02}");
+            rig.put(&path, json!({"n": {"integerValue": "1"}}));
+        }
+        rig.put("users/z09/orders/odd", json!({"x": {"laterValue": 1}}));
+        rig.read(Reading::Refresh(tab));
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.shows(tab).rows().len(), 12);
+        rig.forget();
+        (rig, tab)
+    }
+
+    #[test]
+    fn goes_with_the_page_of_its_document_and_is_read_anew_when_that_comes_again() {
+        covers!("FS-044", "FS-005", "FS-205", "SEC-061");
+        let (mut rig, tab) = two_pages();
+        for steps in ["0", "0/orders", "11", "11/orders"] {
+            rig.load(tab, steps);
+        }
+        let open = &mut rig.front.firestore.collection_mut(tab).unwrap().looks.open;
+        open.extend(["0", "0/orders", "11", "11/orders"].map(node));
+        assert_eq!(rig.listed_at(tab, "11/orders"), "o00 o01 o02");
+        assert!(rig.shows(tab).why_not_all().is_some());
+        rig.wants(tab, "users/z09/orders/o01", "9");
+        rig.deletes_at(tab, "users/ada/orders/o00");
+        rig.forget();
+        rig.read(Reading::PreviousInTab(tab));
+        assert_eq!(rig.sent(), 0);
+        // What is below the page that stays is as it was, and nothing speaks for what went.
+        assert_eq!(rig.listed_at(tab, "0/orders"), "(o00) o01 o02");
+        assert_eq!(rig.listed_at(tab, "11/orders"), "not loaded");
+        assert!(rig.is_open(tab, "0/orders") && !rig.is_open(tab, "11/orders"));
+        assert!(rig.shows(tab).why_not_all().is_none());
+        // It is changed while it is out, and a document that comes before it moves its place.
+        rig.makes(tab, "users", "z01-new");
+        rig.read(Reading::OpenInNewTab(rig.root().at("users/z09")));
+        let beside = rig.front.workspace.focused_tab().unwrap().id();
+        rig.wants(beside, "users/z09", "7");
+        rig.forget();
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.sent(), 1, "what was below is not asked for by itself");
+        let row = rig.shows(tab).rows().get(12).unwrap().clone();
+        assert_eq!(row.id, "z09");
+        assert!(matches!(row.fields.get("n"), Some(Value::Integer(7))));
+        for steps in ["11", "12", "12/orders"] {
+            assert_eq!(rig.listed_at(tab, steps), "not loaded", "{steps}");
+        }
+        rig.load(tab, "12");
+        rig.load(tab, "12/orders");
+        assert_eq!(rig.listed_at(tab, "12/orders"), "o00 o01 o02");
+        assert_eq!(rig.n_at(tab, "12/orders", 1), 9, "the user's own change");
+        assert_eq!(rig.listed_at(tab, "0/orders"), "(o00) o01 o02");
+    }
+
+    #[test]
+    fn is_not_loaded_on_for_a_page_that_was_taken_out() {
+        covers!("FS-044", "FS-140");
+        let (mut rig, tab) = two_pages();
+        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("11"), 100)));
+        rig.spawner.run_until_stalled();
+        rig.front.follow();
+        assert!(rig.shows(tab).expansion().is_some());
+        let sent = rig.sent();
+        rig.read(Reading::PreviousInTab(tab));
+        assert!(rig.shows(tab).expansion().is_none());
+        assert!(!rig.shows(tab).is_loading_below());
+        assert_eq!(rig.sent(), sent);
+        // One of a page that stays goes on.
+        rig.read(Reading::MoreInTab(tab));
+        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        rig.read(Reading::PreviousInTab(tab));
+        assert!(rig.told().contains("is loaded and expanded"));
+        assert_eq!(rig.listed_at(tab, "0/orders"), "o00 o01 o02");
+    }
+
+    #[test]
+    fn is_read_again_where_a_page_on_its_way_can_hold_it_as_it_was() {
+        covers!("FS-205");
+        let landed = |rig: &Rig, database: &str, now| {
+            let path = "users/ada/orders/o01";
+            let mut spot = rig.root().at(path);
+            spot.database = database.to_owned();
+            Landed {
+                to: rig.front.firestore.leads[&spot.connection].clone(),
+                this: DatabaseName::new("demo-project", database).unwrap(),
+                path: DocumentPath::from_text(path).unwrap(),
+                spot,
+                now,
+            }
+        };
+        // In another database it is another document.
+        for (database, is_this) in [("other", false), ("(default)", true)] {
+            let (mut rig, tab) = ada(3);
+            rig.load(tab, "0");
+            rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+            rig.spawner.run_until_stalled();
+            rig.forget();
+            let again = landed(&rig, database, Now::Read);
+            rig.front.firestore.land(again);
+            rig.settle();
+            assert_eq!(rig.sent(), usize::from(is_this), "{database}");
+            // Where that is refused, the tab says so.
+            let unread = landed(&rig, database, Now::Unread);
+            rig.front.firestore.land(unread);
+            let says = rig.shows(tab).not_refreshed().is_some();
+            assert_eq!(says, is_this, "{database}");
+        }
     }
 
     #[test]

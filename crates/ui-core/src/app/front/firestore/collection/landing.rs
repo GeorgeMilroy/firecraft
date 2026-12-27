@@ -103,7 +103,9 @@ impl Collection {
     pub(in crate::app::front::firestore) fn knows(&self, spot: &Spot, path: &DocumentPath) -> bool {
         self.row_with(spot).is_some()
             || (self.read && self.place_for(spot, path).is_some())
-            || spot.path().is_some_and(|path| self.below.knows(path))
+            || self
+                .path_here(spot)
+                .is_some_and(|path| self.below.knows(path))
     }
 
     /// The document at `spot` is `now`, or is not there any more: the version that was written at
@@ -115,9 +117,9 @@ impl Collection {
         now: Option<&Arc<Version>>,
         was: Option<Timestamp>,
     ) {
-        let here =
-            |of: &Spot| of.connection == self.spot.connection && of.database == self.spot.database;
-        if here(spot) && self.below.landed(spot, path, now.map(|now| &**now), was) {
+        if self.path_here(spot).is_some()
+            && self.below.landed(spot, path, now.map(|now| &**now), was)
+        {
             self.redraw_tree();
         }
         let at = self.row_with(spot);
@@ -161,16 +163,31 @@ impl Collection {
             && (of_group || above == Some(&self.spot))
     }
 
+    /// The path of `spot`, when it is in the database of this collection.
+    fn path_here<'a>(&self, spot: &'a Spot) -> Option<&'a str> {
+        let here = spot.connection == self.spot.connection && spot.database == self.spot.database;
+        spot.path().filter(|_| here)
+    }
+
     /// Whether the document at `spot`, which is not shown, can come with a page that was, or is to
-    /// be, read before it was changed.
+    /// be, read before it was changed: one of this collection, or one below its documents.
     pub(in crate::app::front::firestore) fn awaits(&self, spot: &Spot) -> bool {
+        self.awaits_in_page(spot) || self.awaits_below(spot)
+    }
+
+    fn awaits_in_page(&self, spot: &Spot) -> bool {
         self.may_hold(spot) && (self.running.is_some() || self.shown.remembers())
+    }
+
+    fn awaits_below(&self, spot: &Spot) -> bool {
+        self.path_here(spot)
+            .is_some_and(|path| self.below.awaits(path))
     }
 
     /// The document at `spot` was changed, and what it is now could not be read: the pages that
     /// follow are read as it is now, and what is shown of it says that it is from before.
     pub(in crate::app::front::firestore) fn lost(&mut self, spot: &Spot, path: &DocumentPath) {
-        if self.knows(spot, path) {
+        if self.knows(spot, path) || self.awaits_below(spot) {
             let _ = self
                 .not_refreshed
                 .get_or_insert_with(Halted::change_not_read);
@@ -178,7 +195,7 @@ impl Collection {
                 coming.unheard = true;
             }
         }
-        if !self.awaits(spot) {
+        if !self.awaits_in_page(spot) {
             return;
         }
         if let Some(coming) = &mut self.coming {

@@ -1443,8 +1443,14 @@ impl Collection {
         self.retain_selected(|at| at < whole);
         self.current = self.current.filter(|at| *at < whole);
         let gone = |step: &TreeStep| matches!(step, TreeStep::Row(at) if *at >= whole);
-        let stays = |path: &NodePath| !path.0.first().is_some_and(gone);
-        self.looks.open.retain(stays);
+        let is_gone = |path: &NodePath| path.0.first().is_some_and(gone);
+        self.looks.open.retain(|path| !is_gone(path));
+        // What the tree loaded below them goes too: they come again at other places, and what was
+        // changed there meanwhile is read then.
+        self.expanding = self.expanding.take().filter(|it| !is_gone(it.root()));
+        if self.below.forget(is_gone) {
+            self.redraw_tree();
+        }
         self.looks.json.prepared = Prepared::default();
         self.looks.json.matches.clear();
         self.written = None;

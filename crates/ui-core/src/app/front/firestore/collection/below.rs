@@ -558,6 +558,23 @@ impl Below {
         changed
     }
 
+    /// Whether a page that is on its way can bring the document at `path` as it was before now.
+    pub(super) fn awaits(&self, path: &str) -> bool {
+        let above = path.rsplit_once('/').map(|(above, _)| above);
+        above.is_some_and(|above| self.is_loading(above))
+    }
+
+    /// Lets go of everything below the nodes that `are_gone`, and of what is on its way for it.
+    /// Whether there was anything.
+    pub(super) fn forget(&mut self, are_gone: impl Fn(&NodePath) -> bool) -> bool {
+        let before = self.branches.len();
+        self.branches.retain(|_, branch| !are_gone(&branch.node));
+        let branches = &self.branches;
+        self.awaited.retain(|path| branches.contains_key(path));
+        self.asking.retain(|path| branches.contains_key(path));
+        before != self.branches.len()
+    }
+
     /// The rows of the collection stand at other places now.
     pub(super) fn renumber(&mut self, to: impl Fn(usize) -> usize) {
         for branch in self.branches.values_mut() {

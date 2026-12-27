@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::below::{deep, expand, on, tree};
 use crate::changing::{act, select_to, undo};
-use crate::editing::{held, select};
+use crate::editing::{held, is_unsaved, select};
 use crate::firestore::{DEFAULT, menu_of};
 use crate::meaning::deletions;
 use crate::rig::{PROJECT, Rig, window};
@@ -246,6 +246,53 @@ fn a_document_that_is_not_there_any_more_is_left_out() {
     rig.click(&mut stage, "Button", "Delete 2 documents");
     assert_eq!(rig.network.commits(), before + 1);
     assert!(held(&rig, "users/ada/orders/o-03").is_none() && held(&rig, "users/berto").is_none());
+}
+
+#[test]
+fn what_is_of_a_page_that_is_taken_out_is_neither_selected_nor_edited() {
+    covers!(UI: "UX-218", "UX-211", "UX-365", "FS-044");
+    let rig = deep();
+    rig.network.firestore(|firestore| {
+        for number in 1..=5 {
+            let fields = json!({"n": {"integerValue": "1"}});
+            firestore.put(DEFAULT, &format!("users/zoe-{number}"), fields);
+        }
+        let fields = json!({"total": {"integerValue": "5"}});
+        firestore.put(DEFAULT, "users/zoe-5/bills/b-1", fields);
+    });
+    let mut stage = tree(&rig);
+    rig.click(&mut stage, "Button", "Load more");
+    expand(&rig, &mut stage, "zoe-5");
+    rig.click(&mut stage, "Button", ACROSS);
+    select(&rig, &mut stage, "ada");
+    add(&rig, &mut stage, "b-1");
+    let deletes = "Delete document at each of 2 selected paths…";
+    assert_eq!(deletions(&rig, &mut stage), [deletes]);
+    // What is typed in a value below a document of the page is kept, and says where it is.
+    on(&rig, &mut stage, "total", "enter");
+    stage.press("ctrl-a");
+    stage.enter("77");
+    rig.settle(&mut stage);
+    // The first press leaves the cell.
+    select(&rig, &mut stage, "ada");
+    select(&rig, &mut stage, "ada");
+    add(&rig, &mut stage, "b-1");
+    assert_eq!(selected(&mut stage), ["ada", "b-1"]);
+    rig.click(&mut stage, "Button", "Previous");
+    assert!(!has(&mut stage, "GridCell", "b-1"));
+    assert_eq!(selected(&mut stage), ["ada"]);
+    assert_eq!(deletions(&rig, &mut stage), ["Delete the document ada…"]);
+    assert!(is_unsaved(&mut stage, "users"));
+    // The page comes again without what was selected in it, and what is below it is not read.
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Button", "Load more");
+    assert_eq!(rig.network.sent().len(), 1);
+    assert_eq!(selected(&mut stage), ["ada"]);
+    expand(&rig, &mut stage, "zoe-5");
+    assert!(has(&mut stage, "GridCell", "b-1"));
+    assert_eq!(selected(&mut stage), ["ada"]);
+    assert!(is_unsaved(&mut stage, "users"));
+    assert_eq!(rig.network.commits(), 0);
 }
 
 #[test]

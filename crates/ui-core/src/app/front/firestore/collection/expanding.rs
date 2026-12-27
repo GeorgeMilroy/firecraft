@@ -67,6 +67,10 @@ pub(super) struct Expanding {
 }
 
 impl Expanding {
+    pub(super) const fn root(&self) -> &NodePath {
+        &self.root
+    }
+
     /// How many requests are known to be needed.
     fn needs(&self) -> usize {
         self.due.len()

@@ -1,6 +1,6 @@
 //! Values edited in their cells of the table.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use firecraft_gui::app::AppView;
@@ -564,6 +564,42 @@ fn each_cell_says_its_type_and_what_is_missing_is_told_apart() {
         }
     }
     pictures(&rig, &mut stage, "cells-of-many-types", true);
+}
+
+/// The longest line from left to right in `shape`.
+fn longest(shape: &BTreeSet<(u32, u32)>) -> u32 {
+    let mut runs: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    for &(x, y) in shape {
+        let before = x.checked_sub(1).and_then(|before| runs.get(&(before, y)));
+        let run = before.map_or(1, |run| run.saturating_add(1));
+        runs.insert((x, y), run);
+    }
+    runs.into_values().max().unwrap_or_default()
+}
+
+/// The label of the empty string has its edge in the details too, and a string with the same text
+/// has none.
+#[test]
+fn the_details_tell_an_empty_string_from_its_label() {
+    covers!(UI: "UX-102");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        for (id, text) in [("a", ""), ("b", "\"\"")] {
+            let fields = json!({"v": {"stringValue": text}});
+            firestore.put(DEFAULT, &format!("empty/{id}"), fields);
+        }
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "empty");
+    rig.click(&mut stage, "Button", "Details");
+    let mut lines = |id: &str| {
+        rig.click(&mut stage, "GridCell", id);
+        let field = stage.node("Label", "v");
+        assert_eq!(field.value, "\"\"", "{id}");
+        longest(&shape(&stage.picture(), &field))
+    };
+    let [empty, words] = ["a", "b"].map(&mut lines);
+    assert!(empty > 16 && words < 12, "{empty} and {words}");
 }
 
 /// The list takes the height of the first card for all of them.

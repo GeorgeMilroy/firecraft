@@ -1447,6 +1447,9 @@ pub(super) fn fields_of(row: &DataRow, show: &Showing) -> (Vec<Field>, Vec<Optio
                 Value::Array(_) | Value::Map(_) => {
                     Field::json(label, type_name(kind), value_text(value, &show.this))
                 }
+                Value::String(_) if shown.stand_in => {
+                    Field::new(label, type_name(kind), shown.text, Color::Null).label()
+                }
                 _ if shown.stand_in => Field::new(label, type_name(kind), shown.text, Color::Null),
                 _ => Field::new(label, type_name(kind), shown.text, color_of(kind)),
             };

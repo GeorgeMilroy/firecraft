@@ -20,7 +20,7 @@ use super::choice::{Choice, Item};
 use super::field::{self, Breaks, TextField};
 use super::inview::{self, Column, Piece};
 use super::scroll::ScrollArea;
-use super::table::frame_around;
+use super::table::{frame_around, label_edge};
 use super::tooltip::{Tip, attach};
 use super::value::{Value, json};
 use crate::icons::{DataIcon, Draw as _, Icon};
@@ -86,6 +86,8 @@ pub struct Field {
     name: SharedString,
     kind: SharedString,
     text: SharedString,
+    /// The text is a label that stands for an empty value.
+    is_label: bool,
     value: Option<Value>,
     link: Option<SharedString>,
     /// Why the link cannot be opened.
@@ -121,6 +123,7 @@ impl Field {
             name: name.into(),
             kind: kind.into(),
             text: text.into(),
+            is_label: false,
             value: Some(value),
             link: None,
             closed: None,
@@ -140,11 +143,21 @@ impl Field {
             name: name.into(),
             kind: kind.into(),
             text: text.into(),
+            is_label: false,
             value: None,
             link: None,
             closed: None,
             about: None,
             approximate: false,
+        }
+    }
+
+    /// The text is a label that stands for an empty value, and has the edge of one in a table.
+    #[must_use]
+    pub fn label(self) -> Self {
+        Self {
+            is_label: true,
+            ..self
         }
     }
 
@@ -254,6 +267,7 @@ impl Field {
                     .text_color(self.value.map_or(c.text, |value| value.ink(&c)))
                     .when(self.value == Some(Value::Null), Styled::italic)
                     .map(|el| match self.value {
+                        Some(_) if self.is_label => el.child(label_edge(inert(&self.text), theme)),
                         Some(_) => el.child(div().relative().child(inert_lines(&self.text))),
                         None => el.child(div().relative().child(json(&self.text, theme))),
                     }),

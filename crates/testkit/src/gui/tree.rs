@@ -252,6 +252,11 @@ impl Tree {
     /// (UX-124). The window, `width` by `height`, has to be so high that no page of it scrolls.
     /// What a table, a tree or a bar of tabs scrolls is in part out of view by design, and a menu
     /// or a dialog lies over the rest.
+    ///
+    /// It does not see all that is cut off: nothing is looked for in a table, a tree, a bar of
+    /// tabs, a document or a panel at the side, whose content scrolls, and a text that is
+    /// shortened within its own label is not told, since the label itself is whole. The pictures
+    /// show those.
     #[must_use]
     pub fn misplaced(&self, width: f32, height: f32) -> Vec<String> {
         let nodes: BTreeMap<&str, &Node> = self

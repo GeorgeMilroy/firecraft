@@ -246,6 +246,11 @@ fn a_command_that_no_row_names_is_told() {
         unnamed(&[delete], ["firestore.queries.delete"]),
         Vec::<&str>::new()
     );
+    // What does more than read what is saved is let through only where it belongs.
+    let asks = ["connections.test", "connections.detect_gcloud"];
+    assert_eq!(unnamed(&[Action::ZoomIn], asks), asks);
+    assert_eq!(unnamed(&[Action::NewTab], asks), [asks[1]]);
+    assert_eq!(unnamed(&[Action::AddConnection], asks), Vec::<&str>::new());
     let registry = registry();
     for (id, why) in BY_ITSELF {
         assert!(registry.spec(id).is_some() && !why.is_empty(), "{id}");

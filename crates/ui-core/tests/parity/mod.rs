@@ -510,13 +510,48 @@ pub fn unnamed<'a>(actions: &[Action], sent: impl IntoIterator<Item = &'a str>) 
         .chain(SAVES_FIRST.iter().copied().filter(|_| saves_first))
         .collect();
     let by_itself: BTreeSet<&str> = BY_ITSELF.iter().map(|(id, _)| *id).collect();
+    let follows = |id: &str| actions.iter().any(|action| may_follow(id, action));
     sent.into_iter()
-        .filter(|id| !named.contains(id) && !by_itself.contains(id))
+        .filter(|id| !named.contains(id) && !(by_itself.contains(id) && follows(id)))
         .collect()
 }
 
-/// What the interface sends without being asked for it, whatever the user does meanwhile: all of it
-/// reads what is saved on this device, but for two.
+/// Whether the interface may send `id` by itself after `action`. What only reads what is saved may
+/// follow any; a command that starts a program or asks a server follows only what it is there for.
+fn may_follow(id: &str, action: &Action) -> bool {
+    match id {
+        // Another connection comes in front with a tab, or with one that was added.
+        "connections.test" => {
+            matches!(of_actions(action), InterfaceOnly(TABS))
+                || matches!(
+                    action,
+                    Action::Firestore(_)
+                        | Action::RemoveConnection(_)
+                        | Action::AddConnection
+                        | Action::AddWith(_)
+                        | Action::AddFoundEmulator(_)
+                )
+        }
+        // The saved data opened and holds nothing, or a connection is added.
+        "connections.detect_gcloud" => matches!(
+            action,
+            Action::AddConnection
+                | Action::AddWith(_)
+                | Action::AddFound(_)
+                | Action::TryStoreAgain
+                | Action::TakeStoreOver
+        ),
+        _ => true,
+    }
+}
+
+/// What the interface sends without being asked for it. Most of it reads what is saved on this
+/// device, whatever the user does meanwhile, and does no more. Three do more:
+///
+/// - `connections.test` and `connections.detect_gcloud` are let through only after the actions that
+///   [`may_follow`] names. One that is sent wrongly after one of these is not noticed.
+/// - `workspace_session.save` comes a moment after any change of the tabs, so also after whatever
+///   the user does next. One that is sent wrongly is not noticed here.
 pub const BY_ITSELF: &[(&str, &str)] = &[
     (
         "activity.get",

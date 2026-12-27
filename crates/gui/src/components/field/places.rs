@@ -5,6 +5,7 @@ use std::cell::{OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
+use firecraft_model::outside::ELLIPSIS;
 use firecraft_ui_core::data_views::json::Hint;
 use gpui::SharedString;
 
@@ -12,6 +13,8 @@ use super::rows::{columns_of, count, parts};
 
 /// For how many widths the rows are kept: the layout asks for more than one in a frame.
 const WIDTHS: usize = 2;
+/// The most characters that stand behind a line: a line may hold thousands of values.
+const SAID: usize = 1_000;
 
 /// The rows of the lines at one width.
 struct Rows {
@@ -25,6 +28,8 @@ struct Rows {
 pub(super) struct Places {
     /// Where each line begins.
     starts: OnceCell<Vec<usize>>,
+    /// How long the longest line is.
+    longest: OnceCell<usize>,
     rows: RefCell<Vec<Rows>>,
 }
 
@@ -47,29 +52,44 @@ pub(super) fn hints_of(hints: &[Hint], line: usize) -> &[Hint] {
     hints.get(from..to).unwrap_or_default()
 }
 
-/// What stands behind the line that has `hints`.
+/// What stands behind the line that has `hints`, as far as anybody reads it there.
 pub(super) fn said(hints: &[Hint]) -> Option<String> {
-    let said: Vec<&str> = hints.iter().map(|hint| hint.said.as_str()).collect();
-    (!said.is_empty()).then(|| said.join(", "))
+    let (first, others) = hints.split_first()?;
+    let mut said = first.said.clone();
+    for hint in others {
+        if said.len() > SAID.saturating_mul(4) {
+            break;
+        }
+        said.push_str(", ");
+        said.push_str(&hint.said);
+    }
+    if let Some((end, _)) = said.char_indices().nth(SAID) {
+        said.truncate(end);
+        said.push(ELLIPSIS);
+    }
+    Some(said)
 }
 
-/// Whether what stands behind a line has a row of its own, below it.
-pub(super) fn is_below(line: &str, hint: Option<&str>, columns: Option<usize>) -> bool {
+/// Whether what stands behind a line, whose last row is `last`, has a row of its own below it.
+pub(super) fn is_below(last: &str, hint: Option<&str>, columns: Option<usize>) -> bool {
     /// What is between the two.
     const BETWEEN: usize = 2;
     let Some((hint, columns)) = hint.zip(columns) else {
         return false;
     };
-    let last = parts(line, Some(columns), |c| c).last().copied();
-    let last = last.and_then(|last| line.get(last.from..last.to));
-    let taken = columns_of(last.unwrap_or_default()).saturating_add(BETWEEN);
+    let taken = columns_of(last).saturating_add(BETWEEN);
     taken.saturating_add(columns_of(hint)) > columns
 }
 
 /// How many rows `line` takes with the `hints` of it.
 fn rows_of(line: &str, hints: &[Hint], columns: usize) -> usize {
-    let below = !hints.is_empty() && is_below(line, said(hints).as_deref(), Some(columns));
-    count(line, Some(columns)).saturating_add(usize::from(below))
+    let Some(hint) = said(hints) else {
+        return count(line, Some(columns));
+    };
+    let parts = parts(line, Some(columns), |c| c);
+    let last = parts.last().and_then(|last| line.get(last.from..last.to));
+    let below = is_below(last.unwrap_or_default(), Some(&hint), Some(columns));
+    parts.len().saturating_add(usize::from(below))
 }
 
 impl Places {
@@ -80,6 +100,20 @@ impl Places {
     /// How many lines there are.
     pub fn lines(&self, text: &str) -> usize {
         self.starts(text).len()
+    }
+
+    /// How many bytes the longest line has.
+    pub fn longest(&self, text: &str) -> usize {
+        *self.longest.get_or_init(|| {
+            let starts = self.starts(text);
+            let ends = starts.iter().skip(1).copied();
+            let ends = ends.chain([text.len().saturating_add(1)]);
+            let lengths = starts
+                .iter()
+                .zip(ends)
+                .map(|(start, end)| end.saturating_sub(*start));
+            lengths.max().unwrap_or_default().saturating_sub(1)
+        })
     }
 
     /// The number of the line that the place `at` is in.
@@ -172,6 +206,7 @@ impl Places {
     /// In the place of `range` in the text, `new` bytes stand now, which makes it `text`. The
     /// `hints` of the lines that were changed go, and the others move with their lines.
     pub fn splice(&mut self, text: &str, range: &Range<usize>, new: usize, hints: &mut Vec<Hint>) {
+        self.longest.take();
         let Some(starts) = self.starts.get_mut() else {
             return;
         };
@@ -269,7 +304,7 @@ mod tests {
                 let mut text = begun.to_owned();
                 let mut hints = vec![hint(1, "the hint of a line"), hint(4, "the last")];
                 let mut places = Places::default();
-                places.lines(&text);
+                places.longest(&text);
                 for width in widths {
                     places.count(&text, &hints, Some(*width));
                 }
@@ -293,6 +328,8 @@ mod tests {
                         assert!(row < next, "{case}");
                     }
                 }
+                let longest = text.split('\n').map(str::len).max();
+                assert_eq!(Some(places.longest(&text)), longest, "{case}");
                 for at in 0..=text.len() {
                     let line = places.line_at(&text, at);
                     assert!(line < places.lines(&text));
@@ -300,6 +337,19 @@ mod tests {
                     assert!(place.start <= at && at <= place.end, "{case} {at}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn what_stands_behind_a_line_ends_where_nobody_reads_on() {
+        covers!(UI: "FS-220");
+        let of = |count: usize| super::said(&vec![hint(0, "äb"); count]);
+        assert_eq!(of(0), None);
+        assert_eq!(of(2).as_deref(), Some("äb, äb"));
+        for count in [252, 100_000] {
+            let said = of(count).expect("there is something");
+            assert_eq!(said.chars().count(), super::SAID.saturating_add(1));
+            assert!(said.ends_with('…'));
         }
     }
 

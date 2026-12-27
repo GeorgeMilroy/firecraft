@@ -34,6 +34,7 @@ use gpui::{
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 
 use self::code::Code;
+pub(crate) use self::code::LONGEST_ROW;
 use super::button::{Button, Height};
 use super::form::Label;
 use super::popup;

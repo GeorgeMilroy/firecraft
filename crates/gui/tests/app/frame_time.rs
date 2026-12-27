@@ -35,7 +35,7 @@ use crate::firestore::{DEFAULT, collection, stocked};
 use crate::pictures::first;
 use crate::rig::Rig;
 use crate::say::{has, says};
-use crate::typed_json::with_flags;
+use crate::typed_json::{in_one_line, paste, with_flags};
 
 const PAGE: usize = 1_000;
 const PAGES: usize = if cfg!(debug_assertions) { 2 } else { 100 };
@@ -265,6 +265,38 @@ fn moves(count: usize) -> Duration {
         figures(&format!("{key} in {count} lines"), times.collect())
     };
     of("left").max(of("up"))
+}
+
+/// How long a key takes at the end of `size` bytes of JSON in one line, and how long a move of the
+/// caret does: the quickest of a few, because what else the machine does only adds to the time.
+fn in_one_row(size: usize, times: usize) -> Duration {
+    let rig = stocked();
+    let mut stage = with_flags(&rig, 3);
+    paste(&mut stage, &in_one_line(size));
+    let mut of = |act: &dyn Fn(&mut Stage<AppView>)| {
+        let once = (0..times).map(|_| {
+            let start = Instant::now();
+            act(&mut stage);
+            start.elapsed()
+        });
+        once.min().expect("it is done at least once")
+    };
+    let took = of(&|stage| stage.enter(" ")).max(of(&|stage| stage.hold("left")));
+    println!("one line of {size} bytes: {took:?}");
+    took
+}
+
+/// JSON without line breaks, as it is pasted, is one line. What is drawn of it is walked through
+/// once: when each cut looked through all pieces, ten times the text took a hundred times as long.
+#[test]
+fn frame_time_of_json_in_one_long_line_grows_no_faster_than_the_line() {
+    covers!(UI: "UX-112", "UX-216");
+    let short = in_one_row(10_000, 9);
+    let once = in_one_row(100_000, 1);
+    // It is not measured again and again when it stands still.
+    let is_as_fast = once < short * 15
+        || (once < short * 60 && (0..AGAIN).any(|_| in_one_row(100_000, 5) < short * 15));
+    assert!(is_as_fast, "{once:?} for 100 KB, {short:?} for 10 KB");
 }
 
 /// Where the caret goes is found without a look at the whole text.

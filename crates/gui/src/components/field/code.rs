@@ -5,10 +5,17 @@
 //!
 //! Long lines go on in the next row when that is asked for (UX-216), and behind a line stands
 //! what its values say, where they need it (FS-220). Neither is a part of the text.
+//!
+//! The toolkit shapes a row as a whole, so that a line of a megabyte in one row, as JSON without
+//! line breaks is, would take it a second for each frame. With a line longer than
+//! [`LONGEST_ROW`] long lines therefore go on in the next row in any case, and what is worked
+//! out for the whole of a long line is kept until the text is another.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
-use firecraft_ui_core::data_views::json::{Hint, Markers, Piece, lex_line};
+use firecraft_ui_core::data_views::json::{Hint, Markers, Piece, Token, lex_line};
 use gpui::prelude::*;
 use gpui::{
     App, AvailableSpace, Bounds, Context, Element, ElementId, ElementInputHandler, Entity,
@@ -19,7 +26,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::places::{Places, Told, hints_of, is_below, said};
-use super::rows::{count, parts};
+use super::rows::{Part, parts};
 use super::{Edit, TextField, ends_line, field_is_dragged, follow_pointer};
 use crate::components::reveal;
 use crate::components::value::Value as Color;
@@ -45,6 +52,12 @@ const LEAST: usize = 6;
 const LEAST_OF_PROSE: usize = 3;
 /// What a line in braces is indented by further.
 const STEP: &str = "  ";
+/// The longest line that is drawn in one row, in bytes.
+pub(crate) const LONGEST_ROW: usize = 16_384;
+/// Of a line that is longer than this, how it is drawn is kept from frame to frame.
+const KEPT_LINE: usize = 1_024;
+/// How many such lines are kept: more than a window shows, and few enough to look through.
+const KEPT_LINES: usize = 64;
 
 pub(super) fn install(cx: &mut App) {
     const ANY: Option<&str> = Some("CodeField");
@@ -83,6 +96,8 @@ pub(super) struct Code {
     /// What stands behind lines, in their order.
     hints: Vec<Hint>,
     places: Places,
+    /// The long lines that were drawn, with their numbers.
+    laid: RefCell<Vec<(usize, Rc<Laid>)>>,
     told: Told,
     /// The rows that were drawn last, with the number of the first.
     drawn: (usize, Vec<ShapedLine>),
@@ -110,6 +125,48 @@ struct Drawn<'a> {
     text: &'a str,
     /// What stands behind it.
     hint: Option<String>,
+}
+
+/// How a line is drawn in rows of so many columns.
+struct Laid {
+    columns: Option<usize>,
+    /// What is drawn of it.
+    text: String,
+    parts: Vec<Part>,
+    /// The pieces of `text`, in their order.
+    tokens: Vec<Token>,
+}
+
+impl Laid {
+    fn last(&self) -> usize {
+        self.parts.len().saturating_sub(1)
+    }
+
+    /// Where the row `at` ends in what is drawn.
+    fn end(&self, at: usize) -> usize {
+        let next = self.parts.get(at.saturating_add(1));
+        next.map_or(self.text.len(), |next| next.drawn)
+    }
+
+    /// The row that `place` is in, which counts as `of` says.
+    fn row_at(&self, place: usize, of: impl Fn(&Part) -> usize) -> usize {
+        let after = self.parts.partition_point(|part| of(part) <= place);
+        after.saturating_sub(1)
+    }
+
+    /// The inks of what is drawn from `from` to `to`, by their places from there on.
+    fn inks(&self, from: usize, to: usize, colors: &Colors) -> Vec<(Range<usize>, Hsla)> {
+        let first = self.tokens.partition_point(|token| token.range.end <= from);
+        let tokens = self.tokens.iter().skip(first);
+        let tokens = tokens.take_while(|token| token.range.start < to);
+        let within = |at: usize| at.clamp(from, to).saturating_sub(from);
+        tokens
+            .map(|token| {
+                let range = within(token.range.start)..within(token.range.end);
+                (range, ink_of(token.piece, colors))
+            })
+            .collect()
+    }
 }
 
 /// Whether a place in JSON is in a string, read from what stands before it.
@@ -229,6 +286,17 @@ impl TextField {
         }
     }
 
+    /// Whether a line is so long that long lines go on in the next row in any case.
+    #[must_use]
+    pub fn must_wrap(&self) -> bool {
+        let code = self.code.as_ref();
+        code.is_some_and(|code| code.places.longest(&self.text) > LONGEST_ROW)
+    }
+
+    fn wraps(&self) -> bool {
+        self.code.as_ref().is_some_and(|code| code.wrap) || self.must_wrap()
+    }
+
     /// What stands behind the lines, in their order.
     pub fn set_hints(&mut self, hints: Vec<Hint>, cx: &mut Context<Self>) {
         if let Some(code) = &mut self.code
@@ -266,6 +334,7 @@ impl TextField {
     pub(super) fn forget_places(&mut self) {
         if let Some(code) = &mut self.code {
             code.places.forget();
+            code.laid.get_mut().clear();
             code.told.forget();
         }
     }
@@ -277,6 +346,7 @@ impl TextField {
             return;
         };
         code.told.forget();
+        code.laid.get_mut().clear();
         code.places.splice(&self.text, range, new, &mut code.hints);
         code.wrong = code.wrong.and_then(|at| {
             if at < range.start {
@@ -330,6 +400,33 @@ impl TextField {
         })
     }
 
+    /// How the line `number` is drawn, which is `line`.
+    fn laid(&self, number: usize, line: &str, columns: Option<usize>) -> Rc<Laid> {
+        let held = self.code.as_ref().map(|code| &code.laid);
+        let is = |laid: &(usize, Rc<Laid>)| laid.0 == number && laid.1.columns == columns;
+        if let Some(held) = held
+            && let Some((_, laid)) = held.borrow().iter().find(|laid| is(laid))
+        {
+            return Rc::clone(laid);
+        }
+        let text: String = line.chars().map(|c| self.shown_char(c)).collect();
+        let markers = self.code.as_ref().and_then(|code| code.markers.as_ref());
+        let laid = Rc::new(Laid {
+            columns,
+            parts: parts(line, columns, |c| self.shown_char(c)),
+            tokens: markers.map_or_else(Vec::new, |markers| lex_line(&text, markers)),
+            text,
+        });
+        if let Some(held) = held.filter(|_| line.len() > KEPT_LINE) {
+            let mut held = held.borrow_mut();
+            if held.len() >= KEPT_LINES {
+                held.remove(0);
+            }
+            held.push((number, Rc::clone(&laid)));
+        }
+        laid
+    }
+
     /// How many rows the whole takes.
     fn row_count(&self, columns: Option<usize>) -> usize {
         self.code.as_ref().map_or(1, |code| {
@@ -339,7 +436,7 @@ impl TextField {
 
     fn columns(&self) -> Option<usize> {
         let code = self.code.as_ref()?;
-        code.columns.filter(|_| code.wrap)
+        code.columns.filter(|_| self.wraps())
     }
 
     fn hints(&self) -> &[Hint] {
@@ -349,29 +446,36 @@ impl TextField {
             .unwrap_or_default()
     }
 
-    /// The rows of the line `line`.
-    fn rows_of(&self, line: usize, columns: Option<usize>) -> Vec<Row> {
-        let Some(line) = self.drawn_line(line, columns) else {
-            return Vec::new();
-        };
-        let hinted = is_below(line.text, line.hint.as_deref(), columns);
-        let parts = parts(line.text, columns, |c| c);
-        let last = parts.len().saturating_sub(1);
-        let rows = parts.iter().enumerate().map(|(at, part)| Row {
+    /// The row of the line `line` that `which` names among the rows of it, of which the first has
+    /// the given number, or the last of them.
+    fn row_of(
+        &self,
+        number: usize,
+        columns: Option<usize>,
+        which: impl FnOnce(&Laid, &Drawn<'_>) -> usize,
+    ) -> Option<Row> {
+        let line = self.drawn_line(number, columns)?;
+        let laid = self.laid(number, line.text, columns);
+        let at = which(&laid, &line).min(laid.last());
+        let part = laid.parts.get(at)?;
+        let last = at == laid.last();
+        let text = line.text.get(part.from..part.to).unwrap_or_default();
+        Some(Row {
             number: line.row.saturating_add(at),
             from: line.place.start.saturating_add(part.from),
             to: line.place.start.saturating_add(part.to),
-            last: at == last,
-            hinted: hinted && at == last,
-        });
-        rows.collect()
+            last,
+            hinted: last && is_below(text, line.hint.as_deref(), columns),
+        })
     }
 
     /// The row that the place `at` in the text is in.
     fn row_with(&self, at: usize, columns: Option<usize>) -> Option<Row> {
         let code = self.code.as_ref()?;
-        let rows = self.rows_of(code.places.line_at(&self.text, at), columns);
-        rows.into_iter().find(|row| at < row.to || row.last)
+        let line = code.places.line_at(&self.text, at);
+        self.row_of(line, columns, |laid, line| {
+            laid.row_at(at.saturating_sub(line.place.start), |part| part.from)
+        })
     }
 
     /// The row `number`, or the one above it when a hint is there, or the last.
@@ -380,9 +484,7 @@ impl TextField {
         let line = code
             .places
             .line_of_row(&self.text, &code.hints, columns, number);
-        let rows = self.rows_of(line, columns);
-        rows.into_iter()
-            .find(|row| number <= row.number || row.last)
+        self.row_of(line, columns, |_, line| number.saturating_sub(line.row))
     }
 
     /// Marks the place `at` in the text as wrong.
@@ -635,34 +737,36 @@ pub(super) struct Prepared {
     hints: Vec<(Point<Pixels>, ShapedLine)>,
 }
 
-/// The runs of a line of `len` bytes: in the inks of its tokens, with what is composed and what
-/// is wrong underlined.
+/// The runs of a row of `len` bytes: in the `inks` of its pieces, which are in their order, with
+/// what is composed and what is wrong underlined. The pieces are walked through once.
 fn runs(
     len: usize,
     inks: &[(Range<usize>, Hsla)],
     lines: [(&Range<usize>, UnderlineStyle); 2],
     plain: &TextRun,
 ) -> Vec<TextRun> {
-    let mut cuts = vec![0, len];
-    let of_lines = lines.iter().map(|(range, _)| *range);
-    for range in inks.iter().map(|(range, _)| range).chain(of_lines) {
-        cuts.extend([range.start.min(len), range.end.min(len)]);
+    let mut runs = Vec::with_capacity(inks.len().saturating_add(1));
+    let mut inks = inks.iter().peekable();
+    let mut at = 0_usize;
+    while at < len {
+        while inks.next_if(|(range, _)| range.end <= at).is_some() {}
+        let edges = |range: &Range<usize>| [range.start, range.end];
+        let ink = inks.peek();
+        let next = ink.map(|(range, _)| edges(range)).into_iter();
+        let next = next.chain(lines.iter().map(|(range, _)| edges(range)));
+        let next = next.flatten().filter(|edge| *edge > at);
+        let to = next.min().unwrap_or(len).min(len);
+        let ink = ink.filter(|(range, _)| range.contains(&at));
+        let under = lines.iter().find(|(range, _)| range.contains(&at));
+        runs.push(TextRun {
+            len: to.saturating_sub(at),
+            color: ink.map_or(plain.color, |(_, ink)| *ink),
+            underline: under.map(|(_, style)| *style),
+            ..plain.clone()
+        });
+        at = to;
     }
-    cuts.sort_unstable();
-    cuts.dedup();
-    cuts.windows(2)
-        .filter_map(|pair| {
-            let &[from, to] = pair else { return None };
-            let ink = inks.iter().find(|(range, _)| range.contains(&from));
-            let under = lines.iter().find(|(range, _)| range.contains(&from));
-            Some(TextRun {
-                len: to.saturating_sub(from),
-                color: ink.map_or(plain.color, |(_, ink)| *ink),
-                underline: under.map(|(_, style)| *style),
-                ..plain.clone()
-            })
-        })
-        .collect()
+    runs
 }
 
 impl Element for Lines {
@@ -689,7 +793,7 @@ impl Element for Lines {
         let least = if prose { LEAST_OF_PROSE } else { LEAST };
         let mut style = Style::default();
         style.size.width = relative(1.0).into();
-        if field.code.as_ref().is_some_and(|code| code.wrap) {
+        if field.wraps() {
             let (entity, theme) = (self.0.clone(), Theme::of(cx));
             let (high, digit) = (f32::from(window.line_height()), digit(window));
             // How many rows it has depends on how wide it is.
@@ -753,7 +857,9 @@ impl Element for Lines {
             window.text_system().shape_line(text, size_of, runs, None)
         };
         let width = f32::from(bounds.size.width);
-        let columns = code.wrap.then(|| columns_in(width, digit(window), &theme));
+        let columns = field
+            .wraps()
+            .then(|| columns_in(width, digit(window), &theme));
         let (head, selected) = (field.head(), field.selected.clone());
         let head_row = field.row_with(head, columns)?;
         // Where the caret is in what is drawn of its row, when that is in view.
@@ -780,11 +886,16 @@ impl Element for Lines {
             if row > last {
                 break;
             }
-            let below = is_below(line, hint.as_deref(), columns);
-            let taken = count(line, columns);
+            let laid = field.laid(index, line, columns);
             // The part of a range of the text that is in this line, as it is drawn.
             let here = |range: &Range<usize>| {
-                let at = |at: usize| field.shown_in(line, at.clamp(from, to).saturating_sub(from));
+                let at = |at: usize| {
+                    let at = at.clamp(from, to).saturating_sub(from);
+                    let part = laid.parts.get(laid.row_at(at, |part| part.from));
+                    let (start, drawn) = part.map_or((0, 0), |part| (part.from, part.drawn));
+                    let row = line.get(start..).unwrap_or_default();
+                    drawn.saturating_add(field.shown_in(row, at.saturating_sub(start)))
+                };
                 at(range.start)..at(range.end)
             };
             let picked = (selected.start <= to && selected.end >= from && !selected.is_empty())
@@ -799,46 +910,47 @@ impl Element for Lines {
                 first_drawn = Some(0);
                 break;
             }
-            let mut text: String = line.chars().map(|c| field.shown_char(c)).collect();
             let marked = field.marked.as_ref().map_or(0..0, here);
+            let whole = laid.text.len();
             let mut wrong = 0..0;
             if let Some(at) = code.wrong.filter(|at| (from..=to).contains(at)) {
                 let end = field.after(at).min(to);
                 wrong = here(&(at..end));
                 if wrong.is_empty() {
                     // Nothing stands there: the end of the line is where something is missing.
-                    wrong = text.len()..text.len().saturating_add(1);
-                    text.push(' ');
+                    wrong = whole..whole.saturating_add(1);
                 }
             }
-            let tokens = code
-                .markers
-                .as_ref()
-                .map(|markers| lex_line(&text, markers));
-            let inks: Vec<_> = tokens
-                .into_iter()
-                .flatten()
-                .map(|token| (token.range, ink_of(token.piece, &c)))
-                .collect();
-            let of_line = parts(line, columns, |c| field.shown_char(c));
-            let caret = (from..=to)
-                .contains(&head)
-                .then(|| here(&(head..head)).start);
-            for (at, part) in of_line.iter().enumerate() {
+            if (from..=to).contains(&head) {
+                let caret = here(&(head..head)).start;
+                let part = laid.parts.get(laid.row_at(caret, |part| part.drawn));
+                let start = part.map_or(0, |part| part.drawn);
+                head_at.get_or_insert(caret.saturating_sub(start));
+            }
+            // Of a long line only the rows in view are looked at.
+            let from_row = first.saturating_sub(row);
+            let to_row = last.saturating_sub(row).min(laid.last());
+            for at in from_row..=to_row {
+                let Some(part) = laid.parts.get(at) else {
+                    break;
+                };
                 let row = row.saturating_add(at);
-                let end = of_line.get(at.saturating_add(1));
-                let is_last = end.is_none();
-                let end = end.map_or(text.len(), |next| next.drawn);
+                let is_last = at == laid.last();
+                let end = laid.end(at);
+                let mut drawn = laid
+                    .text
+                    .get(part.drawn..end)
+                    .unwrap_or_default()
+                    .to_owned();
+                let mut until = end;
+                if is_last && wrong.end > whole {
+                    drawn.push(' ');
+                    until = wrong.end;
+                }
                 let within = |range: &Range<usize>| {
-                    let at = |at: usize| at.clamp(part.drawn, end).saturating_sub(part.drawn);
+                    let at = |at: usize| at.clamp(part.drawn, until).saturating_sub(part.drawn);
                     at(range.start)..at(range.end)
                 };
-                if let Some(caret) = caret.filter(|at| (part.drawn..end).contains(at) || is_last) {
-                    head_at.get_or_insert(caret.saturating_sub(part.drawn));
-                }
-                if row < first || row > last {
-                    continue;
-                }
                 first_drawn.get_or_insert(row);
                 if let Some(picked) = &picked {
                     let breaks = is_last && selected.end > to;
@@ -847,22 +959,20 @@ impl Element for Lines {
                         chosen.push((row, picked, breaks));
                     }
                 }
-                let inks: Vec<_> = inks
-                    .iter()
-                    .map(|(range, ink)| (within(range), *ink))
-                    .filter(|(range, _)| !range.is_empty())
-                    .collect();
+                let inks = laid.inks(part.drawn, end, &c);
                 let (marked, wrong) = (within(&marked), within(&wrong));
                 let marks = [
                     (&marked, under(style.color, theme.hairline)),
                     (&wrong, under(c.danger.into(), theme.mark)),
                 ];
-                let drawn = text.get(part.drawn..end).unwrap_or_default().to_owned();
                 let runs = runs(drawn.len(), &inks, marks, &plain);
                 lines.push(shape(SharedString::from(drawn), &runs));
             }
             if let Some(hint) = hint {
-                let last_row = row.saturating_add(taken).saturating_sub(1);
+                let last_row = row.saturating_add(laid.last());
+                let end = laid.parts.last();
+                let end = end.and_then(|end| line.get(end.from..end.to));
+                let below = is_below(end.unwrap_or_default(), Some(&hint), columns);
                 let at = last_row.saturating_add(usize::from(below));
                 behind.push((at, last_row, inert(&hint)));
                 // Its row is empty for the pointer and for the selection.
@@ -1024,7 +1134,59 @@ impl Element for Lines {
 mod tests {
     use firecraft_testkit::covers;
 
-    use super::taken;
+    use gpui::{FontWeight, Hsla, TextRun, UnderlineStyle, font, hsla, px};
+
+    use super::{runs, taken};
+
+    /// Each byte has the ink of the piece it is in and the line of what it belongs to.
+    #[test]
+    fn a_row_is_cut_where_its_inks_and_its_marks_change() {
+        covers!(UI: "UX-112");
+        let ink = |hue: f32| hsla(hue, 1.0, 0.5, 1.0);
+        let line = |hue: f32| UnderlineStyle {
+            color: Some(ink(hue)),
+            thickness: px(1.0),
+            wavy: false,
+        };
+        let mut face = font("Inter");
+        face.weight = FontWeight::NORMAL;
+        let plain = TextRun {
+            len: 0,
+            font: face,
+            color: ink(0.0),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let inks: Vec<_> = [(1..3, 0.1), (3..4, 0.2), (6..9, 0.3)]
+            .map(|(range, hue)| (range, ink(hue)))
+            .into();
+        for (marked, wrong) in [(0..0, 0..0), (2..7, 0..0), (0..1, 9..11), (2..8, 3..4)] {
+            let found = runs(
+                10,
+                &inks,
+                [(&marked, line(0.6)), (&wrong, line(0.7))],
+                &plain,
+            );
+            assert!(found.iter().all(|run| run.len > 0));
+            let found: Vec<_> = found
+                .iter()
+                .flat_map(|run| std::iter::repeat_n((run.color, run.underline), run.len))
+                .collect();
+            let of = |at: usize| -> (Hsla, Option<UnderlineStyle>) {
+                let ink = inks.iter().find(|(range, _)| range.contains(&at));
+                let under = [(&marked, 0.6), (&wrong, 0.7)];
+                let under = under.iter().find(|(range, _)| range.contains(&at));
+                (
+                    ink.map_or(plain.color, |(_, ink)| *ink),
+                    under.map(|(_, hue)| line(*hue)),
+                )
+            };
+            let wanted: Vec<_> = (0..10).map(of).collect();
+            assert_eq!(found, wanted, "{marked:?} {wrong:?}");
+        }
+        assert!(runs(0, &[], [(&(0..0), line(0.6)), (&(0..0), line(0.7))], &plain).is_empty());
+    }
 
     #[test]
     fn what_is_pasted_into_json_keeps_its_strings() {

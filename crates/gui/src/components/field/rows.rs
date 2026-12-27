@@ -17,11 +17,32 @@ pub(super) struct Part {
     pub drawn: usize,
 }
 
+/// The letters of `line` with their places, as `grapheme_indices` finds them. Of two ASCII
+/// characters that follow each other the first is a letter of its own, unless they end a line
+/// together, so that most of a text is not looked up in the tables of Unicode.
+fn letters(line: &str) -> impl Iterator<Item = (usize, &str)> {
+    let bytes = line.as_bytes();
+    let mut at = 0_usize;
+    std::iter::from_fn(move || {
+        let from = at;
+        let first = bytes.get(from)?;
+        let next = bytes.get(from.saturating_add(1));
+        let is_alone = first.is_ascii() && *first != b'\r' && next.is_none_or(u8::is_ascii);
+        at = if is_alone {
+            from.saturating_add(1)
+        } else {
+            let letter = line.get(from..)?.graphemes(true).next()?;
+            from.saturating_add(letter.len())
+        };
+        Some((from, line.get(from..at)?))
+    })
+}
+
 pub(super) fn columns_of(text: &str) -> usize {
     if text.is_ascii() {
         return text.len();
     }
-    text.graphemes(true).map(wide).sum()
+    letters(text).map(|(_, letter)| wide(letter)).sum()
 }
 
 fn wide(letter: &str) -> usize {
@@ -58,7 +79,7 @@ pub(super) fn parts(line: &str, columns: Option<usize>, shown: impl Fn(char) -> 
     let mut parts = Vec::new();
     let (mut from, mut drawn, mut taken, mut filled) = (0_usize, 0_usize, 0_usize, 0_usize);
     let mut begun = 0_usize;
-    for (at, letter) in line.grapheme_indices(true) {
+    for (at, letter) in letters(line) {
         let width = wide(letter);
         if filled > 0 && filled.saturating_add(width) > columns {
             parts.push(Part {
@@ -85,7 +106,29 @@ pub(super) fn parts(line: &str, columns: Option<usize>, shown: impl Fn(char) -> 
 mod tests {
     use firecraft_testkit::covers;
 
-    use super::{Part, count, parts};
+    use unicode_segmentation::UnicodeSegmentation as _;
+
+    use super::{Part, count, letters, parts};
+
+    #[test]
+    fn the_letters_of_a_line_are_those_of_unicode() {
+        covers!(UI: "UX-216");
+        for line in [
+            "",
+            "a",
+            "abc",
+            "a\r\nb\r",
+            "ae\u{301}b\u{301}",
+            "\u{1f1e6}\u{1f1e7}\u{1f1e8}x",
+            "1\u{fe0f}\u{20e3}2",
+            "\u{1f468}\u{200d}\u{1f469}z\u{200d}y",
+            "\u{600}a\t\u{1}",
+        ] {
+            let found: Vec<_> = letters(line).collect();
+            let wanted: Vec<_> = line.grapheme_indices(true).collect();
+            assert_eq!(found, wanted, "{line:?}");
+        }
+    }
 
     #[test]
     fn a_line_goes_on_in_the_next_row_without_losing_a_character() {

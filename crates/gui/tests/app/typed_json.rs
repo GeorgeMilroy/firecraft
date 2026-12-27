@@ -200,6 +200,93 @@ fn the_address_at_the_caret_is_opened_after_the_question() {
     assert!(!enabled(&mut stage, "Open link…"));
 }
 
+/// Compact JSON of at least `least` bytes, all in one line.
+pub fn in_one_line(least: usize) -> String {
+    let mut text = String::from("{");
+    for number in 0.. {
+        if text.len() >= least {
+            break;
+        }
+        text.push_str(&format!(
+            "\"k{number}\":{{\"a\":{number},\"b\":true,\"s\":\"word\"}},"
+        ));
+    }
+    text.push_str("\"last\":1}");
+    text
+}
+
+/// Pasted, because every typed character is a frame of its own.
+pub fn paste(stage: &mut Stage<AppView>, text: &str) {
+    let node = stage.node("MultilineTextInput", TEXT);
+    let [left, top, ..] = node.bounds.expect("it is drawn");
+    stage.click_at((left + 20.0, top + 12.0));
+    stage.press("secondary-a");
+    stage.set_clipboard(text);
+    stage.press("secondary-v");
+}
+
+/// One row of a megabyte cannot be drawn in time, so that a long line goes on in the next row
+/// whether that was asked for or not. The text stays what it is.
+#[test]
+fn a_line_that_is_too_long_for_one_row_goes_on_in_the_next_in_any_case() {
+    covers!(UI: "UX-216", "UX-112");
+    let rig = stocked();
+    let mut stage = typing(&rig);
+    let height = |stage: &mut Stage<AppView>| stage.node("MultilineTextInput", TEXT).height();
+    let wraps = |stage: &mut Stage<AppView>| {
+        let node = stage.node("Button", "Wrap lines");
+        (node.toggled.as_deref() == Some("True"), node.disabled)
+    };
+    paste(&mut stage, &in_one_line(8_000));
+    let low = height(&mut stage);
+    assert_eq!(wraps(&mut stage), (false, false));
+
+    let text = in_one_line(20_000);
+    paste(&mut stage, &text);
+    assert!(height(&mut stage) > low * 3.0);
+    assert_eq!(wraps(&mut stage), (true, true));
+    assert_says(&mut stage, "A line of this text is longer than 16 KiB");
+    assert_eq!(holds(&mut stage), text);
+    // The caret is typed at where it stands: at the end, a row above it, and in the middle.
+    stage.press("backspace");
+    stage.enter(",\"x\":2}");
+    let typed = format!("{},\"x\":2}}", text.strip_suffix('}').expect("a brace"));
+    assert_eq!(holds(&mut stage), typed);
+    stage.press("up");
+    stage.press("end");
+    stage.press("home");
+    stage.press("right");
+    stage.enter(" ");
+    let spaced = typed.replacen('{', "{ ", 1);
+    assert_eq!(holds(&mut stage), spaced);
+    assert!(!is_invalid(&mut stage));
+    // What is drawn of it follows each key, as a text that is another one is drawn.
+    let typed = first_lines(&mut stage);
+    stage.press("secondary-z");
+    let before = first_lines(&mut stage);
+    assert!(before != typed, "a key is not drawn");
+    stage.press("ctrl-y");
+    assert!(
+        first_lines(&mut stage) == typed,
+        "what is drawn is not the text"
+    );
+
+    // Set out in lines, it is as the user has it again.
+    rig.click(&mut stage, "Button", "Format");
+    assert_eq!(wraps(&mut stage), (false, false));
+}
+
+/// How the beginning of the text is drawn.
+fn first_lines(stage: &mut Stage<AppView>) -> image::RgbaImage {
+    let node = stage.node("MultilineTextInput", TEXT);
+    let [left, top, ..] = node.bounds.expect("it is drawn");
+    let picture = stage.picture();
+    let scale = picture.width() as f32 / 1_280.0;
+    let at = |place: f32| ((place + 12.0) * scale).round() as u32;
+    let size = (200.0 * scale).round() as u32;
+    image::imageops::crop_imm(&picture, at(left), at(top), size, size).to_image()
+}
+
 /// Whether the text is marked as one that cannot be saved.
 fn is_invalid(stage: &mut Stage<AppView>) -> bool {
     stage.node("MultilineTextInput", TEXT).invalid

@@ -10,14 +10,14 @@ use firecraft_model::firestore::DatabaseName;
 use firecraft_ui_core::data_views::json::{Markers, Outline, format_text, placed_hints, string_at};
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::value::{ShowContext, is_long_link, link, long_link_words};
-use firecraft_ui_core::dates::SystemTime;
+use firecraft_ui_core::dates::{SystemTime, size};
 use gpui::prelude::*;
 use gpui::{Context, Entity, Role, SharedString, Subscription, Window, div, px};
 
 use super::{Event, FieldsEditor};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind as Look};
-use crate::components::field::TextField;
+use crate::components::field::{LONGEST_ROW, TextField};
 use crate::components::select::{Choice, Chosen, Select};
 use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
@@ -210,14 +210,24 @@ impl FieldsEditor {
         let format = quiet("format-json", tr!("Format"))
             .usable(usable)
             .on_click(cx.listener(|this, _, window, cx| this.format(window, cx)));
+        let must_wrap = self.json.read(cx).must_wrap();
         let wrap = quiet("wrap-json", tr!("Wrap lines"))
-            .pressed(self.tools.wrap)
+            .pressed(self.tools.wrap || must_wrap)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.tools.wrap = !this.tools.wrap;
                 let wrap = this.tools.wrap;
                 this.json.update(cx, |json, cx| json.set_wrap(wrap, cx));
                 cx.notify();
             }));
+        let wrap = if must_wrap {
+            wrap.disabled(tr!(
+                "A line of this text is longer than {limit}, and so long lines always go on in \
+                 the next row.",
+                limit = size(LONGEST_ROW as u64)
+            ))
+        } else {
+            wrap
+        };
         let open = quiet("open-json-link", tr!("Open link…")).icon(Icon::ExternalLink);
         let open = match self.tools.link.clone() {
             Ok(link) => open

@@ -40,6 +40,7 @@ pub(super) struct Face {
 #[derive(Default)]
 pub(super) struct Widths {
     face: Option<Face>,
+    /// Those that were measured in it.
     known: RefCell<HashMap<char, usize>>,
 }
 
@@ -52,8 +53,10 @@ impl Widths {
                 && now.digit.to_bits() == face.digit.to_bits()
         });
         if !is_same {
-            self.face = Some(face);
-            self.known.get_mut().clear();
+            *self = Self {
+                face: Some(face),
+                known: RefCell::default(),
+            };
         }
         !is_same
     }
@@ -215,11 +218,14 @@ impl Rows {
 
 #[cfg(test)]
 mod tests {
-    use firecraft_testkit::covers;
+    use std::rc::Rc;
+    use std::sync::Arc;
 
+    use firecraft_testkit::covers;
+    use gpui::{NoopTextSystem, TextRun, TextSystem, WindowTextSystem, black, font, px};
     use unicode_segmentation::UnicodeSegmentation as _;
 
-    use super::{LETTER, Part, ROW, count, letters, parts};
+    use super::{Face, LETTER, Part, ROW, Widths, count, letters, parts};
 
     /// Ideographs take two columns, a letter of Tamil three, and an accent none.
     fn width(c: char) -> usize {
@@ -266,6 +272,36 @@ mod tests {
                     "{line} {columns}"
                 );
             }
+        }
+    }
+
+    /// A character is measured again when it is drawn in another font.
+    #[test]
+    fn a_width_is_of_the_font_that_is_drawn() {
+        covers!(UI: "UX-216");
+        let system = Arc::new(TextSystem::new(Arc::new(NoopTextSystem)));
+        let system = Rc::new(WindowTextSystem::new(system));
+        let plain = TextRun {
+            len: 1,
+            font: font("Any"),
+            color: black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = system.shape_line("0".into(), px(10.0), std::slice::from_ref(&plain), None);
+        let digit = f32::from(line.width);
+        let face = |size: f32| Face {
+            system: Rc::clone(&system),
+            plain: plain.clone(),
+            size: px(size),
+            digit,
+        };
+        let mut widths = Widths::default();
+        for (size, wanted) in [(10.0, 1), (30.0, 3), (10.0, 1)] {
+            assert!(widths.set(face(size)), "{size}");
+            assert_eq!(widths.of('\u{e9}'), wanted, "{size}");
+            assert!(!widths.set(face(size)), "{size}");
         }
     }
 

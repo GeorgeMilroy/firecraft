@@ -1032,7 +1032,7 @@ impl Several {
     }
 
     /// Asks before a large read anew when it would not read what it said any more: a target went,
-    /// cannot be read now, or is there again. Nothing is read for that. The question closes when
+    /// cannot be read now, or is there again, or a page has another size. Nothing is read for that. The question closes when
     /// none of its targets is left. `size` is how many documents a page has.
     pub(super) fn ask_anew(&mut self, connections: &Connections, size: u32) {
         let (Some(asks), Some(plan)) = (self.asks, self.plan.clone()) else {
@@ -1058,7 +1058,7 @@ impl Several {
             .map(|(at, line)| (*at, documents(line)))
             .collect();
         // While none of them can be read, the question waits as it is.
-        if now.is_empty() || now == self.asked {
+        if now.is_empty() {
             return;
         }
         let targets: Vec<TargetParams> = there
@@ -1069,6 +1069,9 @@ impl Several {
             })
             .collect();
         let items = targets_ask(&plan.query, u64::from(size), &targets).total();
+        if now == self.asked && items == asks.items {
+            return;
+        }
         self.asks = Some(LargeRead {
             items,
             up_to: items,

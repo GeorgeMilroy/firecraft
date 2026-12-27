@@ -15,6 +15,7 @@ mod a_result {
     use serde_json::json;
 
     use super::super::{Action, Found, Mood, Reading, Rig, TabId, Why, tab_name};
+    use crate::app::front::firestore::Asker;
     use crate::app::front::firestore::many::Among;
     use crate::app::front::firestore::several::goal::Way;
     use crate::app::front::firestore::spot::Spot;
@@ -168,6 +169,53 @@ mod a_result {
         // The next refresh asks the server, which has it.
         rig.read(Reading::Refresh(result));
         assert_eq!(rig.rows_of().len(), 5);
+    }
+
+    /// Two targets that show ten documents each, and the open question before their refresh.
+    fn asks_to_refresh() -> (Rig, TabId, Asker) {
+        let (mut rig, result) = both(25, 25);
+        rig.set("safety.large_read_items", 15);
+        rig.settle();
+        rig.read(Reading::Refresh(result));
+        assert_eq!(asked(&rig, result), (2, 20));
+        let asker = rig.front.firestore.question(Some(result)).unwrap().asker;
+        (rig, result, asker)
+    }
+
+    fn asked(rig: &Rig, result: TabId) -> (usize, u64) {
+        let question = rig.front.firestore.question(Some(result)).unwrap();
+        (question.targets, question.read.items)
+    }
+
+    #[test]
+    fn asks_anew_before_a_large_read_when_a_page_has_another_size() {
+        covers!("PRD-015", "FS-012");
+        let (mut rig, result, asker) = asks_to_refresh();
+        rig.forget();
+        rig.set("behavior.firestore_page_size", 20);
+        rig.settle();
+        assert_eq!((asked(&rig, result), rig.sent()), ((2, 40), 0));
+        rig.read(Reading::Answer(asker, true));
+        assert_eq!((rig.sent(), rig.rows_of().len()), (2, 40));
+        let lines = rig.result().lines();
+        assert!(lines.iter().all(|line| !line.not_read && !line.is_before()));
+    }
+
+    /// The page size can change at the moment that the user agrees.
+    #[test]
+    fn keeps_the_rows_of_a_target_that_what_was_agreed_to_does_not_reach() {
+        covers!("PRD-015", "FS-012");
+        let (mut rig, result, asker) = asks_to_refresh();
+        rig.set("behavior.firestore_page_size", 20);
+        rig.read(Reading::Answer(asker, true));
+        let lines = rig.result().lines();
+        let there: Vec<_> = lines
+            .iter()
+            .map(|line| (line.loaded(), line.is_before()))
+            .collect();
+        assert_eq!(there, [(20, false), (10, true)]);
+        assert_eq!(rig.rows_of().len(), 30);
+        assert!(rig.front.firestore.question(Some(result)).is_none());
     }
 
     #[test]

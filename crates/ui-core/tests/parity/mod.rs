@@ -520,6 +520,33 @@ pub fn unnamed<'a>(actions: &[Action], sent: impl IntoIterator<Item = &'a str>) 
         .collect()
 }
 
+/// Whether `reading` may bring a tab of another connection in front, at once or with the answer to
+/// it.
+const fn leads_to_a_tab(reading: &Reading) -> bool {
+    matches!(
+        reading,
+        Reading::Open(_)
+            | Reading::OpenInNewTab(_)
+            | Reading::OpenTyped(_)
+            | Reading::OpenGroup(_)
+            | Reading::OpenPeeked
+            | Reading::Back(_)
+            | Reading::Forward(_)
+            | Reading::RunOnTargets(true)
+            | Reading::StartAfter(..)
+            | Reading::StartAfterNamed(_)
+            // The query that is opened, or run, is of a connection that is not in front.
+            | Reading::Settle(true)
+            | Reading::OpenFile
+            | Reading::Import(true)
+            | Reading::Library(
+                LibraryDeed::OpenRun { .. }
+                    | LibraryDeed::OpenSaved { .. }
+                    | LibraryDeed::OpenFromFile
+            )
+    )
+}
+
 /// Whether the interface may send `id` by itself after `action`. What only reads what is saved may
 /// follow any; a command that starts a program or asks a server follows only what it is there for.
 fn may_follow(id: &str, action: &Action) -> bool {
@@ -529,12 +556,12 @@ fn may_follow(id: &str, action: &Action) -> bool {
             matches!(of_actions(action), InterfaceOnly(TABS))
                 || matches!(
                     action,
-                    Action::Firestore(_)
-                        | Action::RemoveConnection(_)
+                    Action::RemoveConnection(_)
                         | Action::AddConnection
                         | Action::AddWith(_)
                         | Action::AddFoundEmulator(_)
                 )
+                || matches!(action, Action::Firestore(reading) if leads_to_a_tab(reading))
         }
         // The saved data opened and holds nothing, or a connection is added.
         "connections.detect_gcloud" => matches!(

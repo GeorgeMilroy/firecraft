@@ -63,6 +63,8 @@ pub struct Document {
     found: Option<Found>,
     halted: Option<Halted>,
     running: Option<Running<GetOutput>>,
+    /// The read on its way, or the last one, is a refresh.
+    refreshed: bool,
     revision: u64,
     /// Counts how often it was read.
     loads: u64,
@@ -122,6 +124,7 @@ impl Document {
             found,
             halted: None,
             running: None,
+            refreshed: false,
             revision: 0,
             loads: 0,
         }
@@ -144,9 +147,21 @@ impl Document {
         matches!(self.found, Some(Found::Missing { .. }))
     }
 
+    /// Whether the last read was a refresh.
+    pub(super) const fn was_refreshed(&self) -> bool {
+        self.refreshed
+    }
+
+    /// Reads it again because the user asked for it.
+    pub(super) fn refresh(&mut self, engine: &Reader) {
+        self.read(engine);
+        self.refreshed = true;
+    }
+
     /// Reads it, or reads it again: one read.
     pub(super) fn read(&mut self, engine: &Reader) {
         self.halted = None;
+        self.refreshed = false;
         self.running = Some(engine.call::<GetDocument>(GetParams {
             connection: self.spot.connection.clone(),
             database: Some(self.spot.database.clone()),

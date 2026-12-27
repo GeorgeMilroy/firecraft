@@ -889,15 +889,20 @@ impl Firestore {
                 Content::Document(document) => {
                     let over = document.follow();
                     if over == Some(true) && document.is_missing() {
-                        without.push((*tab, document.spot().clone()));
+                        let again = document.was_refreshed();
+                        without.push((*tab, document.spot().clone(), again));
                     }
                     over.is_some()
                 }
             };
         }
         // Where there is no document, what lies below the path is all there is to see (FS-007).
-        for (tab, spot) in without {
-            self.list_once(reader, &spot, Some(tab));
+        for (tab, spot, again) in without {
+            if again {
+                self.list(reader, &spot, Some(tab));
+            } else {
+                self.list_once(reader, &spot, Some(tab));
+            }
         }
         ended
     }
@@ -2245,7 +2250,7 @@ impl Firestore {
                 collection.forget_automatic();
                 collection.refresh(&of_tab);
             }
-            Some(Content::Document(document)) => document.read(&of_tab),
+            Some(Content::Document(document)) => document.refresh(&of_tab),
             None => {
                 let shown = workspace.tab(tab).filter(|tab| tab.loaded());
                 if let Some(spot) = shown.and_then(|tab| Spot::of(&tab.visit().place)) {
@@ -3003,6 +3008,39 @@ mod tests {
         rig.forget();
         rig.open("users/u0000");
         assert_eq!((rig.sent(), below(&rig, "users/u0000")), (1, None));
+    }
+
+    #[test]
+    fn a_refresh_of_a_path_without_a_document_lists_again_what_lies_below_it() {
+        covers!("FS-007", "FS-005");
+        let mut rig = Rig::with_users(1);
+        rig.put("users/ghost/orders/one", json!({}));
+        let ghost = rig.root().at("users/ghost");
+        // The document is looked for, and the listing refused.
+        rig.refuse_after(1);
+        let tab = rig.open("users/ghost");
+        let listed = |rig: &Rig| {
+            let listed = rig.front.firestore.listed(&ghost).unwrap();
+            (listed.halted().is_some(), listed.entries().len())
+        };
+        assert_eq!(listed(&rig), (true, 0));
+        rig.answer_all();
+        rig.forget();
+        rig.read(Reading::Refresh(tab));
+        assert_eq!((rig.sent(), listed(&rig)), (2, (false, 1)));
+        rig.put("users/ghost/visits/one", json!({}));
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(listed(&rig), (false, 2));
+
+        // So it is where the document went since it was read.
+        let tab = rig.open("users/u0000");
+        rig.put("users/u0000/orders/one", json!({}));
+        let documents = Arc::clone(&rig.network.documents);
+        documents.lock().unwrap().remove("(default)", "users/u0000");
+        rig.read(Reading::Refresh(tab));
+        let spot = rig.root().at("users/u0000");
+        let listed = rig.front.firestore.listed(&spot).unwrap();
+        assert_eq!(listed.entries().len(), 1);
     }
 
     #[test]

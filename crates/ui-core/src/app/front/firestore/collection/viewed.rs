@@ -8,15 +8,34 @@ use firecraft_engine::commands::data_views::SavedViewShown;
 use firecraft_engine::commands::view_state::ViewState;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::Edition;
+use firecraft_model::json::{Style, Value as Json, write};
 
 use super::arranged::Arranges as _;
 use super::panels::Panels;
-use super::{Collection, Kept, Outlook, Source};
+use super::{Collection, DataView, Kept, Outlook, PanelPath, Source};
 use crate::app::front::firestore::columns::pattern;
+use crate::app::front::firestore::query::index::{part_of, text};
 use crate::app::front::firestore::query::local::Together;
 use crate::app::front::firestore::remember::{outlook_of, state_of};
 use crate::data_views::settings::DisplaySettings;
 use crate::dates::SystemTime;
+use crate::wire;
+
+/// What is chosen in the panels, beside the values of the local filter.
+const PANELS: &str = wire!("panels");
+
+/// The values of a saved view with the path of its panels.
+fn with_path(values: Option<String>, path: Option<String>) -> Option<String> {
+    let Some(path) = path else {
+        return values;
+    };
+    let mut members = match values.as_deref().and_then(part_of) {
+        Some(Json::Object(members)) => members,
+        _ => Vec::new(),
+    };
+    members.push((PANELS.to_owned(), Json::String(path)));
+    Some(write(&Json::Object(members), Style::Compact))
+}
 
 impl Collection {
     /// The state of the tab as a saved view keeps it, and the values of its local filter apart;
@@ -25,15 +44,22 @@ impl Collection {
         &self,
         edition: Edition,
     ) -> Result<(ViewState, Option<String>), String> {
-        let mut state = state_of(&self.outlook());
+        // What is chosen in the panels names documents: it is kept as the values of the filter are.
+        let mut state = state_of(&Outlook {
+            panels: Arc::default(),
+            ..self.outlook()
+        });
+        let of_panels = self.looks.view == DataView::Panels;
+        let path = of_panels.then(|| self.panel_path());
+        let path = path.and_then(|path| path.to_text());
         let Some(taken) = self.filter.taken_apart(edition) else {
-            return Ok((state, None));
+            return Ok((state, with_path(None, path)));
         };
         let (shape, values) = taken.ok_or_else(|| {
             tr!("The local filter is not finished. Finish the marked parts, or clear it.")
         })?;
         state.filter = Some(shape);
-        Ok((state, values))
+        Ok((state, with_path(values, path)))
     }
 
     /// Shows the rows as `view` says, and says how its local filter came: conditions that lack
@@ -44,7 +70,14 @@ impl Collection {
         display: (DisplaySettings, SystemTime),
         edition: Edition,
     ) -> Together {
-        let looked = outlook_of(&view.view);
+        let mut looked = outlook_of(&view.view);
+        looked.panels = view
+            .filter_values
+            .as_deref()
+            .and_then(part_of)
+            .and_then(|values| Some(PanelPath::from_text(text(&values, PANELS)?)))
+            .map(Arc::new)
+            .unwrap_or_default();
         self.look(looked);
         self.be_view(&view.name);
         let shape = view.view.filter.as_deref();

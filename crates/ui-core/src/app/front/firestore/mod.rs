@@ -60,7 +60,7 @@ use firecraft_model::firestore::{DatabaseName, Edition, Map};
 use firecraft_ports::LocalTimeFormat;
 
 use self::asking::{Asking, Then, ids_in, place_of};
-use self::collection::{Answered, Arranges, Collection, Kept, Laid, TreeDeed};
+use self::collection::{Answered, Arranges, Collection, DataView, Kept, Laid, TreeDeed};
 use self::columns::{Arrange, Layouts};
 use self::counting::Counts;
 use self::databases::Databases;
@@ -1122,11 +1122,21 @@ impl Firestore {
             }
             return;
         }
+        let withheld = view.filter_values_withheld;
         let Some(collection) = self.collection_mut(tab) else {
             return;
         };
         let said = match collection.show_view(&view, display, edition) {
+            Together::Whole if collection.looks.view == DataView::Panels && withheld => tr!(
+                "The view is shown from its first panel: what was chosen in its panels was saved \
+                 with another connection or database."
+            ),
             Together::Whole => return,
+            Together::Withheld if collection.looks.view == DataView::Panels => tr!(
+                "The view is shown from its first panel and without the values of its local \
+                 filter: they were saved with another connection or database. Enter values, or \
+                 clear the filter."
+            ),
             Together::Withheld => tr!(
                 "The view is shown without the values of its local filter: they were saved with \
                  another connection or database. Enter values, or clear the filter."

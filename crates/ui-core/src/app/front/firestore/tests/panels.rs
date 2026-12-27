@@ -3,10 +3,12 @@
 
 #[cfg(test)]
 mod the_panels_of_a_tab {
+    use firecraft_engine::commands::data_views::{List, ListOutput, ListParams};
     use firecraft_engine::commands::view_state::{Service, ViewState};
     use firecraft_engine::commands::workspace_session::{
         Get, GetParams, Panes, Save, SaveParams, SessionView, Tab,
     };
+    use firecraft_model::firestore::query::FieldOperator;
     use firecraft_testkit::covers;
     use serde_json::json;
 
@@ -14,11 +16,15 @@ mod the_panels_of_a_tab {
         Collection, DataView, Item, PanelItem, PanelOf, PanelView, TreeDeed,
     };
     use super::super::super::many::Among;
+    use super::super::super::query::form::Operator;
+    use super::super::super::spot::Spot;
+    use super::super::super::views::ViewDeed;
     use super::super::super::writing::{Answer, New, WriteDeed};
     use super::super::super::{Asker, Reading};
     use super::super::{Mood, Rig, tab_name};
     use crate::app::front::Action;
     use crate::app::workspace::model::TabId;
+    use crate::data_views::editors::Draft;
     use crate::data_views::tree_nodes::Tail;
     use crate::tokens::data::PANEL_PATH_BYTES;
 
@@ -549,6 +555,92 @@ mod the_panels_of_a_tab {
         let shown = panels(&mut again, tab).shown_panels();
         assert_eq!(shown.focused, count - 1);
         assert!(!matches!(shown.panels[count - 1].of, PanelOf::Absent));
+    }
+
+    fn views_at(rig: &Rig, connection: &str) -> ListOutput {
+        rig.call::<List>(ListParams {
+            service: Service::Firestore,
+            pattern: "users".into(),
+            connection: Some(connection.into()),
+            database: Some("(default)".into()),
+        })
+    }
+
+    #[test]
+    fn of_a_saved_view_name_no_document_on_another_connection() {
+        covers!("UX-213");
+        let (mut rig, tab) = ada(3);
+        goes(&mut rig, tab, &[document("ada"), group("orders")]);
+        panels(&mut rig, tab).filter_panel(0, "typed");
+        rig.saves_view(tab, "Path", false);
+        // One that shows no panels keeps no path.
+        panels(&mut rig, tab).looks.view = DataView::Table;
+        rig.saves_view(tab, "Rows", false);
+        rig.does(ViewDeed::Leave(tab));
+        panels(&mut rig, tab).choose_in_panel(0, None);
+        rig.forget();
+        let apply = |rig: &mut Rig, tab, name: &str| {
+            rig.does(ViewDeed::Apply(tab, name.to_owned()));
+            let said = &mut rig.front.firestore.views.said;
+            said.pop().map(|said| said.unwrap_or_default())
+        };
+        let _ = rig.front.firestore.views.said.drain(..);
+        assert_eq!(apply(&mut rig, tab, "Path"), None);
+        assert_eq!(rig.sent(), 0);
+        assert_eq!(panels(&mut rig, tab).looks.view, DataView::Panels);
+        assert_eq!(
+            shown(&rig, tab),
+            ["ada* bo", "notes orders* m n", "o00 o01 o02"]
+        );
+
+        let there = rig.add_emulator("demo-other", "There");
+        rig.settle();
+        let views = views_at(&rig, &there);
+        let listed = serde_json::to_string(&views.views).unwrap();
+        assert!(
+            !listed.contains("ada") && !listed.contains("typed"),
+            "{listed}"
+        );
+        let withheld = views.views.iter();
+        let withheld = withheld.map(|view| (&*view.name, view.filter_values_withheld));
+        assert_eq!(
+            withheld.collect::<Vec<_>>(),
+            [("Path", true), ("Rows", false)]
+        );
+        let users = Spot::database(&there, "(default)").at("users");
+        rig.read(Reading::Open(users));
+        let other = rig.front.firestore_tab().unwrap().0;
+        let said = apply(&mut rig, other, "Path").unwrap();
+        assert!(said.contains("from its first panel"), "{said}");
+        assert_eq!(panels(&mut rig, other).looks.view, DataView::Panels);
+        assert_eq!(shown(&rig, other).len(), 1);
+        assert_eq!(apply(&mut rig, other, "Rows"), None);
+
+        // Beside the values of a local filter, both come back or neither does.
+        rig.act(Action::ShowTab(tab));
+        rig.filters_by(tab, |filter| {
+            filter.conditions_mut().change(|form| {
+                let id = form.add_condition(form.root().id).unwrap();
+                form.set_field(id, "n");
+                form.set_operator(id, Operator::Compares(FieldOperator::Equal));
+                form.set_draft(id, Draft::Integer("1".into()));
+            });
+        });
+        rig.saves_view(tab, "Both", false);
+        rig.does(ViewDeed::Leave(tab));
+        panels(&mut rig, tab).choose_in_panel(0, None);
+        let _ = rig.front.firestore.views.said.drain(..);
+        assert_eq!(apply(&mut rig, tab, "Both"), None);
+        assert_eq!(shown(&rig, tab).len(), 3);
+        assert!(!panels(&mut rig, tab).filter().is_unfinished());
+        rig.act(Action::ShowTab(other));
+        let said = apply(&mut rig, other, "Both").unwrap();
+        assert!(
+            said.contains("first panel and without the values"),
+            "{said}"
+        );
+        assert_eq!(shown(&rig, other).len(), 1);
+        assert!(panels(&mut rig, other).filter().is_unfinished());
     }
 
     #[test]

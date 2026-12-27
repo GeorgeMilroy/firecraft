@@ -49,7 +49,11 @@ mod a_saved_view {
             (rig, tab)
         }
 
-        fn filters_by(&mut self, tab: TabId, how: impl FnOnce(&mut LocalFilter)) {
+        pub(in super::super) fn filters_by(
+            &mut self,
+            tab: TabId,
+            how: impl FnOnce(&mut LocalFilter),
+        ) {
             let (settings, _) = self.front.display();
             let time = Arc::new(firecraft_ports::fakes::FakeTimeFormat::default());
             let display = (settings, SystemTime::new(time));

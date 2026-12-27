@@ -17,7 +17,7 @@ use crate::components::spinner::spinner;
 use crate::components::tag::{Tag, Tone};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _, capitals, inert_lines, spoken};
+use crate::text::{Type, Typeset as _, capitals, inert_lines, spoken, spoken_lines};
 use crate::theme::Theme;
 
 /// A place `by` further on.
@@ -307,8 +307,11 @@ pub(super) fn failure(
         said.join(between)
     };
     // Without a code there is nothing to report, and the message can be selected.
-    let copy = (!report.detail.is_empty())
-        .then(|| CopyButton::new("copy-details", tr!("Copy details"), all("\n")));
+    // What is copied is the text as it is drawn, with its marks, and all of it.
+    let copy = (!report.detail.is_empty()).then(|| {
+        let told = spoken_lines(&all("\n"));
+        CopyButton::new("copy-details", tr!("Copy details"), told.to_string())
+    });
     let actions = actions
         .into_iter()
         .chain(copy.map(IntoElement::into_any_element))

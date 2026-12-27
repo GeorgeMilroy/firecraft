@@ -450,6 +450,34 @@ fn a_change_that_weakens_a_protection_is_asked_about() {
     assert!(says(&mut stage, "The settings of Shop were saved."));
 }
 
+/// What is copied of an error is what is read there: a character that cannot be seen is a mark,
+/// and a text that is cut where it is drawn is whole.
+#[test]
+fn the_details_of_an_error_are_copied_as_they_are_read_and_whole() {
+    covers!(UI: "SEC-128", "SEC-030");
+    let rig = Rig::open();
+    let name = format!("in\u{202e}voice {} the end", "long ".repeat(300));
+    rig.add_token(&name);
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    let menu = stage.tree().starting("Button", "Actions for in");
+    stage.click(&menu);
+    rig.click(&mut stage, "MenuItem", "Settings");
+    stage.enter("x");
+    rig.saved.kv.cut_after(0);
+    // The form is closed while it saves, so that Home says how that ended.
+    let save = stage.node("Button", "Save");
+    stage.click(&save);
+    stage.press("escape");
+    rig.settle(&mut stage);
+    rig.saved.kv.restore();
+    assert!(says(&mut stage, "were not saved."));
+    rig.click(&mut stage, "Button", "Copy details");
+    let copied = stage.clipboard().unwrap();
+    let said = name.replace('\u{202e}', "\u{25a1}");
+    assert!(copied.contains(&said), "{copied}");
+    assert!(copied.contains("fake.kv.cut") && !copied.contains('\u{202e}'));
+}
+
 /// The connection changed while the question was open: what it says no longer holds, so it
 /// closes and nothing is saved.
 #[test]

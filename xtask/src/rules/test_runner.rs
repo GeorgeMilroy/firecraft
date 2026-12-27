@@ -1,6 +1,6 @@
 //! QA-070 and QA-030: the configuration of the test runner, `.config/nextest.toml`.
 //!
-//! No profile retries a test, and the profiles that run the ordinary tests leave out exactly the
+//! No profile retries a test, each ends a test that hangs, and the profiles that run the ordinary tests leave out exactly the
 //! binaries whose every test the trace requires to be ignored ([`trace::CI_EXCLUDED_BINARIES`]).
 //! The file has only the keys used today ([`NEXTEST_TOP_KEYS`], [`NEXTEST_PROFILE_KEYS`]), so that
 //! no setup script, no experimental feature and no other store of the reports comes in unseen.
@@ -33,7 +33,7 @@ fn check(display: &str, text: &str) -> Vec<Finding> {
     findings
 }
 
-/// Every profile states `retries = 0`, and the profiles that run the ordinary tests leave out
+/// Every profile states `retries = 0` and a `slow-timeout` that ends a test, and the profiles that run the ordinary tests leave out
 /// exactly the binaries of [`trace::CI_EXCLUDED_BINARIES`].
 fn check_profiles(display: &str, text: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -78,6 +78,23 @@ fn check_profiles(display: &str, text: &str) -> Vec<Finding> {
                     printable(name)
                 ),
             ),
+        }
+        // Without `terminate-after` nextest only says that a test is slow, and one that hangs holds
+        // the gate for ever.
+        let ends = profile
+            .get("slow-timeout")
+            .and_then(|limit| limit.get("terminate-after"))
+            .and_then(toml::Value::as_integer)
+            .is_some_and(|periods| periods > 0);
+        if !ends {
+            add(
+                header,
+                format!(
+                    "the profile `{}` does not end a test that hangs: it needs `slow-timeout` with \
+                     a `period` and `terminate-after`",
+                    printable(name)
+                ),
+            );
         }
         let overrides = profile
             .get("overrides")
@@ -218,7 +235,7 @@ mod tests {
     fn no_nextest_profile_retries() {
         covers!("QA-070");
         let good = format!(
-            "[profile.ci]\nfail-fast = false\nretries = 0\ndefault-filter = \"{CI_FILTER}\"\n\n\
+            "[profile.ci]\nfail-fast = false\nretries = 0\n{LIMIT}default-filter = \"{CI_FILTER}\"\n\n\
              [profile.ci.junit]\npath = \"junit.xml\"\n"
         );
         let good = good.as_str();
@@ -231,13 +248,13 @@ mod tests {
                 .to_string()
                 .starts_with("nextest.toml:3: the profile `ci` retries tests")
         );
-        let missing = format!("{good}[profile.web]\nfail-fast = false\n");
+        let missing = format!("{good}[profile.web]\nfail-fast = false\n{LIMIT}");
         let found = check_profiles("nextest.toml", &missing);
         assert_eq!(found.len(), 1);
         assert!(
             found[0]
                 .to_string()
-                .starts_with("nextest.toml:8: the profile `web` does not state")
+                .starts_with("nextest.toml:9: the profile `web` does not state")
         );
         let table = good.replace(
             "retries = 0",
@@ -247,6 +264,52 @@ mod tests {
         let overridden =
             format!("{good}[[profile.ci.overrides]]\nfilter = \"all()\"\nretries = 1\n");
         assert_eq!(check_profiles("nextest.toml", &overridden).len(), 1);
+    }
+
+    /// A limit that ends a test, as every profile must have.
+    const LIMIT: &str = "slow-timeout = { period = \"60s\", terminate-after = 4 }\n";
+
+    #[test]
+    fn every_profile_ends_a_test_that_hangs() {
+        covers!("QA-070");
+        let limits = REAL_NEXTEST
+            .lines()
+            .filter(|line| line.starts_with("slow-timeout"))
+            .count();
+        assert!(limits > 1, "{limits}");
+        // Each limit of the real file, taken out by itself.
+        for limit in 0..limits {
+            let mut seen = 0_usize;
+            let kept: String = REAL_NEXTEST
+                .lines()
+                .filter(|line| {
+                    let is_limit = line.starts_with("slow-timeout");
+                    seen = seen.saturating_add(usize::from(is_limit));
+                    !(is_limit && seen == limit.saturating_add(1))
+                })
+                .flat_map(|line| [line, "\n"])
+                .collect();
+            let found = every(&kept);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(
+                found[0].contains("does not end a test that hangs"),
+                "{found:?}"
+            );
+        }
+        // A limit that only warns, or that never ends the test.
+        for weak in [
+            "\"60s\"",
+            "{ period = \"60s\" }",
+            "{ period = \"60s\", terminate-after = 0 }",
+        ] {
+            let text = REAL_NEXTEST.replacen(
+                "slow-timeout = { period = \"60s\", terminate-after = 4 }",
+                &format!("slow-timeout = {weak}"),
+                1,
+            );
+            assert_ne!(text, REAL_NEXTEST);
+            assert_eq!(every(&text).len(), 1, "{weak}");
+        }
     }
 
     /// The `ci` profile's filter, restated: every binary but the emulator tests, the web smoke tests,
@@ -262,7 +325,7 @@ mod tests {
     fn the_ci_profile_leaves_out_exactly_the_binaries_whose_tests_must_be_ignored() {
         covers!("QA-030");
         assert_eq!(crate::trace::ci_default_filter(), CI_FILTER);
-        let good = format!("[profile.ci]\nretries = 0\ndefault-filter = \"{CI_FILTER}\"\n");
+        let good = format!("[profile.ci]\nretries = 0\n{LIMIT}default-filter = \"{CI_FILTER}\"\n");
         assert_eq!(check_profiles("nextest.toml", &good), Vec::new());
         // A filter that leaves out one binary more, or one fewer, or none at all.
         for filter in [
@@ -273,7 +336,7 @@ mod tests {
             CI_FILTER.replace(" | (package(firecraft) & binary(self_test))", ""),
             String::from("all()"),
         ] {
-            let text = format!("[profile.ci]\nretries = 0\ndefault-filter = \"{filter}\"\n");
+            let text = format!("[profile.ci]\nretries = 0\n{LIMIT}default-filter = \"{filter}\"\n");
             let found: Vec<String> = check_profiles("nextest.toml", &text)
                 .iter()
                 .map(ToString::to_string)
@@ -285,15 +348,18 @@ mod tests {
                 "{found:?}"
             );
         }
-        let unfiltered = "[profile.ci]\nretries = 0\n";
-        assert_eq!(check_profiles("nextest.toml", unfiltered).len(), 1);
+        let unfiltered = format!("[profile.ci]\nretries = 0\n{LIMIT}");
+        assert_eq!(check_profiles("nextest.toml", &unfiltered).len(), 1);
         // The profile that coverage is measured with runs the same tests.
-        let measured =
-            format!("{good}\n[profile.coverage]\nretries = 0\ndefault-filter = \"{CI_FILTER}\"\n");
+        let measured = format!(
+            "{good}\n[profile.coverage]\nretries = 0\n{LIMIT}default-filter = \"{CI_FILTER}\"\n"
+        );
         assert_eq!(check_profiles("nextest.toml", &measured), Vec::new());
         let narrowed = measured.replace(
-            &format!("[profile.coverage]\nretries = 0\ndefault-filter = \"{CI_FILTER}\""),
-            "[profile.coverage]\nretries = 0\ndefault-filter = \"package(firecraft-model)\"",
+            &format!("[profile.coverage]\nretries = 0\n{LIMIT}default-filter = \"{CI_FILTER}\""),
+            &format!(
+                "[profile.coverage]\nretries = 0\n{LIMIT}default-filter = \"package(firecraft-model)\""
+            ),
         );
         let found: Vec<String> = check_profiles("nextest.toml", &narrowed)
             .iter()
@@ -302,7 +368,7 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0]
-                .starts_with("nextest.toml:5: the `coverage` profile must have `default-filter"),
+                .starts_with("nextest.toml:6: the `coverage` profile must have `default-filter"),
             "{found:?}"
         );
     }

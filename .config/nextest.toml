@@ -66,9 +66,11 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 [profile.web.junit]
 path = "junit.xml"
 
+# No benchmark takes minutes; the limit is there for one that hangs.
 [profile.bench]
 fail-fast = false
 retries = 0
+slow-timeout = { period = "60s", terminate-after = 10 }
 
 [profile.bench.junit]
 path = "junit.xml"

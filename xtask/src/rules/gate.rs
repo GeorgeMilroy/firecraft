@@ -7,8 +7,10 @@
 //! tests of the egress allow list (SEC-020) and of log redaction (SEC-040).
 //!
 //! `cargo deny check` fetches the advisory database on every run and fails when it cannot, so that
-//! a push is never judged by an old copy; the options that would switch that off
-//! ([`NO_FRESH_ADVISORIES`]) are refused in that row.
+//! a push is never judged by an old copy, and without an argument after `check` it checks all it
+//! knows. The row therefore passes exactly [`DENY_ARGS`]: an option could keep it from fetching
+//! (`--offline`), name another configuration or leave a crate out, and an argument after `check`
+//! narrows what is checked.
 //!
 //! The table is read from the source of `ci.rs` with the Rust tokenizer, so that the rule sees
 //! the rows that run, not a copy of them.
@@ -27,8 +29,8 @@ use crate::repo;
 const CI_SOURCE: &str = "xtask/src/ci.rs";
 const ID: &str = "QA-042";
 
-/// The options of cargo-deny with which it does not fetch the advisory database.
-const NO_FRESH_ADVISORIES: &[&str] = &["--offline", "--frozen", "--disable-fetch"];
+/// What the `dependencies` row passes to cargo, no more and no less.
+const DENY_ARGS: &[&str] = &["deny", "--locked", "check"];
 
 /// A row that `cargo xtask ci` must have: its name, what it is for, and words its action must
 /// contain.
@@ -62,10 +64,12 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// A row of the `CHECKS` table: its name and the words of its action.
+/// A row of the `CHECKS` table: its name, the words of its action, and the strings of the one
+/// array in it, which are what it passes to cargo.
 struct TableRow {
     name: String,
     words: Vec<String>,
+    arguments: Vec<String>,
 }
 
 /// The identifiers and string values of a token stream, in order.
@@ -83,6 +87,20 @@ fn words(tokens: &[TokenTree], out: &mut Vec<String>) {
                 words(&inner, out);
             }
             TokenTree::Punct(_) => {}
+        }
+    }
+}
+
+/// The words of the arrays in a token stream, at any depth.
+fn array_words(tokens: &[TokenTree], out: &mut Vec<String>) {
+    for token in tokens {
+        if let TokenTree::Group(group) = token {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            if group.delimiter() == Delimiter::Bracket {
+                words(&inner, out);
+            } else {
+                array_words(&inner, out);
+            }
         }
     }
 }
@@ -135,6 +153,7 @@ fn table_rows(source: &str) -> Result<(Vec<TableRow>, usize), String> {
         let fields: Vec<TokenTree> = row.stream().into_iter().collect();
         let mut name = None;
         let mut action = Vec::new();
+        let mut arguments = Vec::new();
         for field in split_commas(&fields) {
             let [TokenTree::Ident(key), TokenTree::Punct(colon), value @ ..] = field else {
                 continue;
@@ -148,12 +167,14 @@ fn table_rows(source: &str) -> Result<(Vec<TableRow>, usize), String> {
                     .and_then(|literal| string_literal(&literal.to_string()));
             } else if key == "action" {
                 words(value, &mut action);
+                array_words(value, &mut arguments);
             }
         }
         if let Some(name) = name {
             rows.push(TableRow {
                 name,
                 words: action,
+                arguments,
             });
         }
     }
@@ -188,18 +209,20 @@ fn check(source: &str) -> Vec<Finding> {
                 ),
             ));
         }
-        for option in row.into_iter().flat_map(|row| &row.words) {
-            if required.name == "dependencies" && NO_FRESH_ADVISORIES.contains(&option.as_str()) {
-                out.push(finding(
-                    CI_SOURCE,
-                    line,
-                    ID,
-                    format!(
-                        "the `dependencies` row passes `{option}`, with which cargo-deny reads the \
-                         advisory database as it was last fetched; the row must fetch it, or fail"
-                    ),
-                ));
-            }
+        if let Some(row) = row.filter(|row| runs && row.name == "dependencies")
+            && row.arguments != DENY_ARGS
+        {
+            out.push(finding(
+                CI_SOURCE,
+                line,
+                ID,
+                format!(
+                    "the `dependencies` row runs `cargo {}`; it must run exactly `cargo {}`, which \
+                     fetches the advisory database, or fails, and checks everything",
+                    row.arguments.join(" "),
+                    DENY_ARGS.join(" ")
+                ),
+            ));
         }
     }
     out
@@ -211,7 +234,7 @@ pub fn run() -> Result<Vec<Finding>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NO_FRESH_ADVISORIES, check, run};
+    use super::{check, run};
     use firecraft_testkit::covers;
 
     const CI: &str = r#"
@@ -299,13 +322,36 @@ const CHECKS: &[Check] = &[
     fn a_dependency_row_that_reads_an_old_advisory_database_fails() {
         covers!("QA-042");
         assert_eq!(found(CI), Vec::<String>::new());
-        for option in NO_FRESH_ADVISORIES {
+        for option in ["--offline", "--frozen", "--disable-fetch"] {
             let old = mutated("\"--locked\", ", &format!("\"--locked\", \"{option}\", "));
             assert_eq!(old.len(), 1, "{old:?}");
             assert!(
-                old[0].contains(&format!("the `dependencies` row passes `{option}`")),
+                old[0].contains(&format!(
+                    "the `dependencies` row runs `cargo deny --locked {option} check`; it must run \
+                     exactly `cargo deny --locked check`"
+                )),
                 "{old:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_dependency_row_that_checks_less_than_everything_fails() {
+        covers!("QA-042");
+        let args = "\"--locked\", \"check\"";
+        for narrowed in [
+            // Everything but the advisories.
+            "\"--locked\", \"check\", \"bans\", \"licenses\", \"sources\"",
+            "\"--locked\", \"check\", \"advisories\"",
+            "\"--locked\", \"check\", \"--allow\", \"vulnerability\"",
+            "\"--locked\", \"--exclude\", \"zbus\", \"check\"",
+            "\"--locked\", \"check\", \"--config\", \"other.toml\"",
+            // The lock file could change under the check.
+            "\"check\"",
+        ] {
+            let found = mutated(args, narrowed);
+            assert_eq!(found.len(), 1, "{narrowed}: {found:?}");
+            assert!(found[0].contains("it must run exactly"), "{found:?}");
         }
     }
 

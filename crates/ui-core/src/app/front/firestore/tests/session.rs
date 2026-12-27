@@ -77,7 +77,6 @@ mod restored_tabs {
             }
         }
 
-        /// One wake: what is ready is done, and is followed once.
         /// The app started again, as far as its tabs are there and their queries are not.
         fn begins_again(&self) -> Self {
             let mut rig = Self::over(self.network.clone(), self.kv.clone(), self.keys.clone());

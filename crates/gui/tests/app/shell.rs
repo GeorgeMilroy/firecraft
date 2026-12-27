@@ -129,6 +129,8 @@ fn has_every_control(screen: &str, width: f32, stops: &[Node], stage: &mut Stage
         "CheckBox",
         "ComboBox",
         "Link",
+        "MultilineTextInput",
+        "PasswordInput",
         "SearchInput",
         "Switch",
         "TextInput",

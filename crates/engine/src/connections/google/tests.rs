@@ -3083,6 +3083,31 @@ fn one_refused(held: bool) -> (Rig, String, String) {
     (rig, first, account)
 }
 
+/// A test says that the account is well only when Google gave it a token meanwhile, refused it none,
+/// and a service took it (CON-130).
+#[test]
+fn a_test_that_shows_too_little_ends_no_refusal() {
+    covers!("CON-130");
+    for case in ["no new token", "one refused", "token not accepted", "good"] {
+        let (rig, first, _) = one_refused(case == "no new token");
+        rig.google.set(|google| match case {
+            "no new token" => google.holds_renewals = true,
+            "one refused" => google.grant_lasts = Some(2),
+            "token not accepted" => google.services_answer = 401,
+            _ => {}
+        });
+        rig.run("connections.test", &json!({ "connection": first }))
+            .unwrap();
+        let other = standing(&rig).1["demo-other"].clone();
+        let wanted = if case == "good" {
+            "ready"
+        } else {
+            "needs_attention"
+        };
+        assert_eq!(other, wanted, "{case}");
+    }
+}
+
 /// The account holds a token when Google refuses one of its connections: a listing of the user
 /// asks for a new one, which ends the refusal, and a script's uses the one held, which says nothing
 /// (CON-130).

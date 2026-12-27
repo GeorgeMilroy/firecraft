@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use firecraft_auth::ScopeSet;
-use firecraft_auth::cache::{Renewal, RenewalFailure, Renewed};
+use firecraft_auth::cache::{Renewal, RenewalFailure, Renewed, Ticket};
 use firecraft_auth::google::{
     AccountIdentity, ClientId, ClientSecret, GrantedScopes, OAuthClient, PendingToken,
     RefreshToken, RenewalFailure as GoogleFailure, RenewalStep, SignInGate, SignInService,
@@ -572,7 +572,11 @@ impl Google {
 }
 
 /// The sources that an account and its connections had at a moment ([`Net::account_sources`]).
-pub(crate) struct AccountSources(Vec<(RecordId, Arc<dyn TokenSource>)>);
+pub(crate) struct AccountSources {
+    /// The moment.
+    began: Ticket,
+    sources: Vec<(RecordId, Arc<dyn TokenSource>)>,
+}
 
 impl Net {
     /// Holds `pending` until it is answered, and no longer than [`DECISION_LIFETIME`]: then its
@@ -633,30 +637,37 @@ impl Net {
         connections: Vec<RecordId>,
     ) -> AccountSources {
         self.attach_account(credential);
-        AccountSources(
-            std::iter::once(credential.clone())
-                .chain(connections)
-                .filter_map(|id| {
-                    let source = self.driver.source(&id)?;
-                    Some((id, source))
-                })
-                .collect(),
-        )
+        let sources = std::iter::once(credential.clone())
+            .chain(connections)
+            .filter_map(|id| {
+                let source = self.driver.source(&id)?;
+                Some((id, source))
+            })
+            .collect();
+        AccountSources {
+            began: self.driver.moment(),
+            sources,
+        }
     }
 
-    /// A renewal of the account ended with `told`, refused or with a token, for an entry that is not
-    /// kept: the account's own entry and those of its connections say so from now on (CON-130). One
-    /// that has another source than in `sources` is left as it is: the account signed in again or
-    /// its client was supplied meanwhile. The entries that changed.
+    /// Whether Google gave a token to the entry `id` since `sources` were taken: the grant and the
+    /// client of its account are good.
+    pub(crate) fn renewed_since(&self, id: &RecordId, sources: &AccountSources) -> bool {
+        self.driver.renewed_since(id, sources.began)
+    }
+
+    /// What began when `sources` were taken found out that the account is refused, or that it is
+    /// good: its own entry and those of its connections say so from now on, unless what began later
+    /// has spoken (CON-130). One that has another source than in `sources` is left as it is: the
+    /// account signed in again or its client was supplied meanwhile. The entries that changed.
     pub(crate) fn account_told(
         &self,
         sources: AccountSources,
         told: Result<(), &Error>,
     ) -> Vec<RecordId> {
-        let mut scopes = super::scope_sets(firecraft_auth::Access::ReadWrite);
-        scopes.extend(super::scope_sets(firecraft_auth::Access::ReadOnly));
-        let mut changed = sources.0;
-        changed.retain(|(id, source)| self.driver.told(id, source, scopes.iter().copied(), told));
+        let AccountSources { began, sources } = sources;
+        let mut changed = sources;
+        changed.retain(|(id, source)| self.driver.told(id, source, began, told));
         changed.into_iter().map(|(id, _)| id).collect()
     }
 

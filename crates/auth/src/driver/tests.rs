@@ -1263,3 +1263,47 @@ fn the_retry_of_a_change_never_starts_after_its_cutoff_however_late_it_is_polled
     assert_eq!(http.sent().len(), 1, "the retry was not sent");
     assert_eq!(departures.sent(), 1);
 }
+
+/// Of two that found out something about one credential, the one that began last decides, whichever
+/// ends first; and what is told holds no request back (CON-053).
+#[test]
+fn what_began_last_decides_whether_a_credential_is_good() {
+    covers!("CON-053");
+    let refused = Error::new(Category::Auth, error_code!("auth.token.credential_refused"));
+    let rig = rig();
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::GoogleSignIn,
+        &rig.clock,
+    );
+    rig.driver.add("shop", source);
+    let held = rig.driver.source(&"shop").unwrap();
+    let attention = || rig.driver.needs_attention(&"shop", scopes());
+    let (first, second) = (rig.driver.moment(), rig.driver.moment());
+    assert!(rig.driver.told(&"shop", &held, second, Err(&refused)));
+    assert!(!rig.driver.told(&"shop", &held, first, Ok(())));
+    assert_eq!(attention(), Some(refused.clone()));
+    let (first, second) = (rig.driver.moment(), rig.driver.moment());
+    assert!(rig.driver.told(&"shop", &held, second, Ok(())));
+    assert!(!rig.driver.told(&"shop", &held, first, Err(&refused)));
+    assert_eq!(attention(), None);
+
+    assert_eq!(drive(&rig.spawner, using(&rig, "shop")).unwrap(), "tok-1");
+    assert!(rig.driver.renewed_since(&"shop", second));
+    let third = rig.driver.moment();
+    assert!(rig.driver.told(&"shop", &held, third, Err(&refused)));
+    assert!(!rig.driver.renewed_since(&"shop", second));
+    // The token held is not used on: the next request asks, and its token ends the refusal.
+    assert_eq!(drive(&rig.spawner, using(&rig, "shop")).unwrap(), "tok-2");
+    assert_eq!(attention(), None);
+
+    // What is told of an earlier source is not of the credential that replaced it.
+    let next = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::GoogleSignIn,
+        &rig.clock,
+    );
+    rig.driver.add("shop", next);
+    let fourth = rig.driver.moment();
+    assert!(!rig.driver.told(&"shop", &held, fourth, Err(&refused)));
+}

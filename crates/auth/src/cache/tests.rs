@@ -201,24 +201,28 @@ fn gcloud_runs_at_most_once_a_minute_except_after_a_rejection() {
     ));
 }
 
-/// What a renewal elsewhere learned of the same credential holds here too, but a renewal that runs
-/// here says it itself.
+/// A credential that was good after it was refused needs its user no longer; one that was refused
+/// after it was good still does.
 #[test]
-fn a_slot_takes_over_what_was_told_of_its_credential() {
+fn a_refusal_ends_only_when_the_credential_was_good_later() {
     covers!("CON-053");
-    let refused = Error::new(Category::Auth, error_code!("auth.token.credential_refused"));
-    let (mut slot, first) = holding(Renewal::TokenEndpoint, 0);
-    assert!(!slot.told(Ok(())), "nothing was said against it");
-    assert_eq!(slot.need_token(t(1)), Decision::Use(first));
-    assert!(slot.told(Err(&refused)));
-    assert!(!slot.told(Err(&refused)));
-    assert_eq!(slot.token(first).map(|_| ()), None);
-    assert_eq!(slot.need_token(t(2)), Decision::Fail(refused.clone()));
-    assert!(slot.told(Ok(())));
-    let renewal = slot.need_token(t(3));
-    assert!(!slot.told(Err(&refused)), "its own renewal runs");
-    let next = used(&slot.renewal_finished(t(4), ticket(&renewal), renewed(1, t(3600))));
-    assert_eq!(slot.need_token(t(5)), Decision::Use(next));
+    let revoked = Error::new(Category::Auth, error_code!("auth.token.credential_refused"));
+    let scopes = scopes_for(ScopeNeed::Firestore, Access::ReadWrite);
+    let mut cache = TokenCache::new();
+    let before = cache.moment();
+    let slot = cache.slot(&"shop", scopes, Renewal::TokenEndpoint);
+    let renewal = ticket(&slot.need_token(t(0)));
+    let refused = Err(RenewalFailure::NeedsAttention(revoked.clone()));
+    slot.renewal_finished(t(1), renewal, refused);
+    assert!(!cache.found_good(&"shop", before));
+    let after = cache.moment();
+    assert!(!cache.found_good(&"other", after));
+    let slot = cache.get(&"shop", scopes).unwrap();
+    assert_eq!(slot.needs_attention(), Some(&revoked));
+    assert!(cache.found_good(&"shop", after));
+    assert!(!cache.found_good(&"shop", after));
+    let slot = cache.slot(&"shop", scopes, Renewal::TokenEndpoint);
+    assert!(matches!(slot.need_token(t(2)), Decision::Renew(_)));
 }
 
 #[test]

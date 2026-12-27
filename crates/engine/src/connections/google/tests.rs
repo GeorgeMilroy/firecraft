@@ -2867,6 +2867,133 @@ fn an_account_that_needs_its_user_says_so_itself_and_at_its_connections() {
     }
 }
 
+/// The state of the account and those of its connections, by project.
+fn standing(rig: &Rig) -> (Value, std::collections::BTreeMap<String, Value>) {
+    let listed = rig.run("connections.list", &json!({})).unwrap();
+    let all = listed["connections"].as_array().unwrap();
+    let of = |one: &Value| {
+        let project = one["project_id"].as_str().unwrap().to_owned();
+        (project, one["state"]["state"].clone())
+    };
+    let account = rig.accounts()[0]["state"]["state"].clone();
+    (account, all.iter().map(of).collect())
+}
+
+/// An account with a connection to `demo-other` that can be written to and one to `demo-third` that
+/// is read-only, whose client was refused when it was tried for a connection that has none; the
+/// connection that works, the one that needs an account, and the account.
+fn refused_when_tried() -> (Rig, String, String, String) {
+    let rig = rig();
+    let shop = stranded(&rig);
+    let account = rig.keep_account();
+    let id = |added: &Value| added["connection"]["id"].as_str().unwrap().to_owned();
+    let other = id(&rig.add_project(&account, "demo-other"));
+    let third = id(&rig.add_project(&account, "demo-third"));
+    let read_only = json!({
+        "connection": third, "name": "Third", "read_only": true, "colour": null, "notes": "",
+        "request_concurrency": 7,
+    });
+    rig.run_confirmed("connections.update", &read_only, Some("demo-third"))
+        .unwrap();
+    rig.google
+        .set(|google| google.refused_secret = Some(CLIENT_SECRET.to_owned()));
+    let rig = rig.restarted();
+    let _ = rig.engine.take_changes();
+    let given = rig.run("connections.set_credential", &give(&shop, &account));
+    assert_eq!(given.unwrap()["not_given"], "client_refused");
+    let changed = rig.engine.take_changes().connections;
+    assert_eq!(changed.accounts, [account.clone()].into());
+    assert_eq!(changed.changed, [other.clone(), third].into());
+    let (of_account, connections) = standing(&rig);
+    assert_eq!(of_account, "needs_attention");
+    assert_eq!(connections["demo-other"], "needs_attention");
+    assert_eq!(connections["demo-third"], "needs_attention", "read-only");
+    (rig, other, shop, account)
+}
+
+/// Google accepts the client again, and the user's test of one connection finds it: the account and
+/// each of its connections say so, and its projects are listed (CON-130).
+#[test]
+fn a_good_test_of_one_connection_ends_what_was_said_of_the_account() {
+    covers!("CON-130", "CON-133");
+    let (rig, other, _, account) = refused_when_tried();
+    // A test without an answer, and one that is refused, end nothing.
+    rig.google.set(|google| google.unreachable = true);
+    rig.run("connections.test", &json!({ "connection": other }))
+        .unwrap();
+    assert_eq!(standing(&rig).0, "needs_attention");
+    rig.google.set(|google| google.unreachable = false);
+    rig.run("connections.test", &json!({ "connection": other }))
+        .unwrap();
+    assert_eq!(standing(&rig).0, "needs_attention");
+
+    rig.google.set(|google| google.refused_secret = None);
+    let _ = rig.engine.take_changes();
+    let tested = rig
+        .run("connections.test", &json!({ "connection": other }))
+        .unwrap();
+    assert_eq!(tested["connection"]["state"]["state"], "ready");
+    let changed = rig.engine.take_changes().connections;
+    assert_eq!(changed.accounts, [account.clone()].into());
+    assert_eq!(changed.changed.len(), 2, "the read-only one is announced");
+    let (of_account, connections) = standing(&rig);
+    assert_eq!(of_account, "ready");
+    assert_eq!(connections["demo-other"], "ready");
+    assert_eq!(connections["demo-third"], "ready");
+    rig.run("projects.list", &json!({ "account": account }))
+        .unwrap();
+}
+
+/// What an old refusal said keeps no listing from asking Google, neither one of a test nor one of
+/// the listing itself; a listing that gets a token ends it for the account and its connections.
+#[test]
+fn a_listing_the_user_asks_for_asks_google_again() {
+    covers!("CON-051", "CON-110", "CON-130");
+    let (rig, _, _, account) = refused_when_tried();
+    let listing = json!({ "account": account });
+    // Refused by Google each time, not by what is remembered.
+    for _ in 0..2 {
+        let asked = rig.google.to("/token").len();
+        assert!(rig.run("projects.list", &listing).is_err());
+        assert_eq!(rig.google.to("/token").len(), asked + 1);
+    }
+    // Nobody asked for it here: it waits for the user.
+    let asked = rig.google.to("/token").len();
+    let mut script =
+        rig.engine
+            .by(Caller::Script)
+            .invoke_with("projects.list", &listing, Options::default());
+    rig.spawner.run_until_stalled();
+    assert!(block_on(script.outcome()).unwrap().is_err());
+    assert_eq!(rig.google.to("/token").len(), asked);
+
+    rig.google.set(|google| google.refused_secret = None);
+    rig.run("projects.list", &listing).unwrap();
+    let (of_account, connections) = standing(&rig);
+    assert_eq!(of_account, "ready");
+    assert!(
+        connections
+            .values()
+            .filter(|state| *state == "ready")
+            .count()
+            == 2
+    );
+}
+
+/// What was said of the account holds back no request of a connection that Google did not refuse
+/// itself (CON-130).
+#[test]
+fn a_connection_that_was_told_of_a_refusal_asks_google_itself() {
+    covers!("CON-130");
+    let (rig, other, _, _) = refused_when_tried();
+    rig.google.set(|google| google.refused_secret = None);
+    let asked = rig.google.to("/token").len();
+    // The stand-in's answer is no list of databases: what counts is that Google was asked.
+    let _ = rig.run("firestore.databases.list", &json!({ "connection": other }));
+    assert_eq!(rig.google.to("/token").len(), asked + 1);
+    assert_eq!(standing(&rig).1["demo-other"], "ready");
+}
+
 /// The client is supplied again while an account is tested with the one before: what that test found
 /// is not true of the account any more, and is not said of it (CON-133).
 #[test]

@@ -7,8 +7,8 @@
 //! entry in the driver, has a source. The list is not stored (UX-363); the connections of the
 //! same credential whose project is no longer listed are marked, never removed (CON-110).
 
-use firecraft_auth::Access;
 use firecraft_auth::driver::TokenDriver;
+use firecraft_auth::{Access, ScopeNeed, scopes_for};
 use firecraft_clients::{ClientError, MAX_PAGES, ProjectListing, ProjectState, list_projects_page};
 use firecraft_i18n::key;
 use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, error_code, text};
@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use crate::command::{Command, Context};
 use crate::commands::connections::{meant, network, open, usable};
-use crate::commands::google::{account_standing, announce_if_changed};
+use crate::commands::google::{account_standing, announce_if_changed, say_of_account};
 use crate::connections::google::{NO_SUCH_ACCOUNT, granted_of, sign_in_of};
 use crate::connections::join::{Joined, Quota};
 use crate::connections::limit::Gate;
@@ -337,6 +337,24 @@ impl Command for List {
                 )),
                 _ => None,
             };
+            let sources = match &target.credential {
+                Some(credential) if target.google_sign_in => {
+                    let mut slot = open(&context).await?;
+                    let (_, _, book) = slot.connections()?;
+                    Some(net.account_sources(credential, book.users_of(credential)))
+                }
+                _ => None,
+            };
+            // The user asks again: Google does too, whatever it said of the account before
+            // (CON-051). A script or an automation client waits as any other.
+            let scopes = scopes_for(ScopeNeed::FirebaseProjects, target.access);
+            if sources.is_some()
+                && context.caller().is_interactive()
+                && net.driver.needs_attention(&id, scopes).is_some()
+            {
+                // A failure here is the listing's to report.
+                let _ = net.driver.renewal_requested(&id, scopes);
+            }
             let watched = context.clone();
             let gate = match target.concurrency {
                 Some(limit) => net.gates.of(&id, limit),
@@ -357,6 +375,12 @@ impl Command for List {
                 move || watched.is_cancelled(),
             )
             .await;
+            // A token that Google gave for this listing shows that the account is well (CON-130).
+            if let (Some((credential, _)), Some(sources), Ok(_)) = (&account, sources, &listed)
+                && net.renewed_since(&id, &sources)
+            {
+                say_of_account(&context, credential, sources, Ok(()));
+            }
             if let Some((credential, before)) = &account {
                 announce_if_changed(&context, credential, *before).await;
             }

@@ -150,9 +150,19 @@ enum Next<R> {
     Again,
 }
 
+/// What was last found out about a connection's credential as a whole, by a renewal that gave it a
+/// token or by one for another entry ([`TokenDriver::told`]).
+struct Heard {
+    /// When what found it out began.
+    began: Ticket,
+    /// Why the credential was refused; `None` when it was good.
+    refused: Option<Error>,
+}
+
 struct State<C> {
     cache: TokenCache<C>,
     sources: HashMap<C, Arc<dyn TokenSource>>,
+    heard: HashMap<C, Heard>,
     /// The renewals running, by ticket.
     waits: HashMap<Ticket, Arc<Done>>,
 }
@@ -181,6 +191,20 @@ impl<C> Clone for TokenDriver<C> {
 impl<C> std::fmt::Debug for TokenDriver<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TokenDriver").finish_non_exhaustive()
+    }
+}
+
+impl<C: Clone + Eq + Hash> State<C> {
+    /// Keeps what began at `began` found out about `connection`, unless what began later has
+    /// spoken. Whether it was kept.
+    fn hear(&mut self, connection: &C, began: Ticket, refused: Option<Error>) -> bool {
+        let last = self.heard.get(connection);
+        if last.is_some_and(|last| last.began > began) {
+            return false;
+        }
+        self.heard
+            .insert(connection.clone(), Heard { began, refused });
+        true
     }
 }
 
@@ -273,6 +297,9 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> Inner<C> {
                 .get_mut(&connection, scopes)
                 .map(|slot| slot.renewal_finished(now, ticket, result));
             state.waits.remove(&ticket);
+            if matches!(decision, Some(Decision::Use(_))) {
+                state.hear(&connection, ticket, None);
+            }
             outcome_of(decision)
         };
         done.finish(outcome);
@@ -292,6 +319,7 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
                 state: Mutex::new(State {
                     cache: TokenCache::new(),
                     sources: HashMap::new(),
+                    heard: HashMap::new(),
                     waits: HashMap::new(),
                 }),
             }),
@@ -304,6 +332,7 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     pub fn add(&self, connection: C, source: Arc<dyn TokenSource>) {
         let mut state = self.inner.lock();
         state.cache.remove_connection(&connection);
+        state.heard.remove(&connection);
         state.sources.insert(connection, source);
     }
 
@@ -312,11 +341,12 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     pub fn remove(&self, connection: &C) {
         let mut state = self.inner.lock();
         state.cache.remove_connection(connection);
+        state.heard.remove(connection);
         state.sources.remove(connection);
     }
 
     /// The error that put `connection`'s tokens for `scopes` into "needs attention" (CON-053),
-    /// if they are there.
+    /// if they are there: a renewal of its own was refused, or it was [`told`](TokenDriver::told).
     #[must_use]
     pub fn needs_attention(&self, connection: &C, scopes: ScopeSet) -> Option<Error> {
         let state = self.inner.lock();
@@ -325,7 +355,9 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
         state
             .cache
             .get(connection, key)
-            .and_then(|slot| slot.needs_attention().cloned())
+            .and_then(|slot| slot.needs_attention())
+            .or_else(|| state.heard.get(connection)?.refused.as_ref())
+            .cloned()
     }
 
     /// The source that `connection` has now, for [`TokenDriver::told`].
@@ -334,16 +366,36 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
         self.inner.lock().sources.get(connection).cloned()
     }
 
-    /// A renewal with the credential of `connection` that ran for another entry ended with `told`:
-    /// refused, or with a token. `connection`'s tokens for each of `scopes` are put into "needs
-    /// attention", or out of it, accordingly (CON-053). Nothing changes when `connection` has no
-    /// longer the `source` it had when that renewal began: what was told is not of the credential
-    /// it has now (CON-101). Whether anything changed.
+    /// The number of this moment, for [`TokenDriver::told`] and [`TokenDriver::renewed_since`].
+    #[must_use]
+    pub fn moment(&self) -> Ticket {
+        self.inner.lock().cache.moment()
+    }
+
+    /// Whether `connection` got a token by a renewal that began after `began`, and nothing that
+    /// began later was told of it.
+    #[must_use]
+    pub fn renewed_since(&self, connection: &C, began: Ticket) -> bool {
+        let state = self.inner.lock();
+        let heard = state.heard.get(connection);
+        heard.is_some_and(|heard| heard.began > began && heard.refused.is_none())
+    }
+
+    /// What began at `began` found out about the credential of `connection` through another entry:
+    /// that it is refused, or that it is good. `connection` needs attention from now on, or no
+    /// longer, accordingly (CON-053). What began last decides, whichever ends first.
+    ///
+    /// To be told of a refusal holds no request back, unlike a refusal of the connection's own: its
+    /// tokens are dropped, so that its next request asks for one, and learns whether the refusal
+    /// still stands.
+    ///
+    /// Nothing changes when `connection` has no longer the `source` it had at `began`: what was told
+    /// is not of the credential it has now (CON-101). Whether anything changed.
     pub fn told(
         &self,
         connection: &C,
         source: &Arc<dyn TokenSource>,
-        scopes: impl IntoIterator<Item = ScopeSet>,
+        began: Ticket,
         told: Result<(), &Error>,
     ) -> bool {
         let mut state = self.inner.lock();
@@ -351,15 +403,17 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
         if !state.sources.get(connection).is_some_and(same) {
             return false;
         }
-        let mut changed = false;
-        for scopes in scopes {
-            let key = slot_scopes(&**source, scopes);
-            changed |= state
-                .cache
-                .slot(connection, key, source.renewal())
-                .told(told);
+        let refused = |state: &State<C>| {
+            let heard = state.heard.get(connection);
+            heard.and_then(|heard| heard.refused.clone())
+        };
+        let before = refused(&state);
+        let kept = state.hear(connection, began, told.err().cloned());
+        let ended = told.is_ok() && state.cache.found_good(connection, began);
+        if kept && told.is_err() {
+            state.cache.drop_tokens(connection);
         }
-        changed
+        ended || refused(&state) != before
     }
 
     /// Takes the text the user pasted as `connection`'s token (CON-026, CON-028). It is held in

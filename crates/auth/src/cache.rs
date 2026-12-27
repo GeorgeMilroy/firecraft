@@ -83,8 +83,9 @@ pub struct Generation(u64);
 
 /// One renewal the slot asked for. Its result is reported with it, so that the result of a
 /// renewal the slot has since forgotten (after [`TokenSlot::reset`]) is never taken for the
-/// result of a later one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// result of a later one. Tickets are numbered in the order they were given, so that of two the one
+/// that began later is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ticket(u64);
 
 /// What the caller does next.
@@ -167,6 +168,8 @@ pub struct TokenSlot {
     renewing: Option<Ticket>,
     counter: Counter,
     attention: Option<Error>,
+    /// The renewal whose refusal is `attention`; `None` for a pasted token's rejection.
+    refused: Option<Ticket>,
     last_failure: Option<Error>,
     /// When `last_failure` happened: no renewal starts within [`FAILED_RENEWAL_PAUSE`] of it.
     last_failed_at: Option<MonotonicTime>,
@@ -222,6 +225,7 @@ impl TokenSlot {
             renewing: None,
             counter,
             attention: None,
+            refused: None,
             last_failure: None,
             last_failed_at: None,
             last_gcloud_run: None,
@@ -459,6 +463,7 @@ impl TokenSlot {
             Err(RenewalFailure::NeedsAttention(error)) => {
                 self.held = None;
                 self.attention = Some(error.clone());
+                self.refused = Some(ticket);
                 Decision::Fail(error)
             }
             Err(RenewalFailure::Other(error)) => self.fail_renewal(now, error),
@@ -482,19 +487,14 @@ impl TokenSlot {
         Some(generation)
     }
 
-    /// A renewal with the same credential that ran outside this slot ended with `told`: `Err` when
-    /// it was refused, which puts the slot into "needs attention" as a refusal of its own does
-    /// (CON-053), and `Ok` when it gave a token, which ends an earlier refusal. A renewal that this
-    /// slot runs meanwhile is left to say it itself. Whether anything changed.
-    pub fn told(&mut self, told: Result<(), &Error>) -> bool {
-        if self.renewing.is_some() || self.attention.as_ref() == told.err() {
-            return false;
+    /// The credential was good at `since` or later: a refusal of before no longer stands (CON-053).
+    /// Whether one ended.
+    fn found_good(&mut self, since: Ticket) -> bool {
+        let ends = self.refused.is_some_and(|refused| refused < since);
+        if ends {
+            self.refused = None;
         }
-        self.attention = told.err().cloned();
-        if self.attention.is_some() {
-            self.held = None;
-        }
-        true
+        ends && self.attention.take().is_some()
     }
 
     /// The user asked to try again, or replaced the credential (CON-101): the token held, the
@@ -558,6 +558,33 @@ impl<C: Clone + Eq + Hash> TokenCache<C> {
     /// The slot of `connection` and `scopes`, if there is one, to be told what happened.
     pub fn get_mut(&mut self, connection: &C, scopes: ScopeSet) -> Option<&mut TokenSlot> {
         self.slots.get_mut(&(connection.clone(), scopes))
+    }
+
+    /// The number of this moment: every renewal that begins from now on has a later one.
+    #[must_use]
+    pub fn moment(&self) -> Ticket {
+        Ticket(self.counter.next())
+    }
+
+    /// The credential of `connection` was good at `since` or later: ends the "needs attention" of
+    /// every slot whose renewal was refused before. Whether any ended.
+    pub fn found_good(&mut self, connection: &C, since: Ticket) -> bool {
+        let mut changed = false;
+        for ((owner, _), slot) in &mut self.slots {
+            if owner == connection {
+                changed |= slot.found_good(since);
+            }
+        }
+        changed
+    }
+
+    /// Drops the tokens held for `connection`, so that its next request renews.
+    pub fn drop_tokens(&mut self, connection: &C) {
+        for ((owner, _), slot) in &mut self.slots {
+            if owner == connection {
+                slot.held = None;
+            }
+        }
     }
 
     /// Discards every token of `connection` at once (CON-054). They are erased as they drop.

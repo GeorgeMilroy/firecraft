@@ -131,6 +131,14 @@ const PROBED: [ScopeNeed; 5] = [
     ScopeNeed::RealtimeDatabaseInstances,
 ];
 
+/// Whether the credential of `record` was refused for a request of the connection test.
+fn probes_need_attention(net: &Net, record: &ConnectionRecord) -> bool {
+    PROBED.iter().any(|need| {
+        let scopes = scopes_for(*need, access(record));
+        net.driver.needs_attention(&record.id, scopes).is_some()
+    })
+}
+
 /// Runs the connection test of `record` (CON-002), whose source is in the driver under its ID.
 /// With `renew`, the pause after a failed renewal and "needs attention" end first, as the user's
 /// own retry does (CON-051).

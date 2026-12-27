@@ -442,7 +442,7 @@ impl Net {
 }
 
 /// Every scope set that the requests of a connection with `access` use.
-pub(crate) fn scope_sets(access: Access) -> BTreeSet<ScopeSet> {
+fn scope_sets(access: Access) -> BTreeSet<ScopeSet> {
     ScopeNeed::ALL
         .iter()
         .map(|need| scopes_for(*need, access))

@@ -7,9 +7,10 @@ use firecraft_store::records::Method;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{meant, open, run_test, shown, usable};
+use super::account::had_token;
+use super::{meant, open, probes_need_attention, run_test, shown, usable};
 use crate::command::{Command, Context};
-use crate::commands::google::{account_standing, announce_if_changed};
+use crate::commands::google::{account_standing, announce_if_changed, say_of_account};
 use crate::connections::view::{ConnectionView, LastTest, NOT_READY, TestReport, parse_id};
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -68,9 +69,17 @@ impl Command for Test {
             let id = parse_id(&params.connection)?;
             // The store is not held while the probes run.
             let net = context.local().net();
-            let (held, used) = {
+            let (held, used, sources) = {
                 let mut slot = open(&context).await?;
-                (meant(&context, &mut slot, &id)?, net.uses.now(&id))
+                let held = meant(&context, &mut slot, &id)?;
+                let sources = match &held.record.credential {
+                    Some(account) if held.record.method == Method::GoogleSignIn => {
+                        let (_, _, book) = slot.connections()?;
+                        Some(net.account_sources(account, book.users_of(account)))
+                    }
+                    _ => None,
+                };
+                (held, net.uses.now(&id), sources)
             };
             if !usable(held.holding) {
                 return Err(Error::new(Category::InvalidInput, NOT_READY));
@@ -87,6 +96,15 @@ impl Command for Test {
             // Only the user's own test ends the pause after a failed renewal (CON-051).
             let renew = context.caller().is_interactive();
             let tested = run_test(net, &held.record, renew).await;
+            // A token that Google gave for this test shows that the account is well, whatever was
+            // found before of it or of another of its connections (CON-130).
+            if let (Some((credential, _)), Some(sources), Ok(test)) = (&account, sources, &tested)
+                && had_token(test)
+                && net.renewed_since(&id, &sources)
+                && !probes_need_attention(net, &held.record)
+            {
+                say_of_account(&context, credential, sources, Ok(()));
+            }
             if let Some((credential, before)) = &account {
                 announce_if_changed(&context, credential, *before).await;
             }

@@ -408,6 +408,18 @@ fn row_at<'a>(collection: &'a Collection, spot: &Spot) -> Option<(usize, &'a Dat
     row.map(|(at, row)| (at, &**row))
 }
 
+/// What `collection` holds of the document at `spot`, and its place among the rows; none for one
+/// that the tree has loaded below a document. In a collection group it can be both, and is then the
+/// later version.
+fn newest_in<'a>(collection: &'a Collection, spot: &Spot) -> Option<(Option<usize>, &'a DataRow)> {
+    let top = row_at(collection, spot).map(|(at, row)| (Some(at), row));
+    let below = collection.found_below(spot).map(|row| (None, row));
+    match (top, below) {
+        (Some(top), Some(below)) if rows::stand(top.1) > rows::stand(below.1) => Some(top),
+        (top, below) => below.or(top),
+    }
+}
+
 /// The engine for the requests of `asks`; none is the navigator.
 fn in_tab(engine: &Reader, asks: Option<TabId>) -> Reader {
     asks.map_or_else(|| engine.clone(), |tab| engine.in_tab(tab))
@@ -640,15 +652,15 @@ impl Firestore {
             }
             Content::Document(_) => return None,
             Content::Collection(collection) => {
-                let row = row_at(collection, spot).map(|(_, row)| row);
-                // What the tree has loaded below a document is whole.
-                let below = collection.found_below(spot).filter(|_| row.is_none());
-                if row.is_none() && below.is_none() && collection.spot() != spot {
+                let held = newest_in(collection, spot);
+                if held.is_none() && collection.spot() != spot {
                     return None;
                 }
+                // What the tree has loaded below a document is whole.
+                let is_below = held.is_some_and(|(at, _)| at.is_none());
                 (
-                    row.or(below).and_then(Version::of_row),
-                    collection.is_partial() && below.is_none(),
+                    held.and_then(|(_, row)| Version::of_row(row)),
+                    collection.is_partial() && !is_below,
                     collection.this().clone(),
                     collection.spot().clone(),
                 )
@@ -699,17 +711,17 @@ impl Firestore {
                 found.cloned()
             }
             Content::Collection(collection) => {
-                if let Some(row) = collection.found_below(spot) {
+                let (at, row) = newest_in(collection, spot)?;
+                let Some(at) = at else {
                     return Some(if row.is_deleted() {
                         document::Found::Missing { gone: true }
                     } else {
                         document::Found::Document(row.clone())
                     });
-                }
+                };
                 if collection.is_partial() {
                     return None;
                 }
-                let (at, row) = row_at(collection, spot)?;
                 Some(if collection.missing().contains(&at) {
                     document::Found::Missing { gone: false }
                 } else {

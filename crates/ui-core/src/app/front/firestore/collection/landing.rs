@@ -14,7 +14,7 @@ use super::{Collection, Source};
 use crate::app::front::firestore::changes::{Change, deleted, place_among, was_read_after};
 use crate::app::front::firestore::halted::Halted;
 use crate::app::front::firestore::query::check::collection_at;
-use crate::app::front::firestore::rows::changed_at as written;
+use crate::app::front::firestore::rows::{changed_at as written, path_of, stand};
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::versions::{Asks, Version};
 use crate::data_views::rows::DataRow;
@@ -235,6 +235,51 @@ impl Collection {
                 true
             }
             (None, None) => false,
+        }
+    }
+
+    /// In a collection group a document can stand among the rows and below one of them, and each was
+    /// read at its own time: both show the later version. Rows that a query brought some fields of
+    /// have none to give.
+    pub(super) fn agree(&mut self) {
+        if !self.read || !self.shown.is_group() || self.below.paths().next().is_none() {
+            return;
+        }
+        let differs = |(at, row): (usize, &Arc<DataRow>)| {
+            let below = self.below.found(path_of(row)?)?;
+            (stand(row) != stand(below)).then(|| (at, Arc::clone(row), Arc::clone(below)))
+        };
+        let rows = self.shown.rows.iter().enumerate();
+        let apart: Vec<_> = rows.filter_map(differs).collect();
+        let whole = !self.is_partial();
+        let (mut above, mut deeper) = (false, false);
+        for (at, row, below) in apart {
+            let of_rows = stand(&row) > stand(&below);
+            let later = if of_rows { &row } else { &below };
+            let path = path_of(later).and_then(DocumentPath::from_text);
+            let Some((path, now)) = path.zip(Version::of_row(later)) else {
+                continue;
+            };
+            if !of_rows {
+                let spot = self.spot.at(path_of(later).unwrap_or_default());
+                above |= self.put_in_place(Some(at), &spot, &path, Some(&now));
+                if later.is_deleted() {
+                    self.mark_deleted(at);
+                }
+            } else if whole {
+                let mut now = now.row(&path, false, None, None);
+                if later.is_deleted() {
+                    now = deleted(&now);
+                }
+                self.below.replace(path_of(&row).unwrap_or_default(), now);
+                deeper = true;
+            }
+        }
+        if above {
+            self.show();
+        }
+        if deeper {
+            self.redraw_tree();
         }
     }
 

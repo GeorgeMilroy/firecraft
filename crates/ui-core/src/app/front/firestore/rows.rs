@@ -95,6 +95,12 @@ pub(super) fn changed_at(row: &DataRow) -> Option<Timestamp> {
     }
 }
 
+/// Which of two rows of one document is the later: the one that was changed last, and of the same
+/// version the one that says that it was deleted. An answer that comes late is not later by that.
+pub(super) fn stand(row: &DataRow) -> (Option<Timestamp>, bool) {
+    (changed_at(row), row.is_deleted())
+}
+
 /// The keys of the metadata of [`row`], in its order.
 const KEYS: [&str; 5] = [
     wire!("create_time"),
@@ -138,5 +144,37 @@ pub(super) fn listed(entry: &ListedEntry, this: &DatabaseName) -> Option<(DataRo
             },
             true,
         )),
+    }
+}
+
+#[cfg(test)]
+mod of_two_rows_of_one_document {
+    use firecraft_model::firestore::{Map, Timestamp, Value};
+    use firecraft_testkit::covers;
+
+    use super::stand;
+    use crate::data_views::rows::{DataRow, Mark, MetaValue};
+
+    #[test]
+    fn the_later_is_that_of_the_last_change_and_a_deletion_goes_before_an_older_answer() {
+        covers!("FS-205");
+        let row = |changed: i64, mark| DataRow {
+            id: "ada".into(),
+            fields: Map::default(),
+            metadata: vec![
+                None,
+                Some(MetaValue::Value(Value::Timestamp(
+                    Timestamp::new(changed, 0).unwrap(),
+                ))),
+            ],
+            mark,
+        };
+        let deleted = row(20, Some(Mark::Deleted));
+        assert!(stand(&row(20, None)) > stand(&row(10, None)));
+        assert!(stand(&deleted) > stand(&row(20, None)));
+        assert!(stand(&deleted) > stand(&row(10, None)));
+        assert!(stand(&row(30, None)) > stand(&deleted));
+        // One that the query does not find any more is there.
+        assert!(stand(&row(20, Some(Mark::Unmatched))) == stand(&row(20, None)));
     }
 }

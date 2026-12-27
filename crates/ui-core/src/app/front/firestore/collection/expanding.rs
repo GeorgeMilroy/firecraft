@@ -353,6 +353,9 @@ impl Collection {
         }
         let arrived = self.below.follow(&self.this);
         let ended = !arrived.is_empty();
+        if ended {
+            self.agree();
+        }
         let mut said = None;
         let mut shows = false;
         for page in arrived {

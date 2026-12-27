@@ -611,6 +611,19 @@ impl Below {
         changed
     }
 
+    /// Shows the document at `path` as `row`, which is loaded here too.
+    pub(super) fn replace(&mut self, path: &str, row: DataRow) {
+        let Some((above, _)) = path.rsplit_once('/') else {
+            return;
+        };
+        if let Some(branch) = self.branches.get_mut(above)
+            && let Listing::Documents(documents) = &mut branch.listing
+            && let Some(at) = documents.places.get(&row.id).copied()
+        {
+            documents.replace(at, row);
+        }
+    }
+
     /// Whether a page that is on its way can bring the document at `path` as it was before now.
     pub(super) fn awaits(&self, path: &str) -> bool {
         let above = path.rsplit_once('/').map(|(above, _)| above);

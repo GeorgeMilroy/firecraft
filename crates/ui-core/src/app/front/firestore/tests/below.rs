@@ -555,6 +555,166 @@ mod what_is_below_a_document {
         }
     }
 
+    /// The collection group `c`, whose document `c/a/c/x` is the first of the second page and stands
+    /// below `c/a` too, with the collections of `c/a`. The second page is read as it was with the
+    /// first, or `as_now`, as it is after a change that could not be read.
+    fn apart(as_now: bool) -> (Rig, TabId) {
+        let mut rig = Rig::new();
+        let one = || json!({"n": {"integerValue": "1"}});
+        for at in 0..9 {
+            rig.put(&format!("c/{at}"), one());
+        }
+        rig.put("c/a", one());
+        rig.put("c/a/c/x", one());
+        rig.set("behavior.firestore_page_size", 10);
+        rig.read(Reading::OpenGroup(rig.root().at("c")));
+        let tab = rig.front.firestore_tab().unwrap().0;
+        rig.front.firestore.collection_mut(tab).unwrap().looks.view = DataView::Tree;
+        rig.load(tab, "9");
+        assert_eq!(rig.ids(tab).last().unwrap(), "c/a");
+        if as_now {
+            let spot = rig.root().at("c/a/c/x");
+            let path = DocumentPath::from_text("c/a/c/x").unwrap();
+            let collection = rig.front.firestore.collection_mut(tab).unwrap();
+            collection.lost(&spot, &path);
+        }
+        (rig, tab)
+    }
+
+    /// Asks for the second page of the rows, or else for what is in the collection below `c/a`.
+    fn loads(rig: &mut Rig, tab: TabId, rows: bool) {
+        rig.ask(if rows {
+            Reading::MoreInTab(tab)
+        } else {
+            Reading::Tree(tab, TreeDeed::Load(node("9/c")))
+        });
+    }
+
+    /// Another client writes `n` in `c/a/c/x`.
+    fn writes(rig: &Rig, n: &str) {
+        let fields = json!({"n": {"integerValue": n}});
+        let mut documents = rig.network.documents.lock().unwrap();
+        documents.change("(default)", "c/a/c/x", fields);
+    }
+
+    /// What the two nodes of `c/a/c/x` show, and what an edit of it begins with; none where it is
+    /// deleted.
+    fn at_both(rig: &Rig, tab: TabId) -> [Option<i64>; 4] {
+        let spot = rig.root().at("c/a/c/x");
+        let n = |fields: &firecraft_model::firestore::Map| match fields.get("n") {
+            Some(Value::Integer(n)) => *n,
+            _ => panic!("no number"),
+        };
+        let there = |row: &DataRow| (!row.is_deleted()).then(|| n(&row.fields));
+        let shows = rig.shows(tab);
+        let children = shows.children();
+        let Some(Lazy::Rows { rows, .. }) = children.get(node("9/c").steps()) else {
+            panic!("nothing is loaded there");
+        };
+        let held = rig
+            .front
+            .firestore
+            .held(tab, &spot)
+            .unwrap()
+            .version
+            .unwrap();
+        let known = match rig.front.firestore.known_in(tab, None, &spot).unwrap() {
+            super::super::Found::Document(row) => Some(n(&row.fields)),
+            super::super::Found::Missing { .. } => None,
+        };
+        let top = there(shows.rows().get(10).unwrap());
+        [
+            top,
+            there(rows.get(0).unwrap()),
+            known,
+            known.and(Some(n(&held.fields))),
+        ]
+    }
+
+    #[test]
+    fn is_the_later_version_at_both_nodes_whichever_was_read_first() {
+        covers!("FS-205", "FS-140");
+        for rows_first in [true, false] {
+            // One after the other: the second answer is the later one.
+            let (mut rig, tab) = apart(!rows_first);
+            loads(&mut rig, tab, rows_first);
+            rig.settle();
+            writes(&rig, "2");
+            rig.forget();
+            loads(&mut rig, tab, !rows_first);
+            rig.settle();
+            assert_eq!(at_both(&rig, tab), [Some(2); 4], "{rows_first}");
+            assert_eq!(rig.sent(), 1, "nothing is read for it");
+
+            // An older answer that comes late does not take the place of the later one.
+            let (mut rig, tab) = apart(!rows_first);
+            loads(&mut rig, tab, rows_first);
+            rig.spawner.run_until_stalled();
+            writes(&rig, "2");
+            loads(&mut rig, tab, !rows_first);
+            rig.settle();
+            assert_eq!(at_both(&rig, tab), [Some(2); 4], "{rows_first}");
+        }
+    }
+
+    #[test]
+    fn is_not_given_for_a_later_row_that_holds_some_of_its_fields() {
+        covers!("FS-205", "FS-140");
+        let (mut rig, tab) = apart(false);
+        rig.change(tab, |form| {
+            let id = form.add_field();
+            form.set_text(id, "n");
+        });
+        rig.read(Reading::Run(tab));
+        assert!(rig.shows(tab).is_partial());
+        rig.load(tab, "9");
+        rig.load(tab, "9/c");
+        let spot = rig.root().at("c/a/c/x");
+        assert!(!rig.front.firestore.held(tab, &spot).unwrap().partial);
+        assert!(rig.front.firestore.known_in(tab, None, &spot).is_some());
+        let path = DocumentPath::from_text("c/a/c/x").unwrap();
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.lost(&spot, &path);
+        writes(&rig, "2");
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.ids(tab).last().unwrap(), "c/a/c/x");
+        // The row is no document, so what is below stays as it was, and stands for none any more.
+        assert_eq!(rig.n_at(tab, "9/c", 0), 1);
+        assert!(rig.front.firestore.held(tab, &spot).unwrap().partial);
+        assert!(rig.front.firestore.known_in(tab, None, &spot).is_none());
+    }
+
+    #[test]
+    fn that_was_deleted_stays_so_until_it_is_there_again() {
+        covers!("FS-205");
+        for rows_first in [true, false] {
+            // An answer from before the deletion comes after it.
+            let (mut rig, tab) = apart(!rows_first);
+            loads(&mut rig, tab, rows_first);
+            rig.settle();
+            loads(&mut rig, tab, !rows_first);
+            rig.spawner.run_until_stalled();
+            let spot = rig.root().at("c/a/c/x");
+            let path = DocumentPath::from_text("c/a/c/x").unwrap();
+            let collection = rig.front.firestore.collection_mut(tab).unwrap();
+            collection.landed(&spot, &path, None, None);
+            rig.settle();
+            assert_eq!(at_both(&rig, tab), [None; 4], "{rows_first}");
+
+            // Another client creates it again, and only one of the two is read after that.
+            let (mut rig, tab) = apart(!rows_first);
+            loads(&mut rig, tab, rows_first);
+            rig.settle();
+            rig.deletes_at(tab, "c/a/c/x");
+            writes(&rig, "3");
+            loads(&mut rig, tab, !rows_first);
+            rig.settle();
+            assert_eq!(at_both(&rig, tab), [Some(3); 4], "{rows_first}");
+            let collection = rig.shows(tab);
+            assert!(collection.missing().is_empty());
+        }
+    }
+
     #[test]
     fn stays_at_the_node_that_is_left_when_the_page_of_the_other_is_taken_out() {
         covers!("FS-044", "FS-005", "FS-140");

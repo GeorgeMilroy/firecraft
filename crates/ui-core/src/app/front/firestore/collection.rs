@@ -1503,8 +1503,11 @@ impl Collection {
         if read {
             self.install(engine);
         }
-        if self.running.is_none() && self.make_good() {
-            self.show();
+        if self.running.is_none() {
+            if self.make_good() {
+                self.show();
+            }
+            self.agree();
         }
         Some(read)
     }

@@ -10,8 +10,9 @@ use firecraft_ports::PlatformKind;
 use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
+use serde_json::json;
 
-use crate::elsewhere::turned;
+use crate::elsewhere::{changed, turned};
 use crate::pictures::{ending, everywhere, is_brief};
 use crate::rig::browser::Browsing;
 use crate::rig::key::{key_file, key_file_in};
@@ -684,6 +685,49 @@ fn the_account_is_not_switched_for_another_project() {
         assert_closed(&mut stage);
         assert_says(&mut stage, "leads elsewhere now");
         assert_eq!(rig.connections()[0].principal, before);
+    }
+}
+
+/// The question which account to use shows the connection by its name and tag: it is asked anew when
+/// they change, and an answer to the one before switches nothing.
+#[test]
+fn the_account_is_not_switched_for_what_became_production() {
+    covers!(UI: "CON-021");
+    for before_it_is_seen in [false, true] {
+        let rig = Rig::open();
+        let mut stage = to_account(&rig, tall());
+        paste(&rig, &mut stage, "Project ID", PROJECT);
+        choose(&rig, &mut stage, "Development");
+        press(&rig, &mut stage, "Keep and test");
+        press(&rig, &mut stage, "Done");
+        rig.network.signs_in(
+            "next@example.com",
+            &["https://www.googleapis.com/auth/cloud-platform"],
+        );
+        rig.with_gcloud(true);
+        rig.clock.advance(std::time::Duration::from_secs(7_200));
+        press(&rig, &mut stage, "Test again");
+        press(&rig, &mut stage, "Use this account");
+        rig.read(&mut stage);
+        let before = rig.connections().remove(0);
+        let change = json!({"name": "Renamed", "environment": "production"});
+        changed(&rig, &before.name, &change);
+        if before_it_is_seen {
+            rig.confirm(&mut stage);
+            assert_closed(&mut stage);
+            assert_says(&mut stage, "is not what you were shown any more");
+            assert_eq!(rig.connections()[0].principal, before.principal);
+        } else {
+            rig.settle(&mut stage);
+            let tree = stage.tree();
+            let dialog = tree.nodes.iter().rfind(|it| it.role.ends_with("Dialog"));
+            let dialog = dialog.unwrap();
+            assert!(dialog.name.contains("Renamed"), "{dialog}");
+            let mut inside = tree.nodes.iter().filter(|it| tree.is_inside(it, dialog));
+            assert!(inside.any(|it| it.name.contains("Production")));
+            rig.confirm(&mut stage);
+            assert_ne!(rig.connections()[0].principal, before.principal);
+        }
     }
 }
 

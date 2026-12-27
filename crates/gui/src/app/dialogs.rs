@@ -175,9 +175,14 @@ pub(super) struct Settings {
     notes: Entity<TextField>,
 }
 
+/// How often a question was asked anew, and what a large read was said to be.
+type Round = (u64, Option<(usize, u64)>);
+
 /// The open dialog.
 pub(super) struct Shown {
     pub(super) kind: Kind,
+    /// Which putting of the question it is: with another one it is opened anew.
+    round: Round,
     pub(super) dialog: Entity<Dialog>,
     /// Has the focus first where the other button destroys something.
     pub(super) cancel: FocusHandle,
@@ -297,11 +302,31 @@ impl AppView {
         self.front.firestore.question(tab)
     }
 
+    /// Which putting of its question `kind` is now. One that is put again has other words, and takes
+    /// no press that was meant for the one before.
+    fn round(&self, kind: &Kind) -> Round {
+        match kind {
+            Kind::Remove(_)
+            | Kind::Credential(_)
+            | Kind::SignOut(_)
+            | Kind::Switch(_)
+            | Kind::Marking(_) => (self.front.asked_anew, None),
+            Kind::LargeRead(_) => {
+                let question = self.large_read();
+                let read = question.map(|question| (question.targets, question.read.items));
+                (0, read)
+            }
+            _ => (0, None),
+        }
+    }
+
     /// Opens and closes the dialog as the state asks.
     pub(super) fn sync_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = self.wanted();
-        let shown = self.dialog.as_ref().map(|shown| shown.kind.clone());
-        if wanted != shown {
+        let shown = self.dialog.as_ref();
+        let other = shown.map(|shown| &shown.kind) != wanted.as_ref();
+        let anew = wanted.as_ref().map(|kind| self.round(kind)) != shown.map(|shown| shown.round);
+        if other || anew {
             self.change_dialog(wanted, window, cx);
         }
         self.sync_settings(cx);
@@ -508,6 +533,7 @@ impl AppView {
         };
         let adds = kind == Kind::Add;
         self.dialog = Some(Shown {
+            round: self.round(&kind),
             kind,
             dialog,
             cancel,
@@ -1123,9 +1149,12 @@ impl AppView {
             Kind::SignOut(_) => self.sign_out_body(theme, body(), danger(tr!("Sign out"))),
             Kind::AddFrom(..) => self.add_from_body(shown, theme, body(), cx),
             Kind::Switch(name) => {
-                let step = front.overview.switch.as_ref().map(|switch| &switch.step);
+                let switch = front.overview.switch.as_ref();
+                let step = switch.map(|switch| &switch.step);
+                let of = switch.and_then(|it| front.connections.known(&it.connection));
                 let content = match step {
                     Some(SwitchStep::Confirm { principal, account }) => body()
+                        .children(of.map(|view| named(view, theme)))
                         .child(text(&tr!(
                             "{name} was confirmed for the account {principal}, and the Google \
                              Cloud CLI is now signed in to {account}.",
@@ -1328,7 +1357,7 @@ impl AppView {
         let text = |text: &str| say(text, Type::Small, theme.colors.text, theme);
         let who = sign_out.target.as_ref().map(address).unwrap_or_default();
         let statement = match &sign_out.statement {
-            Some(Load::Ready(statement)) => statement,
+            Some(Load::Ready(statement)) if sign_out.going.is_some() => statement,
             other => {
                 let body = match other {
                     Some(Load::Failed(report)) => {
@@ -1346,12 +1375,25 @@ impl AppView {
                 );
             }
         };
-        let names: Vec<&str> = sign_out
-            .going
-            .iter()
-            .filter_map(|(id, _)| self.front.connections.known(id))
-            .map(|view| view.name.as_str())
+        let connections = &self.front.connections;
+        let going = sign_out.going.iter().flatten();
+        let names: Vec<String> = going
+            .map(|(id, _)| {
+                let known = connections.known(id).map(|view| view.name.clone());
+                match known {
+                    Some(name) if connections.get(id).is_some() => name,
+                    Some(name) => tr!("{name} (cannot be read now)", name = name),
+                    None => tr!("a connection that cannot be read now"),
+                }
+            })
             .collect();
+        // What the engine cannot read either is not among them.
+        let missed = connections.misses_some().then(|| {
+            tr!(
+                "Some of the saved connections cannot be read now. One that uses this account is \
+                 removed with it as well, or needs a sign-in once it can be read again."
+            )
+        });
         let google = if statement.revokes {
             tr!(
                 "FireCraft asks Google to end its access for {address} first. That \
@@ -1391,6 +1433,7 @@ impl AppView {
             body.child(text(&google))
                 .children(others.map(|others| text(&others)))
                 .child(text(&removed))
+                .children(missed.map(|missed| text(&missed)))
                 .children(statement.saved.sentences().iter().map(|said| text(said)))
                 .child(text(&tr!(
                     "Its sign-in is destroyed on this device whatever Google answers. This \
@@ -1908,11 +1951,12 @@ pub(super) fn named(view: &ConnectionView, theme: &Theme) -> gpui::Stateful<Div>
         .items_center()
         .gap(theme.space.s)
         .child(say(&view.name, Type::Button, c.text, theme))
-        .child(say(
+        // A connection can have the name of its project.
+        .child(div().id("project").child(say(
             &view.project_id,
             Type::MonoSmall,
             c.text_secondary,
             theme,
-        ))
+        )))
         .child(environment_tag(connections::environment(view)))
 }

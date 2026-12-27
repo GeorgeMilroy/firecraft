@@ -5,14 +5,15 @@
 //! the same ID, while a question about it is open. The answer would then protect, unprotect or
 //! remove something else than was asked about: databases of two projects have the same names. So the
 //! question closes and says so. What a removal takes with it can change too, when another connection
-//! begins or ends to share a credential: that question is asked anew. The engine holds the same,
-//! since each answer states the place it was given for.
+//! begins or ends to share a credential: that question is asked anew, and so is each one that shows a
+//! connection under another name or environment tag than it has now. The engine holds the same,
+//! since each answer states the place and the tag it was given for.
 
 use firecraft_engine::LeadsTo;
 use firecraft_engine::connections::view::ConnectionView;
 
 use super::Front;
-use crate::app::confirming::{Standing, leads_elsewhere};
+use crate::app::confirming::{Standing, leads_elsewhere, shows};
 use crate::app::view::Load;
 
 impl Front {
@@ -47,6 +48,10 @@ impl Front {
         for name in closed {
             self.marking.closed(&name);
         }
+        let mark = self.marking.asks_anew(connections);
+        if self.overview.asks_anew(connections) || mark {
+            self.asked_anew = self.asked_anew.wrapping_add(1);
+        }
         self.ask_removals_again();
     }
 
@@ -62,9 +67,18 @@ impl Front {
         let listed = self.connections.listed();
         let now = Standing::of(listed);
         let before = self.standing.replace(now.clone());
-        if before.is_none_or(|before| before == now) {
+        // One that changed before the question was looked at for the first time is not in `before`.
+        let credential = self.editing.credential.target.as_ref();
+        let credential = credential.map(|(view, _)| view);
+        let mut asked = self.home.removing.target.iter().chain(credential);
+        let is_other = asked.any(|asked| {
+            let now = self.connections.get(&asked.id);
+            now.is_some_and(|now| !shows(asked, now))
+        });
+        if !is_other && before.is_none_or(|before| before == now) {
             return;
         }
+        self.asked_anew = self.asked_anew.wrapping_add(1);
         let engine = &self.engine;
         let shown = self.home.removing.target.as_ref();
         if let Some(view) = shown.and_then(|it| self.connections.get(&it.id)) {
@@ -77,6 +91,6 @@ impl Front {
         {
             self.editing.credential.ask(engine, view, removal);
         }
-        self.accounts.ask_again(engine, listed);
+        self.accounts.ask_again(engine);
     }
 }

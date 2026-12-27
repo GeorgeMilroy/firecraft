@@ -5,8 +5,8 @@
 
 use firecraft_engine::commands::connections::remove::Revocation;
 use firecraft_engine::commands::connections::{
-    AddOutput, AddProject, AddProjectParams, NotSaved, RemoveCredential, RemoveCredentialOutput,
-    RemoveCredentialParams,
+    AddOutput, AddProject, AddProjectParams, CredentialUsers, CredentialUsersOutput, NotSaved,
+    RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams,
 };
 use firecraft_engine::commands::google::{
     Answer, AnswerOutput, AnswerParams, AnswerSignIn, DecisionKind, DecisionView, ListAccounts,
@@ -16,7 +16,7 @@ use firecraft_engine::commands::projects::{List, ListParams, ProjectView};
 use firecraft_engine::connections::google::{
     AccountView, DECISION_EXPIRED, MANUAL_REVOCATION_PAGE, NO_DECISION,
 };
-use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
+use firecraft_engine::connections::view::Tag;
 use firecraft_engine::{
     CONFIRMATION_REQUIRED, Changes, Given, Invocation, Invoker, LeadsTo, STORE_UNAVAILABLE,
     StatedChange, StoreState,
@@ -25,6 +25,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
 use crate::app::confirming::overtaken;
+use crate::app::connections::Connections;
 use crate::app::following::{all_ended, ended};
 use crate::app::google::{Listing, Statement, address, failure, found, project_matches};
 use crate::app::view::{self, ErrorReport, Load};
@@ -54,9 +55,11 @@ impl Adding {
 pub struct SignOut {
     pub target: Option<AccountView>,
     pub statement: Option<Load<Statement>>,
-    /// The connections that go with it, with where each led when the question was asked.
-    pub going: Vec<(String, LeadsTo)>,
+    /// The connections that go with it, as the engine names them, with where each led when the
+    /// question was asked, as far as that is known (LOC-015). None until it has named them.
+    pub going: Option<Vec<(String, Option<LeadsTo>)>>,
     asking: Option<Invocation<RemoveCredentialOutput>>,
+    asking_going: Option<Invocation<CredentialUsersOutput>>,
     /// The accounts being signed out, each until its own answer.
     running: Vec<(AccountView, Invocation<RemoveCredentialOutput>)>,
 }
@@ -193,6 +196,30 @@ impl Accounts {
                         ),
                     )),
                 };
+            }
+        }
+    }
+
+    /// Takes in which connections go with the account of the open question. One of them may only not
+    /// be readable now: it goes too, and is named as it was last known (LOC-015).
+    pub(super) fn follow_going(&mut self, connections: &Connections) {
+        let asking = self.sign_out.asking_going.as_mut();
+        let Some(result) = asking.and_then(ended) else {
+            return;
+        };
+        self.sign_out.asking_going = None;
+        match result {
+            Ok(output) => {
+                let going = output.connections.into_iter().map(|id| {
+                    let leads = connections.known(&id).map(LeadsTo::of);
+                    (id, leads)
+                });
+                self.sign_out.going = Some(going.collect());
+            }
+            Err(error) => {
+                let what = tr!("What signing out would do could not be read.");
+                self.sign_out.asking = None;
+                self.sign_out.statement = Some(Load::Failed(view::report(&error, &what)));
             }
         }
     }
@@ -449,42 +476,48 @@ impl Accounts {
     }
 
     /// Asks the engine what signing `id` out would do, for the dialog that confirms it
-    /// (CON-109). `listed` are the saved connections, of which those of the account go too.
-    pub fn ask_sign_out(&mut self, engine: &Invoker, id: &str, listed: &[ConnectionView]) {
+    /// (CON-109).
+    pub fn ask_sign_out(&mut self, engine: &Invoker, id: &str) {
         let Some(account) = self.account(id).cloned() else {
             return;
         };
         self.sign_out.target = Some(account);
         self.outcomes.clear();
-        self.ask_again(engine, listed);
+        self.ask_again(engine);
     }
 
     /// Asks once more what the open question says, since what it depends on changed.
-    pub(super) fn ask_again(&mut self, engine: &Invoker, listed: &[ConnectionView]) {
+    pub(super) fn ask_again(&mut self, engine: &Invoker) {
         let Some(account) = &self.sign_out.target else {
             return;
         };
-        let uses = |view: &&ConnectionView| {
-            view.method == MethodName::GoogleSignIn && view.credential.as_ref() == Some(&account.id)
-        };
-        let going = listed.iter().filter(uses);
-        self.sign_out.going = going
-            .map(|view| (view.id.clone(), LeadsTo::of(view)))
-            .collect();
-        self.sign_out.asking = Some(engine.call::<RemoveCredential>(RemoveCredentialParams {
+        let params = RemoveCredentialParams {
             connection: None,
             account: Some(account.id.clone()),
-        }));
+        };
+        self.sign_out.going = None;
+        self.sign_out.asking_going = Some(engine.call::<CredentialUsers>(params.clone()));
+        self.sign_out.asking = Some(engine.call::<RemoveCredential>(params));
         self.sign_out.statement = Some(Load::Loading);
     }
 
     /// Signs the account of the open dialog out, once its statement was read.
     pub fn sign_out(&mut self, engine: &Invoker) {
-        if let (Some(target), Some(Load::Ready(statement))) =
-            (&self.sign_out.target, &self.sign_out.statement)
-        {
-            let going = StatedChange::removed_with_credential(&self.sign_out.going);
-            let given = Given::of(vec![statement.confirm_text(target)], vec![going]);
+        if let (Some(target), Some(Load::Ready(statement)), Some(going)) = (
+            &self.sign_out.target,
+            &self.sign_out.statement,
+            &self.sign_out.going,
+        ) {
+            let texts = vec![statement.confirm_text(target)];
+            let known = going.iter().cloned();
+            let known = known.map(|(id, leads)| Some((id, leads?)));
+            // Of one of which nothing is known, it cannot be said where it leads.
+            let given = match known.collect::<Option<Vec<_>>>() {
+                Some(going) => {
+                    Given::of(texts, vec![StatedChange::removed_with_credential(&going)])
+                }
+                None => Given::from(texts),
+            };
             let running = engine.call_confirming::<RemoveCredential>(
                 RemoveCredentialParams {
                     connection: None,
@@ -521,7 +554,8 @@ impl Accounts {
         self.sign_out.target = None;
         self.sign_out.statement = None;
         self.sign_out.asking = None;
-        self.sign_out.going.clear();
+        self.sign_out.asking_going = None;
+        self.sign_out.going = None;
     }
 }
 

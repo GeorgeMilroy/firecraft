@@ -8,7 +8,7 @@
 
 mod statement;
 
-use firecraft_engine::connections::view::ConnectionView;
+use firecraft_engine::connections::view::{ConnectionView, Tag};
 use firecraft_engine::settings::SettingChange;
 use firecraft_engine::{CONFIRMATION_REQUIRED, LeadsTo, StatedChange};
 use firecraft_i18n::tr;
@@ -63,11 +63,19 @@ pub fn leads_elsewhere(asked: &ConnectionView, now: &ConnectionView) -> bool {
     now.id == asked.id && LeadsTo::of(now) != LeadsTo::of(asked)
 }
 
+/// Whether a question about the connection `asked` still shows it as it is `now`: by its name and
+/// its environment tag. When it does not, the question is asked anew, since the user may have
+/// answered it for what is Production by now (SEC-051).
+#[must_use]
+pub fn shows(asked: &ConnectionView, now: &ConnectionView) -> bool {
+    now.name == asked.name && now.environment == asked.environment
+}
+
 /// The saved connections as far as what a removal does depends on them: which there are, what they
-/// are called, which credential each uses and where it leads. Once they are others, an open question
-/// about a removal is asked anew.
+/// are called, their environment tags, which credential each uses and where it leads. Once they are
+/// others, an open question about a removal is asked anew.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Standing(Vec<(String, String, Option<String>, LeadsTo)>);
+pub struct Standing(Vec<(String, String, Tag, Option<String>, LeadsTo)>);
 
 impl Standing {
     #[must_use]
@@ -77,6 +85,7 @@ impl Standing {
             (
                 view.id.clone(),
                 view.name.clone(),
+                view.environment,
                 credential,
                 LeadsTo::of(view),
             )

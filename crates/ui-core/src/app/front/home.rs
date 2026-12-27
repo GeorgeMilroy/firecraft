@@ -132,6 +132,7 @@ impl Home {
             let key = StatedChange::key_given_up(removal.key.as_ref());
             let given = Given::of(vec![target.name.clone()], vec![key]);
             let given = given.prepared_for(LeadsTo::of(target));
+            let given = given.tagged(target.environment);
             let running = engine.call_confirming::<RemoveConnection>(
                 RemoveConnectionParams {
                     connection: target.id.clone(),

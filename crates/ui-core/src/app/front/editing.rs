@@ -1004,7 +1004,9 @@ impl CredentialFlow {
                     connection: Some(target.id.clone()),
                     account: None,
                 },
-                given.prepared_for(LeadsTo::of(target)),
+                given
+                    .prepared_for(LeadsTo::of(target))
+                    .tagged(target.environment),
             );
             self.running
                 .push((users.iter().map(User::name).collect(), running));

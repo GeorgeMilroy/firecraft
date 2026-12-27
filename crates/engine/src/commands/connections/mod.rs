@@ -56,6 +56,7 @@ use crate::connections::view::{
     WRONG_KIND,
 };
 use crate::connections::{Held, Holding, Net, NetworkPorts, access};
+use crate::dispatch::outdated;
 use crate::firestore::writes::connection_changed;
 use crate::local::{Held as Guard, Slot};
 use crate::spec::{CommandMeta, StoreNeed};
@@ -81,10 +82,20 @@ pub(crate) fn saved(slot: &mut Slot, id: &RecordId) -> Result<Held, Error> {
 /// changed. A caller that says no place acts on the connection as it is.
 pub(crate) fn meant(context: &Context, slot: &mut Slot, id: &RecordId) -> Result<Held, Error> {
     let held = saved(slot, id)?;
-    if context.given().fits(&held.record) {
-        Ok(held)
+    if !context.given().fits(&held.record) {
+        return Err(connection_changed());
+    }
+    as_shown(context, &held.record)?;
+    Ok(held)
+}
+
+/// Refuses, as unconfirmed, what was answered to a question that showed the connection of `record`
+/// with another environment tag than it has now (SEC-131).
+pub(crate) fn as_shown(context: &Context, record: &ConnectionRecord) -> Result<(), Error> {
+    if context.given().fits_tag(record) {
+        Ok(())
     } else {
-        Err(connection_changed())
+        Err(outdated(Vec::new()))
     }
 }
 

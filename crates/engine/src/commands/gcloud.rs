@@ -49,7 +49,7 @@ use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::add::{
     AddOutput, Notice, Settings, name_of, new_record, test_and_save,
 };
-use crate::commands::connections::{meant, open, real_project_tag, shown, usable};
+use crate::commands::connections::{as_shown, meant, open, real_project_tag, shown, usable};
 use crate::connections::gcloud::{
     ANSWER_INVALID, AccountShown, DECISION_LIFETIME, GcloudPorts, NO_PRINCIPAL_OFFERED,
     NO_SWITCH_OFFERED, Pending, Stage, account_shown, failure_error, record_of,
@@ -1067,6 +1067,7 @@ impl Command for SwitchPrincipal {
             if !context.given().fits(&entry.record) {
                 return Err(connection_changed());
             }
+            as_shown(&context, &entry.record)?;
             if entry.record.principal.as_deref() != Some(principal.as_str()) {
                 // Changed by another command while the token was asked for.
                 return Err(not_offered());

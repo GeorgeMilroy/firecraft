@@ -6,13 +6,14 @@
 use firecraft_engine::commands::connections::{
     RemoveResource, RemoveResourceParams, ResourceOutput, SetReadOnlyMark, SetReadOnlyMarkParams,
 };
-use firecraft_engine::connections::view::{ConnectionView, ResourceKindName, ResourceView};
+use firecraft_engine::connections::view::{ConnectionView, ResourceKindName, ResourceView, Tag};
 use firecraft_engine::{CONFIRMATION_REQUIRED, Given, Invocation, Invoker, LeadsTo};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
 use super::home::Outcome;
 use crate::app::confirming::{closed_elsewhere, overtaken};
+use crate::app::connections::Connections;
 use crate::app::following::all_ended;
 use crate::app::view;
 use crate::data_views::value::inert;
@@ -71,6 +72,8 @@ pub fn is_added(view: &ConnectionView, id: &str) -> bool {
 pub struct Marking {
     /// The deed that takes a mark away and waits for the answer.
     pub asked: Option<OnDatabase>,
+    /// The name and the environment tag of the connection as the question shows them.
+    shown: Option<(String, Tag)>,
     running: Vec<(OnDatabase, Invocation<ResourceOutput>)>,
     /// How the last ones ended, until the view has said it.
     pub outcomes: Vec<Outcome>,
@@ -83,9 +86,22 @@ impl Marking {
             self.closed(&view.name);
         } else if on.deed != MarkDeed::Mark && is_marked(view, &on.database) {
             self.asked = Some(on);
+            self.shown = Some((view.name.clone(), view.environment));
         } else {
             self.send(engine, on, Vec::new());
         }
+    }
+
+    /// Whether the open question has to be put again, since its connection has another name or
+    /// environment tag than it showed.
+    pub(super) fn asks_anew(&mut self, connections: &Connections) -> bool {
+        let of = self.asked.as_ref().map(|on| &on.connection);
+        let Some(now) = of.and_then(|id| connections.get(id)) else {
+            return false;
+        };
+        let now = (now.name.clone(), now.environment);
+        let before = self.shown.replace(now.clone());
+        before.is_some_and(|before| before != now)
     }
 
     /// Does what was asked about.
@@ -108,7 +124,11 @@ impl Marking {
             return;
         }
         let kind = ResourceKindName::FirestoreDatabase;
-        let given = Given::from(confirmed).prepared_for(on.leads.clone());
+        let is_answer = !confirmed.is_empty();
+        let mut given = Given::from(confirmed).prepared_for(on.leads.clone());
+        if let Some((_, tag)) = &self.shown.take().filter(|_| is_answer) {
+            given = given.tagged(*tag);
+        }
         let (connection, name) = (on.connection.clone(), on.database.clone());
         let running = if on.deed == MarkDeed::Remove {
             let params = RemoveResourceParams {
@@ -143,6 +163,7 @@ impl Marking {
                 // Another window marked it meanwhile: now it takes a mark away, and asks.
                 Err(error) if error.code() == CONFIRMATION_REQUIRED && self.asked.is_none() => {
                     self.asked = Some(on);
+                    self.shown = None;
                 }
                 Err(error) => self.outcomes.push(Outcome::Failed(failed(&on, &error))),
             }

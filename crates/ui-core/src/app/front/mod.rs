@@ -287,6 +287,9 @@ pub struct Front {
     pub marking: marking::Marking,
     /// The saved connections as the open questions about a removal were asked of them.
     standing: Option<Standing>,
+    /// How often an open question about a connection was asked anew, since the connection is not
+    /// what it showed: the interface then puts the question again from its beginning.
+    pub asked_anew: u64,
     /// Saving the key of a connection in the browser.
     pub saving: saving::Saving,
     pub emulators: Emulators,
@@ -374,6 +377,7 @@ impl Front {
             editing: Editing::default(),
             marking: marking::Marking::default(),
             standing: None,
+            asked_anew: 0,
             saving: saving::Saving::default(),
             emulators: Emulators::default(),
             overview: Overview::default(),
@@ -454,6 +458,7 @@ impl Front {
         if let Some(ids) = &mut self.ids {
             ids.follow();
         }
+        self.accounts.follow_going(&self.connections);
         self.editing.follow(self.connections.listed());
         for removed in self.marking.follow() {
             self.firestore
@@ -1146,8 +1151,7 @@ impl Front {
             }
             Action::CancelProjectList(account) => self.accounts.cancel_listing(&account),
             Action::SignOut(account) => {
-                let listed = self.connections.listed();
-                self.accounts.ask_sign_out(&self.engine, &account, listed);
+                self.accounts.ask_sign_out(&self.engine, &account);
             }
             Action::AddFromAccount(account, project) => {
                 self.accounts.ask_add(&account, project.as_deref());
@@ -1504,8 +1508,7 @@ impl Front {
                 self.home.outcomes.clear();
                 match (CredentialRemoval::of(view), &view.credential) {
                     (Some(CredentialRemoval::SignOut), Some(account)) => {
-                        let listed = self.connections.listed();
-                        self.accounts.ask_sign_out(engine, account, listed);
+                        self.accounts.ask_sign_out(engine, account);
                     }
                     (Some(removal), _) => self.editing.credential.ask(engine, view, removal),
                     (None, _) => {}

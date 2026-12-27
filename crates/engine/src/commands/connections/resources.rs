@@ -23,7 +23,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
-use crate::commands::connections::{meant, open, saved, shown};
+use crate::commands::connections::{as_shown, meant, open, saved, shown};
 use crate::connections::Held;
 use crate::connections::resources::{
     ALREADY_ADDED, NOT_ADDED, check_bucket, check_database, check_name, instance_host,
@@ -57,6 +57,7 @@ async fn record_of(context: &Context, id: &RecordId) -> Result<ConnectionRecord,
 fn protected(context: &Context, slot: &mut Slot, id: &RecordId) -> Result<Held, Error> {
     let held = saved(slot, id)?;
     check_place(context, &held.record)?;
+    as_shown(context, &held.record)?;
     Ok(held)
 }
 

@@ -282,6 +282,7 @@ pub struct Given {
     texts: Vec<String>,
     shown: Option<Vec<StatedChange>>,
     prepared_for: Option<LeadsTo>,
+    tagged: Option<Tag>,
 }
 
 impl Given {
@@ -294,6 +295,7 @@ impl Given {
             texts,
             shown: Some(shown),
             prepared_for: None,
+            tagged: None,
         }
     }
 
@@ -304,6 +306,21 @@ impl Given {
     pub fn prepared_for(mut self, place: LeadsTo) -> Self {
         self.prepared_for = Some(place);
         self
+    }
+
+    /// The same for an answer to a question that showed the connection with the environment tag
+    /// `tag`. It is refused as unconfirmed when the connection has another tag by then: a
+    /// connection that became Production is asked about once more (SEC-051).
+    #[must_use]
+    pub const fn tagged(mut self, tag: Tag) -> Self {
+        self.tagged = Some(tag);
+        self
+    }
+
+    /// Whether the connection of `record` has the tag it says; true where it says none.
+    pub(crate) fn fits_tag(&self, record: &ConnectionRecord) -> bool {
+        self.tagged
+            .is_none_or(|tag| tag == Tag::from(record.environment))
     }
 
     /// Whether it says where what it is given for was prepared for.
@@ -361,6 +378,7 @@ impl std::fmt::Debug for Given {
             .field("texts", &self.texts.len())
             .field("shown", &self.shown)
             .field("prepared_for", &self.prepared_for)
+            .field("tagged", &self.tagged)
             .finish()
     }
 }

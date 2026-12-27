@@ -10,9 +10,9 @@ use firecraft_gui::app::AppView;
 use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::elsewhere::{turned, turned_to};
+use crate::elsewhere::{changed, turned, turned_to};
 use crate::firestore::{browse, stocked};
 use crate::querying::last;
 use crate::rig::key::key_file;
@@ -192,6 +192,113 @@ fn signing_out_removes_only_the_connections_that_were_named_where_they_led() {
     rig.confirm(&mut stage);
     assert!(rig.accounts().is_empty());
     assert_eq!(saved(&rig), before, "it uses no account any more");
+}
+
+/// Whether the open dialog says `text`, in its title too.
+fn in_dialog(stage: &mut Stage<AppView>, text: &str) -> bool {
+    let tree = stage.tree();
+    let mut nodes = tree.nodes.iter();
+    let dialog = nodes.rfind(|node| node.role == "Dialog" || node.role == "AlertDialog");
+    let Some(dialog) = dialog else {
+        return false;
+    };
+    let mut inside = tree.nodes.iter().filter(|it| tree.is_inside(it, dialog));
+    dialog.name.contains(text) || inside.any(|it| it.name.contains(text))
+}
+
+/// The first four questions show the connection by its name and its tag. When one of them changes
+/// they are asked anew, and the press that was on its way answers nothing.
+#[test]
+fn a_question_is_asked_anew_when_its_connection_is_renamed_or_becomes_production() {
+    covers!(UI: "SEC-051", "SEC-110", "CON-054", "CON-109");
+    for (what, answer, asks) in QUESTIONS.into_iter().take(4) {
+        for (change, new) in [
+            (json!({"environment": "production"}), "Production"),
+            (json!({"name": "Shop, renamed"}), "Shop, renamed"),
+        ] {
+            for before_it_is_seen in [false, true] {
+                let is_mark = !what.starts_with("remove");
+                if before_it_is_seen && is_mark && change.get("name").is_some() {
+                    // The same database of the same project is meant, under whatever name.
+                    continue;
+                }
+                let rig = marked();
+                changed(&rig, SHOP, &json!({"environment": "development"}));
+                let mut stage = rig.mount(window(1_280.0, 1_600.0));
+                asks(&rig, &mut stage);
+                assert!(!in_dialog(&mut stage, new), "{what}");
+                rig.read(&mut stage);
+                let button = last(&mut stage, "Button", answer);
+                stage.hover(&button);
+                changed(&rig, SHOP, &change);
+                let before = saved(&rig);
+                if !before_it_is_seen {
+                    rig.settle(&mut stage);
+                    assert!(in_dialog(&mut stage, new), "{what}: {new}");
+                }
+                stage.click(&button);
+                rig.settle(&mut stage);
+                let when = format!("{what}: {new}, seen: {}", !before_it_is_seen);
+                assert_eq!(saved(&rig), before, "{when}");
+                if before_it_is_seen && !is_mark {
+                    assert_says(&mut stage, "is not what you were shown any more");
+                } else {
+                    assert!(in_dialog(&mut stage, new), "{when}");
+                    // Once there was time to read it, the same answer counts.
+                    rig.click(&mut stage, "Button", answer);
+                    assert_ne!(saved(&rig), before, "{when}");
+                }
+            }
+        }
+    }
+}
+
+/// An account with one connection, whose name is given.
+fn with_account(rig: &Rig) -> (Stage<AppView>, String) {
+    rig.sign_in();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    rig.click(&mut stage, "Button", "Show projects");
+    let project = stage.tree().starting("Button", "Demo project");
+    stage.click(&project);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "RadioButton", "Development");
+    rig.confirm(&mut stage);
+    let name = rig.connections().remove(0).name;
+    rig.click(&mut stage, "Button", "Home");
+    (stage, name)
+}
+
+/// The engine may still hold a connection that the list cannot show: it goes with the account too.
+#[test]
+fn signing_out_names_a_connection_that_cannot_be_read_and_stays_possible() {
+    covers!(UI: "CON-106", "LOC-015");
+    for asked_before in [false, true] {
+        let rig = Rig::open();
+        let (mut stage, name) = with_account(&rig);
+        let lose = |stage: &mut Stage<AppView>| {
+            stage.change(|view, _, cx| view.lose_connection(&name, cx));
+            rig.looks(stage);
+            rig.settle(stage);
+        };
+        if !asked_before {
+            lose(&mut stage);
+        }
+        rig.click(&mut stage, "Button", "Sign out");
+        if asked_before {
+            assert_says(&mut stage, &format!("removed with it: {name}."));
+            assert!(!in_dialog(&mut stage, "cannot be read"));
+            lose(&mut stage);
+        }
+        let named = format!("1 connection is removed with it: {name} (cannot be read now).");
+        assert_says(&mut stage, &named);
+        assert_says(
+            &mut stage,
+            "Some of the saved connections cannot be read now.",
+        );
+        rig.confirm(&mut stage);
+        assert!(rig.accounts().is_empty(), "{asked_before}");
+        assert!(rig.connections().is_empty(), "{asked_before}");
+    }
 }
 
 /// Nothing but the place tells the two projects apart: the connection has no credential in either.

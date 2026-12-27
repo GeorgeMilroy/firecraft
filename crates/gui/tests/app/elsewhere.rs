@@ -1,6 +1,7 @@
 //! A connection that leads to another project than before: what was read of the old one is not shown
 //! any more, the tab says why, and what is typed is there to be copied or discarded, never saved.
 
+use firecraft_engine::commands::connections::Update;
 use firecraft_engine::commands::settings::{
     Choice, ConnectionChoice, Export, ExportParams, FileSection, Import, ImportParams,
 };
@@ -23,6 +24,17 @@ fn leads_elsewhere(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     turned(rig, name);
     rig.settle(stage);
     rig.network.forget_sent();
+}
+
+/// Changes these settings of the connection `name`, as another window does.
+pub fn changed(rig: &Rig, name: &str, change: &Value) {
+    let of = rig.connections().into_iter().find(|it| it.name == name);
+    let mut params = change.clone();
+    let connection = json!(of.unwrap().id);
+    let all = params.as_object_mut().unwrap();
+    all.insert("connection".to_owned(), connection);
+    let params = serde_json::from_value(params).unwrap();
+    rig.call_elsewhere::<Update>(params, name).unwrap();
 }
 
 /// The same as another window does it, which this one has not taken in yet.

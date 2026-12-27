@@ -10,7 +10,7 @@ use firecraft_engine::commands::gcloud::{
 };
 use firecraft_engine::commands::projects::{List, ListOutput, ListParams};
 use firecraft_engine::connections::gcloud::NO_SWITCH_OFFERED;
-use firecraft_engine::connections::view::{ConnectionView, Shown};
+use firecraft_engine::connections::view::{ConnectionView, Shown, Tag};
 use firecraft_engine::{Given, Invocation, Invoker, LeadsTo};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
@@ -57,6 +57,8 @@ pub struct Switch {
     /// The connection, and its name as the overview showed it.
     pub connection: String,
     pub name: String,
+    /// Its environment tag as the overview showed it.
+    environment: Tag,
     /// Where it led when it was asked about.
     leads: LeadsTo,
     pub step: SwitchStep,
@@ -240,6 +242,7 @@ impl Overview {
         self.switch = Some(Switch {
             connection: view.id.clone(),
             name: view.name.clone(),
+            environment: view.environment,
             leads: LeadsTo::of(view),
             step: SwitchStep::Reading(engine.call::<SwitchPrincipal>(SwitchPrincipalParams {
                 connection: view.id.clone(),
@@ -260,6 +263,24 @@ impl Overview {
         let name = switch.name.clone();
         self.cancel_switch();
         Some(name)
+    }
+
+    /// Whether the open question which account to use has to be put again, since its connection has
+    /// another name or environment tag than it showed.
+    pub(super) fn asks_anew(&mut self, connections: &Connections) -> bool {
+        let Some(switch) = &mut self.switch else {
+            return false;
+        };
+        let now = connections.get(&switch.connection);
+        let other = |now: &&ConnectionView| {
+            now.name != switch.name || now.environment != switch.environment
+        };
+        let Some(now) = now.filter(other) else {
+            return false;
+        };
+        switch.name.clone_from(&now.name);
+        switch.environment = now.environment;
+        true
     }
 
     /// Takes in the answers of a switch. The question closes with the last one, so that how it
@@ -370,7 +391,9 @@ impl Overview {
                 address: Some(account.details.clone()),
                 replaces: Some(principal.details.clone()),
             };
-            let given = Given::default().prepared_for(switch.leads.clone());
+            let given = Given::default()
+                .prepared_for(switch.leads.clone())
+                .tagged(switch.environment);
             let saving = engine.call_confirming::<SwitchPrincipal>(params, given);
             switch.step = SwitchStep::Saving(saving);
         }

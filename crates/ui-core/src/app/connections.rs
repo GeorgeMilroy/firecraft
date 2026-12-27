@@ -164,6 +164,12 @@ impl Connections {
         matches!(&self.load, Some(Load::Ready(listed)) if listed.unreadable > 0)
     }
 
+    /// Whether it is known that a saved connection may not be listed, since it cannot be read
+    /// (LOC-015).
+    pub fn misses_some(&self) -> bool {
+        self.has_unreadable() || matches!(self.load, Some(Load::Failed(_)))
+    }
+
     /// Whether every saved connection is listed, so that their number is known.
     pub fn is_whole(&self) -> bool {
         matches!(&self.load, Some(Load::Ready(listed)) if listed.unreadable == 0)

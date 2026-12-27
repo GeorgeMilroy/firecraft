@@ -120,9 +120,8 @@ tables! {
             "connections.add_service_account",
             "settings.set",
         ]),
-        Action::ToggleNavigator | Action::ToggleInspector => {
-            InterfaceOnly("shows or hides a region of the window")
-        },
+        // Which regions are shown is kept for the next start.
+        Action::ToggleNavigator | Action::ToggleInspector => Commands(&["settings.set"]),
         Action::OpenLink(_) => InterfaceOnly(
             "asks, and then hands an address of the user's data to the system's browser (SEC-032)",
         ),

@@ -1,20 +1,12 @@
 //! What binds a release to what was built and checked (SEC-084, REL-010).
 //!
-//! No workflow uses this today: `package.yml` and the release workflow were removed with ADR-0020,
-//! and no release is made until the owner has decided how releases are built. The text below
-//! describes them as they were; the commands and their tests are kept for that decision.
+//! `package digests <job>` records the SHA-256 of every file that a packaging job made, and
+//! `package verify digests` compares a set of files with those records: exactly the files of
+//! [`Job::files`], each with the SHA-256 its job recorded. Where only the job itself can write its
+//! record, no other one can replace an artifact. It cannot catch a build that is not honest.
 //!
-//! Each job of `package.yml` builds its artifacts, checks them, and then records the SHA-256 of
-//! every file it uploads as an output of the job (`package digests <job>`). A job's outputs can be
-//! written only by that job's own steps, so no other job of the run can change them, whatever it
-//! uploads. Before `SHA256SUMS` is written, the release run compares the files it downloaded with
-//! those outputs (`package verify digests`): exactly the files of [`Job::files`], each with the
-//! SHA-256 its job recorded. The job that publishes compares them again with plain tools, since it
-//! runs no code of the repository.
-//!
-//! Nothing here can catch a build that is not honest: code that runs while an artifact is built is
-//! the code that is shipped. What it guarantees is that no job other than the one that built an
-//! artifact can replace it.
+//! Nothing calls the two commands today: the workflows that did are gone (ADR-0020). They and their
+//! tests are kept for the owner's decision on how releases are built.
 
 use std::io::Write as _;
 

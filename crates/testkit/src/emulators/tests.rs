@@ -363,6 +363,26 @@ fn becomes_ready() -> [Step<'static>; 3] {
 }
 
 #[test]
+fn the_contribution_guide_names_the_pinned_cli() {
+    crate::covers!("QA-050");
+    let guide = include_str!("../../../../CONTRIBUTING.md");
+    let version = cli::FIREBASE_CLI_VERSION;
+    let rows: Vec<&str> = guide
+        .lines()
+        .filter(|line| line.starts_with("| Firebase CLI |"))
+        .collect();
+    let [row] = rows.as_slice() else {
+        panic!("one row of CONTRIBUTING.md names the Firebase CLI, not {rows:?}");
+    };
+    // The version the table gives, and the one its download link leads to.
+    assert!(
+        row.starts_with(&format!("| Firebase CLI | {version} | ")),
+        "{row}"
+    );
+    assert!(row.contains(&format!("/download/v{version}/")), "{row}");
+}
+
+#[test]
 fn a_stand_in_that_becomes_ready_starts_and_stops_completely() {
     crate::covers!("QA-050", "QA-055");
     // The control for the tests below: the same stand-in and hub make a suite that starts.

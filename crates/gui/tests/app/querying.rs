@@ -6,6 +6,7 @@ use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Setup, Stage};
+use serde_json::json;
 
 use crate::firestore::{DEFAULT, browse, cells, collection, ids, menu_of, says, stocked, tabs};
 use crate::pictures::{first, pictures};
@@ -530,6 +531,44 @@ fn the_builder_and_the_json_show_each_others_changes() {
     assert!(stage.node("Button", "Run").disabled);
     assert!(stage.node("RadioButton", "Builder").disabled);
     pictures(&rig, &mut stage, "query-json-wrong", true);
+}
+
+/// Another query that is put into the text is shown from its beginning, wherever the one before it
+/// was scrolled to.
+#[test]
+fn a_query_that_takes_the_place_of_a_scrolled_one_is_shown_from_its_beginning() {
+    covers!(UI: "FS-210");
+    let query = |of: &str| {
+        let fields: Vec<_> = (0..90)
+            .map(|number| json!({"fieldPath": format!("{of}{number}")}))
+            .collect();
+        let from = json!([{"collectionId": "users"}]);
+        json!({"structuredQuery": {"from": from, "select": {"fields": fields}}}).to_string()
+    };
+    let rig = stocked();
+    let mut stage = building(&rig);
+    let put = |stage: &mut Stage<AppView>, text: &str| {
+        stage.set_clipboard(text);
+        rig.click(stage, "Button", "Actions for the query");
+        rig.click(stage, "MenuItem", "Paste a query");
+        let json = stage
+            .tree()
+            .find("MultilineTextInput", "Query as JSON")
+            .cloned();
+        json.map(|json| (json.bounds.expect("it is drawn")[1], json.value))
+    };
+    put(&mut stage, &query("a"));
+    as_json(&rig, &mut stage);
+    let json = stage.node("MultilineTextInput", "Query as JSON");
+    let [left, first, ..] = json.bounds.expect("it is drawn");
+    stage.click_at((left + 20.0, first + 12.0));
+    rig.press(&mut stage, "ctrl-end");
+    let json = stage.node("MultilineTextInput", "Query as JSON");
+    let top = json.bounds.expect("it is drawn")[1];
+    assert!(top < first - 500.0, "{top} {first}");
+    let (top, text) = put(&mut stage, &query("b")).expect("it is still written as JSON");
+    assert!(text.contains("\"b89\""), "{text:.200}");
+    assert!((top - first).abs() < 1.0, "{top} {first}");
 }
 
 /// A query as it stands in the body of a request.

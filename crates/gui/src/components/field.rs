@@ -294,6 +294,8 @@ pub struct TextField {
     scrolled: f32,
     /// How often the caret was to be brought into view.
     asked: usize,
+    /// Another text was put here, of which the beginning is to be seen, whatever has the focus.
+    begins: bool,
     dragging: bool,
     _focus: [Subscription; 2],
 }
@@ -354,6 +356,7 @@ impl TextField {
             bounds: None,
             scrolled: 0.0,
             asked: 0,
+            begins: false,
             dragging: false,
             _focus: subscriptions,
         }
@@ -451,7 +454,8 @@ impl TextField {
         &self.text
     }
 
-    /// Replaces the text and forgets the history. A masked text is hidden again. Emits nothing.
+    /// Replaces the text and forgets the history. A masked text is hidden again, and one with a
+    /// syntax is shown from its beginning. Emits nothing.
     pub fn set(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         if self.masked {
             self.wipe();
@@ -465,7 +469,9 @@ impl TextField {
             self.text = text.into();
         }
         self.forget_places();
-        self.selected = self.text.len()..self.text.len();
+        self.begins = self.is_code();
+        let at = if self.begins { 0 } else { self.text.len() };
+        self.selected = at..at;
         self.reversed = false;
         self.marked = None;
         self.revealed = false;

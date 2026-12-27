@@ -180,6 +180,37 @@ fn a_file_is_shown_from_its_beginning_wherever_the_text_before_it_was_scrolled_t
     }
 }
 
+/// The palette gives the focus back to the text, whose caret is at its beginning then.
+#[test]
+fn a_file_that_the_palette_loads_is_shown_from_its_beginning() {
+    covers!(UI: "FS-221");
+    let numbers: Vec<usize> = (0..600).collect();
+    let rig = stocked();
+    let [_, before] = scrolled_texts();
+    let mut stage = at_the_end_of(&rig, &before);
+    // How far the text begins below the bar of the editor, which stands over it.
+    let below = |stage: &mut Stage<AppView>| {
+        let bar = stage.node("Toolbar", "Typed JSON").bounds;
+        top(stage) - bar.expect("it is drawn")[3]
+    };
+    assert!(below(&mut stage) < -1_000.0);
+    rig.picker
+        .choose_files(vec![file_of(&json!({"others": numbers}))]);
+    rig.press(&mut stage, "ctrl-k");
+    stage.enter("load the document ada from a file");
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "enter");
+    rig.click(&mut stage, "Button", "Replace it");
+    let text = stage.node("MultilineTextInput", "Fields as Typed JSON");
+    assert!(text.value.contains("others"), "{:.80}", text.value);
+    assert!(below(&mut stage) >= 0.0);
+    // What is typed goes there as well.
+    stage.enter(" ");
+    rig.settle(&mut stage);
+    let text = stage.node("MultilineTextInput", "Fields as Typed JSON");
+    assert!(text.value.starts_with(" {"), "{:.80}", text.value);
+}
+
 /// How far down the text begins that is scrolled up.
 fn top(stage: &mut Stage<AppView>) -> f32 {
     let text = stage.node("MultilineTextInput", "Fields as Typed JSON");

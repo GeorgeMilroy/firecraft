@@ -1055,7 +1055,7 @@ impl Element for Lines {
                 .then(|| (point(px(left + end), down(row)), shape(hint, &[run])))
         });
         let hints = behind.collect();
-        if field.focus.is_focused(window) {
+        if field.begins || field.focus.is_focused(window) {
             // Where it is along its row is seen to here, and not known while the row is out of view.
             let row = Bounds::new(
                 point(bounds.left(), down(head_row.number)),
@@ -1134,6 +1134,7 @@ impl Element for Lines {
             }
             field.bounds = Some(bounds);
             field.scrolled = prepared.scrolled;
+            field.begins = false;
         });
     }
 }

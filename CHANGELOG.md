@@ -1058,8 +1058,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - A text of several lines stays where it is scrolled to, wherever the caret stands. It went back to
   the caret at once. Any key that moves the caret or changes the text brings the caret back into
   view.
-- A file that is loaded into an editor whose text was scrolled is shown from its beginning. A long one
-  was not shown at all before.
+- A document that is loaded from a file, or a query that is put in the place of one written as JSON,
+  is shown from its beginning. A long line was not shown at all where the text before it was
+  scrolled sideways.
 - Undoing in a large Typed JSON text no longer leaves its marks at places of the text that was, and a
   text that cannot be edited as fields is marked at once.
 

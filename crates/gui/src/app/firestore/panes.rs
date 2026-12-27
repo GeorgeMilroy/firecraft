@@ -1316,9 +1316,22 @@ impl AppView {
             }
             Event::Block => cx.notify(),
             Event::Opened { row, column } => {
-                let in_cell = way == Way::Table && self.edit_cell(tab, *row, column, window, cx);
-                if !in_cell {
-                    self.open_row(tab, way, *row, window, cx);
+                let cell = (*row, column.as_ref());
+                // On the name of a reference, what it refers to is opened.
+                let follows = way == Way::Tree
+                    && column != VALUE
+                    && matches!(
+                        self.value_there(tab, way, *row, VALUE),
+                        Some(Value::Reference(_))
+                    );
+                if follows || !self.edit_cell(tab, way, cell, window, cx) {
+                    let why = (way == Way::Tree && !follows)
+                        .then(|| self.why_not_in_tree(tab, *row))
+                        .flatten();
+                    match why {
+                        Some(why) => self.say_briefly(why, window, cx),
+                        None => self.open_row(tab, way, *row, window, cx),
+                    }
                 }
             }
             Event::Fold(row) => self.fold_row(tab, way, *row, window, cx),

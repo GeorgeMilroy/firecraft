@@ -484,6 +484,18 @@ impl Below {
         }
     }
 
+    /// The node of the tree that the document at `path` is, when it was loaded here.
+    pub(super) fn node_of(&self, path: &str) -> Option<NodePath> {
+        let (above, id) = path.rsplit_once('/')?;
+        let branch = self.branches.get(above)?;
+        match &branch.listing {
+            Listing::Documents(documents) => {
+                Some(branch.node.with(Step::Row(*documents.places.get(id)?)))
+            }
+            Listing::Groups(_) => None,
+        }
+    }
+
     /// Whether the document at `path` is loaded, or would be shown if it was there.
     pub(super) fn knows(&self, path: &str) -> bool {
         let above = path.rsplit_once('/').map(|(above, _)| above);

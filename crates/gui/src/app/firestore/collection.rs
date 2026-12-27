@@ -326,7 +326,7 @@ impl AppView {
         let not_all = collection.why_not_all();
         let json = (way == Way::Json)
             .then(|| self.json_strip(tab, &collection.looks.json, not_all, theme, cx));
-        let cell = (way == Way::Table)
+        let cell = matches!(way, Way::Table | Way::Tree)
             .then(|| self.cell_layer(tab, cx))
             .flatten();
         div()

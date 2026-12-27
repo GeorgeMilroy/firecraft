@@ -286,10 +286,6 @@ impl Documents {
         self.columns.get(name).map(|column| &column.key)
     }
 
-    pub(super) const fn this(&self) -> &DatabaseName {
-        &self.show.this
-    }
-
     /// How many rows from the first on are here in the columns `names` as they were in `before`
     /// in the columns `then`: all of those, or none.
     pub(super) fn same_as(&self, names: &[String], before: &Self, then: &[String]) -> usize {

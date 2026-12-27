@@ -2201,6 +2201,20 @@ impl Collection {
     /// Where the document at `spot` is shown, which was last `seen` there. Only rows that came
     /// since then are looked through.
     pub fn place_of(&self, spot: &Spot, seen: &mut Sighting) -> Option<usize> {
+        self.shown.ordered.place_of(self.seen_at(spot, seen)?)
+    }
+
+    /// The node of the tree that the document at `spot` is: one of these, or one that was loaded
+    /// below them. It need not be shown. `seen` is as for [`Self::place_of`].
+    pub fn node_of(&self, spot: &Spot, seen: &mut Sighting) -> Option<NodePath> {
+        if let Some(row) = self.seen_at(spot, seen) {
+            return Some(NodePath::row(row));
+        }
+        let same = spot.connection == self.spot.connection && spot.database == self.spot.database;
+        self.below.node_of(spot.path().filter(|_| same)?)
+    }
+
+    fn seen_at(&self, spot: &Spot, seen: &mut Sighting) -> Option<usize> {
         if seen.reached.base != self.base {
             *seen = Sighting {
                 reached: Reached {
@@ -2220,7 +2234,7 @@ impl Collection {
             seen.row = found.map(|(at, _)| at);
         }
         seen.reached.rows = self.shown.rows.len();
-        self.shown.ordered.place_of(seen.row?)
+        seen.row
     }
 
     /// Every column the loaded rows have, hidden ones included, in the order they were found.

@@ -220,10 +220,14 @@ impl AppView {
 
     /// Where the focus goes when what had it is gone.
     pub(super) fn focus_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(self.workspace_focus(), cx);
+    }
+
+    /// What has the focus while nothing in the pane in use has it.
+    pub(super) fn workspace_focus(&self) -> &FocusHandle {
         let pane = self.front.workspace.focused_pane();
         let kept = self.workspace.kept.get(&pane).filter(|_| self.is_split());
-        let focus = kept.map_or(&self.handles.workspace, |kept| &kept.focus);
-        window.focus(focus, cx);
+        kept.map_or(&self.handles.workspace, |kept| &kept.focus)
     }
 
     /// Opens what the state asks the view to open.

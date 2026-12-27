@@ -93,10 +93,10 @@ pub(in crate::app) struct Editors {
     notices: Vec<Notice>,
     /// The window is closing.
     closing: bool,
-    /// The value that is edited in its cell of the table.
+    /// The value that is edited in its cell of the table or the tree.
     cell: Option<cell::CellEdit>,
-    /// The edit that was sent from a cell, and the tab of its table.
-    from_cell: Option<(u64, TabId)>,
+    /// The edit that was sent from a cell, and the tab and the view of that.
+    from_cell: Option<(u64, TabId, Way)>,
     _acted: Subscription,
 }
 
@@ -478,13 +478,32 @@ impl AppView {
             .editors
             .shown
             .is_some_and(|number| writing.edit(number).is_none());
+        // An edit in a cell may have been shown there alone.
+        if let Some((number, tab, way)) = self.editors.from_cell
+            && !ended
+            && self.dialog.is_none()
+            && writing.edit(number).is_none()
+        {
+            self.editors.from_cell = None;
+            let nowhere = window
+                .focused(cx)
+                .is_none_or(|focus| focus == *self.workspace_focus());
+            let front = self.front.firestore_tab().map(|(tab, _)| tab);
+            if nowhere
+                && front == Some(tab)
+                && self.current_way(tab) == Some(way)
+                && let Some(table) = self.table_of(tab, way)
+            {
+                window.focus(&table.focus_handle(cx), cx);
+            }
+        }
         if ended && self.dialog.is_none() {
             let table = self
                 .editors
                 .from_cell
                 .take()
-                .filter(|(number, _)| Some(*number) == self.editors.shown)
-                .and_then(|(_, tab)| Some(self.table_of(tab)?.focus_handle(cx)));
+                .filter(|(number, ..)| Some(*number) == self.editors.shown)
+                .and_then(|(_, tab, way)| Some(self.table_of(tab, way)?.focus_handle(cx)));
             let front = self
                 .front
                 .firestore_tab()

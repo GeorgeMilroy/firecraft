@@ -843,7 +843,7 @@ impl AppView {
             .as_ref()
             .filter(|_| value.is_some() && way == Way::Table && !missing)
         {
-            let edit = self.cell_offer(tab, row, column);
+            let edit = self.cell_offer(tab, way, (row, column));
             cell.push(edit.unwrap_or_else(|| self.value_offer(tab, &spot, Some(path))));
             cell.extend(self.field_changes(tab, &spot, Some(path)));
         }
@@ -1122,7 +1122,8 @@ impl AppView {
         let path = nodes.path(row).and_then(|path| path.cell()?.2);
         let mut field = Vec::new();
         if let Some(spot) = spot {
-            field.push(self.value_offer(tab, spot, path.as_ref()));
+            let edit = self.cell_offer(tab, Way::Tree, (row, VALUE));
+            field.push(edit.unwrap_or_else(|| self.value_offer(tab, spot, path.as_ref())));
             field.extend(self.field_changes(tab, spot, path.as_ref()));
             field.push(Offer::Line);
         }

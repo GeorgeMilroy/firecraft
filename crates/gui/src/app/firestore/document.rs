@@ -166,6 +166,7 @@ impl AppView {
                     Section::Metadata => self.document_facts(spot, document, theme),
                     Section::Fields | Section::Json => self.document_data(tab, document, theme, cx),
                 });
+                parts.extend(self.cell_line(tab, theme, cx));
                 parts.push(self.below(tab, spot, theme, cx));
             }
         }
@@ -276,6 +277,7 @@ impl AppView {
             .flex()
             .flex_col()
             .children(json.then(|| self.json_strip(tab, &document.json, None, theme, cx)))
+            .children(self.cell_layer(tab, cx).filter(|_| !json))
             .child(div().flex_1().min_h_0().w_full().children(surface))
             .into_any_element()
     }

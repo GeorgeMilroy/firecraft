@@ -14,6 +14,7 @@ mod below;
 mod blocks;
 mod by_itself;
 mod cells;
+mod cells_in_the_tree;
 mod changing;
 mod columns;
 mod comparing;

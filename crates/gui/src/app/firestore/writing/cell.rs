@@ -1,5 +1,5 @@
-//! A value edited in its cell of the table (FS-095, UX-105). It is an edit of the document as any
-//! other: what is typed is in its drafts, and saving it shows first what is sent. The cell is
+//! A value edited in its cell of the table (FS-095, UX-105) or of the tree (UX-211). It is an edit
+//! of the document as any other: what is typed is in its drafts, and saving it shows first what is sent. The cell is
 //! only another place to type it in, over the cell that shows it and over no other: where that
 //! cell is not in view, a line says what is being edited and leads back to it.
 
@@ -13,24 +13,26 @@ use firecraft_ui_core::app::front::firestore::writing::WriteDeed;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::editors::Draft;
 use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::data_views::tree_nodes::{NodePath, Step};
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::shortcuts;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, Context, Entity, Focusable as _, KeyDownEvent, Pixels, Point, Role,
+    AnyElement, App, Bounds, Context, Entity, Focusable as _, KeyDownEvent, Pixels, Point, Role,
     Subscription, Window, anchored, container_query, deferred, div,
 };
 
 use super::super::super::AppView;
 use super::super::super::parts::{say, short, short_name};
 use super::super::panes::{Held, Seen, Surface, Way};
+use super::super::show::VALUE;
 use super::super::tab::foot_strip;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::editor::{Allowed, Changed, Entered, ValueEditor};
 use crate::components::field::Breaks;
 use crate::components::fields::not_for_a_field;
 use crate::components::popup;
-use crate::components::table::{Place, Table};
+use crate::components::table::{Place, Rows as _, Table};
 use crate::icons::Icon;
 use crate::keys;
 use crate::semantics::{Describe as _, States};
@@ -40,6 +42,8 @@ use crate::theme::{OUTSIDE, Theme};
 /// The cell that is being edited.
 pub(super) struct CellEdit {
     tab: TabId,
+    /// The table or the tree.
+    way: Way,
     spot: Spot,
     path: FieldPath,
     /// Where its document was among the rows when it was looked for.
@@ -79,51 +83,67 @@ fn fits(draft: &Draft) -> bool {
     }
 }
 
+/// A value that has a cell of its own.
+struct InCell {
+    spot: Spot,
+    path: FieldPath,
+    /// It is typed there.
+    fits: bool,
+}
+
 impl AppView {
-    pub(super) fn table_of(&self, tab: TabId) -> Option<&Entity<Table>> {
-        match self.pane(tab)?.surface(Way::Table)? {
+    pub(super) fn table_of(&self, tab: TabId, way: Way) -> Option<&Entity<Table>> {
+        match self.pane(tab)?.surface(way)? {
             Surface::Grid(table) => Some(table),
             Surface::Cards(_) => None,
         }
     }
 
-    /// Edits the value at `row` and `column` in its cell. Whether it can be edited there.
+    /// The field whose value the cell at `row` and `column` of the table shows, or `row` of the
+    /// tree. None for what is in an array, which has no cell, and for what a deleted document still
+    /// shows.
+    fn in_cell(&self, tab: TabId, way: Way, row: usize, column: &str) -> Option<InCell> {
+        let held = self.pane(tab)?.held(way)?;
+        let (value, path) = match held {
+            Held::Documents(documents) => {
+                let ColumnKey::Field(path) = documents.key(column)? else {
+                    return None;
+                };
+                (documents.value(row, column)?, path.clone())
+            }
+            Held::Nodes(nodes) => (nodes.value(row)?.clone(), nodes.path(row)?.cell()?.2?),
+            Held::Lines(_) => return None,
+        };
+        held.document(row).filter(|(_, there)| *there)?;
+        let this = self.this_of(tab)?;
+        // The tab of a document shows its fields alone.
+        let alone = || Some(self.front.firestore.document(tab)?.spot().clone());
+        Some(InCell {
+            spot: self.document_at(tab, way, row).or_else(alone)?,
+            path,
+            fits: fits(&Draft::of(&value, &this)),
+        })
+    }
+
+    /// Edits the value at `row` and `column` of the table or the tree in its cell. Whether it can
+    /// be edited there.
     pub(in crate::app::firestore) fn edit_cell(
         &mut self,
         tab: TabId,
-        row: usize,
-        column: &str,
+        way: Way,
+        (row, column): (usize, &str),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(Held::Documents(documents)) =
-            self.pane(tab).and_then(|pane| pane.held(Way::Table))
-        else {
-            return false;
-        };
-        let Some(ColumnKey::Field(path)) = documents.key(column).cloned() else {
-            return false;
-        };
-        let Some(value) = documents.value(row, column) else {
-            return false;
-        };
-        // What a deleted document still shows is not edited.
-        let missing = documents
-            .row(row)
-            .is_none_or(|(at, _)| documents.is_missing(at));
-        let Some(spot) = self.document_at(tab, Way::Table, row).filter(|_| !missing) else {
+        let Some(InCell { spot, path, fits }) = self.in_cell(tab, way, row, column) else {
             return false;
         };
         let writing = &self.front.firestore.writing;
-        let this = documents.this();
-        if !fits(&Draft::of(&value, this))
-            || self.why_not_written(&spot).is_some()
-            || writing.is_changing(&spot)
-        {
+        if !fits || self.why_not_written(&spot).is_some() || writing.is_changing(&spot) {
             return false;
         }
         if let Some(cell) = &self.editors.cell {
-            if cell.tab == tab && cell.spot == spot && cell.path == path {
+            if (cell.tab, cell.way) == (tab, way) && cell.spot == spot && cell.path == path {
                 self.go_to_cell(window, cx);
                 return true;
             }
@@ -134,14 +154,23 @@ impl AppView {
             self.edit_document(tab, spot, window, cx);
             return true;
         }
-        self.editors.cell = Some(CellEdit {
+        let cell = CellEdit {
             tab,
+            way,
             spot: spot.clone(),
             path,
             seen: Cell::default(),
             placed: None,
             editor: None,
-        });
+        };
+        // In the tree the name of a value leads to it too.
+        if way == Way::Tree
+            && let Some(place) = self.place_of(&cell, cx)
+            && let Some(table) = self.table_of(tab, way)
+        {
+            table.update(cx, |table, cx| table.go_to(place, cx));
+        }
+        self.editors.cell = Some(cell);
         self.write(WriteDeed::Edit(tab, spot), window, cx);
         true
     }
@@ -154,14 +183,17 @@ impl AppView {
             .is_some_and(|cell| cell.spot == *spot)
     }
 
-    /// Whether the table of the cell is the one in front.
-    fn has_table(&self, cell: &CellEdit) -> bool {
+    /// Whether the table or the tree of the cell is the one in front.
+    fn is_in_front(&self, cell: &CellEdit) -> bool {
         let front = self.front.firestore_tab().map(|(tab, _)| tab);
-        front == Some(cell.tab) && self.current_way(cell.tab) == Some(Way::Table)
+        front == Some(cell.tab) && self.current_way(cell.tab) == Some(cell.way)
     }
 
     /// The cell that shows the value, wherever its row and its column are now.
-    fn place_of(&self, cell: &CellEdit) -> Option<Place> {
+    fn place_of(&self, cell: &CellEdit, cx: &App) -> Option<Place> {
+        if cell.way == Way::Tree {
+            return self.place_in_tree(cell, cx);
+        }
         let collection = self.front.firestore.collection(cell.tab)?;
         let mut seen = cell.seen.get();
         let row = collection.place_of(&cell.spot, &mut seen);
@@ -175,6 +207,29 @@ impl AppView {
         })
     }
 
+    fn place_in_tree(&self, cell: &CellEdit, cx: &App) -> Option<Place> {
+        let state = &self.front.firestore;
+        let node = if let Some(collection) = state.collection(cell.tab) {
+            let mut seen = cell.seen.get();
+            let node = collection.node_of(&cell.spot, &mut seen);
+            cell.seen.set(seen);
+            node?
+        } else {
+            let document = state.document(cell.tab)?;
+            (*document.spot() == cell.spot).then(|| NodePath::row(0))?
+        };
+        let names = cell.path.segments().iter();
+        let node = names.fold(node, |node, name| node.with(Step::Field(name.clone())));
+        let Held::Nodes(nodes) = self.pane(cell.tab)?.held(Way::Tree)? else {
+            return None;
+        };
+        let columns = self.table_of(cell.tab, Way::Tree)?.read(cx).columns();
+        Some(Place {
+            row: Some(nodes.place(&node)?),
+            column: columns.iter().position(|column| column.is(VALUE))?,
+        })
+    }
+
     /// Makes the editor in the cell once the document was read, and closes it when its edit is no
     /// longer there to be typed in. What was typed stays with its cell while the table is there,
     /// whichever cell is active and wherever the rows and columns go.
@@ -182,13 +237,13 @@ impl AppView {
         let Some(cell) = &self.editors.cell else {
             return;
         };
-        let tab = cell.tab;
-        let there = self.has_table(cell);
-        let seen = self.pane(tab).and_then(|pane| pane.seen(Way::Table));
+        let (tab, way) = (cell.tab, cell.way);
+        let there = self.is_in_front(cell);
+        let seen = self.pane(tab).and_then(|pane| pane.seen(way));
         let known = cell.placed.as_ref();
         let mut moved = false;
         if known.map(|(seen, _)| seen) != seen {
-            let placed = seen.cloned().map(|seen| (seen, self.place_of(cell)));
+            let placed = seen.cloned().map(|seen| (seen, self.place_of(cell, cx)));
             let now = placed.as_ref().and_then(|(_, place)| *place);
             moved = cell.place().is_some_and(|before| now != Some(before));
             if let Some(cell) = &mut self.editors.cell {
@@ -199,7 +254,7 @@ impl AppView {
             return;
         };
         let place = cell.place();
-        let active = self.table_of(tab).map(|table| table.read(cx).active());
+        let active = self.table_of(tab, way).map(|table| table.read(cx).active());
         let at_cell = there && place.is_some() && place == active;
         let writing = &self.front.firestore.writing;
         let Some(edit) = writing.edit_at(&cell.spot) else {
@@ -210,7 +265,7 @@ impl AppView {
         };
         if !edit.is_open() {
             // It is being saved, and the focus goes back to the table when that is done.
-            self.editors.from_cell = Some((edit.number, cell.tab));
+            self.editors.from_cell = Some((edit.number, tab, way));
             self.end_cell(window, cx);
             return;
         }
@@ -223,7 +278,7 @@ impl AppView {
             if (moved || !at_cell)
                 && let Some(place) = place
                 && editor.focus_handle(cx).contains_focused(window, cx)
-                && let Some(table) = self.table_of(tab)
+                && let Some(table) = self.table_of(tab, way)
             {
                 table.update(cx, |table, cx| table.go_to(place, cx));
             }
@@ -309,7 +364,7 @@ impl AppView {
         let front = self.front.firestore_tab().map(|(tab, _)| tab);
         if self.dialog.is_none()
             && front == Some(cell.tab)
-            && let Some(table) = self.table_of(cell.tab)
+            && let Some(table) = self.table_of(cell.tab, cell.way)
         {
             table.focus_handle(cx).focus(window, cx);
         }
@@ -322,10 +377,10 @@ impl AppView {
         let Some(cell) = &self.editors.cell else {
             return;
         };
-        let (tab, spot) = (cell.tab, cell.spot.clone());
+        let (tab, way, spot) = (cell.tab, cell.way, cell.spot.clone());
         if let Some(place) = cell.place()
             && let Some((editor, _)) = &cell.editor
-            && let Some(table) = self.table_of(tab)
+            && let Some(table) = self.table_of(tab, way)
         {
             table.update(cx, |table, cx| table.go_to(place, cx));
             editor.focus_handle(cx).focus(window, cx);
@@ -380,7 +435,7 @@ impl AppView {
     fn cell_bounds(&self, tab: TabId, cx: &Context<Self>) -> Option<Bounds<Pixels>> {
         let cell = self.editors.cell.as_ref().filter(|cell| cell.tab == tab)?;
         let place = cell.place()?;
-        let table = self.table_of(tab)?.read(cx);
+        let table = self.table_of(tab, cell.way)?.read(cx);
         table.cell_bounds(place.row?, place.column)
     }
 
@@ -401,6 +456,12 @@ impl AppView {
         let said = if cell.place().is_some() {
             tr!(
                 "You are editing {field} of {document}, whose cell is not in view.",
+                field = field,
+                document = document
+            )
+        } else if cell.way == Way::Tree {
+            tr!(
+                "You are editing {field} of {document}, which the tree does not show now.",
                 field = field,
                 document = document
             )
@@ -464,8 +525,8 @@ impl AppView {
         let theme = &Theme::of(cx);
         let c = theme.colors;
         let at = self.cell_bounds(tab, cx)?;
-        let table = self.table_of(tab)?.read(cx).bounds();
         let cell = self.editors.cell.as_ref()?;
+        let table = self.table_of(tab, cell.way)?.read(cx).bounds();
         let (editor, _) = cell.editor.as_ref()?;
         let edit = self.front.firestore.writing.edit_at(&cell.spot)?;
         let field = inert(&cell.path.format()).0;
@@ -571,26 +632,49 @@ impl AppView {
         )
     }
 
+    /// Why Enter on the value at `row` of the tree does not edit it there; none where it does, or
+    /// where the value is one that is opened and closed.
+    pub(in crate::app::firestore) fn why_not_in_tree(
+        &self,
+        tab: TabId,
+        row: usize,
+    ) -> Option<String> {
+        let Held::Nodes(nodes) = self.pane(tab)?.held(Way::Tree)? else {
+            return None;
+        };
+        nodes.value(row).filter(|_| nodes.open(row).is_none())?;
+        let Some(cell) = self.in_cell(tab, Way::Tree, row, VALUE) else {
+            return Some(if nodes.document(row).is_some_and(|it| it.there) {
+                tr!("It is in an array. Edit the document to change it, or the array as a whole.")
+            } else {
+                tr!("The document was deleted, so its values cannot be edited.")
+            });
+        };
+        let changing = self.front.firestore.writing.is_changing(&cell.spot);
+        self.why_not_written(&cell.spot)
+            .or_else(|| changing.then(|| tr!("A change of it is under way.")))
+            .or_else(|| {
+                (!cell.fits).then(|| {
+                    tr!(
+                        "This value is not typed in its cell. \u{201c}Edit the value\u{201d} in \
+                         its menu opens the document at it."
+                    )
+                })
+            })
+    }
+
     /// Whether Enter in the active cell of `tab` edits it, for the menu that says so.
     pub(in crate::app::firestore) fn cell_offer(
         &self,
         tab: TabId,
-        row: usize,
-        column: &str,
+        way: Way,
+        (row, column): (usize, &str),
     ) -> Option<super::Offer> {
-        let Held::Documents(documents) = self.pane(tab)?.held(Way::Table)? else {
-            return None;
-        };
-        let Some(ColumnKey::Field(_)) = documents.key(column) else {
-            return None;
-        };
-        let value = documents.value(row, column)?;
-        let spot = self.document_at(tab, Way::Table, row)?;
-        if !fits(&Draft::of(&value, documents.this())) {
-            return None;
-        }
+        let InCell { spot, .. } = self
+            .in_cell(tab, way, row, column)
+            .filter(|cell| cell.fits)?;
         let column = column.to_owned();
-        let pointed = self.pointed(tab, Way::Table, row)?;
+        let pointed = self.pointed(tab, way, row)?;
         Some(
             super::Deed::does(
                 tr!("Edit the value"),
@@ -599,7 +683,7 @@ impl AppView {
                     let Some(row) = this.found_with(&pointed, &column, window, cx) else {
                         return;
                     };
-                    if !this.edit_cell(tab, row, &column, window, cx) {
+                    if !this.edit_cell(tab, way, (row, &column), window, cx) {
                         let said = tr!("The value cannot be edited in its cell now.");
                         this.say_briefly(said, window, cx);
                     }

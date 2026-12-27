@@ -578,6 +578,21 @@ mod what_is_below_a_document {
     }
 
     #[test]
+    fn that_changed_and_could_not_be_read_is_said_while_its_page_is_on_its_way() {
+        covers!("FS-205");
+        for (database, says) in [("other", false), ("(default)", true)] {
+            let (mut rig, tab) = ada(3);
+            rig.load(tab, "0");
+            rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+            rig.spawner.run_until_stalled();
+            rig.lands(database, "users/ada/orders/o01", Now::Unread);
+            assert_eq!(rig.listed_at(tab, "0/orders"), "loading");
+            let said = rig.shows(tab).not_refreshed().is_some();
+            assert_eq!(said, says, "{database}");
+        }
+    }
+
+    #[test]
     fn is_as_it_is_by_then_when_it_is_asked_for_again_after_a_stop() {
         covers!("FS-205", "FS-005");
         let created = || Version {

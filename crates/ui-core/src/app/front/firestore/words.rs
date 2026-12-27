@@ -12,10 +12,14 @@ use crate::wire;
 /// What was asked for, which decides what helps when it is refused.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sought {
-    /// A list or a query of documents.
+    /// A list of names.
     Listing,
+    /// A page of the documents of a collection or of a query, which has a page size and a query.
+    Page,
     /// Documents by their names.
     Documents,
+    /// One document by its name.
+    Document,
     /// A total over a query.
     Totals,
     Databases,
@@ -27,8 +31,8 @@ impl Sought {
     /// The permission that it needs (KC-275).
     const fn permission(self) -> &'static str {
         match self {
-            Self::Listing | Self::Totals => wire!("datastore.entities.list"),
-            Self::Documents => wire!("datastore.entities.get"),
+            Self::Listing | Self::Page | Self::Totals => wire!("datastore.entities.list"),
+            Self::Documents | Self::Document => wire!("datastore.entities.get"),
             Self::Databases => wire!("datastore.databases.list"),
             Self::Change(permission) => permission,
         }
@@ -37,9 +41,9 @@ impl Sought {
     /// What to do when its answer cannot be read.
     fn after_unreadable(self) -> String {
         match self {
-            Self::Listing => after_unreadable(),
+            Self::Listing | Self::Page => after_unreadable(),
             // A total too has a value of a kind that is not known only from the documents.
-            Self::Documents | Self::Totals => tr!(
+            Self::Documents | Self::Document | Self::Totals => tr!(
                 "The answer holds something that this version of FireCraft cannot read, such as a \
                  value of a kind it does not know. Choose Try again once that document has been \
                  changed, or after an update of FireCraft."
@@ -49,6 +53,24 @@ impl Sought {
                  for an update of FireCraft."
             ),
         }
+    }
+}
+
+/// What to do about an answer above the limit of SEC-061, where `asked` leaves something to do.
+pub(super) fn after_too_large(error: &Error, asked: Sought) -> Option<String> {
+    if error.code().as_str() != wire!("http.body_too_large") {
+        return None;
+    }
+    match asked {
+        Sought::Document => Some(tr!(
+            "This document is too large to be shown here. To see a part of it, query its \
+             collection and have the query return only some fields."
+        )),
+        Sought::Page => Some(tr!(
+            "The documents of this page are too large to be read together. Set a smaller page \
+             size in the menu of the tab, or have the query return fewer fields."
+        )),
+        _ => None,
     }
 }
 
@@ -83,6 +105,9 @@ pub(super) fn after_unreadable() -> String {
 
 fn next_step(error: &Error, asked: Sought) -> Option<String> {
     let code = error.code().as_str();
+    if let Some(next) = after_too_large(error, asked) {
+        return Some(next);
+    }
     Some(if is_unreadable(code) {
         asked.after_unreadable()
     } else if code == wire!("google.service_disabled") {

@@ -197,7 +197,7 @@ impl Document {
             Ok(output) => output,
             Err(error) => {
                 let what = self.not_read();
-                self.halted = Some(Halted::refused(&error, &what, Sought::Documents));
+                self.halted = Some(Halted::refused(&error, &what, Sought::Document));
                 return;
             }
         };

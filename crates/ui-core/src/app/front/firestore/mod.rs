@@ -2320,9 +2320,9 @@ mod tests {
         FakeSigner, FakeSpawner, FakeTimeFormat, block_on,
     };
     use firecraft_ports::{
-        BodyStream, BoxFuture, CapabilityReport, ConditionalHosts, EgressPolicy, HttpClient,
-        HttpRequest, HttpResponse, InstanceGuard, InstanceLock as _, KeyProtector, KvStore, Logger,
-        PlatformKind,
+        BodyStream, BoxFuture, CapabilityReport, ConditionalHosts, EgressPolicy, Header,
+        HttpClient, HttpRequest, HttpResponse, InstanceGuard, InstanceLock as _, KeyProtector,
+        KvStore, Logger, PlatformKind,
     };
     use firecraft_testkit::covers;
     use firecraft_testkit::documents::{Documents, Mood};
@@ -2410,6 +2410,8 @@ mod tests {
         between: Arc<Mutex<Option<(String, serde_json::Value)>>>,
         /// The text that every request is answered with in place of its answer.
         instead: Arc<Mutex<Option<String>>>,
+        /// Whether every answer announces a byte more than an answer with documents may have.
+        too_large: Arc<Mutex<bool>>,
         /// How many requests are still answered before the others are refused.
         answers: Arc<Mutex<Option<usize>>>,
         /// The time that each count was asked to be taken at, if any.
@@ -2431,6 +2433,16 @@ mod tests {
                     documents.mood = Mood::Refuses;
                 }
                 *left = left.saturating_sub(1);
+            }
+            if *self.too_large.lock().unwrap() {
+                let length = Header::new("content-length", "67108865").unwrap();
+                return Box::pin(async move {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![length],
+                        body: Box::new(Body(Some(b"[]".to_vec()))),
+                    })
+                });
             }
             if let Some(text) = self.instead.lock().unwrap().clone() {
                 return Box::pin(async move {

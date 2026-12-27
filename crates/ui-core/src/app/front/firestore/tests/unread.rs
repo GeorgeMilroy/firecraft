@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod counted {
+    use firecraft_model::firestore::query::FieldOperator;
     use firecraft_model::{Category, Error, error_code};
     use firecraft_testkit::covers;
     use serde_json::json;
@@ -10,11 +11,12 @@ mod counted {
     use super::super::{Mood, Reading, Rig, SECRET, Why};
     use crate::app::front::firestore::collection::DataView;
     use crate::app::front::firestore::halted::Halted;
-    use crate::app::front::firestore::query::form::Form;
+    use crate::app::front::firestore::query::form::{Form, Operator};
     use crate::app::front::firestore::spot::Spot;
     use crate::app::front::firestore::words::{Sought, refusal};
     use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
     use crate::app::workspace::model::TabId;
+    use crate::data_views::editors::Draft;
     use crate::data_views::rows::More;
     use crate::status::Status;
 
@@ -611,6 +613,52 @@ mod counted {
                 "{other}"
             );
         }
+    }
+
+    /// Each says what helps there: one document cannot be asked for in smaller parts by its name,
+    /// and a page can.
+    #[test]
+    fn an_answer_that_is_too_large_says_what_helps_for_a_document_and_for_a_page() {
+        covers!("SEC-061", "ARC-050");
+        const PAGE: &str = "Set a smaller page size in the menu of the tab, or have the query \
+                            return fewer fields.";
+        const ALONE: &str = "This document is too large to be shown here.";
+        let of = |halted: &Halted| {
+            let report = &halted.report;
+            assert_eq!(report.detail, "http.body_too_large");
+            assert!(!report.next_step.contains("Change the query"));
+            assert!(!report.next_step.contains("Restart"));
+            report.next_step.clone()
+        };
+        let mut rig = with_unread(2, &[]);
+        *rig.network.too_large.lock().unwrap() = true;
+        let document = rig.open("users/u0000");
+        let halted = rig.front.firestore.document(document).unwrap().halted();
+        let next = of(halted.unwrap());
+        assert!(next.starts_with(ALONE) && !next.contains("page"), "{next}");
+
+        // A collection as it is opened, and one with a query of its own.
+        let tab = rig.open("users");
+        let next = of(rig.collection(tab).halted().unwrap());
+        assert!(next.ends_with(PAGE), "{next}");
+        *rig.network.too_large.lock().unwrap() = false;
+        rig.read(Reading::Again(tab));
+        let name = Draft::String("Ada".to_owned());
+        rig.only(tab, "name", Operator::Compares(FieldOperator::Equal), name);
+        rig.read(Reading::Run(tab));
+        assert_eq!(rig.why(tab), None);
+        *rig.network.too_large.lock().unwrap() = true;
+        rig.read(Reading::Again(tab));
+        let next = of(rig.collection(tab).halted().unwrap());
+        assert!(next.ends_with(PAGE), "{next}");
+
+        // The line of a target in a result of several.
+        *rig.network.too_large.lock().unwrap() = false;
+        let (mut rig, tab) = Rig::with_two_databases(3, 3);
+        *rig.network.too_large.lock().unwrap() = true;
+        rig.run_on(tab, &["(default)", "other"]);
+        let next = of(rig.result().lines()[0].halted.as_ref().unwrap());
+        assert!(next.ends_with(PAGE), "{next}");
     }
 
     #[test]

@@ -1695,7 +1695,7 @@ impl Collection {
                 } else {
                     Halted::refused
                 };
-                how(error, &what, Sought::Listing)
+                how(error, &what, Sought::Page)
             });
         }
         false

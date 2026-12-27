@@ -1039,6 +1039,8 @@ All notable changes to FireCraft are recorded here. The format follows
   before.
 - A change whose answer did not arrive is headed "Outcome not known", and no longer as whatever kept
   the answer away.
+- A document whose answer is above the limit of 64 MiB is said to be too large to be shown here, and
+  a page above it asks for a smaller page or fewer fields. Before, both asked for something else.
 
 ### Security
 

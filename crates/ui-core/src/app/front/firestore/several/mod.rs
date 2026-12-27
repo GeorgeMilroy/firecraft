@@ -346,7 +346,7 @@ impl Line {
     /// A page of it, or its first, was refused.
     fn refuse(&mut self, error: &Error, refusal: Refusal) {
         let what = self.missing();
-        let halted = Halted::refused_query(error, &what, Sought::Listing);
+        let halted = Halted::refused_query(error, &what, Sought::Page);
         self.halted = Some(halted.with(refusal));
     }
 
@@ -1466,7 +1466,7 @@ impl Several {
                     }
                     tr!("The query was not run to its end.")
                 };
-                self.halted = Some(Halted::refused_query(&error, &what, Sought::Listing));
+                self.halted = Some(Halted::refused_query(&error, &what, Sought::Page));
                 return;
             }
         };

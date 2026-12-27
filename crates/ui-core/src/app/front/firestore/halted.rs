@@ -6,7 +6,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
 use super::query::index::{Index, Refusal};
-use super::words::{Sought, refusal};
+use super::words::{Sought, after_too_large, refusal};
 use crate::app::view::{ErrorReport, said};
 use crate::wire;
 
@@ -164,10 +164,11 @@ impl Halted {
     /// `error` refused a query, whose text the user can change.
     pub(super) fn refused_query(error: &Error, what: &str, asked: Sought) -> Self {
         let mut refused = Self::refused(error, what, asked);
-        if matches!(
+        let of_the_query = matches!(
             error.category(),
             Category::InvalidInput | Category::Conflict
-        ) {
+        );
+        if of_the_query && after_too_large(error, asked).is_none() {
             refused.report.next_step =
                 tr!("The details hold what the server said. Change the query, then run it again.");
         }

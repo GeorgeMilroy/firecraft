@@ -2986,7 +2986,7 @@ impl Writing {
                     tr!("The document arrived in a form this version cannot read."),
                 ),
                 Err(error) => {
-                    let report = words::refusal(&error, &what, words::Sought::Documents);
+                    let report = words::refusal(&error, &what, words::Sought::Document);
                     let text = format!("{} {}", report.message, report.next_step);
                     self.say(Status::Danger, text);
                 }

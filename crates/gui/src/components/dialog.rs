@@ -137,7 +137,7 @@ fn place_foot(focus: &FocusHandle, top: Pixels, window: &mut Window, cx: &mut Ap
 
 /// Whether the topmost dialog of the window opened only now, so that a press that destroys
 /// something cannot be meant for it. See the module documentation.
-pub(super) fn is_new(window: &Window, cx: &App) -> bool {
+pub fn is_new(window: &Window, cx: &App) -> bool {
     topmost(window, cx).is_some_and(|open| (open.since.time)(cx) < Theme::of(cx).dialog_settles)
 }
 

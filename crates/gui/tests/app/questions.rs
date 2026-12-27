@@ -231,12 +231,16 @@ fn a_question_is_asked_anew_when_its_connection_is_renamed_or_becomes_production
                 assert!(!in_dialog(&mut stage, new), "{what}");
                 rig.read(&mut stage);
                 let button = last(&mut stage, "Button", answer);
-                stage.hover(&button);
                 changed(&rig, SHOP, &change);
                 let before = saved(&rig);
                 if !before_it_is_seen {
                     rig.settle(&mut stage);
                     assert!(in_dialog(&mut stage, new), "{what}: {new}");
+                    // Neither a key nor a press answers it in the first moment.
+                    walk_to(&mut stage, answer);
+                    rig.press(&mut stage, "enter");
+                    assert_eq!(saved(&rig), before, "{what}: {new}, by key");
+                    assert!(in_dialog(&mut stage, new), "{what}: {new}, by key");
                 }
                 stage.click(&button);
                 rig.settle(&mut stage);
@@ -253,6 +257,17 @@ fn a_question_is_asked_anew_when_its_connection_is_renamed_or_becomes_production
             }
         }
     }
+}
+
+/// Moves the focus to the button `name` of the open dialog.
+fn walk_to(stage: &mut Stage<AppView>, name: &str) {
+    for _ in 0..12 {
+        if stage.tree().focused().is_some_and(|it| it.name == name) {
+            return;
+        }
+        stage.press("tab");
+    }
+    panic!("the keyboard does not reach {name}");
 }
 
 /// Adds a connection `copy` with the credential of `name`, as another window does.

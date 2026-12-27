@@ -184,6 +184,8 @@ pub(super) struct Shown {
     pub(super) kind: Kind,
     /// Which putting of the question it is: with another one it is opened anew.
     round: Round,
+    /// Whether the question was open before and was asked anew.
+    again: bool,
     pub(super) dialog: Entity<Dialog>,
     /// Has the focus first where the other button destroys something.
     pub(super) cancel: FocusHandle,
@@ -328,7 +330,12 @@ impl AppView {
         let other = shown.map(|shown| &shown.kind) != wanted.as_ref();
         let anew = wanted.as_ref().map(|kind| self.round(kind)) != shown.map(|shown| shown.round);
         if other || anew {
+            let what = |kind: &Kind| std::mem::discriminant(kind);
+            let again = anew && shown.map(|shown| what(&shown.kind)) == wanted.as_ref().map(what);
             self.change_dialog(wanted, window, cx);
+            if let Some(shown) = &mut self.dialog {
+                shown.again = again;
+            }
         }
         self.sync_settings(cx);
         self.sync_passphrase(cx);
@@ -535,6 +542,7 @@ impl AppView {
         let adds = kind == Kind::Add;
         self.dialog = Some(Shown {
             round: self.round(&kind),
+            again: false,
             kind,
             dialog,
             cancel,
@@ -873,6 +881,10 @@ impl AppView {
         if shown.is_some_and(|shown| self.why_not_answered(&shown.kind).is_some()) {
             return;
         }
+        // The press, or the key, was meant for the question as it was before.
+        if shown.is_some_and(|shown| shown.again) && dialog::is_new(window, cx) {
+            return;
+        }
         if matches!(&self.dialog, Some(shown) if shown.kind == Kind::Add) {
             self.confirm_adding(window, cx);
             return;
@@ -1013,7 +1025,7 @@ impl AppView {
                 theme,
             ))
         }));
-        let kind = shown.kind.clone();
+        let (kind, round) = (shown.kind.clone(), shown.round);
         let cancel = Button::new("cancel", tr!("Cancel"))
             .focus(shown.cancel.clone())
             .on_click(cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)));
@@ -1025,9 +1037,10 @@ impl AppView {
             guarded(cancel, too_late.as_deref()).into_any_element(),
             confirm
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    // A press on what was drawn before another question took its place answers
-                    // nothing.
-                    if this.dialog.as_ref().is_some_and(|shown| shown.kind == kind) {
+                    // A press on what was drawn before another question took its place, or before
+                    // the same one was asked anew, answers nothing.
+                    let shown = this.dialog.as_ref();
+                    if shown.is_some_and(|shown| shown.kind == kind && shown.round == round) {
                         this.confirm_dialog(window, cx);
                     }
                 }))

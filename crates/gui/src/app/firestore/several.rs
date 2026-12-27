@@ -1533,6 +1533,14 @@ impl AppView {
                 count = line.unread()
             )
         });
+        // Its later pages can have been read at another time than its first (FS-011).
+        let times = line.two_times().map(|(first, last)| {
+            tr!(
+                "The rows are of two times: {first} and {last}",
+                first = self.read_at(first),
+                last = self.read_at(last)
+            )
+        });
         // Two targets of one database share its reads, which stand with the first of them.
         let base = line.goal.base();
         let mut before = several.lines().iter().take(at);
@@ -1553,6 +1561,7 @@ impl AppView {
             Some(name.clone()),
             // Its last sentence ends where the next part begins.
             Some(state.trim_end_matches('.').to_owned()),
+            times.clone(),
             unread.clone(),
             reads.clone(),
         ]
@@ -1617,6 +1626,9 @@ impl AppView {
                     .child(icon.draw(theme.icon_xs, c.text_secondary))
                     .child(say(&name, Type::Small, c.text, theme))
                     .child(say(&state, Type::Caption, c.text_secondary, theme))
+                    .children(
+                        times.map(|times| say(&times, Type::Caption, c.text_secondary, theme)),
+                    )
                     .children(unread.map(|text| {
                         Tag::new(("target-unread", at), text)
                             .tone(Tone::Warning)

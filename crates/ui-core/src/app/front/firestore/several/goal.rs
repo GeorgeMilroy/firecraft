@@ -135,6 +135,31 @@ impl Goal {
         }
     }
 
+    /// Whether the document at `spot`, whose path is `path`, is in a collection that it reads.
+    pub(in crate::app::front::firestore) fn can_hold(
+        &self,
+        spot: &Spot,
+        path: &DocumentPath,
+    ) -> bool {
+        if spot.connection != self.connection || spot.database != self.database {
+            return false;
+        }
+        let Some((_, [parents @ .., collection])) = path.segments().split_last() else {
+            return false;
+        };
+        match &self.way {
+            Way::Collection(_) => spot.trail().iter().rev().nth(1) == Some(&self.spot()),
+            Way::Group { id, below } => {
+                let below = below.iter().flat_map(|below| below.split('/'));
+                let mut parents = parents.iter();
+                collection == id
+                    && below
+                        .into_iter()
+                        .all(|it| parents.next().is_some_and(|p| p == it))
+            }
+        }
+    }
+
     pub(super) fn params(&self) -> TargetParams {
         let place = self.place();
         TargetParams {

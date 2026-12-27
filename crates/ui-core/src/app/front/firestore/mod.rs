@@ -726,7 +726,11 @@ impl Firestore {
                     }
                     Content::Document(document) => *document.spot() == spot,
                 });
-                let shown = shown || self.results.values().any(|it| it.knows(&spot));
+                let shown = shown
+                    || self
+                        .results
+                        .values()
+                        .any(|it| it.knows(&spot, &path) || it.awaits(&spot, &path));
                 let peeked = self.peek.as_ref().and_then(Peek::shown_document);
                 if shown || peeked.is_some_and(|it| *it.spot() == spot) {
                     self.writing.read_again(Touched {
@@ -743,6 +747,9 @@ impl Firestore {
                     if let Content::Collection(collection) = content {
                         collection.lost(&spot);
                     }
+                }
+                for result in self.results.values_mut() {
+                    result.lost(&spot, &path);
                 }
                 return;
             }
@@ -2351,6 +2358,7 @@ mod tests {
     mod several_columns;
     mod several_filtered;
     mod several_followed;
+    mod several_returned;
     mod sorting;
     mod tabs;
     mod unread;

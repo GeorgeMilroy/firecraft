@@ -160,7 +160,10 @@ mod a_result {
         several.settle_landed();
         assert_eq!((rig.rows_of().len(), rig.result().marks().deleted), (6, 2));
         rig.settle();
-        assert_eq!(rig.rows_of(), ["a0002", "b0000", "b0001", "b0002"]);
+        // It is marked, as a collection has it: the refresh began before it was deleted.
+        assert_eq!(rig.rows_of(), ["a0001", "a0002", "b0000", "b0001", "b0002"]);
+        assert_eq!(rig.result().marks().deleted, 1);
+        assert!(rig.result().rows().get(0).unwrap().is_deleted());
         assert_eq!(rig.result().lines()[0].unread(), 0);
         // The next refresh asks the server, which has it.
         rig.read(Reading::Refresh(result));
@@ -603,13 +606,16 @@ mod a_result {
         let result = rig.run_on(tab, &[DEFAULT, "other"]);
         let path = deleted_meanwhile(&mut rig, result);
         rig.act(Action::ShowTab(result));
-        assert_eq!(rig.rows_of().len(), 250);
+        // The answer holds it, so it is there marked, and as no document.
+        assert_eq!(rig.result().marks().deleted, 1);
+        assert!(rig.result().count().starts_with("250 "));
         let spot = rig.root().at(path);
         assert!(rig.front.firestore.known_in(result, None, &spot).is_none());
         // One that is created there afterwards is another document, and stays.
         rig.put(path, json!({}));
         rig.read(Reading::Refresh(result));
         assert_eq!(rig.rows_of().len(), 251);
+        assert_eq!(rig.result().marks().deleted, 0);
 
         // A collection takes it no other way.
         let (mut rig, tab) = two(250, 1);

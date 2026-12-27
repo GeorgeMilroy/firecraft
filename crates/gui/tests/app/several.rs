@@ -204,6 +204,47 @@ fn each_row_names_its_target_and_opens_the_document_of_that_target() {
     }
 }
 
+/// The line of a target says so when its later pages had to be read at another time than its first,
+/// and no other line does.
+#[test]
+fn a_target_whose_pages_are_of_two_times_says_both() {
+    covers!(UI: "FS-011", "FS-211");
+    let rig = peopled();
+    rig.network.emulated(|firestore| {
+        for age in 50..62 {
+            let fields = json!({"age": {"integerValue": age.to_string()}});
+            firestore.put("(default)", &format!("users/more{age}"), fields);
+        }
+    });
+    rig.set("behavior.firestore_page_size", 10);
+    let mut stage = result(&rig);
+    let of_two = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let lines = tree
+            .all("ListItem")
+            .filter(|it| it.name.contains(" / users"));
+        let lines = lines.map(|it| it.name.contains("The rows are of two times: "));
+        lines.collect::<Vec<_>>()
+    };
+    assert_eq!(of_two(&mut stage), [false, false]);
+    // Another program changes something, and the first page is too old to be read on from its time.
+    rig.network.emulated(|firestore| {
+        firestore.change(
+            "(default)",
+            "users/zoe",
+            json!({"age": {"integerValue": "45"}}),
+        );
+    });
+    rig.clock.advance(std::time::Duration::from_hours(24 * 400));
+    rig.click(
+        &mut stage,
+        "Button",
+        &format!("Load more from {LOCAL} / users"),
+    );
+    assert!(says(&mut stage, "14 documents loaded, all there are"));
+    assert_eq!(of_two(&mut stage), [false, true]);
+}
+
 /// The lists of a narrow window and of what was closed name it no less than its tab does.
 #[test]
 fn a_result_of_two_connections_is_listed_as_that() {

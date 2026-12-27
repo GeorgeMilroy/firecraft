@@ -32,7 +32,8 @@ use firecraft_model::firestore::{DatabaseName, Edition, Timestamp};
 use firecraft_model::json::{Style, Value as Json, write};
 
 use self::goal::{Goal, Way, kept, read_kept, target_in};
-use self::landing::Landings;
+use self::landing::Judge;
+use super::changes::Changes;
 use super::collection::{
     Arranged, Arranges, Column, DataView, Ids, Laid, Outlook, Rows, Tally, beside_unread, not_all,
 };
@@ -93,6 +94,12 @@ pub struct Line {
     next: Option<String>,
     more: More,
     first_read_time: Option<String>,
+    /// Where the documents of each of its pages begin, and when it was read.
+    pages: Vec<(usize, Option<String>)>,
+    /// Its last page was read at another time than its first.
+    spans_two_times: bool,
+    /// What was changed since the first was read, which the pages after it do not hold.
+    changes: Changes,
     /// When the page on its way, or the last, was read.
     page_read: ReadAt,
     confirmed: Option<LargeRead>,
@@ -154,6 +161,9 @@ impl Line {
             next: None,
             more: More::None,
             first_read_time: None,
+            pages: Vec::new(),
+            spans_two_times: false,
+            changes: Changes::default(),
             page_read: ReadAt::default(),
             marks: Marks::default(),
             confirmed: None,
@@ -269,6 +279,20 @@ impl Line {
         self.this.as_ref()
     }
 
+    /// The time that its pages after the first are read at; none when they are read as it is now.
+    fn time_of_pages(&self) -> Option<String> {
+        self.changes.time_of_pages(self.first_read_time.as_ref())
+    }
+
+    /// When its first page was read and when its last was, as the server wrote it, once its
+    /// documents are of two times (FS-011).
+    #[must_use]
+    pub fn two_times(&self) -> Option<(&str, &str)> {
+        let last = self.pages.last().and_then(|(_, read)| read.as_deref());
+        let times = self.first_read_time.as_deref().zip(last);
+        times.filter(|_| self.spans_two_times)
+    }
+
     /// Takes in the end of a page whose documents are there.
     fn take_page(&mut self, output: PageOutput) {
         let coming = std::mem::take(&mut self.unread_coming);
@@ -277,6 +301,13 @@ impl Line {
         if let Some(read) = read.and_then(|it| Timestamp::parse_rfc3339(it).ok()) {
             self.page_read.is(read);
         }
+        // A later page can have been asked for without the time of the first.
+        let apart = self.read
+            && self.first_read_time.is_some()
+            && self.time_of_pages().is_none()
+            && output.read_time != self.first_read_time;
+        self.spans_two_times |= output.spans_two_times || apart;
+        self.pages.push((self.whole, output.read_time));
         if !self.read {
             self.first_read_time = output.first_read_time;
         }
@@ -341,6 +372,7 @@ impl Line {
             self.running = None;
             self.note_run();
             self.halted = Some(Halted::stopped(self.missing()));
+            self.settle_changes();
         }
     }
 }
@@ -398,8 +430,8 @@ impl Body {
         before.fold(0, |sum, line| sum.saturating_add(line.shown))
     }
 
-    /// Takes in a part of the target `at`, with what `landed` while it was on its way.
-    fn take_part(&mut self, at: usize, json: Option<&Json>, landed: &Landings) {
+    /// Takes in a part of the target `at`, with what was changed since it was read.
+    fn take_part(&mut self, at: usize, json: Option<&Json>, judge: Option<&Judge>) {
         let start = self.start(at);
         let Some(line) = self.lines.get_mut(at) else {
             return;
@@ -426,9 +458,7 @@ impl Body {
         if self.in_part {
             rows::in_part(&mut row);
         }
-        let Some(row) = landed.as_it_is(line, row) else {
-            return;
-        };
+        let row = line.as_it_is(row, judge);
         self.tally.read(self.arrived, &row, !line.read);
         self.arrived = self.arrived.saturating_add(1);
         line.marks.count(&row);
@@ -582,8 +612,6 @@ pub struct Several {
     running: Option<Running<RunManyOutput>>,
     /// The run on its way is one that the history records, and no refresh.
     is_run: bool,
-    /// What was changed while a page was on its way.
-    landed: Landings,
     /// Rows changed since the columns were counted.
     recounts: bool,
     asks: Option<LargeRead>,
@@ -680,7 +708,6 @@ impl Several {
             coming: None,
             running: None,
             is_run: false,
-            landed: Landings::default(),
             recounts: false,
             asks: None,
             confirmed: None,
@@ -1094,7 +1121,7 @@ impl Several {
             place: line.goal.place(),
             page_size: engine.page_size(),
             loaded: line.loaded,
-            read_time: line.first_read_time.clone().filter(|_| line.next.is_some()),
+            read_time: line.time_of_pages().filter(|_| line.next.is_some()),
             after: line.next.clone(),
             // One that the run did not come to runs now.
             record_history: !line.ran,
@@ -1179,7 +1206,7 @@ impl Several {
         }
         for line in self.shown.lines.iter_mut().filter(|line| line.can_count()) {
             let asks = (query.clone(), plan.answers.clone());
-            let time = line.first_read_time.clone();
+            let time = line.time_of_pages();
             let spot = line.goal.spot();
             line.totals
                 .of_target(engine, &spot, line.goal.place(), asks, time);
@@ -1191,7 +1218,7 @@ impl Several {
     pub(super) fn calculate_again(&mut self, engine: &Reader) {
         let lines = self.shown.lines.iter_mut();
         for line in lines.filter(|line| line.can_count() && line.totals.halted().is_some()) {
-            let time = line.first_read_time.clone();
+            let time = line.time_of_pages();
             line.totals.again(engine, &line.goal.spot(), time);
         }
         self.show();
@@ -1329,6 +1356,7 @@ impl Several {
         self.follow_record();
         self.follow_fetch(engine, connections);
         self.behind = false;
+        let judge = self.judge();
         let mut room = (TAKEN_AT_ONCE, TAKEN_BYTES);
         let (mut over, mut changed) = (false, false);
         while let Some(running) = &mut self.running {
@@ -1346,12 +1374,12 @@ impl Several {
                     let at = number.and_then(|number| body.asked.get(number).copied());
                     // What names no target counts, so that nothing is left out in silence.
                     let json = json.as_ref().filter(|_| at.is_some());
-                    body.take_part(at.unwrap_or(0), json, &self.landed);
+                    body.take_part(at.unwrap_or(0), json, judge.as_ref());
                     changed = true;
                 }
                 Some(Step::Ended(result)) => {
                     self.running = None;
-                    self.take_run(result);
+                    self.take_run(result, judge.as_ref());
                     (over, changed) = (true, true);
                 }
             }
@@ -1372,11 +1400,11 @@ impl Several {
                     Some(Step::Part(part)) => {
                         room = less(room, part.len());
                         let json = part_of(&part);
-                        self.shown.take_part(at, json.as_ref(), &self.landed);
+                        self.shown.take_part(at, json.as_ref(), judge.as_ref());
                         changed = true;
                     }
                     Some(Step::Ended(result)) => {
-                        self.take_next(at, result);
+                        self.take_next(at, result, judge.as_ref());
                         (over, changed) = (true, true);
                     }
                 }
@@ -1392,14 +1420,11 @@ impl Several {
         if changed {
             self.show();
         }
-        if !self.landed.is_empty() && !self.is_loading() {
-            self.landed = Landings::default();
-        }
         over
     }
 
     /// The page of the target `at` ended.
-    fn take_next(&mut self, at: usize, result: Result<PageOutput, Error>) {
+    fn take_next(&mut self, at: usize, result: Result<PageOutput, Error>, judge: Option<&Judge>) {
         let Some(line) = self.shown.lines.get_mut(at) else {
             return;
         };
@@ -1413,12 +1438,15 @@ impl Several {
                     let refusal = std::mem::take(&mut line.refusal);
                     line.refuse(&error, refusal);
                 }
+                line.settle_changes();
+                return;
             }
         }
+        self.shown.make_good(at, judge);
     }
 
     /// The run on all targets ended.
-    fn take_run(&mut self, result: Result<RunManyOutput, Error>) {
+    fn take_run(&mut self, result: Result<RunManyOutput, Error>, judge: Option<&Judge>) {
         let anew = self.coming.is_some();
         let body = self.coming.as_mut().unwrap_or(&mut self.shown);
         let output = match result {
@@ -1471,6 +1499,9 @@ impl Several {
         for line in &mut body.lines {
             // A target that the answer does not name was not read.
             line.stop();
+        }
+        for at in 0..body.lines.len() {
+            body.make_good(at, judge);
         }
         if let Some(body) = self.coming.take() {
             self.replace(body);

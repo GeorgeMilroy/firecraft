@@ -1405,9 +1405,9 @@ fn each_kind_of_data_says_how_much_there_is_and_how_long_it_is_kept() {
         } else {
             "records"
         };
-        let (count, bytes) = (family.records, family.bytes);
+        let (count, size) = (family.records, firecraft_ui_core::dates::size(family.bytes));
         let kept = firecraft_ui_core::app::data::retention(family.retention);
-        let said = format!("{count} {records}, {bytes} bytes. {kept}");
+        let said = format!("{count} {records}, {size}. {kept}");
         assert_says(&mut stage, &said);
         assert!(has(&mut stage, "Button", &clear_action(family.family)));
     }

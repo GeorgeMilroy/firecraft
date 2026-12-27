@@ -85,12 +85,16 @@ enum SignInPaths {
     },
 }
 
+/// What the time limit of a run is measured by: the system's monotonic clock.
+type Now = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// The `Process` port on desktop.
 #[derive(Clone)]
 pub struct NativeProcess {
     inputs: Inputs,
     sign_in_paths: SignInPaths,
     starter: Arc<dyn Starter>,
+    now: Now,
 }
 
 impl std::fmt::Debug for NativeProcess {
@@ -113,6 +117,7 @@ impl NativeProcess {
             inputs: Inputs::Environment,
             sign_in_paths: SignInPaths::Environment,
             starter: Arc::new(SystemStarter),
+            now: Arc::new(Instant::now),
         }
     }
 
@@ -129,6 +134,7 @@ impl NativeProcess {
                 credentials_file: None,
             },
             starter: Arc::new(SystemStarter),
+            now: Arc::new(Instant::now),
         }
     }
 
@@ -148,12 +154,23 @@ impl NativeProcess {
         self
     }
 
+    /// The same adapter, measuring the time limit of its runs by `now`, so that a contract test lets
+    /// a limit pass once the program it is about runs, however long the machine took to start it.
+    /// Only in a build with the test-only `testkit` feature (ARC-091).
+    #[cfg(feature = "testkit")]
+    #[must_use]
+    pub fn measuring_time_by(mut self, now: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
+        self.now = Arc::new(now);
+        self
+    }
+
     #[cfg(test)]
     fn with_starter(starter: Arc<dyn Starter>) -> Self {
         Self {
             inputs: Inputs::Environment,
             sign_in_paths: SignInPaths::Environment,
             starter,
+            now: Arc::new(Instant::now),
         }
     }
 }
@@ -309,6 +326,7 @@ impl Process for NativeProcess {
                 start,
                 run.output_limit,
                 run.time_limit,
+                Arc::clone(&self.now),
             )),
             Err(refused) => Box::pin(async move { Err(refused) }),
         }
@@ -727,6 +745,7 @@ fn start_run(
     start: Start,
     limit: usize,
     time_limit: Duration,
+    now: Now,
 ) -> RunFuture {
     let slot = Arc::new(Mutex::new(Slot::default()));
     let (sender, events) = mpsc::channel();
@@ -743,6 +762,7 @@ fn start_run(
                 &start,
                 limit,
                 time_limit,
+                &*now,
                 &sender,
                 &events,
             );
@@ -776,10 +796,11 @@ fn watch(
     start: &Start,
     limit: usize,
     time_limit: Duration,
+    now: &dyn Fn() -> Instant,
     sender: &Sender<Event>,
     events: &Receiver<Event>,
 ) -> Result<ProcessOutput, Error> {
-    let deadline = Instant::now().checked_add(time_limit);
+    let deadline = now().checked_add(time_limit);
     let mut child = starter.start(start).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             error(Category::NotFound, codes::NOT_FOUND)
@@ -809,7 +830,7 @@ fn watch(
     let mut stderr: Option<SecretBytes> = None;
     loop {
         let wait = deadline.map_or(POLL, |deadline| {
-            deadline.saturating_duration_since(Instant::now()).min(POLL)
+            deadline.saturating_duration_since(now()).min(POLL)
         });
         match events.recv_timeout(wait) {
             Ok(Event::Finished(Stream::Out, bytes)) => stdout = Some(bytes),
@@ -847,7 +868,7 @@ fn watch(
                 }
             }
         }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if deadline.is_some_and(|deadline| now() >= deadline) {
             end(child.as_mut(), &abandon);
             return Err(error(Category::Internal, codes::TIME_LIMIT));
         }

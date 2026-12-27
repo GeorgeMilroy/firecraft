@@ -16,12 +16,14 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use firecraft_auth::gcloud::outcome::GcloudFailure;
 use firecraft_auth::gcloud::run::{PrintFailure, confirm, examine, find, print_token};
 use firecraft_auth::gcloud::{PRINT_TOKEN_ARGS, VERSION_ARGS};
-use firecraft_model::UtcTime;
+use firecraft_model::{Error, UtcTime};
 use firecraft_platform_native::process::host_system;
 use firecraft_platform_native::{NativeProcess, OsRandom};
 use firecraft_ports::fakes::FakeClock;
@@ -329,6 +331,52 @@ async fn a_change_to_the_confirmed_file_stops_it_from_being_started() {
     assert_eq!(installed.standin.starts().unwrap().len(), 1);
 }
 
+/// The time of a run, which passes only when the test says so.
+struct HeldTime {
+    began: Instant,
+    passed: Arc<AtomicU64>,
+}
+
+impl HeldTime {
+    fn new() -> Self {
+        Self {
+            began: Instant::now(),
+            passed: Arc::default(),
+        }
+    }
+
+    /// `process`, with the time limits of its runs measured by this time.
+    fn of(&self, process: NativeProcess) -> NativeProcess {
+        let (began, passed) = (self.began, Arc::clone(&self.passed));
+        process
+            .measuring_time_by(move || began + Duration::from_millis(passed.load(Ordering::SeqCst)))
+    }
+
+    fn pass(&self, millis: u64) {
+        self.passed.fetch_add(millis, Ordering::SeqCst);
+    }
+
+    /// Runs `run` with `process`, lets its time limit pass once `runs` says that the program it
+    /// is about runs, and gives the error it ends with. The run goes on until the last
+    /// millisecond of the limit.
+    async fn limits(&self, process: NativeProcess, run: Run, runs: impl Fn() -> bool) -> Error {
+        let process = self.of(process);
+        let limit = u64::try_from(run.time_limit.as_millis()).unwrap();
+        let mut running = process.run(run);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !runs() {
+            assert!(Instant::now() < deadline, "the program never ran");
+            let polled = tokio::time::timeout(Duration::from_millis(100), &mut running).await;
+            assert!(polled.is_err(), "the run ended before its time limit");
+        }
+        self.pass(limit - 1);
+        let polled = tokio::time::timeout(Duration::from_millis(200), &mut running).await;
+        assert!(polled.is_err(), "the run ended before its time limit");
+        self.pass(1);
+        bounded(running).await.unwrap_err()
+    }
+}
+
 #[tokio::test]
 async fn the_time_limit_and_cancellation_end_the_standin() {
     covers!(C: "SEC-119", "ARC-037");
@@ -353,20 +401,31 @@ async fn the_time_limit_and_cancellation_end_the_standin() {
         took >= Duration::from_secs(2) && took < Duration::from_secs(20),
         "{took:?}"
     );
-    assert!(installed.standin.heartbeats().unwrap() > 0);
     assert!(stops(&installed.standin), "the stand-in kept running");
 
-    // Cancelled: the run's future is dropped while the stand-in sleeps.
+    // The two seconds count from before the program is started, and a busy machine may take longer
+    // than that to start it. So once more, with a limit that passes while the stand-in sleeps.
+    let beats = installed.standin.heartbeats().unwrap();
+    let sleeps = || installed.standin.heartbeats().unwrap() > beats;
+    let held = HeldTime::new();
+    let error = held.limits(process.clone(), run.clone(), sleeps).await;
+    assert_eq!(error.code(), codes::TIME_LIMIT);
+    assert!(stops(&installed.standin), "the stand-in kept running");
+
+    // Cancelled: the run's future is dropped while the stand-in sleeps, which its heartbeats say.
     let before = installed.standin.starts().unwrap().len();
-    let cancelled = tokio::time::timeout(
-        Duration::from_secs(2),
-        process.run(Run {
-            time_limit: Duration::from_secs(60),
-            ..run
-        }),
-    )
-    .await;
-    assert!(cancelled.is_err(), "the run ended before it was cancelled");
+    let beats = installed.standin.heartbeats().unwrap();
+    let mut running = process.run(Run {
+        time_limit: Duration::from_secs(60),
+        ..run
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while installed.standin.heartbeats().unwrap() == beats {
+        assert!(Instant::now() < deadline, "the stand-in never ran");
+        let polled = tokio::time::timeout(Duration::from_millis(100), &mut running).await;
+        assert!(polled.is_err(), "the run ended before it was cancelled");
+    }
+    drop(running);
     assert_eq!(installed.standin.starts().unwrap().len(), before + 1);
     assert!(stops(&installed.standin), "the stand-in kept running");
 }
@@ -436,14 +495,14 @@ async fn the_time_limit_ends_every_process_the_standin_started() {
         .standin
         .play(&with_grandchild(Scenario::default()))
         .unwrap();
-    let error = bounded(process.run(Run {
+    let run = Run {
         location: installed.location.clone(),
         args: PRINT_TOKEN_ARGS,
         output_limit: 64 * 1024,
         time_limit: Duration::from_secs(3),
-    }))
-    .await
-    .unwrap_err();
+    };
+    let runs = || installed.standin.grandchild_started().unwrap();
+    let error = HeldTime::new().limits(process, run, runs).await;
     assert_eq!(error.code(), codes::TIME_LIMIT);
     assert_gone(&installed.standin, "time limit");
 }

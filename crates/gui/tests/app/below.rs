@@ -190,6 +190,7 @@ fn many_requests_are_asked_about_first() {
     assert!(before <= 3);
     assert_says(&mut stage, "and deeper levels may need more.");
     assert_says(&mut stage, "asks again before it has sent more than");
+    assert!(!says(&mut stage, "Loading…"), "nothing is on its way");
     // What was loaded until then stays.
     rig.click(&mut stage, "Button", "Cancel");
     assert!(!has(&mut stage, "Dialog", asks));

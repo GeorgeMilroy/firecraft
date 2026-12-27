@@ -277,6 +277,28 @@ mod what_is_below_a_document {
     }
 
     #[test]
+    fn that_begins_to_ask_shows_what_has_come() {
+        covers!("FS-005");
+        for limit in 1..=6 {
+            let (mut rig, tab) = ada(8);
+            rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), limit)));
+            let mut before = rig.shows(tab).tree_revision();
+            for _ in 0..40 {
+                rig.spawner.run_until_stalled();
+                rig.front.follow();
+                let shows = rig.shows(tab);
+                let drawn = std::mem::replace(&mut before, shows.tree_revision());
+                if matches!(shows.expansion(), Some(Expansion::Asks { .. })) {
+                    assert_ne!(drawn, before, "with a limit of {limit}");
+                    break;
+                }
+            }
+            let asks = rig.shows(tab).expansion();
+            assert!(matches!(asks, Some(Expansion::Asks { .. })), "{limit}");
+        }
+    }
+
+    #[test]
     fn is_stopped_at_any_request_and_keeps_what_came() {
         covers!("FS-005", "FS-140");
         let (mut rig, tab) = ada(12);

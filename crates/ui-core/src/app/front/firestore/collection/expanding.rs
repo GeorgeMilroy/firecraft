@@ -77,10 +77,10 @@ impl Expanding {
     }
 
     /// Whether the tree is to show what came: as often as makes the work for it grow with what
-    /// there is and no faster.
+    /// there is and no faster, and always when it asks: nothing comes then until the user answers.
     fn shows(&mut self) -> bool {
         self.unseen = self.unseen.saturating_add(1);
-        let shows = self.unseen > self.seen;
+        let shows = self.asks() || self.unseen > self.seen;
         if shows {
             self.seen = self.seen.saturating_add(self.unseen);
             self.unseen = 0;

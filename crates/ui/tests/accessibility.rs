@@ -101,7 +101,7 @@ fn every_node_has_a_role_and_every_control_a_name() {
 
 #[test]
 fn tab_reaches_every_control_in_reading_order_without_a_trap() {
-    covers!(UI: "UX-121", "PRD-010", "QA-066");
+    covers!(UI: "UX-121", "QA-066");
     let mut harness = gallery(1280.0);
     let walk = tab_through(&mut harness, 2000);
     assert!(
@@ -248,7 +248,7 @@ fn giving_focus_back_behind_an_open_dialog_does_not_keep_asking_for_frames() {
 
 #[test]
 fn escape_closes_menus_and_gives_focus_back() {
-    covers!(UI: "UX-121", "PRD-010", "QA-066");
+    covers!(UI: "UX-121", "QA-066");
     let mut harness = gallery(1280.0);
 
     let actions = focus_button(&mut harness, "Actions");

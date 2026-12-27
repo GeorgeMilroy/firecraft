@@ -247,6 +247,95 @@ impl Tree {
         }
         found
     }
+
+    /// Everything that lies over something else, or reaches out of what holds it or of the window
+    /// (UX-124). The window, `width` by `height`, has to be so high that no page of it scrolls.
+    /// What a table, a tree or a bar of tabs scrolls is in part out of view by design, and a menu
+    /// or a dialog lies over the rest.
+    #[must_use]
+    pub fn misplaced(&self, width: f32, height: f32) -> Vec<String> {
+        let nodes: BTreeMap<&str, &Node> = self
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node))
+            .collect();
+        let mut found = Vec::new();
+        // Where there is too little room beside the page, the navigator lies over it and has a
+        // button that closes it.
+        let drawer = (self.find("Button", "Close navigator"))
+            .and_then(|close| {
+                let mut outer = close.inside.iter();
+                outer.find(|id| {
+                    nodes
+                        .get(id.as_str())
+                        .is_some_and(|it| it.role == "Navigation")
+                })
+            })
+            .map(String::as_str);
+        let lies_over = |node: &Node| {
+            matches!(node.role.as_str(), "Menu" | "Dialog" | "AlertDialog")
+                || drawer == Some(node.id.as_str())
+        };
+        // Each thing, with what is seen of it and with the menu or the dialog it is in.
+        let mut seen: Vec<(&Node, Edges, Option<&str>)> = Vec::new();
+        for node in &self.nodes {
+            let Some(bounds) = node.bounds else {
+                continue;
+            };
+            let mut shown = shared(bounds, [0.0, 0.0, width, height]);
+            let mut scrolls = false;
+            let mut over = lies_over(node).then_some(node.id.as_str());
+            for outer in node.inside.iter().filter_map(|id| nodes.get(id.as_str())) {
+                shown = shared(shown, outer.bounds.unwrap_or(shown));
+                let role = outer.role.as_str();
+                scrolls |= matches!(
+                    role,
+                    "Grid" | "TabList" | "Tree" | "Document" | "Complementary"
+                );
+                over = over.or(lies_over(outer).then_some(outer.id.as_str()));
+            }
+            let is_cut = shown
+                .iter()
+                .zip(bounds)
+                .any(|(shown, whole)| (shown - whole).abs() > SLACK);
+            if is_cut && !scrolls {
+                found.push(format!("{node} is cut to {shown:?}"));
+            }
+            // A bar lies on the edge of what it moves.
+            let is_thing = match node.role.as_str() {
+                "ScrollBar" | "Splitter" => false,
+                "Label" | "Heading" => true,
+                _ => node.takes_focus(),
+            };
+            if is_thing && is_area(shown, 0.0) {
+                seen.push((node, shown, over));
+            }
+        }
+        for (at, (one, its, over)) in seen.iter().enumerate() {
+            for (other, others, _) in seen.iter().take(at).filter(|(.., it)| it == over) {
+                let nested = self.is_inside(one, other) || self.is_inside(other, one);
+                if !nested && is_area(shared(*its, *others), SLACK) {
+                    found.push(format!("{one} lies over {other}"));
+                }
+            }
+        }
+        found
+    }
+}
+
+/// Rounding to whole pixels moves an edge by less than this many points.
+const SLACK: f32 = 1.5;
+
+/// Left, top, right and bottom.
+type Edges = [f32; 4];
+
+fn shared(a: Edges, b: Edges) -> Edges {
+    let ([left, top, right, bottom], [x, y, end, foot]) = (a, b);
+    [left.max(x), top.max(y), right.min(end), bottom.min(foot)]
+}
+
+fn is_area([left, top, right, bottom]: Edges, least: f32) -> bool {
+    right - left > least && bottom - top > least
 }
 
 fn text(map: Option<&Map<String, Value>>, key: &str) -> String {

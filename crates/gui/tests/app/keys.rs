@@ -43,7 +43,7 @@ fn along(rig: &Rig, stage: &mut Stage<AppView>, key: &str, name: &str) {
 
 #[test]
 fn a_document_is_found_changed_and_saved_with_the_keyboard_alone() {
-    covers!(UI: "PRD-010", "UX-121");
+    covers!(UI: "UX-121");
     let rig = stocked();
     let mut stage = rig.mount(first());
     go(&rig, &mut stage, "Button", "Shop, live, project ");

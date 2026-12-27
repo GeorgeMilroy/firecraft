@@ -91,9 +91,10 @@ fn controls(stage: &mut Stage<AppView>) -> Vec<String> {
     names
 }
 
-/// The same layout at another scale offers the same.
+/// The same layout at another scale offers the same, with nothing over another thing and nothing
+/// cut off.
 #[test]
-fn no_scale_takes_a_control_away() {
+fn no_scale_takes_a_control_away_or_lets_anything_overlap_or_be_cut() {
     covers!(UI: "UX-124");
     for width in [360.0, 800.0, 1_280.0] {
         let screens = |percent: u8| -> Vec<Vec<String>> {
@@ -102,10 +103,16 @@ fn no_scale_takes_a_control_away() {
             let scale = f32::from(percent) / 100.0;
             // High enough that nothing has to be scrolled to.
             let own = window(width * scale, 4_000.0 * scale);
+            let mut screens = Vec::new();
+            let mut looks = |stage: &mut Stage<AppView>| {
+                let wrong = stage.tree().misplaced(width * scale, 4_000.0 * scale);
+                assert_eq!(wrong, Vec::<String>::new(), "{width} at {percent}%");
+                screens.push(controls(stage));
+            };
             let mut stage = rig.mount(own);
-            let mut screens = vec![controls(&mut stage)];
+            looks(&mut stage);
             rig.press(&mut stage, "secondary-,");
-            screens.push(controls(&mut stage));
+            looks(&mut stage);
             rig.press(&mut stage, "secondary-h");
             if !has(&mut stage, "Heading", "Projects") {
                 rig.click(&mut stage, "Button", "Home");
@@ -114,7 +121,7 @@ fn no_scale_takes_a_control_away() {
             rig.adapt(&mut stage, window(1_280.0 * scale, 4_000.0 * scale));
             collection(&rig, &mut stage, "users");
             rig.adapt(&mut stage, own);
-            screens.push(controls(&mut stage));
+            looks(&mut stage);
             assert_eq!(stage.tree().problems(), Vec::<String>::new());
             screens
         };

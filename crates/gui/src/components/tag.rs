@@ -120,7 +120,12 @@ impl RenderOnce for Tag {
             .flex()
             .items_center()
             .gap(theme.space.xs)
-            .h(px(theme.widths.tag))
+            // Its button lies wholly on it.
+            .h(if removable {
+                theme.control_compact
+            } else {
+                px(theme.widths.tag)
+            })
             .max_w_full()
             .pl(theme.space.s)
             .when(!removable, |el| el.pr(theme.space.s))

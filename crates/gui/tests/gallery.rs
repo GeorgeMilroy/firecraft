@@ -215,6 +215,10 @@ fn every_page_holds_together_at_every_scale() {
                 let mut stage = gallery(page, Setup::new(width, 900.0).zoom(zoom));
                 let tree = stage.tree();
                 assert_eq!(tree.problems(), Vec::<String>::new(), "{page:?} {zoom}");
+                // So high that nothing has to be scrolled to.
+                let mut stage = gallery(page, Setup::new(width, 30_000.0).zoom(zoom));
+                let wrong = stage.tree().misplaced(width, 30_000.0);
+                assert_eq!(wrong, Vec::<String>::new(), "{page:?} at {width}, {zoom}");
             }
         }
     }

@@ -11,6 +11,9 @@ use crate::pictures::furnished;
 use crate::rig::network::Answer;
 use crate::rig::{PROJECT, Rig, window};
 
+/// A window in which every screen here is whole at twice its size.
+const HIGH: f32 = 4_000.0;
+
 pub const WIDTHS: [f32; 4] = [360.0, 800.0, 1_280.0, 1_920.0];
 
 /// The tabs, in their order.
@@ -135,7 +138,7 @@ fn every_screen_speaks_and_every_target_is_large_enough() {
 
 #[test]
 fn the_keyboard_walks_every_screen_round_and_back() {
-    covers!(UI: "UX-121", "PRD-010");
+    covers!(UI: "UX-121");
     let rig = furnished();
     let first = window(WIDTHS[3], 900.0);
     let setups = windows(&[Pointer::Fine]);
@@ -390,7 +393,10 @@ fn the_interface_scales_with_its_shortcut_and_holds_together() {
         let rig = furnished();
         rig.set("appearance.scale_percent", percent);
         // At twice the size, the narrowest layout needs a window twice as wide (UX-042).
-        let setups = WIDTHS.map(|width| window(width.max(f32::from(percent) * 3.6), 900.0));
+        let high =
+            |height: f32| WIDTHS.map(|width| window(width.max(f32::from(percent) * 3.6), height));
+        // As windows are, and so high that nothing has to be scrolled to.
+        let setups = [high(900.0), high(HIGH)].concat();
         each_screen(&rig, setups[0], &setups, |screen, setup, stage| {
             assert_eq!(
                 stage.tree().problems(),
@@ -398,6 +404,14 @@ fn the_interface_scales_with_its_shortcut_and_holds_together() {
                 "{screen} at {}, {percent}%",
                 setup.width
             );
+            if setup.height >= HIGH {
+                assert_eq!(
+                    stage.tree().misplaced(setup.width, setup.height),
+                    Vec::<String>::new(),
+                    "{screen} at {}, {percent}%",
+                    setup.width
+                );
+            }
         });
     }
     let rig = Rig::open();

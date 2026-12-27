@@ -1,129 +1,38 @@
 //! What a change does to the rows that are shown: the row of the document takes its new form or
 //! comes, and one that was deleted or that the query would not find any more stays, marked
-//! (FS-205). Nothing is read for it (FS-012, FS-140).
-//!
-//! The pages of a query are read as it was when the first was (FS-011), so a page that comes later,
-//! or again (FS-044), holds what a change since then made otherwise. The changes are remembered for
-//! that. When they become too many, the pages that follow are read at the current time instead.
+//! (FS-205). Nothing is read for it (FS-012, FS-140). What is remembered of it for the pages that
+//! come later is in [`changes`](crate::app::front::firestore::changes).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use firecraft_model::firestore::query::Query;
-use firecraft_model::firestore::{DatabaseName, DocumentPath, Timestamp, document_size};
+use firecraft_model::firestore::{DatabaseName, DocumentPath, Timestamp};
 
 use super::loaded::{Lens, Loaded};
 use super::{Collection, Source};
+use crate::app::front::firestore::changes::{Change, deleted, place_among, was_read_after};
 use crate::app::front::firestore::query::check::collection_at;
 use crate::app::front::firestore::rows::changed_at as written;
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::versions::{Asks, Version};
-use crate::data_views::rows::{DataRow, Mark};
+use crate::data_views::rows::DataRow;
 use crate::data_views::tree_nodes::{NodePath, Step};
-use crate::tokens::data::{REMEMBERED_CHANGE_BYTES, REMEMBERED_CHANGES};
-
-/// What a change left of a document, which a page read before it holds as it was.
-struct Change {
-    path: DocumentPath,
-    /// None when the document was deleted.
-    now: Option<Version>,
-    /// When the version that was deleted was written.
-    was: Option<Timestamp>,
-}
-
-impl Change {
-    fn bytes(&self) -> usize {
-        let fields = self.now.as_ref().map(|now| &now.fields);
-        let size = document_size(&self.path, fields.unwrap_or(&Default::default()));
-        usize::try_from(size).unwrap_or(usize::MAX)
-    }
-
-    /// Whether `row` holds the document as it was before.
-    fn is_after(&self, row: &DataRow) -> bool {
-        match (&self.now, written(row)) {
-            (Some(now), Some(held)) => held < now.updated,
-            // What was written since is another document.
-            (None, Some(held)) => !row.is_deleted() && self.was.is_none_or(|was| held <= was),
-            (_, None) => false,
-        }
-    }
-}
-
-/// The changes since the first page was read, the last of each document.
-#[derive(Default)]
-pub(super) struct Changes {
-    all: HashMap<Spot, Change>,
-    bytes: usize,
-    /// There were more than are remembered: what is read from here on is read as it is now.
-    lost: bool,
-}
-
-impl Changes {
-    fn note(&mut self, spot: &Spot, mut change: Change) {
-        if let Some(before) = self.all.get(spot) {
-            let known = before.now.as_ref().map(|now| now.updated).max(before.was);
-            match &change.now {
-                // It is said late: a later one is known.
-                Some(now) if known.is_some_and(|known| known > now.updated) => return,
-                Some(_) => {}
-                None => change.was = change.was.max(known),
-            }
-        }
-        self.bytes = self.bytes.saturating_add(change.bytes());
-        if let Some(before) = self.all.insert(spot.clone(), change) {
-            self.bytes = self.bytes.saturating_sub(before.bytes());
-        }
-    }
-
-    fn forget(&mut self) {
-        self.all = HashMap::new();
-        self.bytes = 0;
-    }
-
-    /// Those of the documents that `rows` are of, by their places. The rows are told apart by their
-    /// ID first, without the path of each being made.
-    fn among<'a>(
-        &self,
-        rows: impl Iterator<Item = &'a DataRow>,
-        spot_of: impl Fn(&DataRow) -> Spot,
-    ) -> Vec<(usize, Spot)> {
-        let ids: HashSet<&str> = self.all.values().map(|it| it.path.id()).collect();
-        let is_one = |row: &DataRow| ids.contains(row.id.rsplit('/').next().unwrap_or_default());
-        let rows = rows.enumerate().filter(|(_, row)| is_one(row));
-        let rows = rows.map(|(at, row)| (at, spot_of(row)));
-        rows.filter(|(_, spot)| self.all.contains_key(spot))
-            .collect()
-    }
-}
-
-/// `row` of a document that was deleted: it shows what it was, and is a path without a document to
-/// everything that would act on it.
-fn deleted(row: &DataRow) -> DataRow {
-    DataRow {
-        mark: Some(Mark::Deleted),
-        ..DataRow::clone(row)
-    }
-}
 
 impl Loaded {
     /// The time that the pages after the first are read at; none when they are read as it is now.
     pub(super) fn time_of_pages(&self) -> Option<String> {
-        self.first_read_time.clone().filter(|_| !self.changes.lost)
+        self.changes.time_of_pages(self.first_read_time.as_ref())
     }
 
     /// Whether a page that is still to come is read at an earlier time than now, or may be.
     const fn remembers(&self) -> bool {
-        self.first_read_time.is_some() && !self.changes.lost
+        self.changes.are_kept(self.first_read_time.as_ref())
     }
 
     /// Lets go of the changes that no page needs any more, or of all when they are too many.
     fn settle_changes(&mut self) {
-        let many = self.changes.all.len() > REMEMBERED_CHANGES;
-        if self.remembers() && !many && self.changes.bytes <= REMEMBERED_CHANGE_BYTES {
-            return;
-        }
-        self.changes.lost |= self.first_read_time.is_some();
-        self.changes.forget();
+        self.changes.settle(self.first_read_time.as_ref());
     }
 
     /// `rows` that arrived, each with whether it is a path alone, as they are after the changes.
@@ -132,23 +41,19 @@ impl Loaded {
         mut rows: Vec<(DataRow, bool)>,
         lens: Lens<'_>,
     ) -> Vec<(DataRow, bool)> {
-        if self.changes.all.is_empty() {
+        if self.changes.is_empty() {
             return rows;
         }
         let spot_of = |row: &DataRow| self.spot_of(lens.spot, row);
         let changed = self.changes.among(rows.iter().map(|(row, _)| row), spot_of);
         for (at, spot) in changed {
-            let (Some((row, alone)), Some(change)) =
-                (rows.get_mut(at), self.changes.all.get(&spot))
-            else {
+            let Some((row, alone)) = rows.get_mut(at) else {
                 continue;
             };
-            if change.is_after(row) {
-                *alone = change.now.is_none();
-                *row = match &change.now {
-                    Some(now) => self.row_of(now, &change.path, lens.this),
-                    None => deleted(row),
-                };
+            let row_of = |now: &Version, path: &DocumentPath| self.row_of(now, path, lens.this);
+            if let Some(new) = self.changes.after(&spot, row, row_of) {
+                *alone = new.is_deleted();
+                *row = new;
             }
         }
         rows
@@ -171,9 +76,7 @@ impl Loaded {
         } else {
             &self.first_read_time
         };
-        let read = read.as_deref();
-        let read = read.and_then(|it| Timestamp::parse_rfc3339(it).ok());
-        read.is_some_and(|read| read >= time)
+        was_read_after(read.as_ref(), time)
     }
 }
 
@@ -185,7 +88,7 @@ const fn with(at: usize, new: usize) -> usize {
 impl Collection {
     #[cfg(test)]
     pub(in crate::app::front::firestore) fn changes_kept(&self) -> usize {
-        self.shown.changes.all.len()
+        self.shown.changes.count()
     }
 
     fn row_with(&self, spot: &Spot) -> Option<usize> {
@@ -289,7 +192,6 @@ impl Collection {
     /// Where a document at `spot` that is not shown belongs: among the names of a collection that
     /// is shown whole. Whether a query finds it is the server's to say.
     fn place_for(&self, spot: &Spot, path: &DocumentPath) -> Option<usize> {
-        let count = self.shown.rows.len();
         let whole = match &self.shown.by {
             Source::Listing => true,
             Source::Query(asked) => {
@@ -299,14 +201,9 @@ impl Collection {
         if !whole || spot.trail().iter().rev().nth(1) != Some(&self.spot) {
             return None;
         }
-        let id = path.id().as_bytes();
-        let after = |row: &Arc<DataRow>| row.id.as_bytes() > id;
-        match self.shown.rows.iter().position(after) {
-            Some(at) => Some(at),
-            // It may come with the next page.
-            None if self.shown.next.is_some() => None,
-            None => Some(count),
-        }
+        // One after them all may come with the next page.
+        let rows = self.shown.rows.iter().map(|row| &**row);
+        place_among(rows, path.id(), self.shown.next.is_some())
     }
 
     /// The document at `at` was deleted.
@@ -366,7 +263,7 @@ impl Collection {
     /// Makes good what a page that was read before a change brought: the document as it was, or
     /// nothing in the place of one that was created.
     pub(super) fn make_good(&mut self) -> bool {
-        if self.coming.is_some() || self.shown.changes.all.is_empty() {
+        if self.coming.is_some() || self.shown.changes.is_empty() {
             return false;
         }
         let changes = std::mem::take(&mut self.shown.changes);
@@ -375,7 +272,7 @@ impl Collection {
         let mut patched = false;
         for (at, spot) in &there {
             let row = self.shown.rows.get(*at);
-            if let Some(change) = changes.all.get(spot)
+            if let Some(change) = changes.get(spot)
                 && row.is_some_and(|row| change.is_after(row))
             {
                 let now = change.now.as_ref();
@@ -383,13 +280,10 @@ impl Collection {
             }
         }
         let there: HashSet<Spot> = there.into_iter().map(|(_, spot)| spot).collect();
-        for (spot, change) in &changes.all {
-            let Some(now) = change.now.as_ref().filter(|_| !there.contains(spot)) else {
-                continue;
-            };
-            let at = self.place_for(spot, &change.path);
+        for (spot, path, now) in changes.created(&there) {
+            let at = self.place_for(spot, path);
             if at.is_some_and(|at| !self.shown.was_read_after(at, now.updated)) {
-                patched |= self.put_in_place(None, spot, &change.path, Some(now));
+                patched |= self.put_in_place(None, spot, path, Some(now));
             }
         }
         self.shown.changes = changes;

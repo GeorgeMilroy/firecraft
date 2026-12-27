@@ -8,11 +8,11 @@ use std::sync::Arc;
 use firecraft_model::firestore::query::Query;
 use firecraft_model::firestore::{DatabaseName, FieldPath, Kind, Value};
 
+use super::super::changes::Changes;
 use super::super::query::local::LocalFilter;
 use super::super::rows::{PATH, metadata};
 use super::super::running::LargeRead;
 use super::super::spot::Spot;
-use super::landing::Changes;
 use super::{Column, Source};
 use crate::data_views::layout::{ColumnKey, ColumnLayout, Discovery, value_at};
 use crate::data_views::list::List;

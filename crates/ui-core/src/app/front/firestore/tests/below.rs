@@ -387,6 +387,25 @@ mod what_is_below_a_document {
     }
 
     #[test]
+    fn takes_the_question_of_the_tab_back_when_it_is_stopped() {
+        covers!("PRD-015");
+        let mut rig = Rig::with_users(60);
+        rig.set("safety.large_read_items", 55);
+        let tab = rig.open("users");
+        rig.read(Reading::MoreInTab(tab));
+        assert!(rig.front.firestore.question(Some(tab)).is_some());
+        rig.forget();
+        rig.read(Reading::Stop(tab));
+        assert!(rig.front.firestore.question(Some(tab)).is_none());
+        assert_eq!((rig.sent(), rig.ids(tab).len()), (0, 50));
+        // It can be asked for again.
+        rig.read(Reading::MoreInTab(tab));
+        let asker = rig.front.firestore.question(Some(tab)).unwrap().asker;
+        rig.read(Reading::Answer(asker, true));
+        assert_eq!((rig.sent(), rig.ids(tab).len()), (1, 60));
+    }
+
+    #[test]
     fn shows_the_users_own_changes_after_every_later_page() {
         covers!("FS-205", "FS-012");
         let (mut rig, tab) = ada(12);

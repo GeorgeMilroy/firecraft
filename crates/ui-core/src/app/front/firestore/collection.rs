@@ -1281,7 +1281,9 @@ impl Collection {
     }
 
     pub(super) fn stop(&mut self) {
-        if self.running.take().is_some() {
+        // What waits for an answer is taken back with its question.
+        let waited = self.asks.take().is_some();
+        if self.running.take().is_some() || waited {
             self.halt(Halted::stopped);
         }
     }

@@ -81,20 +81,22 @@ Commands:
                 push, on the exact commit that is pushed: no other machine runs it (ADR-0020). It
                 removes the five test reports first, and runs the emulator tests (row
                 `emulators`, as `e2e` below) when cargo-nextest, the Firebase CLI
-                (FIRECRAFT_FIREBASE_CLI or PATH) and java are present; otherwise that row does
-                not run. XTASK_NO_EMULATORS=1 keeps the emulators from starting, for machines
-                where they must not be started: the row does not run, and `e2e` refuses. After the
+                (FIRECRAFT_FIREBASE_CLI or PATH) and java are present; otherwise that row fails.
+                XTASK_NO_EMULATORS=1 keeps the emulators from starting, for machines where they
+                must not be started: the row fails, and `e2e` refuses. After the
                 web and release builds, it runs the web smoke tests (row `web smoke`, as `wasm
                 smoke` below) and the desktop app's self-test against its release binary (row
                 `desktop`, nextest profile `desktop`), then the trace, which reads every report.
                 A row whose proof cannot be made on this platform (the desktop self-test on Linux
                 until M11) is not applicable: never passed, never failed. The contract tests that
                 change this machine, its keychain and on Windows its drive letters (row
-                `keychain`, as `keychain` below), run only with --strict; a plain run reports them
-                as not run. The last row, `dependencies`, fetches the advisory database and fails
-                when it cannot. --strict fails a check that could not run for a missing tool,
-                report or Git history, or XTASK_NO_EMULATORS; --fail-fast stops at the first
-                failure; --since is passed to the secret scan
+                `keychain`, as `keychain` below), run only with --strict. The last row,
+                `dependencies`, fetches the advisory database and fails when it cannot. A check
+                that could not run, for a missing tool, report or Git history, or
+                XTASK_NO_EMULATORS, fails. A plain run allows two proofs to be missing and names
+                them at the end as not proven here: `keychain`, and `web smoke` where no WebDriver
+                is installed; --strict allows none. --fail-fast stops at the first failure;
+                --since is passed to the secret scan
   fmt           Format the workspace
   fmt --check   Check formatting without changing files
   layers        Check the crate layering rules and workspace lints (ARC-010, ARC-011, ARC-014)
@@ -303,7 +305,7 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(Ran::Passed) => ExitCode::SUCCESS,
-        Ok(Ran::NotRun(reason)) => {
+        Ok(Ran::NotRun(reason) | Ran::NotProvenHere(reason)) => {
             // Exit code 3 tells a caller that the check is incomplete, which is not a pass.
             eprintln!("not run: {reason}");
             ExitCode::from(3)

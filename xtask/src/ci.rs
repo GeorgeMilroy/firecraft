@@ -17,8 +17,13 @@
 //! cargo-nextest, Java, the Firebase CLI, Trunk and its tools), a test report the trace needs is
 //! absent because its tests did not run, the Git history it compares against is (no merge base
 //! with `origin/main`), or `XTASK_NO_EMULATORS=1` forbids starting the emulators on this machine.
-//! It is never counted as passed. With `--strict`, for a machine that has every tool and whose
-//! keychain and drive letters the contract tests may change, it fails.
+//! It is never counted as passed, and it fails the run: no other machine makes up for it.
+//!
+//! Two proofs may be missing from a plain run, each for the one cause that [`NOT_PROVEN_HERE`]
+//! gives: the contract tests that change this machine, and the web smoke tests where no WebDriver
+//! is installed. They are shown as **not proven here** and named again at the end, with the
+//! reason. With `--strict`, for a machine that has every tool and whose keychain and drive letters
+//! the contract tests may change, they fail too.
 //!
 //! A check can also be **not applicable** on this platform: the proof it makes cannot be made
 //! here yet, for the reason that `trace::PLATFORM_BOUND` gives (the desktop self-test on Linux,
@@ -40,14 +45,18 @@ pub enum Ran {
     Passed,
     /// It could not check everything, for the reason given.
     NotRun(String),
+    /// It did not run for the one cause that `NOT_PROVEN_HERE` allows its row: the reason.
+    NotProvenHere(String),
 }
 
 /// What happened to one check.
 enum Outcome {
     Passed,
     Failed(String),
-    /// Could not run here: a tool or the Git history is missing.
+    /// Could not run here: a tool or the Git history is missing. [`settle`] makes it a failure.
     NotRun(String),
+    /// Did not run, for the cause that [`NOT_PROVEN_HERE`] allows its row: the reason.
+    NotProvenHere(String),
     /// Cannot prove anything on this platform yet (`trace::PLATFORM_BOUND`): the reason.
     NotApplicable(String),
     /// Not started, because `--fail-fast` stopped the run.
@@ -260,6 +269,21 @@ const CHECKS: &[Check] = &[
     },
 ];
 
+/// The rows that a plain `cargo xtask ci` may leave unproven, each with why. The row itself says
+/// that it stopped for this cause ([`Ran::NotProvenHere`]); for any other, such as a missing tool,
+/// it fails like every other row. `--strict` allows none.
+const NOT_PROVEN_HERE: &[(&str, &str)] = &[
+    (
+        "keychain",
+        "these tests change the keychain and the drive letters, so they never run on a \
+         maintainer's own machine unasked",
+    ),
+    (
+        "web smoke",
+        "these tests drive a browser through a WebDriver, and none is ever downloaded",
+    ),
+];
+
 /// The rows that write a test report, each with the nextest profile it is of.
 #[cfg(test)]
 const REPORTS: &[(&str, &str)] = &[
@@ -293,7 +317,7 @@ fn web_smoke_row(
 ) -> Result<Ran, String> {
     match build()? {
         Ran::Passed => {}
-        Ran::NotRun(reason) => {
+        Ran::NotRun(reason) | Ran::NotProvenHere(reason) => {
             return Ok(Ran::NotRun(format!(
                 "the browser app was not built, so there is nothing to test: {reason}"
             )));
@@ -301,7 +325,7 @@ fn web_smoke_row(
     }
     match smoke()? {
         Ran::Passed => {}
-        not_run @ Ran::NotRun(_) => return Ok(not_run),
+        not_run => return Ok(not_run),
     }
     let path = trace::junit_path(WEB_PROFILE);
     match read_report()? {
@@ -336,7 +360,7 @@ fn run_trace(inputs: &Inputs) -> Result<Ran, String> {
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
-    /// A check that could not run because a tool or the Git history is missing fails.
+    /// The checks that change this machine run too, and [`NOT_PROVEN_HERE`] allows nothing.
     pub strict: bool,
     /// Stop at the first failure.
     pub fail_fast: bool,
@@ -364,15 +388,28 @@ pub fn options(flags: &[&str]) -> Result<Options, String> {
     Ok(options)
 }
 
-/// What `--strict` makes of an outcome: "not run" fails; "not applicable" stays, because nothing
-/// is missing that could be installed.
-fn settle(outcome: Outcome, strict: bool) -> Outcome {
+/// What the run makes of the outcome of the row `check`: "not run" fails, and so does "not proven
+/// here" under `--strict` or for a row that [`NOT_PROVEN_HERE`] does not name; "not applicable"
+/// stays, because nothing is missing that could be installed.
+fn settle(check: &str, outcome: Outcome, strict: bool) -> Outcome {
     match outcome {
-        Outcome::NotRun(reason) if strict => {
+        Outcome::NotRun(reason) | Outcome::NotProvenHere(reason) if strict => {
             Outcome::Failed(format!("could not run (--strict): {reason}"))
+        }
+        Outcome::NotRun(reason) => Outcome::Failed(format!("could not run: {reason}")),
+        Outcome::NotProvenHere(reason) if allowed_reason(check).is_none() => {
+            Outcome::Failed(format!("could not run: {reason}"))
         }
         outcome => outcome,
     }
+}
+
+/// Why the row `check` may be left unproven, if [`NOT_PROVEN_HERE`] names it.
+fn allowed_reason(check: &str) -> Option<&'static str> {
+    NOT_PROVEN_HERE
+        .iter()
+        .find(|(name, _)| *name == check)
+        .map(|(_, reason)| *reason)
 }
 
 /// How the table shows an outcome, with its detail.
@@ -381,17 +418,19 @@ fn label(outcome: &Outcome) -> (&'static str, &str) {
         Outcome::Passed => ("passed", ""),
         Outcome::Failed(detail) => ("FAILED", detail.as_str()),
         Outcome::NotRun(detail) => ("not run", detail.as_str()),
+        Outcome::NotProvenHere(detail) => ("not proven here", detail.as_str()),
         Outcome::NotApplicable(detail) => ("not applicable", detail.as_str()),
         Outcome::Skipped => ("not run", "stopped after an earlier failure (--fail-fast)"),
     }
 }
 
-/// The counts of a run: failed, not run, not applicable. Only "passed" counts as passed.
+/// The counts of a run: failed, not run, not applicable. Only "passed" counts as passed; what is
+/// "not proven here" is named one by one instead ([`unproven`]).
 fn tally<'a>(outcomes: impl Iterator<Item = &'a Outcome>) -> (usize, usize, usize) {
     let (mut failed, mut not_run, mut not_applicable) = (0_usize, 0_usize, 0_usize);
     for outcome in outcomes {
         let count = match outcome {
-            Outcome::Passed => continue,
+            Outcome::Passed | Outcome::NotProvenHere(_) => continue,
             Outcome::Failed(_) => &mut failed,
             Outcome::NotRun(_) | Outcome::Skipped => &mut not_run,
             Outcome::NotApplicable(_) => &mut not_applicable,
@@ -399,6 +438,27 @@ fn tally<'a>(outcomes: impl Iterator<Item = &'a Outcome>) -> (usize, usize, usiz
         *count = count.saturating_add(1);
     }
     (failed, not_run, not_applicable)
+}
+
+/// What the end of a run says of each row that is "not proven here": its name and why that is
+/// allowed.
+fn unproven<'a>(results: impl Iterator<Item = (&'a str, &'a Outcome)>) -> Vec<String> {
+    results
+        .filter(|(_, outcome)| matches!(outcome, Outcome::NotProvenHere(_)))
+        .map(|(check, _)| {
+            let reason = allowed_reason(check).unwrap_or("no reason is listed");
+            format!("not proven here: {check}: {reason}")
+        })
+        .collect()
+}
+
+/// How a run with these counts ends. Nothing that did not run lets it pass.
+fn verdict(failed: usize, not_run: usize) -> Result<(), String> {
+    match (failed, not_run) {
+        (0, 0) => Ok(()),
+        (0, _) => Err(format!("{not_run} required check(s) did not run")),
+        _ => Err(format!("{failed} required check(s) failed")),
+    }
 }
 
 /// Why `check` is not applicable on `os` with the milestones `completed`, if it is.
@@ -443,7 +503,11 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
                 println!("{}: {reason}", check.name);
                 Outcome::NotApplicable(reason)
             }
-            None => settle(run_check(&check.action, &inputs), options.strict),
+            None => settle(
+                check.name,
+                run_check(&check.action, &inputs),
+                options.strict,
+            ),
         };
         if let Outcome::Failed(message) = &outcome {
             println!("{}: FAILED: {message}", check.name);
@@ -454,7 +518,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
     }
 
     println!(
-        "\n{:<14} {:<9} {:<14} {:>8}  Detail",
+        "\n{:<14} {:<9} {:<15} {:>8}  Detail",
         "Check", "Covers", "Result", "Time"
     );
     let (failed, not_run, not_applicable) = tally(results.iter().map(|(_, outcome, _)| outcome));
@@ -464,7 +528,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         // first.
         let detail = detail.lines().next().unwrap_or_default();
         let line = format!(
-            "{:<14} {:<9} {:<14} {:>7.1}s  {detail}",
+            "{:<14} {:<9} {:<15} {:>7.1}s  {detail}",
             check.name,
             check.requirement,
             label,
@@ -481,11 +545,15 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
              counted as passed."
         );
     }
-    if failed > 0 {
-        Err(format!("{failed} required check(s) failed"))
-    } else {
-        Ok(())
+    let unproven = unproven(
+        results
+            .iter()
+            .map(|(check, outcome, _)| (check.name, outcome)),
+    );
+    if !unproven.is_empty() {
+        println!("\n{}", unproven.join("\n"));
     }
+    verdict(failed, not_run)
 }
 
 fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
@@ -517,6 +585,7 @@ fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
     match result {
         Ok(Ran::Passed) => Outcome::Passed,
         Ok(Ran::NotRun(reason)) => Outcome::NotRun(reason),
+        Ok(Ran::NotProvenHere(reason)) => Outcome::NotProvenHere(reason),
         Err(message) => Outcome::Failed(message),
     }
 }
@@ -524,7 +593,8 @@ fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::{
-        CHECKS, Outcome, REPORTS, label, not_applicable, options, settle, tally, web_smoke_row,
+        Action, CHECKS, Inputs, NOT_PROVEN_HERE, Outcome, REPORTS, label, not_applicable, options,
+        run_check, settle, tally, unproven, verdict, web_smoke_row,
     };
     use crate::catalog::Milestone;
     use crate::ci::Ran;
@@ -587,20 +657,144 @@ mod tests {
         covers!("QA-093");
         let reason = || String::from("no WebDriver");
         assert!(matches!(
-            settle(Outcome::NotRun(reason()), true),
+            settle("web smoke", Outcome::NotRun(reason()), true),
             Outcome::Failed(message) if message == "could not run (--strict): no WebDriver"
         ));
-        assert!(matches!(
-            settle(Outcome::NotRun(reason()), false),
-            Outcome::NotRun(_)
-        ));
+        // The two rows that a plain run may leave unproven fail too.
+        for (check, _) in NOT_PROVEN_HERE {
+            assert!(matches!(
+                settle(check, Outcome::NotProvenHere(reason()), true),
+                Outcome::Failed(message) if message == "could not run (--strict): no WebDriver"
+            ));
+        }
         for strict in [true, false] {
             assert!(matches!(
-                settle(Outcome::NotApplicable(reason()), strict),
+                settle("desktop", Outcome::NotApplicable(reason()), strict),
                 Outcome::NotApplicable(_)
             ));
-            assert!(matches!(settle(Outcome::Passed, strict), Outcome::Passed));
+            assert!(matches!(
+                settle("desktop", Outcome::Passed, strict),
+                Outcome::Passed
+            ));
         }
+    }
+
+    #[test]
+    fn a_missing_tool_fails_the_plain_gate_in_every_row() {
+        covers!("QA-093");
+        // Also in the two rows of the list, where another cause than the listed one is no excuse.
+        for check in CHECKS {
+            let outcome = settle(
+                check.name,
+                Outcome::NotRun(String::from("cargo-nextest is not installed")),
+                false,
+            );
+            assert!(
+                matches!(&outcome, Outcome::Failed(message)
+                    if message == "could not run: cargo-nextest is not installed"),
+                "{}",
+                check.name
+            );
+            let (failed, not_run, _) = tally([Outcome::Passed, outcome].iter());
+            assert_eq!(
+                verdict(failed, not_run),
+                Err(String::from("1 required check(s) failed"))
+            );
+        }
+        // From the row's action on: a cargo subcommand that no machine has.
+        let action = Action::CargoTool {
+            tool: "firecraft-no-such-tool",
+            args: &["firecraft-no-such-tool"],
+        };
+        let inputs = Inputs {
+            today: crate::date::Date::today().unwrap(),
+            strict: false,
+            since: None,
+        };
+        assert!(matches!(
+            settle("dependencies", run_check(&action, &inputs), false),
+            Outcome::Failed(message)
+                if message == "could not run: cargo-firecraft-no-such-tool is not installed"
+        ));
+        // What did not run never lets a run pass, whatever it is called.
+        assert_eq!(
+            verdict(0, 1),
+            Err(String::from("1 required check(s) did not run"))
+        );
+        assert_eq!(verdict(0, 0), Ok(()));
+    }
+
+    #[test]
+    fn only_the_two_listed_rows_may_be_left_unproven_and_the_end_names_them() {
+        covers!("QA-093");
+        let reason = || String::from("the cause of today");
+        let names: Vec<&str> = NOT_PROVEN_HERE.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["keychain", "web smoke"]);
+        for check in CHECKS {
+            let outcome = settle(check.name, Outcome::NotProvenHere(reason()), false);
+            assert_eq!(
+                matches!(outcome, Outcome::NotProvenHere(_)),
+                names.contains(&check.name),
+                "{}",
+                check.name
+            );
+        }
+        let results = [
+            ("tests", Outcome::Passed),
+            ("keychain", Outcome::NotProvenHere(reason())),
+            ("web smoke", Outcome::NotProvenHere(reason())),
+        ];
+        let (failed, not_run, _) = tally(results.iter().map(|(_, outcome)| outcome));
+        assert_eq!(verdict(failed, not_run), Ok(()));
+        assert_eq!(
+            label(&results[1].1),
+            ("not proven here", "the cause of today")
+        );
+        let said = unproven(results.iter().map(|(name, outcome)| (*name, outcome)));
+        let wanted: Vec<String> = NOT_PROVEN_HERE
+            .iter()
+            .map(|(name, why)| format!("not proven here: {name}: {why}"))
+            .collect();
+        assert_eq!(said, wanted);
+    }
+
+    #[test]
+    fn the_gate_has_exactly_these_rows() {
+        covers!("QA-093");
+        // A row that is added, removed or renamed is written here too, so that none goes unseen.
+        let rows: Vec<&str> = CHECKS.iter().map(|check| check.name).collect();
+        assert_eq!(
+            rows,
+            [
+                "format",
+                "layers",
+                "workflows",
+                "rust only",
+                "target cfg",
+                "specs",
+                "registries",
+                "kc",
+                "parity",
+                "rules",
+                "licenses",
+                "icon",
+                "secrets",
+                "clippy",
+                "tests",
+                "doc tests",
+                "failure files",
+                "emulators",
+                "keychain",
+                "wasm",
+                "wasm size",
+                "web hashes",
+                "build paths",
+                "web smoke",
+                "desktop",
+                "trace",
+                "dependencies",
+            ]
+        );
     }
 
     #[test]
@@ -649,11 +843,16 @@ mod tests {
             web_smoke_row(&no_build, &passed, &unread),
             Ok(Ran::NotRun(reason)) if reason.ends_with("no trunk")
         ));
-        let no_driver = || Ok(Ran::NotRun(String::from("no WebDriver")));
+        let no_driver = || Ok(Ran::NotProvenHere(String::from("no WebDriver")));
         assert_eq!(
             web_smoke_row(&built, &no_driver, &unread),
-            Ok(Ran::NotRun(String::from("no WebDriver")))
+            Ok(Ran::NotProvenHere(String::from("no WebDriver")))
         );
+        // Without a build the row did not run, whatever the build gave as its cause.
+        assert!(matches!(
+            web_smoke_row(&no_driver, &passed, &unread),
+            Ok(Ran::NotRun(_))
+        ));
     }
 
     #[test]

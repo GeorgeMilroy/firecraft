@@ -7,9 +7,9 @@
 //!
 //! `ci` first looks for the prerequisites the way the test harness does, without starting
 //! anything (see [`missing_prerequisites`]): a contributor without Java or the Firebase CLI gets
-//! "not run" with the reason, not a failure. Everything after that, such as a CLI of the wrong
-//! version, an emulator that does not start or a failing test, is reported by the harness and is a
-//! failure.
+//! the reason in one line, and the row fails as one that could not run. Everything after that,
+//! such as a CLI of the wrong version, an emulator that does not start or a failing test, is
+//! reported by the harness and is a failure.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ use crate::{paths, process, repo, trace};
 pub const PROFILE: &str = "e2e";
 
 /// The environment variable that, set to `1`, keeps the emulators from starting on this machine:
-/// the `emulators` row of `ci` reports "not run" (which `--strict` fails) and `cargo xtask e2e`
+/// the `emulators` row of `ci` could not run, and so fails, and `cargo xtask e2e`
 /// refuses. It exists for machines where starting the emulators is unsafe or unwanted.
 pub const NO_EMULATORS_ENV: &str = "XTASK_NO_EMULATORS";
 
@@ -178,7 +178,7 @@ pub fn read_optional(path: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// The `emulators` row of `cargo xtask ci`: "not run" when a prerequisite is missing, otherwise
+/// The `emulators` row of `cargo xtask ci`: "not run", which fails the gate, when a prerequisite is missing, otherwise
 /// the tests, which must pass and must have run at least one test.
 pub fn run_in_ci() -> Result<Ran, String> {
     let path = trace::junit_path(PROFILE);

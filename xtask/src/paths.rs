@@ -967,7 +967,7 @@ pub fn run() -> Result<Ran, String> {
     }
     Ok(match web {
         Ran::Passed => Ran::Passed,
-        Ran::NotRun(reason) => Ran::NotRun(format!(
+        Ran::NotRun(reason) | Ran::NotProvenHere(reason) => Ran::NotRun(format!(
             "the desktop app has no build path, but the browser app was not built: {reason}"
         )),
     })

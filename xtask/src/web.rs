@@ -218,7 +218,7 @@ pub fn build() -> Result<Ran, String> {
     let outcome = BUILT.get_or_init(|| {
         build_once().map(|ran| match ran {
             Ran::Passed => None,
-            Ran::NotRun(reason) => Some(reason),
+            Ran::NotRun(reason) | Ran::NotProvenHere(reason) => Some(reason),
         })
     });
     match outcome {
@@ -413,7 +413,7 @@ fn measure_files(files: &dist::Files) -> Result<size::Measured, String> {
 fn after_build(check: fn() -> Result<Ran, String>) -> Result<Ran, String> {
     match build()? {
         Ran::Passed => check(),
-        not_run @ Ran::NotRun(_) => Ok(not_run),
+        not_run => Ok(not_run),
     }
 }
 
@@ -432,7 +432,7 @@ pub fn run_all() -> Result<Ran, String> {
     crate::wasm::run()?;
     match build()? {
         Ran::Passed => {}
-        not_run @ Ran::NotRun(_) => return Ok(not_run),
+        not_run => return Ok(not_run),
     }
     verify()?;
     measure()
@@ -465,7 +465,7 @@ pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
         |path| path.is_file(),
     );
     let Some((driver, path)) = found else {
-        return Ok(Ran::NotRun(no_driver(browser)));
+        return Ok(Ran::NotProvenHere(no_driver(browser)));
     };
     println!("WebDriver for {}: {}", driver.browser, path.display());
     let observed = repo::path(OBSERVED_FILE)?;

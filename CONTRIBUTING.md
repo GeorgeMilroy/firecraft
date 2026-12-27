@@ -114,19 +114,23 @@ values in a plain test with `property::draw`, not with a runner of your own.
 Nothing of this project runs on GitHub: no workflow checks a push or a pull request
 ([ADR-0020](docs/decisions/0020-no-github-actions.md)). The checks run on your machine and, before a
 pull request is merged, on the maintainer's. Run them before asking for review. `cargo xtask ci` runs
-every required check and prints a table of what passed, what failed and what did not run:
+every required check and prints a table of what passed, what failed and what is not proven here:
 
 ```sh
-cargo xtask ci              # every required check; a missing tool is reported as "not run"
-cargo xtask ci --strict     # "not run" fails; it also changes this machine's keychain and drive letters
+cargo xtask ci              # every required check; one that cannot run, as for a missing tool, fails
+cargo xtask ci --strict     # nothing may be missing; it also changes this machine's keychain and drive letters
 cargo xtask ci --fail-fast  # stop at the first failure
 cargo xtask help            # the individual checks, such as `cargo xtask layers`
 ```
 
 The toolchain and the WebAssembly target come from `rust-toolchain.toml`. Some checks need
-[tools the lock file does not cover](#tools-the-checks-need). Without `cargo-nextest` the tests fall
-back to `cargo test` and the trace does not run; without `cargo-deny` the dependency check does not
-run. That check fetches the advisory database each time and fails without a network. The registries and secrets checks
+[tools the lock file does not cover](#tools-the-checks-need). A missing
+one fails the gate: no other machine makes up for it. Two proofs may be missing from a plain run, and
+its end names them as "not proven here": the contract tests that change the machine's keychain and
+drive letters (`cargo xtask keychain`), and the web smoke tests where no WebDriver is installed.
+Without `cargo-nextest` the tests fall back to `cargo test`, which shows failures but writes no
+report, so the gate fails at the trace. The dependency check fetches the advisory database each time
+and fails without a network. The registries and secrets checks
 compare your branch with its merge base with `origin/main`, so they need a full clone with
 `origin/main` fetched.
 

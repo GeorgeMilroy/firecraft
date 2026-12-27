@@ -49,8 +49,7 @@
 //! absence; and a C test whose binary another profile runs counts for nothing and is a problem. A requirement whose every unproven kind is not judged has the status "not
 //! judged"; when it is due, the check reports "not run" (exit code 3) instead of failing, naming
 //! the absent reports. Any other gap of a due requirement, including a kind with no test at all,
-//! stays a failure, and a failure outranks "not run". `--strict` in `cargo xtask ci` fails a
-//! "not run".
+//! stays a failure, and a failure outranks "not run". `cargo xtask ci` fails a "not run".
 //!
 //! Another gap is **not applicable**: a proof that cannot be made on this platform yet, listed
 //! with its reason in [`PLATFORM_BOUND`] (the desktop app's E proof on Linux, until M11). Such a

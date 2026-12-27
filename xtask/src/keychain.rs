@@ -10,7 +10,7 @@
 //! by accident: every test is `#[ignore]`d, the `ci` profile leaves their binaries out, and the
 //! row of `cargo xtask ci` runs them only under `--strict`, or when they are asked for by name with
 //! `cargo xtask keychain`. A plain `cargo xtask ci`, the check before a push, reports the row as
-//! "not run", as it does the emulators without Java. No other machine runs them today (ADR-0020), so
+//! "not proven here" and does not fail for it. No other machine runs them today (ADR-0020), so
 //! these contracts are proven only by a run that the machine's owner asked for.
 //!
 //! Before the tests, the row builds the two shipped programs, `firecraft` and `firecraft-cli`,
@@ -101,7 +101,7 @@ fn row(
     read_report: &dyn Fn() -> Result<Option<String>, String>,
 ) -> Result<Ran, String> {
     if !asked {
-        return Ok(Ran::NotRun(NOT_ASKED.to_owned()));
+        return Ok(Ran::NotProvenHere(NOT_ASKED.to_owned()));
     }
     if !nextest() {
         return Ok(Ran::NotRun(String::from(
@@ -141,7 +141,7 @@ mod tests {
         let unread = || -> Result<Option<String>, String> { panic!("the report was read") };
         assert_eq!(
             row(false, &|| true, &run, &unread),
-            Ok(Ran::NotRun(NOT_ASKED.to_owned()))
+            Ok(Ran::NotProvenHere(NOT_ASKED.to_owned()))
         );
         assert!(!ran.get());
         // Asked, but without nextest: not run either, and nothing started.

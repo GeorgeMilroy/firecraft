@@ -32,7 +32,10 @@ tag.
   Actions is enabled. The repository cannot show whether these switches are set; only the owner can
   see and set them (OA-14).
 - **The gate is `cargo xtask ci`**, on the maintainer's machine, on the exact commit that is pushed
-  (QA-024). Nothing runs after the push.
+  (QA-024). Nothing runs after the push. A check that could not run, such as one whose tool is
+  missing, fails it. Two proofs may be missing, and the gate names them at its end as "not proven
+  here": the contract tests that change the machine (`keychain`), and the web smoke tests where no
+  WebDriver is installed. `--strict` allows neither.
 - The gate's row `dependencies` fetches the advisory database on every run and fails when it cannot,
   so a push is never judged by an old copy. The options that would stop it from fetching are refused
   (QA-042).
@@ -59,7 +62,8 @@ hand, nothing shows any of these:
 | macOS: the build, the tests, the packages, the app's behaviour as a Mac user sees it | `cargo xtask ci`, `cargo xtask package macos` and `cargo xtask package verify` on a Mac |
 | Linux: the build and the tests | `cargo xtask ci` on a Linux machine |
 | The web smoke tests in Firefox and Safari | `cargo xtask wasm smoke --browser firefox`, and `safari` on a Mac |
-| The contract tests against the real keychain, and on Windows those of the drive letters, on every system | `cargo xtask keychain`, only with the word of the machine's owner, since they change that machine. The plain gate reports the row as "not run" |
+| The web smoke tests in any browser, where the machine has no WebDriver | The gate runs them in the first browser whose WebDriver it finds, and otherwise reports the row as "not proven here" |
+| The contract tests against the real keychain, and on Windows those of the drive letters, on every system | `cargo xtask keychain`, only with the word of the machine's owner, since they change that machine. The plain gate reports the row as "not proven here" |
 | The store and keychain checks in the packaged app's self-test | Nothing asks for them on a developer's machine, on purpose |
 | Code scanning (CodeQL) | Nothing takes its place; Clippy with warnings denied stays in the gate |
 | Coverage figures | `cargo xtask coverage`, with `cargo-llvm-cov` installed |

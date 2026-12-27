@@ -396,11 +396,12 @@ egui = { version = "0.38.1", default-features = false }
 # focused control (`web_screen_reader`, an optional setting of UX-132 that is not built yet). The
 # system clipboard (`clipboard`, SEC-033) is not on here: the desktop app turns it on for Windows
 # and macOS only, in its own manifest, which says why; it does nothing in the browser, which
-# delivers its own clipboard events. On:
+# delivers its own clipboard events. Nor is the bridge that gives the accessibility tree to the
+# system's assistive technology (`accesskit`, UX-120): the desktop app turns it on for Windows and
+# macOS in the same place, and in the browser there is none (KC-086). On:
 # - `wgpu`: rendering through wgpu, as ADR-0001 decides, with wgpu's default backends: Direct3D 12
 #   and Vulkan on Windows, Metal on macOS, Vulkan and OpenGL ES on Linux, and WebGPU with the
 #   WebGL2 fallback in the browser;
-# - `accesskit`: the accessibility tree of the desktop app (UX-120, KC-086);
 # - `x11`, `wayland`: the window systems of Linux, which continuous integration builds (QA-091);
 #   the window library needs at least one of them there, and they do nothing on Windows or macOS.
 # License: MIT OR Apache-2.0. Maintained: emilk/egui repository, published by the rerunio account;
@@ -414,7 +415,7 @@ egui = { version = "0.38.1", default-features = false }
 # Apple bindings enable no web view class (`objc2-ui-kit`'s `UIWebView` is off, and only for
 # iOS) and no `objc2-web-kit`. In the browser it draws on the page's canvas through `web-sys`,
 # which binds the page it runs in, not an embedded renderer.
-eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "x11", "wayland"] }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "x11", "wayland"] }
 
 # The interface toolkit that replaces egui (ADR-0019), for `gui` only (ARC-011), pinned exactly
 # because it is before 1.0 and every release may break code. Default features are off: `font-kit`

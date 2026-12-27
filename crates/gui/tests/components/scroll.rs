@@ -470,6 +470,9 @@ fn a_caret_in_view_stays_in_view_when_the_layout_changes() {
     };
     let (_, under) = room(&mut stage);
     assert!((0.0..60.0).contains(&under), "{under}");
+    // The user scrolls a little, and still sees it.
+    stage.scroll((350.0, 100.0), (0.0, -30.0));
+    stage.settle();
     for (what, change) in CHANGES {
         let was = stage.node("MultilineTextInput", "Text").height();
         change(&mut stage);

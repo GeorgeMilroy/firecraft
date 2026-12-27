@@ -313,7 +313,7 @@ pub struct Front {
     opens: Option<Opens>,
     pub destination: Destination,
     /// Everything that was asked for, for the tests alone, which compare it with what was sent.
-    #[cfg(feature = "probe")]
+    #[cfg(any(test, feature = "probe"))]
     performed: std::sync::Mutex<Vec<Action>>,
     pub sides: PerClass<Sides>,
     /// The connection in use: the one opened last.
@@ -356,7 +356,7 @@ impl Front {
             platform: host.platform,
             capabilities: host.capabilities,
             settings: EngineStore::new(engine.clone()),
-            #[cfg(feature = "probe")]
+            #[cfg(any(test, feature = "probe"))]
             performed: std::sync::Mutex::default(),
             resetting: Resetting::default(),
             capturing: Capturing::default(),
@@ -886,7 +886,7 @@ impl Front {
 
     /// What was asked for since the last call. For tests alone, which compare it with the commands
     /// that were sent (ARC-034).
-    #[cfg(feature = "probe")]
+    #[cfg(any(test, feature = "probe"))]
     pub fn take_performed(&self) -> Vec<Action> {
         let mut performed = self
             .performed
@@ -1050,7 +1050,7 @@ impl Front {
 
     /// Does what the user asked, in a window of `class`.
     pub fn perform(&mut self, action: Action, class: LayoutClass) {
-        #[cfg(feature = "probe")]
+        #[cfg(any(test, feature = "probe"))]
         self.performed
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

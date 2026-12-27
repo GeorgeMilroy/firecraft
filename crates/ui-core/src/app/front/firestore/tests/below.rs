@@ -869,6 +869,8 @@ mod what_is_below_a_document {
             rig.spawner.run_until_stalled();
             rig.forget();
             rig.lands(database, path, Now::Read);
+            // For the write that the test only tells of.
+            rig.also_sends("firestore.documents.get");
             rig.settle();
             assert_eq!(rig.sent(), usize::from(is_this), "{database}");
             // Where that is refused, the tab says so.

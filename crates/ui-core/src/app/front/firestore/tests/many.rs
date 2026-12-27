@@ -183,10 +183,7 @@ mod a_field {
                     panic!("{what}: it cannot be sent");
                 };
                 rig.answer_sheet(Answer::No);
-                let engine = rig.engine.by(Caller::Cli);
-                let given = vec![String::from("users/zoe")];
-                let mut running = engine.call_confirming::<UpdateMany>(params, given);
-                rig.spawner.run_until_stalled();
+                let mut running = rig.sends_itself::<UpdateMany>(Caller::Cli, params, "users/zoe");
                 let made = block_on(running.outcome()).unwrap();
                 match (judged, made) {
                     (Judged::Changes, Ok(made)) => {

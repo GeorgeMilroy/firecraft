@@ -330,9 +330,8 @@ mod a_result {
         assert_eq!(rig.rows_of().len(), 600);
         // Its documents have come, more than are taken in at once, when the connection goes.
         rig.ask(Reading::Refresh(result));
-        let engine = rig.engine.by(Caller::Interface);
         let params = RemoveParams { connection: second };
-        let _removing = engine.call_confirming::<Remove>(params, vec!["Second".to_owned()]);
+        let _removing = rig.sends_itself::<Remove>(Caller::Interface, params, "Second");
         rig.settle();
         let line = &rig.result().lines()[1];
         assert!(line.gone && line.unread() == 0 && line.loaded() == 0);

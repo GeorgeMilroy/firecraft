@@ -2348,6 +2348,8 @@ mod tests {
         reason = "test code: a failed unwrap is the report, and the counts are small and fixed"
     )]
 
+    use std::cell::RefCell;
+    use std::ops::Range;
     use std::sync::{Arc, Mutex};
 
     use firecraft_engine::commands::connections::{
@@ -2359,8 +2361,8 @@ mod tests {
     use firecraft_engine::connections::view::Shown;
     use firecraft_engine::firestore::databases::DatabaseView;
     use firecraft_engine::{
-        About, BuildInfo, Caller, Command, CredentialHome, Engine, Fencing, NetworkPorts, Ports,
-        StorePorts, StoreSource, commands,
+        About, BuildInfo, Caller, Command, CredentialHome, Engine, Fencing, Invocation,
+        NetworkPorts, Ports, StorePorts, StoreSource, commands,
     };
     use firecraft_model::firestore::{FieldPath, Kind, Value};
     use firecraft_model::{Error, UtcTime};
@@ -2568,7 +2570,11 @@ mod tests {
         keys: FakeKeyProtector,
         clock: FakeClock,
         log: FakeLogSink,
-        /// What was asked for since the last settling, and may still go on.
+        /// The records of the log that commands of the tests' own wrote, and of no action.
+        own: RefCell<Vec<Range<usize>>>,
+        /// The commands that the next settling sends too ([`Rig::also_sends`]).
+        also: Vec<&'static str>,
+        /// The actions whose commands were not compared yet.
         asked: Vec<Action>,
     }
 
@@ -2674,6 +2680,8 @@ mod tests {
                 keys,
                 clock,
                 log,
+                own: RefCell::default(),
+                also: Vec::new(),
                 asked: Vec::new(),
             };
             rig.call::<Open>(OpenParams {});
@@ -2710,9 +2718,43 @@ mod tests {
         }
 
         fn call<C: Command>(&self, params: C::Params) -> C::Output {
-            let mut running = self.engine.by(Caller::Interface).call::<C>(params);
+            self.by_the_test(|| {
+                let mut running = self.engine.by(Caller::Interface).call::<C>(params);
+                self.spawner.run_until_stalled();
+                block_on(running.outcome()).unwrap().unwrap()
+            })
+        }
+
+        /// Sends a command of the test's own, confirmed with `given`.
+        fn sends_itself<C: Command>(
+            &self,
+            caller: Caller,
+            params: C::Params,
+            given: &str,
+        ) -> Invocation<C::Output> {
+            self.by_the_test(|| {
+                let engine = self.engine.by(caller);
+                let running = engine.call_confirming::<C>(params, vec![given.to_owned()]);
+                self.spawner.run_until_stalled();
+                running
+            })
+        }
+
+        /// The next settling also does what `command` is for, which no action asked for: the
+        /// buttons of some dialogs ask the engine themselves.
+        fn also_sends(&mut self, command: &'static str) {
+            self.also.push(command);
+        }
+
+        /// Runs `work`, whose commands are the test's own.
+        fn by_the_test<T>(&self, work: impl FnOnce() -> T) -> T {
+            // What was asked for before is not the test's own.
             self.spawner.run_until_stalled();
-            block_on(running.outcome()).unwrap().unwrap()
+            let from = self.log.records().len();
+            let done = work();
+            let own = from..self.log.records().len();
+            self.own.borrow_mut().push(own);
+            done
         }
 
         fn settle(&mut self) {
@@ -2731,35 +2773,55 @@ mod tests {
                 clock.advance(left);
                 self.follow();
             }
-            self.asked.clear();
+            self.compare();
+        }
+
+        /// Compares the commands that were sent since the last time with the rows that the actions
+        /// asked for since then have in the table of ARC-034. Without an action there is nothing to
+        /// compare.
+        fn compare(&mut self) {
+            self.asked.extend(self.front.take_performed());
+            let asked = std::mem::take(&mut self.asked);
+            let own = self.own.take();
+            let also = std::mem::take(&mut self.also);
+            let sent: Vec<_> = (self.log.records().iter().enumerate())
+                .filter(|(at, _)| !own.iter().any(|own| own.contains(at)))
+                .filter(|(_, record)| record.message().as_str() == "command started")
+                .filter_map(|(_, record)| record.command())
+                .filter(|id| !also.contains(&id.as_str()))
+                .collect();
+            self.log.clear();
+            if !asked.is_empty() {
+                let unnamed = parity::unnamed(&asked, sent.iter().map(|id| id.as_str()));
+                assert_eq!(
+                    unnamed,
+                    Vec::<&str>::new(),
+                    "no row of {asked:?} names them"
+                );
+            }
         }
 
         /// Everything that needs no time.
         fn follow(&mut self) {
             for _ in 0..12 {
-                self.spawner.run_until_stalled();
-                self.front.follow();
+                self.wakes();
             }
         }
 
-        /// Does it, and compares the commands that were sent for it with its row in the table of
-        /// ARC-034.
+        fn wakes(&mut self) {
+            self.spawner.run_until_stalled();
+            self.front.follow();
+            // What was sent before anything was asked for is no action's: the start sends some.
+            self.asked.extend(self.front.take_performed());
+            if self.asked.is_empty() {
+                self.log.clear();
+                self.own.borrow_mut().clear();
+            }
+        }
+
         fn act(&mut self, action: Action) {
-            self.log.clear();
-            self.front.perform(action.clone(), LayoutClass::Expanded);
-            let mut asked = std::mem::take(&mut self.asked);
-            asked.push(action);
+            self.front.perform(action, LayoutClass::Expanded);
             self.settle();
-            let sent: Vec<_> = (self.log.records().iter())
-                .filter(|record| record.message().as_str() == "command started")
-                .filter_map(|record| record.command())
-                .collect();
-            let unnamed = parity::unnamed(&asked, sent.iter().map(|id| id.as_str()));
-            assert_eq!(
-                unnamed,
-                Vec::<&str>::new(),
-                "no row of {asked:?} names them"
-            );
         }
 
         fn read(&mut self, reading: Reading) {
@@ -2768,9 +2830,8 @@ mod tests {
 
         /// Asks, and answers nothing yet.
         fn ask(&mut self, reading: Reading) {
-            let action = Action::Firestore(reading);
-            self.asked.push(action.clone());
-            self.front.perform(action, LayoutClass::Expanded);
+            self.front
+                .perform(Action::Firestore(reading), LayoutClass::Expanded);
         }
 
         /// Answers the next `count` requests, and refuses those after them.
@@ -2790,9 +2851,7 @@ mod tests {
                 value: value.into(),
             };
             // Raising a limit asks for its name.
-            let engine = self.engine.by(Caller::Interface);
-            let mut running = engine.call_confirming::<Set>(params, vec![key.to_owned()]);
-            self.spawner.run_until_stalled();
+            let mut running = self.sends_itself::<Set>(Caller::Interface, params, key);
             let _ = block_on(running.outcome()).unwrap().unwrap();
         }
 
@@ -3044,8 +3103,7 @@ mod tests {
         let params = RemoveParams {
             connection: rig.connection.clone(),
         };
-        let engine = rig.engine.by(Caller::Interface);
-        let _removing = engine.call_confirming::<Remove>(params, vec![String::from("Here")]);
+        let _removing = rig.sends_itself::<Remove>(Caller::Interface, params, "Here");
         rig.settle();
         assert!(rig.front.firestore.collection(tab).is_none());
         assert!(rig.front.firestore.listed(&root).is_none());

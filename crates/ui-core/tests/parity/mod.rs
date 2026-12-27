@@ -303,7 +303,11 @@ tables! {
         Reading::RunOnTargets(_) | Reading::ReadTarget(..) => {
             Commands(&["firestore.queries.run_many"])
         },
-        Reading::MoreOf(..) => Commands(&["firestore.documents.query"]),
+        // A target that has to begin anew is read as at first.
+        Reading::MoreOf(..) => Commands(&[
+            "firestore.documents.query",
+            "firestore.queries.run_many",
+        ]),
         Reading::StartAfter(..) | Reading::StartAfterNamed(_) => {
             InterfaceOnly("writes a query in a tab, which nothing runs yet (FS-207)")
         },
@@ -579,6 +583,10 @@ pub const BY_ITSELF: &[(&str, &str)] = &[
     (
         "data_views.list",
         "the views of a collection, once they changed",
+    ),
+    (
+        "firestore.history.get",
+        "the queries of the tabs of the last time, once at the start",
     ),
     (
         "firestore.history.list",

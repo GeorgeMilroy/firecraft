@@ -215,10 +215,8 @@ mod a_change {
                 automatic_counts: None,
                 principal_label: None,
             };
-            let engine = self.engine.by(firecraft_engine::Caller::Interface);
-            let given = vec![String::from("Here")];
-            let mut running = engine.call_confirming::<Update>(params, given);
-            self.spawner.run_until_stalled();
+            let caller = firecraft_engine::Caller::Interface;
+            let mut running = self.sends_itself::<Update>(caller, params, "Here");
             let _ = block_on(running.outcome()).unwrap().unwrap();
             self.settle();
         }

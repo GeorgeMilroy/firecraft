@@ -71,9 +71,11 @@ mod the_log {
                 id: Some(id.to_owned()),
                 fields: Some(json!({"n": 1})),
             };
-            let mut running = self.engine.by(Caller::Cli).call::<CreateDocument>(params);
-            self.spawner.run_until_stalled();
-            let _ = block_on(running.outcome()).unwrap().unwrap();
+            self.by_the_test(|| {
+                let mut running = self.engine.by(Caller::Cli).call::<CreateDocument>(params);
+                self.spawner.run_until_stalled();
+                let _ = block_on(running.outcome()).unwrap().unwrap();
+            });
         }
 
         /// Saves another name in the document that is open.
@@ -249,15 +251,13 @@ mod the_log {
 
     /// Undoes `entry` as another window does.
     fn undone_elsewhere(rig: &Rig, entry: u64) {
-        let engine = rig.engine.by(Caller::Cli);
         let params = UndoParams {
             connection: rig.connection.clone(),
             database: String::from("(default)"),
             entry,
             restore_anyway: Vec::new(),
         };
-        let mut running = engine.call_confirming::<Undo>(params, vec![String::from("users/one")]);
-        rig.spawner.run_until_stalled();
+        let mut running = rig.sends_itself::<Undo>(Caller::Cli, params, "users/one");
         let _ = block_on(running.outcome()).unwrap().unwrap();
     }
 

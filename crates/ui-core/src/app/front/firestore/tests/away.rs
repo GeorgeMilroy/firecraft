@@ -215,10 +215,8 @@ mod a_connection_that_cannot_be_read {
     fn keeps_its_rows_when_the_engine_alone_cannot_find_it() {
         covers!("LOC-015", "FS-012");
         let (mut rig, result, second) = on_two(3);
-        let engine = rig.engine.by(Caller::Interface);
         let params = RemoveParams { connection: second };
-        let _removing = engine.call_confirming::<Remove>(params, vec!["Second".to_owned()]);
-        rig.spawner.run_until_stalled();
+        let _removing = rig.sends_itself::<Remove>(Caller::Interface, params, "Second");
         // The list that is shown still has it.
         let _ = rig.engine.take_changes();
         rig.read(Reading::Refresh(result));
@@ -424,10 +422,8 @@ mod a_connection_that_cannot_be_read {
         rig.settle();
         rig.read(Reading::Load(result));
         found_again(&mut rig);
-        let engine = rig.engine.by(Caller::Interface);
         let params = RemoveParams { connection: second };
-        let _removing = engine.call_confirming::<Remove>(params, vec!["Second".to_owned()]);
-        rig.spawner.run_until_stalled();
+        let _removing = rig.sends_itself::<Remove>(Caller::Interface, params, "Second");
         // The list that is shown still has it.
         let _ = rig.engine.take_changes();
         rig.read(Reading::ReadTarget(result, 1));

@@ -78,11 +78,6 @@ mod restored_tabs {
         }
 
         /// One wake: what is ready is done, and is followed once.
-        fn wakes(&mut self) {
-            self.spawner.run_until_stalled();
-            self.front.follow();
-        }
-
         /// The app started again, as far as its tabs are there and their queries are not.
         fn begins_again(&self) -> Self {
             let mut rig = Self::over(self.network.clone(), self.kv.clone(), self.keys.clone());
@@ -1234,6 +1229,7 @@ mod restored_tabs {
                 assert!(!rig.front.data.holds_a_removal());
                 rig.front.follow();
             }
+            rig.also_sends("data.clear");
             rig.settle();
             assert!(!rig.front.data.is_clearing(family));
             assert!(rig.session().is_none(), "it was saved again: {under_way}");

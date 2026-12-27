@@ -305,6 +305,10 @@ impl Select {
         let count = self.options.len();
         let Some(open) = &mut self.open else { return };
         let key = event.keystroke.key.as_str();
+        // A key that is held was pressed for something else, such as opening the list.
+        if event.is_held && (key == "enter" || (key == "space" && open.typed.is_empty())) {
+            return;
+        }
         let last = count.saturating_sub(1);
         let to = match key {
             "escape" => return self.close(window, cx),

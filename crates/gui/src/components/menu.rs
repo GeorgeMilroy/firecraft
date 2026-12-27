@@ -328,7 +328,8 @@ impl Menu {
             }
             "escape" | "tab" => self.close(window, cx),
             "enter" | "space" if self.typed.is_empty() || key == "enter" => {
-                if let Some(place) = current {
+                // A key that is held was pressed for something else.
+                if let Some(place) = current.filter(|_| !event.is_held) {
                     self.choose(depth, place, window, cx);
                 }
             }

@@ -1725,7 +1725,9 @@ impl Render for TextField {
                     cx.stop_propagation();
                     if this.code.is_some() {
                         this.begin_line(window, cx);
-                    } else {
+                    } else if !event.is_held {
+                        // A key that is held was pressed for something else, maybe in another
+                        // window: it answers no question.
                         cx.emit(Event::Submitted);
                     }
                 }

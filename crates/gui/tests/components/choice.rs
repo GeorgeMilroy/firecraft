@@ -116,6 +116,8 @@ fn a_tab_closes_with_delete_the_middle_button_and_its_cross() {
     let mut stage = stage(|at| Choice::tabs("view", "View", items(), at), &log);
     stage.press("tab delete");
     assert_eq!(log.take(), ["close 0"]);
+    stage.repeat("delete");
+    assert_eq!(log.take(), Vec::<String>::new(), "one press closes one");
     let tab = stage.node("Tab", "Tree");
     stage.click_with(
         tab.middle(),

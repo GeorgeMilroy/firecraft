@@ -79,6 +79,23 @@ fn the_keys_open_it_and_choose() {
     assert_eq!(chosen(&mut stage), [2]);
 }
 
+/// A key that is held opened the list, or was pressed elsewhere: it does not choose as well.
+#[test]
+fn a_key_that_is_held_chooses_nothing() {
+    covers!(UI: "UX-086", "UX-121");
+    let mut stage = stage();
+    stage.press("tab");
+    stage.hold("enter");
+    stage.press("home");
+    for key in ["enter", "space"] {
+        stage.repeat(key);
+        assert_eq!(now(&mut stage), "Iowa", "{key}");
+        assert!(chosen(&mut stage).is_empty(), "{key}");
+    }
+    stage.hold("enter");
+    assert_eq!(chosen(&mut stage), [0]);
+}
+
 #[test]
 fn the_pointer_opens_it_and_the_list_scrolls() {
     covers!(UI: "UX-083");

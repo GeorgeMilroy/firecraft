@@ -1071,6 +1071,9 @@ All notable changes to FireCraft are recorded here. The format follows
   scrolled sideways.
 - Undoing in a large Typed JSON text no longer leaves its marks at places of the text that was, and a
   text that cannot be edited as fields is marked at once.
+- A key that is held down no longer answers a question. With the project ID typed, an Enter that was
+  still held from another window deleted the documents at once. Neither does a held key choose an
+  entry of a menu or a list, or close one tab after another.
 
 ### Security
 

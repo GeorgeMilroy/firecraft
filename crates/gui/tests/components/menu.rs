@@ -132,6 +132,21 @@ fn the_keys_go_through_a_menu_and_its_submenus() {
     assert!(stage.tree().all("Menu").next().is_none());
 }
 
+/// A key that is held was pressed for something else, such as opening the menu.
+#[test]
+fn a_key_that_is_held_chooses_nothing() {
+    covers!(UI: "UX-086", "UX-121");
+    let mut stage = stage(900.0);
+    stage.press("tab enter");
+    for key in ["enter", "space"] {
+        stage.repeat(key);
+        assert_eq!(now(&mut stage), "Open", "{key}");
+        assert!(chosen(&mut stage).is_empty(), "{key}");
+    }
+    stage.hold("enter");
+    assert_eq!(chosen(&mut stage).len(), 1);
+}
+
 #[test]
 fn the_pointer_opens_submenus_chooses_and_closes() {
     covers!(UI: "UX-121");

@@ -238,6 +238,32 @@ fn several_documents_of_production_are_deleted_by_typing_the_project() {
     undo(&rig, &mut stage);
 }
 
+/// An Enter that is held was pressed for something else, maybe in another window. Its repeats
+/// answer nothing, though the project ID is typed; the next press does, at once.
+#[test]
+fn an_enter_that_is_held_deletes_nothing() {
+    covers!(UI: "SEC-052", "FS-216", "UX-121");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    select_to(&rig, &mut stage, "berto", "dana");
+    act(&rig, &mut stage, "chidi", "Delete 3 documents…");
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    for _ in 0..3 {
+        stage.repeat("enter");
+        rig.settle(&mut stage);
+    }
+    stage.let_go("enter");
+    rig.settle(&mut stage);
+    assert_eq!(rig.network.commits(), 0);
+    assert!(held(&rig, "users/berto").is_some());
+    assert!(!button(&mut stage, "Delete 3 documents").disabled);
+    stage.hold("enter");
+    rig.settle(&mut stage);
+    assert_eq!(rig.network.commits(), 1);
+    assert!(held(&rig, "users/berto").is_none());
+}
+
 #[test]
 fn the_selected_documents_are_deleted_together_or_not_at_all() {
     covers!(UI: "FS-216");

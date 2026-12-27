@@ -395,7 +395,10 @@ impl Group {
                 if key == "delete" {
                     if let Some(close) = &close {
                         cx.stop_propagation();
-                        close(at, window, cx);
+                        // One press closes one, and not those that take its place.
+                        if !event.is_held {
+                            close(at, window, cx);
+                        }
                     }
                 } else if let Some(next) = step(key, at, count, sideways) {
                     cx.stop_propagation();

@@ -16,7 +16,7 @@ use super::menu::TYPING;
 use super::popup::{self, Opener, list_height, typeahead};
 use super::spinner::spinner;
 use super::tooltip::{self, Tip, attach};
-use super::{Look, Use, is_plain, is_ringed, ring, step};
+use super::{Look, Use, entry_ring, is_plain, is_ringed, ring, step};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
@@ -379,7 +379,11 @@ impl Select {
                     theme,
                 )
                 .text_color(if ready { c.text } else { c.text_muted })
-                .when(current, |el| el.bg(c.hover))
+                .relative()
+                .when(current, |el| {
+                    el.bg(c.hover)
+                        .children(entry_ring(theme, theme.radius_row, window))
+                })
                 .when(ready, |el| el.cursor_pointer())
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if let Some(open) = &mut this.open

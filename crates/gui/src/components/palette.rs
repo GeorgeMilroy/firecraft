@@ -19,7 +19,7 @@ use gpui::{
 use super::button::{Button, Height, Kind};
 use super::field::{self, Breaks, TextField};
 use super::scroll::ScrollArea;
-use super::{is_plain, popup, reveal, step};
+use super::{entry_ring, is_plain, popup, reveal, step};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, capitals, inert};
@@ -241,7 +241,14 @@ impl Palette {
         }
     }
 
-    fn entry(&self, at: usize, entry: &Entry, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn entry(
+        &self,
+        at: usize,
+        entry: &Entry,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let c = theme.colors;
         let here = at == self.at;
         let id = entry.id.clone();
@@ -256,7 +263,11 @@ impl Palette {
             })
             .aria_selected(here)
             // The list scrolls to what bears this mark.
-            .when(here, |el| el.relative().child(reveal::mark()))
+            .when(here, |el| {
+                el.relative()
+                    .child(reveal::mark())
+                    .children(entry_ring(theme, theme.radius_control, window))
+            })
             .flex_none()
             .w_full()
             .min_h(theme.control_large)
@@ -314,7 +325,7 @@ impl Palette {
             .into_any_element()
     }
 
-    fn list(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn list(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         let mut at = 0_usize;
         for group in &self.groups {
@@ -330,7 +341,7 @@ impl Palette {
                     .into_any_element(),
             );
             for entry in &group.entries {
-                rows.push(self.entry(at, entry, theme, cx));
+                rows.push(self.entry(at, entry, theme, window, cx));
                 at = at.saturating_add(1);
             }
         }
@@ -408,7 +419,7 @@ impl Render for Palette {
         let theme = Theme::of(cx);
         let c = theme.colors;
         let none = self.entries().next().is_none();
-        let rows = self.list(&theme, cx);
+        let rows = self.list(&theme, window, cx);
         let scopes = self.scopes.iter().enumerate().map(|(at, scope)| {
             let on = self.scope == Some(at);
             let chip = Button::new(("scope", at), scope.label.clone())

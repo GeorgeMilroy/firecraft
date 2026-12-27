@@ -138,6 +138,15 @@ pub(crate) fn inner_ring(theme: &Theme, radius: Pixels) -> Div {
     inset_ring(theme, 0.0, f32::from(radius)).child(reveal::mark())
 }
 
+/// The ring of the entry of an open list or menu that the keys act on, which the list brings into
+/// view itself. Its ground alone is 1.1:1 against that of the others, and what shows the focus has
+/// to be 3:1 (UX-064, UX-121). None while the pointer is used, which shows where it is.
+pub(crate) fn entry_ring(theme: &Theme, radius: Pixels, window: &Window) -> Option<Div> {
+    window
+        .last_input_was_keyboard()
+        .then(|| inset_ring(theme, 0.0, f32::from(radius)))
+}
+
 fn inset_ring(theme: &Theme, inset: f32, radius: f32) -> Div {
     let inset = gpui::px(inset);
     let ring = div();

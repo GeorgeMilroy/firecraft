@@ -15,7 +15,7 @@ use gpui::{
 
 use super::button::Button;
 use super::popup::{self, Opener, room, typeahead};
-use super::{Use, is_plain, step};
+use super::{Use, entry_ring, is_plain, step};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
@@ -374,11 +374,11 @@ impl Menu {
 
     fn row(
         &self,
-        depth: usize,
-        place: usize,
+        (depth, place): (usize, usize),
         item: &Item,
         count: (usize, usize),
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = theme.colors;
@@ -443,6 +443,9 @@ impl Menu {
             .text_color(ink)
             .when(ready, |el| el.cursor_pointer())
             .when(current || open, |el| el.bg(c.hover))
+            .when(current && deepest, |el| {
+                el.children(entry_ring(theme, theme.radius_row, window))
+            })
             .on_mouse_move(cx.listener(move |this, _, _, cx| this.point_at(depth, place, cx)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.choose(depth, place, window, cx);
@@ -519,7 +522,7 @@ impl Menu {
             .map(|(place, entry)| match entry {
                 Entry::Item(item) => {
                     number = number.saturating_add(1);
-                    self.row(depth, place, item, (number, count), theme, cx)
+                    self.row((depth, place), item, (number, count), theme, window, cx)
                 }
                 Entry::Separator => div()
                     .flex_none()

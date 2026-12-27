@@ -15,7 +15,7 @@ use gpui::{
 
 use super::field::{self, TextField};
 use super::popup::{self, list_height};
-use super::step;
+use super::{entry_ring, step};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::Theme;
@@ -227,7 +227,12 @@ impl SuggestField {
                 .when(!suggestion.detail.is_empty(), |el| {
                     el.described(suggestion.detail.clone())
                 })
-                .when(current, |el| el.aria_active_descendant().bg(c.hover))
+                .relative()
+                .when(current, |el| {
+                    el.aria_active_descendant()
+                        .bg(c.hover)
+                        .children(entry_ring(theme, theme.radius_row, window))
+                })
                 .flex()
                 .items_center()
                 .justify_between()

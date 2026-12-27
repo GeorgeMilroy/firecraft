@@ -82,8 +82,7 @@ impl<'a> Walk<'a> {
         self.stage.tree().focused().cloned()
     }
 
-    /// The focus is on something in the tree, and it can be seen there: with its ring, or as the
-    /// current entry of an open list, whose ground says which it is.
+    /// The focus is on something in the tree, and its ring can be seen there.
     fn sees_the_focus(&mut self) {
         let tree = self.stage.tree();
         let (Some(owner), Some(now)) = (tree.focus_owner(), tree.focused()) else {
@@ -91,12 +90,6 @@ impl<'a> Walk<'a> {
             return;
         };
         let role = now.role.as_str();
-        if role.starts_with("MenuItem") || role == "ListBoxOption" || owner.role == "Menu" {
-            if now.bounds.is_none_or(|it| !is_within(it)) {
-                self.fault(&format!("{now} has the focus out of sight"));
-            }
-            return;
-        }
         // After an action the focus may be on a place rather than on a control, from which Tab goes
         // on: a dialog, a pane or the workspace. That has no ring.
         if owner.id == now.id && matches!(role, "Main" | "Group" | "Dialog" | "AlertDialog") {
@@ -104,7 +97,8 @@ impl<'a> Walk<'a> {
         }
         let rings = self.stage.rings();
         let around = |node: &Node| node.bounds.is_some_and(|at| is_around(&rings, at));
-        if !around(now) && !around(owner) {
+        // The current one of a menu, a list or a table has a ring of its own.
+        if !around(now) {
             self.fault(&format!("no ring is seen on {now}: {rings:?}"));
         }
     }
@@ -196,6 +190,13 @@ impl<'a> Walk<'a> {
         for _ in 0..place {
             self.stage.step("down");
         }
+        // The focus stays in the field, and the one that Enter takes has a ring as well.
+        let tree = self.stage.tree();
+        let chosen = tree.all("ListBoxOption").nth(place).cloned();
+        let rings = self.stage.rings();
+        if !chosen.is_some_and(|it| it.bounds.is_some_and(|at| is_around(&rings, at))) {
+            self.fault("the current entry of the palette has no ring");
+        }
         self.press("enter");
     }
 
@@ -281,12 +282,6 @@ impl<'a> Walk<'a> {
 
 fn dialog(tree: &Tree) -> Option<&Node> {
     tree.nodes.iter().rfind(|node| is_dialog(node))
-}
-
-/// Whether some of a node can be seen in the window.
-fn is_within([left, top, right, bottom]: [f32; 4]) -> bool {
-    let window = first();
-    right > 0.0 && bottom > 0.0 && left < window.width && top < window.height
 }
 
 /// Whether one of `rings` is that of what is at `at`: its middle lies there.

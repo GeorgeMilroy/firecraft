@@ -964,12 +964,13 @@ impl Adding {
     }
 
     /// `given` for the connection as it led when the dialog opened, and for no other place. A
-    /// connection that is given an account is shown with its tag, with whether it is read-only and
-    /// with its quota project, which are stated too (SEC-051, SEC-050, CON-023).
+    /// connection that is given an account is shown with its name, its tag, whether it is read-only
+    /// and its quota project, which are stated too (CON-101, SEC-051, SEC-050, CON-023).
     fn for_its_place(&self, given: Given) -> Given {
         match &self.flow {
             Flow::Credential(view) if takes_account(view) => given
                 .prepared_for(LeadsTo::of(view))
+                .named(view.name.clone())
                 .tagged(view.environment)
                 .read_only(view.read_only)
                 .quota(view.quota_project.clone()),

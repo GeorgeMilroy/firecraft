@@ -32,7 +32,7 @@ use super::GooglePorts;
 use crate::commands;
 use crate::commands::connections::edit::NotGiven;
 use crate::connections::NetworkPorts;
-use crate::connections::view::Tag;
+use crate::connections::view::{QuotaProject, Tag};
 use crate::invocation::Event;
 use crate::store_tests::{Source, about, new_source};
 use crate::{
@@ -2892,14 +2892,59 @@ fn an_account_is_given_only_where_one_is_missing() {
     gives_up(&rig, running);
 }
 
+/// The account was chosen for the connection as it was shown. When its name, its tag, whether it is
+/// read-only or its quota project is another by then, nothing is sent and nothing is given.
+#[test]
+fn an_account_is_given_only_to_the_connection_that_was_shown() {
+    covers!("CON-101", "LOC-041");
+    let rig = rig();
+    let shop = stranded(&rig);
+    let account = rig.keep_account();
+    let quota = json!({ "kind": "project", "project_id": "demo-billing" });
+    let billing: QuotaProject = serde_json::from_value(quota.clone()).unwrap();
+    let update = json!({ "connection": shop, "quota_project": quota });
+    rig.run_confirmed("connections.update", &update, Some("Shop"))
+        .unwrap();
+    let before = only(&rig);
+    let sent = rig.google.received().len();
+    let shown = |name: &str, tag, read_only, quota: &QuotaProject| {
+        let given = Given::default().named(name.to_owned()).tagged(tag);
+        given.read_only(read_only).quota(quota.clone())
+    };
+    let gives = |command: &str, given| {
+        let interface = rig.engine.by(Caller::Interface);
+        let mut running = interface.invoke_confirming(command, &give(&shop, &account), given);
+        rig.spawner.run_until_stalled();
+        block_on(running.outcome()).unwrap()
+    };
+    let own = QuotaProject::ConnectionProject;
+    for command in ["connections.check_credential", "connections.set_credential"] {
+        for (what, other) in [
+            ("name", shown("Store", Tag::Production, true, &billing)),
+            ("tag", shown("Shop", Tag::Staging, true, &billing)),
+            ("read-only", shown("Shop", Tag::Production, false, &billing)),
+            ("quota", shown("Shop", Tag::Production, true, &own)),
+        ] {
+            let refused = gives(command, other).unwrap_err();
+            assert_eq!(refused.code(), CONFIRMATION_REQUIRED, "{command} {what}");
+            assert_eq!(refused.fact("outdated"), Some(true.into()));
+            assert_eq!(only(&rig), before, "{command} {what}");
+        }
+        assert_eq!(rig.google.received().len(), sent, "{command}");
+        gives(command, shown("Shop", Tag::Production, true, &billing)).unwrap();
+    }
+    assert_eq!(only(&rig)["credential"], json!(account));
+}
+
 /// The store is let go while the account is tested. What the user changed meanwhile stays, and the
-/// account is not given to a connection that leads elsewhere by then, or whose tag is not the one
-/// that was shown, nor kept when it was signed out.
+/// account is not given to a connection that leads elsewhere by then, or whose name or tag is not the
+/// one that was shown, nor kept when it was signed out.
 #[test]
 fn what_changed_while_an_account_was_tested_is_respected() {
     covers!("LOC-041", "CON-106");
     for (what, refused) in [
         ("notes", None),
+        ("name", Some(CONFIRMATION_REQUIRED.as_str())),
         ("tag", Some(CONFIRMATION_REQUIRED.as_str())),
         ("place", Some("connections.changed_meanwhile")),
         ("quota", Some("connections.changed_meanwhile")),
@@ -2912,7 +2957,9 @@ fn what_changed_while_an_account_was_tested_is_respected() {
         let account = rig.keep_account();
         rig.google.set(|google| google.holds_renewals = true);
         let rig = rig.restarted();
-        let given = Given::default().tagged(Tag::Production);
+        let given = Given::default()
+            .named("Shop".to_owned())
+            .tagged(Tag::Production);
         let interface = rig.engine.by(Caller::Interface);
         let command = "connections.set_credential";
         let mut running = interface.invoke_confirming(command, &give(&shop, &account), given);
@@ -2927,6 +2974,7 @@ fn what_changed_while_an_account_was_tested_is_respected() {
         };
         match what {
             "notes" => change(json!({ "notes": "Ask twice" })),
+            "name" => change(json!({ "name": "Store" })),
             "tag" => change(json!({ "environment": "staging" })),
             "quota" => change(json!({
                 "quota_project": { "kind": "project", "project_id": "demo-third" },

@@ -287,6 +287,31 @@ fn an_account_is_not_given_to_what_the_connection_was_changed_into() {
     }
 }
 
+/// The same for a connection that has another name by then, whether this window saw it or not.
+#[test]
+fn an_account_is_not_given_to_a_connection_of_another_name() {
+    covers!(UI: "LOC-041", "CON-101");
+    for seen in [true, false] {
+        let rig = Rig::open();
+        let mut stage = stranded(&rig);
+        opens(&rig, &mut stage);
+        signs_in(&rig, &mut stage, ADDRESS);
+        let button = stage.tree().starting("Button", GIVE);
+        assert!(!button.disabled);
+        rig.read(&mut stage);
+        rig.network.forget_sent();
+        changed(&rig, SHOP, &json!({"name": "Store"}));
+        if !seen {
+            stage.click(&button);
+        }
+        rig.settle(&mut stage);
+        assert!(lacks_one(&only(&rig)));
+        assert!(rig.network.sent().is_empty());
+        assert_says(&mut stage, "Store was changed meanwhile");
+        assert!(!enabled(&mut stage, GIVE));
+    }
+}
+
 /// A file can bring a connection that changes data and counts its requests against another project:
 /// both are shown before an account is given to it, and in the question.
 #[test]

@@ -344,6 +344,7 @@ pub struct Given {
     texts: Vec<String>,
     shown: Option<Vec<StatedChange>>,
     prepared_for: Option<LeadsTo>,
+    named: Option<String>,
     tagged: Option<Tag>,
     read_only: Option<bool>,
     quota: Option<QuotaProject>,
@@ -359,6 +360,7 @@ impl Given {
             texts,
             shown: Some(shown),
             prepared_for: None,
+            named: None,
             tagged: None,
             read_only: None,
             quota: None,
@@ -371,6 +373,15 @@ impl Given {
     #[must_use]
     pub fn prepared_for(mut self, place: LeadsTo) -> Self {
         self.prepared_for = Some(place);
+        self
+    }
+
+    /// The same for a choice that showed the connection with the name `name`. It is refused as
+    /// unconfirmed when the connection has another name by then: what the user knows by that name
+    /// may be another connection now.
+    #[must_use]
+    pub fn named(mut self, name: String) -> Self {
+        self.named = Some(name);
         self
     }
 
@@ -400,11 +411,13 @@ impl Given {
         self
     }
 
-    /// Whether the connection of `record` has the tag it says, is read-only as it says and has the
-    /// quota project it says; true where it says nothing.
+    /// Whether the connection of `record` has the name and the tag it says, is read-only as it says
+    /// and has the quota project it says; true where it says nothing.
     pub(crate) fn fits_shown(&self, record: &ConnectionRecord) -> bool {
         let tag = Tag::from(record.environment);
-        self.tagged.is_none_or(|shown| shown == tag)
+        let named = self.named.as_ref();
+        named.is_none_or(|shown| *shown == record.name)
+            && self.tagged.is_none_or(|shown| shown == tag)
             && self.read_only.is_none_or(|shown| shown == record.read_only)
             && self
                 .quota
@@ -467,6 +480,7 @@ impl std::fmt::Debug for Given {
             .field("texts", &self.texts.len())
             .field("shown", &self.shown)
             .field("prepared_for", &self.prepared_for)
+            .field("named", &self.named.is_some())
             .field("tagged", &self.tagged)
             .field("read_only", &self.read_only)
             .field("quota", &self.quota.is_some())

@@ -189,7 +189,8 @@ impl AppView {
     pub(super) fn deletes(&self, tab: TabId, way: Way, row: usize, meant: Option<&Meant>) -> Does {
         let held = self.pane(tab).and_then(|pane| pane.held(way));
         let is_value = matches!(held, Some(Held::Nodes(nodes)) if nodes.value(row).is_some());
-        if is_value && !meant.is_some_and(Meant::are_several) {
+        let of_many = |meant: &Meant| meant.are_several() || meant.across.is_some();
+        if is_value && !meant.is_some_and(of_many) {
             Does::RemoveField
         } else {
             Does::Delete

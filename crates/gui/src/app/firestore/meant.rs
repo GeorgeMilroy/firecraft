@@ -17,7 +17,8 @@ use super::super::parts::{short, short_name};
 use super::panes::{Held, Pointed, Surface, Way};
 use crate::components::table::Rows;
 
-/// The documents that a view means. There is always one at least.
+/// The documents that a view means. There is always one at least, but for a selection of items under
+/// different parents that holds none.
 #[derive(Clone)]
 pub(super) struct Meant {
     /// The one that is pointed at, or the only one: it alone is edited and duplicated.
@@ -25,6 +26,18 @@ pub(super) struct Meant {
     /// All of them, in the order they are shown.
     pub all: Vec<Spot>,
     pub among: Among,
+    /// They are of a selection of items under different parents (UX-218): what is offered says that
+    /// it is for each of them.
+    pub across: Option<Across>,
+}
+
+/// A selection of items under different parents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Across {
+    /// How many items it has.
+    pub items: usize,
+    /// All of them are documents, which can be changed together.
+    pub documents: bool,
 }
 
 impl Meant {
@@ -34,6 +47,7 @@ impl Meant {
             one: Some(spot.clone()),
             all: vec![spot],
             among: Among::Picked,
+            across: None,
         }
     }
 
@@ -88,6 +102,22 @@ impl AppView {
             .filter(|(_, there)| *there)
             .map(|(row, _)| collection.spot_of_row(row));
         let several = selected.len() > 1 && !of_menu;
+        let across = self.across_in(tab, cx);
+        if let Some(across) = across.filter(|_| is_in || !of_menu) {
+            return Some(Meant {
+                one: None,
+                across: Some(Across {
+                    documents: across.items == selected.len(),
+                    ..across
+                }),
+                all: selected,
+                among: if all_at_once {
+                    Among::AllSelected
+                } else {
+                    Among::Picked
+                },
+            });
+        }
         let (all, all_at_once) = if !selected.is_empty() && (is_in || several) {
             (selected, all_at_once)
         } else {
@@ -108,7 +138,29 @@ impl AppView {
                 collection.spot_of(at).filter(|spot| all.contains(spot))
             }),
         };
-        Some(Meant { one, all, among })
+        Some(Meant {
+            one,
+            all,
+            among,
+            across: None,
+        })
+    }
+
+    /// What is selected in the tree that `tab` shows, when it is of items under different parents.
+    pub(super) fn across_in(&self, tab: TabId, cx: &App) -> Option<Across> {
+        let pane = self.pane(tab).filter(|pane| pane.across)?;
+        let way = self.current_way(tab).filter(|way| *way == Way::Tree)?;
+        let (Surface::Grid(table), Held::Nodes(nodes)) = (pane.surface(way)?, pane.held(way)?)
+        else {
+            return None;
+        };
+        let selected = table.read(cx).selected();
+        let first = *selected.first()?;
+        let apart = selected.iter().any(|row| !nodes.are_siblings(first, *row));
+        apart.then_some(Across {
+            items: selected.len(),
+            documents: false,
+        })
     }
 
     /// The cell of the table in `tab` from which a paste begins: the first of the block that is

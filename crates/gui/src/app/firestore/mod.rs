@@ -15,6 +15,7 @@ mod database;
 mod document;
 pub(super) mod expanded;
 pub(super) mod finding;
+mod gathering;
 pub(super) mod going;
 mod inspector;
 pub(super) mod library;

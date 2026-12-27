@@ -11,7 +11,7 @@ use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::drafts::Form;
 use firecraft_ui_core::app::front::firestore::edit::{Edit, Meanwhile};
-use firecraft_ui_core::app::front::firestore::many::Doing;
+use firecraft_ui_core::app::front::firestore::many::{Doing, are_apart};
 use firecraft_ui_core::app::front::firestore::versions::{Both, Pick, Side};
 use firecraft_ui_core::app::front::firestore::way::Way;
 use firecraft_ui_core::app::front::firestore::writing::{
@@ -297,6 +297,12 @@ impl AppView {
             What::Overwrite => {
                 tr!("The whole document becomes your version. What others changed in it is lost.")
             }
+            What::Delete | What::Field(_) if are_apart(&question.paths) => tr!(
+                one: "It applies to the {count} selected path.",
+                other: "It applies to each of the {count} selected paths, which are of different \
+                        collections.",
+                count = count
+            ),
             _ => String::new(),
         };
         let tone = match question.what {

@@ -395,3 +395,120 @@ async fn the_engine_changes_documents_of_the_emulator_and_undoes_it() {
     undo(&copied["change"], "users/copy").await;
     assert_eq!(data("users/copy").await, Value::Null);
 }
+
+/// Everything below `users/ada`, asked for as **Expand all** in the tree asks for it: the
+/// collections of a document, the pages of each, and so on for every document that came. Gives the
+/// path and the update time of each document, and how many requests it took.
+async fn expand(engine: &firecraft_engine::Engine, id: &str) -> (Vec<Value>, u64) {
+    let mut found = Vec::new();
+    let mut sent = 0;
+    let mut parents = vec!["users/ada".to_owned()];
+    while let Some(parent) = parents.pop() {
+        let listed = json!({"connection": id, "parent": parent});
+        let listed = command(engine, "firestore.collections.list", &listed).await;
+        assert_eq!(listed["more_exist"], false);
+        sent += 1;
+        for collection in listed["collections"].as_array().unwrap() {
+            let mut token = Value::Null;
+            loop {
+                let mut params =
+                    json!({"connection": id, "collection": collection, "page_size": 10});
+                if !token.is_null() {
+                    params["page_token"] = token;
+                }
+                let page = command(engine, "firestore.documents.list", &params).await;
+                sent += 1;
+                for entry in page["entries"].as_array().unwrap() {
+                    let document = &entry["found"];
+                    parents.push(document["path"].as_str().unwrap().to_owned());
+                    found.push(json!({
+                        "path": document["path"], "update_time": document["updateTime"],
+                    }));
+                }
+                if page["more_exist"] == false {
+                    break;
+                }
+                token = page["next_page_token"].clone();
+            }
+        }
+    }
+    (found, sent)
+}
+
+/// What the tree does below a document (UX-208, UX-218): twelve orders, a line of one of them and a
+/// note are found by as many requests as there are pages. Documents of three of the collections
+/// are then deleted in one commit: refused as a whole while one of them is stale, and undone as a
+/// whole.
+#[tokio::test]
+#[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
+async fn documents_under_different_parents_are_found_and_deleted_in_one_commit() {
+    firecraft_testkit::covers!(C: "FS-005", "FS-140", "FS-216", "JOB-261");
+    let suite = EmulatorSuite::start().unwrap();
+    let orders = (1..=12).map(|number| format!("users/ada/orders/o-{number:02}"));
+    let mut seeded: Vec<String> = orders.collect();
+    seeded.extend(
+        [
+            "users/ada",
+            "users/ada/notes/n-1",
+            "users/ada/orders/o-01/lines/l-1",
+            "users/bo",
+        ]
+        .map(str::to_owned),
+    );
+    seed(&suite, &seeded).await;
+    let engine = desktop_engine(&suite);
+    let added = command(
+        &engine,
+        "connections.add_emulator",
+        &json!({
+            "project_id": suite.project_id(),
+            "firestore": format!("127.0.0.1:{}", suite.endpoint(Service::Firestore).port()),
+        }),
+    )
+    .await;
+    let id = added["connection"]["id"].as_str().unwrap().to_owned();
+    let below = async || {
+        let (found, sent) = expand(&engine, &id).await;
+        let path = |it: &Value| it["path"].as_str().unwrap().to_owned();
+        let mut paths: Vec<String> = found.iter().map(path).collect();
+        paths.sort();
+        (found, paths, sent)
+    };
+    let mut expected: Vec<String> = seeded.clone();
+    expected.retain(|path| path.starts_with("users/ada/"));
+    expected.sort();
+    let (found, paths, sent) = below().await;
+    assert_eq!(paths, expected);
+    // The collections of 15 documents, one page of the notes and the lines, and two of the orders.
+    assert_eq!(sent, 15 + 1 + 1 + 2);
+
+    let chosen = [
+        "users/ada/notes/n-1",
+        "users/ada/orders/o-12",
+        "users/ada/orders/o-01/lines/l-1",
+    ];
+    let named = |found: &[Value]| {
+        let is_chosen = |it: &&Value| chosen.iter().any(|path| it["path"] == *path);
+        found.iter().filter(is_chosen).cloned().collect::<Vec<_>>()
+    };
+    let delete = async |documents: Vec<Value>| {
+        let params = json!({"connection": id, "database": "(default)", "documents": documents});
+        confirmed(&engine, "firestore.documents.delete_selected", &params, "3").await
+    };
+    let mut stale = named(&found);
+    assert_eq!(stale.len(), 3);
+    stale[1]["update_time"] = json!("2020-01-01T00:00:00Z");
+    assert!(delete(stale).await.is_err());
+    assert_eq!(below().await.1, expected, "all of them stay");
+
+    let deleted = delete(named(&found)).await.unwrap();
+    let mut left = expected.clone();
+    left.retain(|path| !chosen.contains(&path.as_str()));
+    assert_eq!(below().await.1, left);
+    let undo = json!({"connection": id, "database": "(default)", "entry": deleted["entry"]});
+    confirmed(&engine, "activity.undo", &undo, "3")
+        .await
+        .unwrap();
+    assert_eq!(below().await.1, expected);
+    suite.stop().unwrap();
+}

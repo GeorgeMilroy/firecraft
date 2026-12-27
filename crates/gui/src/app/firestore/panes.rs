@@ -203,6 +203,8 @@ pub(super) struct Seen {
     /// the names.
     below: u64,
     names: Option<f32>,
+    /// Of the tree: items under different parents are selected together.
+    across: bool,
     settings: DisplaySettings,
     /// The size of the interface, which the widths of the columns follow.
     scale: f32,
@@ -215,6 +217,7 @@ impl Seen {
         Self {
             folds: 0,
             names: None,
+            across: false,
             scale: 1.0,
             compact: false,
             ..self.clone()
@@ -270,6 +273,9 @@ pub(in crate::app) struct Pane {
     folds: u64,
     /// How wide the user made the names of the fields of a document, in points.
     pub(super) name_width: Option<f32>,
+    /// Items under different parents are selected together in the tree (UX-218). It goes with these
+    /// views: nothing keeps it for another time.
+    pub(super) across: bool,
     prepared: Option<Rc<Prepared>>,
     /// The controls of the query that is written, while it is unfolded.
     pub(super) query: Option<Inputs>,
@@ -619,6 +625,7 @@ impl AppView {
             scroll: ScrollHandle::new(),
             folds: 0,
             name_width: None,
+            across: false,
             prepared: None,
             query: None,
             written: cx.focus_handle(),
@@ -664,6 +671,7 @@ impl AppView {
             preview: None,
             below: 0,
             names: None,
+            across: false,
             settings: self.display_in(tab),
             scale: Theme::of(cx).scale,
             compact: self.class_in(tab) == LayoutClass::Compact,
@@ -697,6 +705,7 @@ impl AppView {
             seen.preview = Some(self.preview_in(tab));
             seen.below = collection.tree_revision();
             seen.names = collection.laid().name_width();
+            seen.across = pane.across;
         }
         let busy = collection.is_loading();
         let stale = pane.kept.get(&way).is_none_or(|kept| kept.seen != seen);
@@ -721,7 +730,8 @@ impl AppView {
                     }
                 }
                 Way::Tree => {
-                    let nodes = Rc::new(Nodes::of(collection, self.preview_in(tab), show));
+                    let nodes = Nodes::of(collection, self.preview_in(tab), show);
+                    let nodes = Rc::new(nodes.across(seen.across));
                     let widest = collection.widest_id().max(nodes.widest(indent(&theme)));
                     let columns = tree_columns(widest, seen.names, seen.compact, &theme);
                     let held = Held::Nodes(nodes.clone());

@@ -210,6 +210,9 @@ impl AppView {
                     .into_any_element(),
             );
         }
+        if collection.looks.view == DataView::Tree {
+            controls.push(self.across_button(tab, cx));
+        }
         if collection.looks.view != DataView::Table {
             return controls;
         }
@@ -514,6 +517,7 @@ impl AppView {
             said.extend(self.selected_words(at, collection.selected(), is_gone));
         }
         said.extend(self.block_taken(tab, cx).map(cells_words));
+        said.extend(self.gathered_words(tab, cx));
         if let Some(name) = collection.laid().saved_view() {
             said.push(tr!("Saved view: {name}", name = inert(name).0));
         }

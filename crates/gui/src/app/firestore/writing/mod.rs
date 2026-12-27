@@ -18,7 +18,7 @@ use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView, Sighting};
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
 use firecraft_ui_core::app::front::firestore::edit::Edit;
-use firecraft_ui_core::app::front::firestore::many::Among;
+use firecraft_ui_core::app::front::firestore::many::{Among, too_many};
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::firestore::way::Way as Back;
 use firecraft_ui_core::app::front::firestore::writing::{Next, WriteDeed, in_numbers, why_not};
@@ -35,7 +35,7 @@ use super::super::AppView;
 use super::super::offers::{Deed, Does, Offer};
 use super::super::parts::{banner, failure, id_of, loading, say, short, tone};
 use super::document::near_words;
-use super::meant::Meant;
+use super::meant::{Across, Meant};
 use super::panes::{Surface, Way};
 use super::placed::Waiting;
 use super::tab::{foot_strip, read, strip};
@@ -966,7 +966,12 @@ impl AppView {
     /// entries say which document they are for.
     pub(super) fn change_offers(&self, tab: TabId, meant: Meant) -> Vec<Offer> {
         let several = meant.are_several();
-        let Meant { one, all, among } = meant;
+        if let Some(across) = meant.across {
+            return self.across_offers(tab, &meant, across);
+        }
+        let Meant {
+            one, all, among, ..
+        } = meant;
         let Some(first) = all.first() else {
             return Vec::new();
         };
@@ -1018,7 +1023,7 @@ impl AppView {
         }
         let count = all.len();
         if several {
-            offers.extend(self.field_offer(tab, among, (count, &all), None));
+            offers.extend(self.field_offer(tab, among, (count, &all), None, false));
         }
         let delete = if several {
             tr!(
@@ -1053,6 +1058,44 @@ impl AppView {
             .into(),
         );
         offers
+    }
+
+    /// The same for documents of different collections, selected in the tree (UX-218): each entry
+    /// says that it is for each of their paths, and what one of them alone could do is not here.
+    fn across_offers(&self, tab: TabId, meant: &Meant, across: Across) -> Vec<Offer> {
+        let Meant { all, among, .. } = meant;
+        let count = across.items;
+        let label = tr!(
+            one: "Delete document at {count} selected path…",
+            other: "Delete document at each of {count} selected paths…",
+            count = count
+        );
+        let delete = |actions| {
+            let deed = Deed::new(label, Some(Icon::Trash), actions);
+            deed.doing(Does::Delete).danger()
+        };
+        let (true, Some(first)) = (across.documents, all.first()) else {
+            let refused = tr!(
+                "Something else than documents is selected too. Take it out of the selection to                  change the documents together."
+            );
+            return vec![delete(Vec::new()).unless(Some(refused)).into()];
+        };
+        let writing = &self.front.firestore.writing;
+        let busy = all.iter().any(|spot| writing.is_changing(spot));
+        let not_all = self
+            .front
+            .firestore
+            .collection(tab)
+            .filter(|_| among.is_everything())
+            .and_then(Collection::why_not_all);
+        let deed = WriteDeed::Delete(tab, all.clone(), *among);
+        let delete = delete(vec![read(Reading::Write(deed))])
+            .unless(self.why_not_written(first))
+            .unless(busy.then(|| tr!("A change of them is under way.")))
+            .unless(not_all)
+            .unless(too_many(count));
+        let fields = self.field_offer(tab, *among, (count, all), None, true);
+        fields.into_iter().chain([delete.into()]).collect()
     }
 
     /// Creating a document where `spot` is: in a collection, or at the path of a document that is
@@ -1118,7 +1161,7 @@ impl AppView {
                 offers.extend(self.edit_file_offers(edit.number));
             }
             let (count, loaded) = self.loaded_spots(tab);
-            offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), None));
+            offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), None, false));
             let creates = state.collection(tab).is_some_and(|it| !it.is_group());
             if creates && spot.kind() == SpotKind::Collection {
                 offers.push(self.create_offer(tab, &spot).into());

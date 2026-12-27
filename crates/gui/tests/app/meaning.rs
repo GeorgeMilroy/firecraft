@@ -439,14 +439,15 @@ fn a_selected_tree_stays_selected_when_a_node_is_folded_and_opened_again() {
     let mut stage = users(&rig);
     show(&rig, &mut stage, "Tree");
     select(&rig, &mut stage, "ada");
-    rig.press(&mut stage, "right secondary-a");
+    // Its fields, which stand beside each other.
+    rig.press(&mut stage, "right down secondary-a");
     let names = |stage: &mut Stage<AppView>| -> Vec<String> {
         selected(stage).into_iter().map(|row| row.name).collect()
     };
     let all = names(&mut stage);
     assert!(all.len() > 7);
-    rig.press(&mut stage, "left");
-    assert_eq!(names(&mut stage).len(), 7);
+    rig.press(&mut stage, "left left");
+    assert_eq!(names(&mut stage), [""; 0]);
     rig.press(&mut stage, "right");
     assert_eq!(names(&mut stage), all);
     // What the user selects next is all there is.

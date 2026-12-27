@@ -220,6 +220,19 @@ pub trait Rows {
     fn key_of(&self, row: usize) -> usize {
         row
     }
+    /// Whether a range that begins at `with`, or everything that is selected from there, takes in
+    /// `row`.
+    fn beside(&self, _with: usize, _row: usize) -> bool {
+        true
+    }
+    /// Whether `row` can be added to a selection that holds `with`.
+    fn joins(&self, with: usize, row: usize) -> bool {
+        self.beside(with, row)
+    }
+    /// Whether the menu of a row that is not selected leaves what is, so that the row can be added.
+    fn gathers(&self) -> bool {
+        false
+    }
     /// Where the row with `key` is; none when it is not shown.
     fn place_of(&self, key: usize) -> Option<usize> {
         (key < self.count()).then_some(key)
@@ -1319,9 +1332,45 @@ impl Table {
             return;
         };
         let (from, to) = (self.anchor.min(last), row.min(last));
-        let range: RangeInclusive<usize> = from.min(to)..=from.max(to);
-        let keys = range.map(|row| self.rows.key_of(row)).collect();
+        let keys = self.keys_beside(from, from.min(to)..=from.max(to));
         self.set_selected(keys, false, cx);
+    }
+
+    /// The keys of those of `rows` that a selection from `with` takes in.
+    fn keys_beside(&self, with: usize, rows: RangeInclusive<usize>) -> BTreeSet<usize> {
+        let rows = rows.filter(|row| self.rows.beside(with, *row));
+        rows.map(|row| self.rows.key_of(row)).collect()
+    }
+
+    /// Selects `row` too, wherever the others are. The user points at it then.
+    pub fn add(&mut self, row: usize, cx: &mut Context<Self>) {
+        if row < self.rows.count() && !self.is_selected(row) {
+            self.toggle(row, cx);
+        }
+    }
+
+    /// Takes `row` out of the selection.
+    pub fn take_out(&mut self, row: usize, cx: &mut Context<Self>) {
+        if row < self.rows.count() && self.is_selected(row) {
+            self.toggle(row, cx);
+        }
+    }
+
+    /// Selects nothing any more.
+    pub fn select_none(&mut self, cx: &mut Context<Self>) {
+        self.set_selected(BTreeSet::new(), false, cx);
+    }
+
+    /// Leaves selected what can be selected together with the active row, or nothing when that is
+    /// not selected.
+    pub fn narrow_selection(&mut self, cx: &mut Context<Self>) {
+        let with = self.active.row.filter(|row| self.is_selected(*row));
+        let stays = |place: &usize| with.is_some_and(|with| self.rows.joins(with, *place));
+        let places = self.selected_places().into_iter().filter(stays);
+        let keys: BTreeSet<usize> = places.map(|row| self.rows.key_of(row)).collect();
+        if keys != *self.selected {
+            self.set_selected(keys, false, cx);
+        }
     }
 
     fn toggle(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -1331,11 +1380,16 @@ impl Table {
         self.anchor = row;
         let key = self.rows.key_of(row);
         let mut selected = BTreeSet::clone(&self.selected);
+        let first = selected.first().and_then(|key| self.rows.place_of(*key));
+        let all = self.is_all_selected();
+        if first.is_some_and(|first| !self.rows.joins(first, row)) {
+            // It is not selected together with those: the selection begins anew.
+            selected.clear();
+        }
         self.pointed = !selected.remove(&key);
         if self.pointed {
             selected.insert(key);
         }
-        let all = self.is_all_selected();
         self.set_selected(selected, all, cx);
     }
 
@@ -1423,9 +1477,13 @@ impl Table {
             column: to.1,
         };
         if rows {
-            let range = from.0.min(to.0)..=from.0.max(to.0);
-            let mut keys: BTreeSet<usize> = range.map(|row| self.rows.key_of(row)).collect();
-            keys.extend(kept.iter().flat_map(|kept| kept.iter().copied()));
+            let mut keys = self.keys_beside(from.0, from.0.min(to.0)..=from.0.max(to.0));
+            let kept = kept.iter().flat_map(|kept| kept.iter().copied());
+            let joins = |key: &usize| {
+                let place = self.rows.place_of(*key);
+                place.is_some_and(|place| self.rows.joins(from.0, place))
+            };
+            keys.extend(kept.filter(joins));
             self.set_selected(keys, false, cx);
         } else {
             self.take_block(from, to, cx);
@@ -1729,9 +1787,10 @@ impl Table {
         self.pointed |= matches!(key, "space" | "enter" | "f2") || menu;
         match (key, row) {
             ("a", _) if secondary => {
-                let rows = 0..self.rows.count();
-                let keys = rows.map(|row| self.rows.key_of(row)).collect();
-                self.set_selected(keys, true, cx);
+                if let Some(last) = self.rows.count().checked_sub(1) {
+                    let keys = self.keys_beside(row.unwrap_or(0).min(last), 0..=last);
+                    self.set_selected(keys, true, cx);
+                }
             }
             ("c", _) if secondary && !shift => cx.emit(Event::Copy),
             ("space" | "enter", None) if shift => cx.emit(Event::SortToo(id)),
@@ -1837,7 +1896,7 @@ impl Table {
         if event.button == MouseButton::Right {
             if block.is_some_and(|block| block.has(row, column)) {
                 // The menu is for the block too.
-            } else if !self.is_selected(row) {
+            } else if !self.is_selected(row) && !self.rows.gathers() {
                 self.select_only(row, cx);
             }
             cx.emit(Event::Menu {

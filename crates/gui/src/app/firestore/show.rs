@@ -419,6 +419,8 @@ pub(super) struct Nodes {
     /// What is loaded below the documents, and the state of it.
     children: LoadedChildren,
     below: u64,
+    /// Items under different parents are selected together (UX-218).
+    across: bool,
     /// What writes the lines of closed documents.
     writes: Writes,
     /// The revision since which rows were only added after these; none for one document.
@@ -439,6 +441,7 @@ impl Nodes {
             show,
             children: collection.children(),
             below: collection.tree_revision(),
+            across: false,
             writes: Writes {
                 previewing: Rc::new(Previewing::new(preview)),
                 origin: Origin::of(collection),
@@ -447,6 +450,35 @@ impl Nodes {
         };
         nodes.unfold();
         nodes
+    }
+
+    /// Items under different parents are selected together when `across`.
+    pub(super) const fn across(mut self, across: bool) -> Self {
+        self.across = across;
+        self
+    }
+
+    /// Whether the rows `one` and `other` are directly below the same document, collection or
+    /// value, or both are at the top.
+    pub(super) fn are_siblings(&self, one: usize, other: usize) -> bool {
+        match (self.at(one), self.at(other)) {
+            (Some(At::Closed(_)), Some(At::Closed(_))) => true,
+            (Some(At::Open(flat)), Some(At::Closed(_)))
+            | (Some(At::Closed(_)), Some(At::Open(flat))) => flat.path.steps().len() == 1,
+            (Some(At::Open(one)), Some(At::Open(other))) => {
+                one.path.parent() == other.path.parent()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `row` is a document, there or not, and not a part of one.
+    fn is_document(&self, row: usize) -> bool {
+        match self.at(row) {
+            Some(At::Closed(_)) => true,
+            Some(At::Open(flat)) => matches!(flat.path.steps().last(), Some(Step::Row(_))),
+            None => false,
+        }
     }
 
     /// The fields of `row`, of which the nodes in `open` are open.
@@ -463,6 +495,7 @@ impl Nodes {
             show,
             children: LoadedChildren::default(),
             below: 0,
+            across: false,
             writes: Writes::default(),
             base: None,
         };
@@ -1049,6 +1082,21 @@ impl Rows for Nodes {
         }
     }
 
+    fn beside(&self, with: usize, row: usize) -> bool {
+        // A line that says what is not loaded is none of the items.
+        !self.is_status(row)
+            && (self.are_siblings(with, row)
+                || self.across && self.is_document(with) && self.is_document(row))
+    }
+
+    fn joins(&self, with: usize, row: usize) -> bool {
+        !self.is_status(row) && (self.across || self.are_siblings(with, row))
+    }
+
+    fn gathers(&self) -> bool {
+        self.across
+    }
+
     fn refers(&self, row: usize, column: &str) -> bool {
         column == VALUE && matches!(self.value(row), Some(Value::Reference(_)))
     }
@@ -1513,6 +1561,7 @@ mod tests {
                     show,
                     children: LoadedChildren::default(),
                     below: 0,
+                    across: false,
                     writes: Writes::default(),
                     base: Some(0),
                 };
@@ -1567,6 +1616,7 @@ mod tests {
                 },
                 children: LoadedChildren::default(),
                 below: 0,
+                across: false,
                 writes: Writes::default(),
                 base: Some(0),
             };

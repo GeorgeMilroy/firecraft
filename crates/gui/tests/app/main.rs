@@ -7,6 +7,7 @@
     reason = "test code: a failed unwrap is the report"
 )]
 
+mod across;
 mod activity;
 mod adding;
 mod announcing;

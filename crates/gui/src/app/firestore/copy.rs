@@ -324,7 +324,7 @@ impl AppView {
             (Way::Table | Way::Cards, Some(row)) => {
                 self.document_offers(tab, way, (row, column), meant, cx)
             }
-            (Way::Tree, Some(row)) => self.node_offers(tab, row, meant),
+            (Way::Tree, Some(row)) => self.node_offers(tab, row, meant, cx),
             (Way::Json, Some(row)) => self.line_offers(tab, row),
             (Way::Table, None) => self.header_offers(tab, column, cx),
             _ => Vec::new(),
@@ -369,7 +369,7 @@ impl AppView {
             (Some(way @ (Way::Table | Way::Cards)), Some(row)) => {
                 self.document_offers(tab, way, (row, &column), meant.clone(), cx)
             }
-            (Some(Way::Tree), Some(row)) => self.node_offers(tab, row, meant.clone()),
+            (Some(Way::Tree), Some(row)) => self.node_offers(tab, row, meant.clone(), cx),
             (Some(Way::Json), Some(row)) => self.line_offers(tab, row),
             _ => Vec::new(),
         };
@@ -490,10 +490,16 @@ impl AppView {
                 offers.push(Offer::Line);
                 offers.extend(selected.filter(Meant::are_several).and_then(
                     |Meant { all, among, .. }| {
-                        self.field_offer(tab, among, (all.len(), &all), Some(column))
+                        self.field_offer(tab, among, (all.len(), &all), Some(column), false)
                     },
                 ));
-                offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), Some(column)));
+                offers.extend(self.field_offer(
+                    tab,
+                    Among::Loaded,
+                    (count, &loaded),
+                    Some(column),
+                    false,
+                ));
             }
         }
         offers
@@ -1032,13 +1038,37 @@ impl AppView {
         }
     }
 
-    fn node_offers(&self, tab: TabId, row: usize, meant: Option<Meant>) -> Vec<Offer> {
+    fn node_offers(&self, tab: TabId, row: usize, meant: Option<Meant>, cx: &App) -> Vec<Offer> {
         let Some(Held::Nodes(nodes)) = self.pane(tab).and_then(|pane| pane.held(Way::Tree)) else {
             return Vec::new();
         };
         if nodes.is_status(row) {
             return self.load_offer(tab, row).into_iter().collect();
         }
+        let selected = self.is_selected_in(tab, Way::Tree, row, cx);
+        if let Some(meant) = meant.as_ref().filter(|it| it.across.is_some() && selected) {
+            // What only one of them could do is not offered beside what is done to each.
+            let mut offers = self.change_offers(tab, meant.clone());
+            offers.push(Offer::Line);
+            offers.extend(self.gathering_offers(tab, row, cx));
+            return offers;
+        }
+        let mut offers = self.offers_of_node(tab, row, nodes, meant);
+        let gathering = self.gathering_offers(tab, row, cx);
+        if !offers.is_empty() && !gathering.is_empty() {
+            offers.push(Offer::Line);
+        }
+        offers.extend(gathering);
+        offers
+    }
+
+    fn offers_of_node(
+        &self,
+        tab: TabId,
+        row: usize,
+        nodes: &Rc<Nodes>,
+        meant: Option<Meant>,
+    ) -> Vec<Offer> {
         if nodes.is_group(row) {
             return self.below_group_offers(tab, row);
         }

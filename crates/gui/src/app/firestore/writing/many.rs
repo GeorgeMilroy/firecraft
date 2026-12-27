@@ -223,6 +223,12 @@ pub(super) fn words(many: &Many) -> (String, String, Tone) {
             other: "It falls on {count} documents. Nothing is sent before you agree below.",
             count = count
         ),
+        Among::Picked | Among::AllSelected if many.is_apart() => tr!(
+            one: "At the {count} selected path. Nothing is sent before you agree below.",
+            other: "At each of the {count} selected paths, which are of different collections. \
+                    Nothing is sent before you agree below.",
+            count = count
+        ),
         Among::Picked | Among::AllSelected => tr!(
             one: "In the {count} selected document. Nothing is sent before you agree below.",
             other: "In the {count} selected documents. Nothing is sent before you agree below.",
@@ -745,6 +751,7 @@ impl AppView {
         among: Among,
         (count, spots): (usize, &[Spot]),
         field: Option<&str>,
+        across: bool,
     ) -> Option<Offer> {
         let first = spots.first()?;
         let writing = &self.front.firestore.writing;
@@ -783,6 +790,11 @@ impl AppView {
         };
         let [add, rename, remove] = inner;
         let menu = match among {
+            _ if across => tr!(
+                one: "At the {count} selected path",
+                other: "At each of the {count} selected paths",
+                count = count
+            ),
             Among::Picked | Among::AllSelected => tr!(
                 one: "In the {count} selected document",
                 other: "In the {count} selected documents",

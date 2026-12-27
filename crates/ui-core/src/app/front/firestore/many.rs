@@ -99,6 +99,14 @@ pub fn too_many(count: usize) -> Option<String> {
     })
 }
 
+/// Whether the documents at `paths` are of different collections.
+#[must_use]
+pub fn are_apart(paths: &[String]) -> bool {
+    let mut parents = paths.iter().map(|path| Some(path.rsplit_once('/')?.0));
+    let first = parents.next();
+    first.is_some_and(|first| parents.any(|other| other != first))
+}
+
 /// Why a document is left as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
@@ -477,6 +485,15 @@ impl Many {
     #[must_use]
     pub fn count(&self) -> usize {
         self.documents.len()
+    }
+
+    /// Whether they are of different collections.
+    #[must_use]
+    pub fn is_apart(&self) -> bool {
+        let parent = |one: &One| one.path.parent();
+        let mut parents = self.documents.iter().map(parent);
+        let first = parents.next();
+        first.is_some_and(|first| parents.any(|other| other != first))
     }
 
     /// How many documents are read whole before it can be shown what becomes of them.

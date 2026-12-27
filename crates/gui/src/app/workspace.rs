@@ -12,6 +12,7 @@ use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::connections::{self, Mixed};
 use firecraft_ui_core::app::front::Action;
+use firecraft_ui_core::app::front::editing::{colour_place, with_colour};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::tabs::Opens;
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -38,6 +39,7 @@ use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Dragged, Item};
 use crate::components::menu::Place;
 use crate::components::scroll::ScrollArea;
+use crate::components::tag::Tone;
 use crate::components::{Look, focus_of, inner_ring, is_ringed};
 use crate::icons::Icon;
 use crate::keys;
@@ -659,9 +661,13 @@ impl AppView {
             if unread && mixed.is_none() {
                 detail = tr!("{name} · its connection cannot be read", name = detail);
             }
+            // A result of several connections has the colour of none (CON-112).
+            let colour = view.colour.filter(|_| mixed.is_none());
+            detail = with_colour(detail, colour);
             let item = item
                 .icon(self.tab_icon(tab, view))
-                .tone(tone(environment.status()));
+                .tone(tone(environment.status()))
+                .colour(colour.and_then(colour_place).map(Tone::Connection));
             (item, detail)
         } else {
             let detail = tr!("Its connection cannot be read, and its environment is not known");

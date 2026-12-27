@@ -61,6 +61,7 @@ pub struct Item {
     icon: Option<Icon>,
     tone: Tone,
     detail: Option<SharedString>,
+    colour: Option<Tone>,
     pinned: bool,
     marked: bool,
     usable: Use,
@@ -77,6 +78,7 @@ impl Item {
             icon: None,
             tone: Tone::default(),
             detail: None,
+            colour: None,
             pinned: false,
             marked: false,
             usable: Use::default(),
@@ -103,6 +105,15 @@ impl Item {
     pub fn detail(self, detail: impl Into<SharedString>) -> Self {
         Self {
             detail: Some(detail.into()),
+            ..self
+        }
+    }
+
+    /// A dot in the colour of `tone` beside a tab's icon, or none. The detail has to say it.
+    #[must_use]
+    pub fn colour(self, tone: Option<Tone>) -> Self {
+        Self {
+            colour: tone,
             ..self
         }
     }
@@ -603,6 +614,13 @@ impl Group {
                         tone => tone.colors(&c).0,
                     },
                 )
+            }))
+            .children(item.colour.map(|tone| {
+                div()
+                    .flex_none()
+                    .size(px(theme.widths.dot[0]))
+                    .rounded_full()
+                    .bg(tone.colors(&c).0)
             }))
             .child(
                 div()

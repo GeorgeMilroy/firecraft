@@ -14,6 +14,7 @@ use firecraft_ui_core::tokens::workspace::{SESSION_PAUSE, SESSION_TRIES};
 use gpui::{Modifiers, MouseButton};
 
 use crate::editing::{editing, has, is_unsaved, part, types};
+use crate::elsewhere::changed;
 use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, says, select, stocked, tabs};
 use crate::pictures::{first, pictures};
 use crate::querying::{building, condition, run};
@@ -1438,4 +1439,38 @@ fn the_bars_claim_nothing_while_the_saved_data_is_not_open() {
     rig.looks(&mut stage);
     rig.settle(&mut stage);
     assert!(has(&mut stage, "Label", "Production · Read and write"));
+}
+
+/// The colour of a connection is beside the tag of its environment, on each of its tabs, and
+/// said there; a tab of another connection has none of it.
+#[test]
+fn the_tabs_of_a_connection_show_its_colour_beside_its_environment() {
+    covers!(UI: "CON-112", "UX-306");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let described = |stage: &mut Stage<AppView>| -> Vec<String> {
+        let tree = stage.tree();
+        tree.all("Tab").map(|tab| tab.description.clone()).collect()
+    };
+    let before = described(&mut stage);
+    assert!(before.len() > 1 && before.iter().all(|it| !it.contains("colour")));
+    changed(&rig, "Shop, live", &serde_json::json!({"colour": 3}));
+    rig.settle(&mut stage);
+    let name = firecraft_ui_core::app::front::editing::colour_name(3);
+    let after = described(&mut stage);
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(*after, format!("{before}, colour {name}"));
+    }
+    pictures(&rig, &mut stage, "tabs-with-colour", true);
+    rig.adapt(&mut stage, first());
+    // Its switcher shows the same.
+    let button = stage.tree().starting("Button", "Shop, live · ");
+    stage.click(&button);
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, &format!("colour {name}")));
+    assert!(
+        says(&mut stage, "Production"),
+        "it stands for no environment"
+    );
 }

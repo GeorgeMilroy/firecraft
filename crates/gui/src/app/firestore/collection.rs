@@ -542,7 +542,10 @@ impl AppView {
             let button = Button::new("previous-page", tr!("Previous"))
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
-                .tip(tr!("Takes the last page out of the view. Nothing is read."));
+                .tip(tr!(
+                    "Takes the last page out of the view. Nothing is read for that; Load more reads \
+                     the page again."
+                ));
             if loading {
                 button.usable(Use::Disabled(tr!("A page is being read.").into()))
             } else {

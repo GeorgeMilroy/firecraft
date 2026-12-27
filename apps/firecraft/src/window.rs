@@ -34,20 +34,45 @@ use firecraft_platform_native::{
 use firecraft_ports::Clock;
 use firecraft_ui_core::app::data::filter_label;
 use firecraft_ui_core::app::front::Host;
-use firecraft_ui_core::app::window::{FIRST, SMALLEST, name};
+use firecraft_ui_core::app::window::{FIRST, Frame, Kept, SMALLEST, Screen, kept, name, place};
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Entity, Pixels, QuitMode, Size, TitlebarOptions,
-    WindowBounds, WindowOptions, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, Pixels, PlatformDisplay, QuitMode,
+    Size, TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size,
 };
 
 use crate::platform::{self, NO_WINDOW};
 use crate::view::{Desktop, system};
 use crate::{menu, reading};
 
+/// Where the place of the window is kept from one start to the next (UX-007). It is read before
+/// there is a window, and so before the store is open.
+trait Memory {
+    fn last(&self) -> Option<Kept>;
+    fn keep(&self, kept: &Kept);
+}
+
+/// Keeps nothing: spec 004 names no place yet for what is read before the store is open.
+struct Forgets;
+
+impl Memory for Forgets {
+    fn last(&self) -> Option<Kept> {
+        None
+    }
+
+    fn keep(&self, _: &Kept) {}
+}
+
+/// The place of the window as it was last, for the memory that it is kept in.
+struct Place {
+    memory: Box<dyn Memory>,
+    now: Rc<RefCell<Option<Kept>>>,
+}
+
 /// What the app does as it quits.
 #[derive(Default)]
 struct Last {
+    place: Option<Place>,
     /// What is to be written, once there is an engine that has something to write.
     writes: Option<Closing>,
     /// Where later starts of the app ask for this one's window.
@@ -94,9 +119,18 @@ fn supervise(
     let failed: Rc<Cell<Option<Failure>>> = Rc::default();
     let failure = Rc::clone(&failed);
     cx.on_app_quit(move |_| {
-        let Last { writes, first } = at_the_end.take();
+        let Last {
+            place,
+            writes,
+            first,
+        } = at_the_end.take();
         if let Some(first) = &first {
             first.leave();
+        }
+        if let Some(Place { memory, now }) = &place
+            && let Some(kept) = now.borrow().as_ref()
+        {
+            memory.keep(kept);
         }
         if let Some(mut closing) = writes {
             closing.run(FINISH_WAIT);
@@ -130,13 +164,30 @@ pub fn points([width, height]: [f32; 2]) -> Size<Pixels> {
 /// the window is made, and has no call to change it while the window is open (`gpui` 0.3.0). So it
 /// holds for an interface scale of 100% and does not grow with the scale, which UX-042 asks of the
 /// host: to be settled before this program replaces the one that ships.
-fn options(mode: Mode, cx: &App) -> WindowOptions {
+///
+/// It opens where it was `last`, on a screen that is there now.
+fn options(mode: Mode, last: Option<&Kept>, cx: &App) -> WindowOptions {
+    let displays = cx.displays();
+    let screens: Vec<Screen> = displays.iter().map(|it| screen(it.as_ref())).collect();
+    let main = cx.primary_display().map(|main| main.id());
+    let main = displays.iter().position(|it| Some(it.id()) == main);
+    let placed = place(last, &screens, main.unwrap_or_default());
+    let bounds = placed.map_or_else(
+        || WindowBounds::Windowed(Bounds::centered(None, points(FIRST), cx)),
+        |placed| {
+            let [x, y] = placed.frame.at;
+            let bounds = Bounds::new(point(px(x), px(y)), points(placed.frame.size));
+            if placed.maximized {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            }
+        },
+    );
+    let display = placed.and_then(|placed| displays.get(placed.screen));
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            points(FIRST),
-            cx,
-        ))),
+        window_bounds: Some(bounds),
+        display_id: display.map(|display| display.id()),
         // The system's own title bar and window controls.
         titlebar: Some(TitlebarOptions {
             title: Some(name().into()),
@@ -148,6 +199,44 @@ fn options(mode: Mode, cx: &App) -> WindowOptions {
         app_id: Some(APP_ID.to_owned()),
         ..WindowOptions::default()
     }
+}
+
+/// `display` as the interface judges it.
+fn screen(display: &dyn PlatformDisplay) -> Screen {
+    Screen {
+        name: display.uuid().ok().map(|name| name.to_string()),
+        free: frame(display.visible_bounds()),
+    }
+}
+
+fn frame(bounds: Bounds<Pixels>) -> Frame {
+    let (at, size) = (bounds.origin, bounds.size);
+    Frame {
+        at: [f32::from(at.x), f32::from(at.y)],
+        size: [f32::from(size.width), f32::from(size.height)],
+    }
+}
+
+/// What is to be kept of the place of `window`. One that fills a whole screen opens again as the
+/// window that it was before.
+fn place_of(window: &Window, cx: &App) -> Option<Kept> {
+    let bounds = window.window_bounds();
+    let maximized = matches!(bounds, WindowBounds::Maximized(_));
+    let display = window.display(cx)?;
+    Some(kept(
+        frame(bounds.get_bounds()),
+        maximized,
+        &screen(display.as_ref()),
+    ))
+}
+
+/// Has `now` say the place of `window`, wherever it goes and whatever its size becomes.
+fn follow<T: 'static>(now: Rc<RefCell<Option<Kept>>>, window: &mut Window, cx: &mut Context<T>) {
+    now.replace(place_of(window, cx));
+    cx.observe_window_bounds(window, move |_, window, cx| {
+        now.replace(place_of(window, cx));
+    })
+    .detach();
 }
 
 /// Opens the window over the engine, and in the self-test runs that.
@@ -162,6 +251,13 @@ async fn open(mut parts: Parts, last: &AtTheEnd, cx: &mut AsyncApp) -> Result<()
     let bell = again.notify();
     let first = parts.when_started_again(Arc::new(move || bell.notify()));
     last.borrow_mut().first.clone_from(&first);
+    let memory = Forgets;
+    let before = memory.last();
+    let now: Rc<RefCell<Option<Kept>>> = Rc::default();
+    last.borrow_mut().place = Some(Place {
+        memory: Box::new(memory),
+        now: Rc::clone(&now),
+    });
     let decision = parts.decision.take();
     let marked = decision.as_ref().map(|_| Rc::new(Cell::new(0)));
     let painted = marked.clone();
@@ -198,7 +294,7 @@ async fn open(mut parts: Parts, last: &AtTheEnd, cx: &mut AsyncApp) -> Result<()
     let opening = cx.update(|cx| {
         firecraft_gui::install(cx).map_err(|_| NO_APP)?;
         cx.set_app_identity(APP_ID, &name());
-        let options = options(mode, cx);
+        let options = options(mode, before.as_ref(), cx);
         Ok(cx.open_window(options, move |window, cx| {
             let app = cx.new(|cx| {
                 let mut app = AppView::new(host, wake, system(told), window, cx);
@@ -209,7 +305,10 @@ async fn open(mut parts: Parts, last: &AtTheEnd, cx: &mut AsyncApp) -> Result<()
                 app
             });
             *kept.borrow_mut() = Some(app.clone());
-            cx.new(|_| Desktop::new(app, clock, motion, told, marked))
+            cx.new(|cx| {
+                follow(now, window, cx);
+                Desktop::new(app, clock, motion, told, marked)
+            })
         }))
     })?;
     let window = opening.await.map_err(|_| NO_WINDOW)?;
@@ -251,14 +350,17 @@ fn renderer(backend: &str, software: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{NO_APP, bring_forward, options, renderer, supervise};
+    use super::{
+        Last, Memory, NO_APP, Place, bring_forward, follow, options, renderer, screen, supervise,
+    };
     use firecraft_host::closing::Closing;
     use firecraft_host::command_line::Mode;
     use firecraft_host::start::Failure;
     use firecraft_platform_native::{Start, SystemClock, TokioSpawner, begin};
     use firecraft_ports::{Clock as _, Logger, RingBufferSink};
     use firecraft_testkit::{TempDir, covers};
-    use gpui::{TestAppContext, WindowBounds, px, size};
+    use firecraft_ui_core::app::window::{Frame, Kept};
+    use gpui::{AppContext as _, DisplayId, Empty, TestAppContext, WindowBounds, px, size};
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
@@ -379,6 +481,107 @@ mod tests {
         assert!(!cx.update(|cx| bring_forward(window, cx)));
     }
 
+    /// A memory that a test reads.
+    #[derive(Clone, Default)]
+    struct Remembers(Rc<RefCell<Option<Kept>>>);
+
+    impl Memory for Remembers {
+        fn last(&self) -> Option<Kept> {
+            self.0.borrow().clone()
+        }
+
+        fn keep(&self, kept: &Kept) {
+            self.0.replace(Some(kept.clone()));
+        }
+    }
+
+    #[test]
+    fn the_window_opens_again_where_it_was_when_the_app_quit() {
+        covers!("UX-007");
+        let memory = Remembers::default();
+        let cx = TestAppContext::single();
+        let mut open = cx.update(|cx| options(Mode::Window, None, cx));
+        // As the user moved it.
+        let moved = gpui::bounds(gpui::point(px(100.0), px(80.0)), size(px(900.0), px(600.0)));
+        open.window_bounds = Some(WindowBounds::Windowed(moved));
+        let keeps = memory.clone();
+        let work = async move |last: super::AtTheEnd, cx: &mut gpui::AsyncApp| {
+            let now = Rc::default();
+            let followed = Rc::clone(&now);
+            last.replace(Last {
+                place: Some(Place {
+                    memory: Box::new(keeps),
+                    now,
+                }),
+                ..Last::default()
+            });
+            let opened = cx.update(|cx| {
+                cx.open_window(open, move |window, cx| {
+                    cx.new(|cx| {
+                        follow(followed, window, cx);
+                        Empty
+                    })
+                })
+            });
+            assert!(opened.await.is_ok());
+            Ok(())
+        };
+        cx.update(|cx| supervise(cx, |_| {}, work));
+        cx.run_until_parked();
+        assert_eq!(memory.last(), None, "nothing is written while it is open");
+        let window = cx.windows()[0];
+        cx.simulate_window_resize(window, size(px(1_000.0), px(650.0)));
+        cx.run_until_parked();
+        cx.quit();
+        let kept = memory.last().unwrap();
+        let was = Frame {
+            at: [100.0, 80.0],
+            size: [1_000.0, 650.0],
+        };
+        assert_eq!((kept.frame, kept.maximized), (was, false));
+        assert!(kept.screen.is_some());
+        // The next start asks for the same.
+        let cx = TestAppContext::single();
+        let main = cx.update(|cx| screen(cx.primary_display().unwrap().as_ref()));
+        let last = Kept {
+            screen: main.name,
+            ..kept
+        };
+        let again = cx.update(|cx| options(Mode::Window, Some(&last), cx));
+        let there = gpui::bounds(moved.origin, size(px(1_000.0), px(650.0)));
+        assert_eq!(again.window_bounds, Some(WindowBounds::Windowed(there)));
+    }
+
+    #[test]
+    fn the_window_opens_on_a_screen_that_is_there() {
+        covers!("UX-007");
+        let cx = TestAppContext::single();
+        let second = DisplayId::new(7);
+        cx.simulate_display_added(second, None);
+        let name = cx.update(|cx| screen(cx.find_display(second).unwrap().as_ref()).name);
+        let last = Kept {
+            screen: name,
+            frame: Frame {
+                at: [10.0, 20.0],
+                size: [800.0, 500.0],
+            },
+            maximized: true,
+        };
+        let there = cx.update(|cx| options(Mode::Window, Some(&last), cx));
+        assert_eq!(there.display_id, Some(second));
+        let was = gpui::bounds(gpui::point(px(10.0), px(20.0)), size(px(800.0), px(500.0)));
+        assert_eq!(there.window_bounds, Some(WindowBounds::Maximized(was)));
+        cx.simulate_display_removed(second);
+        let main = cx.update(|cx| cx.primary_display().unwrap().id());
+        let there = cx.update(|cx| options(Mode::Window, Some(&last), cx));
+        assert_eq!(there.display_id, Some(main));
+        let middle = gpui::bounds(
+            gpui::point(px(560.0), px(290.0)),
+            size(px(800.0), px(500.0)),
+        );
+        assert_eq!(there.window_bounds, Some(WindowBounds::Maximized(middle)));
+    }
+
     /// The notice is asked for before the work that can fail, so that a failure which comes before
     /// there is an engine is told too: on a Mac the process ends with 0 where nobody listens. The
     /// code and the log line are `the_exit_code_says_how_the_window_ended`.
@@ -419,7 +622,7 @@ mod tests {
         covers!("UX-007", "PRD-002");
         let cx = TestAppContext::single();
         let [usual, test] =
-            [Mode::Window, Mode::SelfTest].map(|mode| cx.update(|cx| options(mode, cx)));
+            [Mode::Window, Mode::SelfTest].map(|mode| cx.update(|cx| options(mode, None, cx)));
         assert!(usual.show && usual.focus);
         assert!(!test.show && !test.focus);
         for options in [usual, test] {

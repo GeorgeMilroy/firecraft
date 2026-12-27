@@ -180,6 +180,42 @@ fn a_file_is_shown_from_its_beginning_wherever_the_text_before_it_was_scrolled_t
     }
 }
 
+/// How far down the text begins that is scrolled up.
+fn top(stage: &mut Stage<AppView>) -> f32 {
+    let text = stage.node("MultilineTextInput", "Fields as Typed JSON");
+    text.bounds.expect("it is drawn")[1]
+}
+
+/// Turns the wheel over the text, by how much it goes down.
+fn wheel(rig: &Rig, stage: &mut Stage<AppView>, down: f32) {
+    stage.point_at((1_100.0, 900.0));
+    stage.wheel((1_100.0, 900.0), (0.0, down));
+    rig.settle(stage);
+}
+
+/// A text stays where the user scrolls it to, wherever in its line the caret stands and however
+/// far it is scrolled.
+#[test]
+fn a_text_is_scrolled_away_from_a_caret_at_any_place() {
+    covers!(UI: "UX-216");
+    let rig = stocked();
+    let [_, text] = scrolled_texts();
+    let mut stage = at_the_end_of(&rig, &text);
+    for keys in ["", "left", "up up home", "up up end", "up up end left"] {
+        for by in [100.0, 333.3, 1_000.0, 4_000.7] {
+            stage.press("ctrl-end");
+            for key in keys.split_whitespace() {
+                stage.press(key);
+            }
+            rig.settle(&mut stage);
+            let before = top(&mut stage);
+            wheel(&rig, &mut stage, by);
+            let moved = top(&mut stage) - before;
+            assert!((moved - by).abs() < 1.0, "{moved} of {by} after {keys:?}");
+        }
+    }
+}
+
 /// The lines below a long one are in view too when the user scrolls down from its end.
 #[test]
 fn the_lines_below_a_long_one_are_seen_from_its_end() {
@@ -190,14 +226,8 @@ fn the_lines_below_a_long_one_are_seen_from_its_end() {
     stage.press("ctrl-home");
     stage.press("end");
     rig.settle(&mut stage);
-    let top = |stage: &mut Stage<AppView>| {
-        let text = stage.node("MultilineTextInput", "Fields as Typed JSON");
-        text.bounds.expect("it is drawn")[1]
-    };
     let before = top(&mut stage);
-    stage.point_at((1_100.0, 900.0));
-    stage.wheel((1_100.0, 900.0), (0.0, -2_000.0));
-    rig.settle(&mut stage);
+    wheel(&rig, &mut stage, -2_000.0);
     assert!(top(&mut stage) < before - 1_000.0);
     let ink = ink(&mut stage);
     assert!(ink > 200, "{ink}");
@@ -214,15 +244,9 @@ fn a_caret_that_is_moved_along_its_row_comes_back_into_view() {
     stage.press("ctrl-home");
     stage.press("end");
     rig.settle(&mut stage);
-    let top = |stage: &mut Stage<AppView>| {
-        let text = stage.node("MultilineTextInput", "Fields as Typed JSON");
-        text.bounds.expect("it is drawn")[1]
-    };
     let before = top(&mut stage);
     for key in ["left", "right"] {
-        stage.point_at((1_100.0, 900.0));
-        stage.wheel((1_100.0, 900.0), (0.0, -2_000.0));
-        rig.settle(&mut stage);
+        wheel(&rig, &mut stage, -2_000.0);
         assert!(top(&mut stage) < before - 1_000.0);
         rig.press(&mut stage, key);
         assert!((top(&mut stage) - before).abs() < 30.0, "{key}");

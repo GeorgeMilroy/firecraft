@@ -455,7 +455,7 @@ impl Kept {
         });
         let mut again = self.most != handle.max_offset();
         self.most = handle.max_offset();
-        if self.ring != ring_in_content {
+        if has_moved(self.ring, ring_in_content) {
             self.ring = ring_in_content;
             if let Some((ring, _)) = ring {
                 let view = handle.bounds();
@@ -483,6 +483,25 @@ impl Kept {
             window.on_next_frame(|window, _| window.refresh());
         }
     }
+}
+
+/// Whether the ring is elsewhere than it was. Where it is in the content is counted from where the
+/// content is scrolled to, so that it comes out a hair different at every place.
+fn has_moved(before: Option<reveal::Ring>, now: Option<reveal::Ring>) -> bool {
+    const HAIR: f32 = 0.5;
+    let (Some((before, was)), Some((now, is))) = (before, now) else {
+        return before.is_some() || now.is_some();
+    };
+    let ends = [
+        (before.left(), now.left()),
+        (before.top(), now.top()),
+        (before.right(), now.right()),
+        (before.bottom(), now.bottom()),
+    ];
+    was != is
+        || ends
+            .iter()
+            .any(|(before, now)| (f32::from(*before) - f32::from(*now)).abs() > HAIR)
 }
 
 #[allow(

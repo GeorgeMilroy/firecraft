@@ -1057,7 +1057,10 @@ impl Element for Lines {
         let hints = behind.collect();
         if field.focus.is_focused(window) {
             // Where it is along its row is seen to here, and not known while the row is out of view.
-            let row = Bounds::new(point(bounds.left(), down(head_row.number)), caret_at.size);
+            let row = Bounds::new(
+                point(bounds.left(), down(head_row.number)),
+                size(px(caret_width), px(high)),
+            );
             reveal::at(row, head, cx);
         }
         Some(Prepared {

@@ -31,7 +31,7 @@ pub use emulators::{
 pub use remove::{
     CredentialUsers, CredentialUsersOutput, OldKey, Remove, RemoveConnection,
     RemoveConnectionParams, RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams,
-    RemoveOutput, RemoveParams, RemovedKind,
+    RemoveOutput, RemoveParams, RemovedKind, StayReason, Stayed,
 };
 pub use resources::{
     AddResource, AddResourceParams, RemoveResource, RemoveResourceParams, ResourceOutput,

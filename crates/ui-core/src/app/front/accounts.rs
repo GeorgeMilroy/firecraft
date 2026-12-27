@@ -6,7 +6,7 @@
 use firecraft_engine::commands::connections::remove::Revocation;
 use firecraft_engine::commands::connections::{
     AddOutput, AddProject, AddProjectParams, CredentialUsers, CredentialUsersOutput, NotSaved,
-    RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams,
+    RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams, StayReason, Stayed,
 };
 use firecraft_engine::commands::google::{
     Answer, AnswerOutput, AnswerParams, AnswerSignIn, DecisionKind, DecisionView, ListAccounts,
@@ -566,24 +566,52 @@ fn signed_out(address: String, result: Result<RemoveCredentialOutput, Error>) ->
         );
         Outcome::Said(Status::Info, text)
     });
-    let left = result.as_ref().map_or(0, |output| output.left.len());
-    let left = (left > 0).then(|| Outcome::Said(Status::Warning, left_behind(left)));
+    let stayed = result.as_ref().map_or(&[][..], |output| &output.stayed);
+    let left = left_behind(stayed).map(|text| Outcome::Said(Status::Warning, text));
     std::iter::once(ended_in(address, result))
         .chain(held)
         .chain(left)
         .collect()
 }
 
-/// That `count` connections of a signed-out account stay, since the question did not name them.
+/// Which connections of a signed-out account stay, each with why, since it was not as the question
+/// named it, and that it needs a sign-in when it has no credential any more (CON-106); `None` when
+/// none does.
 #[must_use]
-pub fn left_behind(count: usize) -> String {
-    tr!(
-        one: "{count} connection was not removed, because the question did not name it as it is now. \
-              It needs a sign-in.",
-        other: "{count} connections were not removed, because the question did not name them as they \
-                are now. They need a sign-in.",
-        count = count,
-    )
+pub fn left_behind(stayed: &[Stayed]) -> Option<String> {
+    let told = stayed.iter().map(|one| {
+        let name = one.name.as_str();
+        let why = match one.reason {
+            StayReason::NotNamed => tr!(
+                "{name} was not removed, because the question did not name it.",
+                name = name
+            ),
+            StayReason::NotItsUser => tr!(
+                "{name} was not removed, because it no longer uses the account.",
+                name = name
+            ),
+            StayReason::AnotherPlace => tr!(
+                "{name} was not removed, because it leads elsewhere than the question said.",
+                name = name
+            ),
+            StayReason::AnotherTag => tr!(
+                "{name} was not removed, because it has another environment tag than the question \
+                 said.",
+                name = name
+            ),
+            StayReason::AnotherName => tr!(
+                "{name} was not removed, because it has another name than the question said.",
+                name = name
+            ),
+        };
+        if one.needs_sign_in {
+            tr!("{why} It needs a sign-in.", why = why)
+        } else {
+            why
+        }
+    });
+    let told: Vec<String> = told.collect();
+    (!told.is_empty()).then(|| told.join(" "))
 }
 
 /// What to say of a sign-out of `address` that failed with `error` after the attempt to end the access
@@ -678,24 +706,43 @@ mod tests {
     #[test]
     fn a_connection_that_outlives_a_sign_out_is_told_of() {
         covers!("CON-106");
-        let ended = |left: &[&str]| {
+        let ended = |stayed: Vec<Stayed>| {
             let output = RemoveCredentialOutput {
                 removed: vec!["one".to_owned()],
                 revocation: Some(Revocation::Confirmed),
                 manual_page: None,
                 others: 0,
                 perhaps: 0,
-                left: left.iter().map(|&id| id.to_owned()).collect(),
+                left: stayed.iter().map(|one| one.connection.clone()).collect(),
+                stayed,
             };
             signed_out("user@example.com".to_owned(), Ok(output))
         };
-        assert_eq!(ended(&[]).len(), 1);
-        let told = ended(&["two"]);
-        assert!(matches!(
-            &told[..],
-            [Outcome::Said(Status::Success, _), Outcome::Said(Status::Warning, left)]
-                if left.contains("1 connection was not removed")
-                    && left.contains("needs a sign-in")
-        ));
+        let stays = |name: &str, reason, needs_sign_in| Stayed {
+            connection: format!("id of {name}"),
+            name: name.to_owned(),
+            reason,
+            needs_sign_in,
+        };
+        assert_eq!(ended(Vec::new()).len(), 1);
+        let told = ended(vec![
+            stays("Shop", StayReason::AnotherTag, true),
+            stays("Archive", StayReason::AnotherPlace, true),
+            stays("Reports", StayReason::NotItsUser, false),
+        ]);
+        let [
+            Outcome::Said(Status::Success, _),
+            Outcome::Said(Status::Warning, left),
+        ] = &told[..]
+        else {
+            panic!("{} outcomes", told.len());
+        };
+        assert_eq!(
+            left,
+            "Shop was not removed, because it has another environment tag than the question said. \
+             It needs a sign-in. Archive was not removed, because it leads elsewhere than the \
+             question said. It needs a sign-in. Reports was not removed, because it no longer uses \
+             the account."
+        );
     }
 }

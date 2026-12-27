@@ -19,7 +19,7 @@ use crate::pictures::pictures;
 use crate::querying::last;
 use crate::rig::key::key_file;
 use crate::rig::{ADDRESS, OTHER_PROJECT, Rig, window};
-use crate::say::{assert_says, fill, has};
+use crate::say::{assert_says, fill, has, says};
 
 const SHOP: &str = "Shop, live";
 const OTHER_ACCOUNT: &str = "another@demo-project.iam.gserviceaccount.com";
@@ -566,6 +566,44 @@ fn signing_out_shows_the_tags_and_removes_nothing_that_became_production() {
         assert!(rig.accounts().is_empty());
         assert!(rig.connections().is_empty());
     }
+}
+
+/// What was changed while Google was asked is told by its name with the reason, and only what lost its
+/// credential is told to need a sign-in.
+#[test]
+fn a_sign_out_names_the_connections_it_left_and_why() {
+    covers!(UI: "CON-106", "SEC-051");
+    let rig = Rig::open();
+    let (mut stage, name) = with_account(&rig);
+    changed(&rig, &name, &json!({"name": "First"}));
+    copied(&rig, "First", "Second", Tag::Staging);
+    copied(&rig, "First", "Third", Tag::Staging);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Sign out");
+    rig.network.gate.hold();
+    rig.confirm(&mut stage);
+    changed(&rig, "First", &json!({"environment": "production"}));
+    let third = rig.connections().into_iter().find(|it| it.name == "Third");
+    let params = json!({ "connection": third.unwrap().id, "key": key_file(OTHER_ACCOUNT, 2) });
+    let params = serde_json::from_value(params).unwrap();
+    rig.call_elsewhere::<SetCredential>(params, "Third")
+        .unwrap();
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert!(rig.accounts().is_empty());
+    let mut left: Vec<String> = rig.connections().into_iter().map(|it| it.name).collect();
+    left.sort();
+    assert_eq!(left, ["First", "Third"]);
+    assert_says(
+        &mut stage,
+        "First was not removed, because it has another environment tag than the question said. It \
+         needs a sign-in.",
+    );
+    assert_says(
+        &mut stage,
+        "Third was not removed, because it no longer uses the account.",
+    );
+    assert!(!says(&mut stage, "the account. It needs a sign-in"));
 }
 
 /// A connection that this window never listed is told as such, by its name and with its tag, and the

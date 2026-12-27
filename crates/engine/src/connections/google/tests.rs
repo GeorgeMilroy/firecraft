@@ -2244,7 +2244,40 @@ fn signing_out_removes_no_connection_that_was_renamed_meanwhile() {
     let ended = gives_up(&rig, running);
     assert_eq!(ended["removed"], json!([]));
     assert_eq!(ended["left"], json!([id]));
+    assert_eq!(
+        ended["stayed"],
+        stays(&shop, "Shop, archive", "another_name")
+    );
     assert!(rig.accounts().is_empty());
+}
+
+/// The one connection that a sign-out left, which needs a sign-in, as its answer tells it.
+fn stays(connection: &Value, name: &str, reason: &str) -> Value {
+    json!([{
+        "connection": connection, "name": name, "reason": reason, "needs_sign_in": true,
+    }])
+}
+
+/// A connection that got a token of its own while Google was asked no longer uses the account: it
+/// stays, and is not said to need a sign-in (CON-106).
+#[test]
+fn a_connection_that_left_the_account_meanwhile_needs_no_sign_in() {
+    covers!("CON-106");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+    let running = signs_out(&rig, &account);
+    let token = json!({ "connection": shop, "token": "a-token-made-for-this-test" });
+    rig.run_confirmed("connections.set_credential", &token, Some("demo-project"))
+        .unwrap();
+    let out = gives_up(&rig, running);
+    assert_eq!(out["removed"], json!([]));
+    let told = json!([{
+        "connection": shop, "name": "demo-project", "reason": "not_its_user",
+        "needs_sign_in": false,
+    }]);
+    assert_eq!(out["stayed"], told);
 }
 
 /// The question names the connections that go with their tags: nothing is revoked when one has
@@ -2297,6 +2330,7 @@ fn signing_out_removes_no_connection_that_got_another_tag() {
         (&ended["removed"], &ended["left"]),
         (&json!([]), &json!([id]))
     );
+    assert_eq!(ended["stayed"], stays(&shop, "demo-project", "another_tag"));
     assert!(rig.accounts().is_empty());
     assert_eq!(rig.stored("connections"), 1);
 }
@@ -2455,6 +2489,7 @@ fn a_connection_that_leads_elsewhere_by_then_stays_and_needs_a_sign_in() {
     let out = gives_up(&rig, running);
     assert_eq!(out["removed"], json!([next]));
     assert_eq!(out["left"], json!([shop]));
+    assert_eq!(out["stayed"], stays(&shop, "demo-project", "another_place"));
     let left = rig.run("connections.list", &json!({})).unwrap()["connections"].clone();
     assert_eq!(left.as_array().unwrap().len(), 1);
     assert_eq!(left[0]["project_id"], "demo-third");

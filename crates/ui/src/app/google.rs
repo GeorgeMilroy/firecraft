@@ -236,8 +236,8 @@ impl Accounts {
             let address = address.clone();
             self.sign_out.running = None;
             self.stale = true;
-            let left = result.as_ref().map_or(0, |output| output.left.len());
-            self.left = (left > 0).then(|| left_behind(left));
+            let stayed = result.as_ref().map_or(&[][..], |output| &output.stayed);
+            self.left = left_behind(stayed);
             self.outcome = Some(match result {
                 Ok(output) => match output.revocation {
                     Some(Revocation::Confirmed) => Outcome::Said(

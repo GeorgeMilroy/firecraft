@@ -13,7 +13,7 @@ use firecraft_model::{Category, Confirm, Effect, Error, FactValue, RunsAs, Scope
 use firecraft_model::{Undo, text};
 use firecraft_ports::BoxFuture;
 use firecraft_store::keeping::{Copies, GivenUp, Removal, SignedOut};
-use firecraft_store::records::{CredentialRecord, Method, RecordId};
+use firecraft_store::records::{ConnectionRecord, CredentialRecord, Method, RecordId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -463,10 +463,84 @@ pub struct RemoveCredentialOutput {
     /// How many other connections have a key of the same service account of which it cannot be told
     /// whether it is the same one.
     pub perhaps: u64,
-    /// The connections of a signed-out account that stay and need a sign-in: what was confirmed to go
-    /// did not name them, or named them where they led before or with the tag or the name they had
-    /// before.
+    /// The connections of a signed-out account that stay: what was confirmed to go did not name them,
+    /// or named them where they led before or with the tag or the name they had before.
     pub left: Vec<String>,
+    /// The same connections in the same order, each with its name, why it stays, and whether it needs
+    /// a sign-in (CON-106).
+    pub stayed: Vec<Stayed>,
+}
+
+/// Why a connection stayed when its account was signed out: it is not as the confirmation named it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StayReason {
+    /// The confirmation did not name it: it came to use the account afterwards.
+    NotNamed,
+    /// It leads to another project or place.
+    AnotherPlace,
+    /// It has another environment tag (SEC-051).
+    AnotherTag,
+    /// It has another name.
+    AnotherName,
+    /// It no longer uses the account.
+    NotItsUser,
+}
+
+/// A connection that stayed when its account was signed out.
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Stayed {
+    /// Its ID.
+    pub connection: String,
+    /// Its name now.
+    pub name: String,
+    /// Why it stayed.
+    pub reason: StayReason,
+    /// Whether it has no credential any more and needs a sign-in (LOC-041).
+    pub needs_sign_in: bool,
+}
+
+impl Stayed {
+    /// The connection `id`, of which `asked` was said when the sign-out of `account` was confirmed and
+    /// `now` is what is saved, before the account's credential goes.
+    fn of(
+        id: &RecordId,
+        asked: Option<&Going>,
+        now: Option<&ConnectionRecord>,
+        account: &RecordId,
+    ) -> Self {
+        let uses_it = now.is_none_or(|now| now.credential.as_ref() == Some(account));
+        let is = now.map(Going::of_record);
+        let reason = match (asked, &is) {
+            (None, _) => StayReason::NotNamed,
+            (Some(asked), Some(is)) if asked.leads != is.leads => StayReason::AnotherPlace,
+            (Some(asked), Some(is)) if asked.environment != is.environment => {
+                StayReason::AnotherTag
+            }
+            (Some(asked), Some(is)) if asked.name != is.name => StayReason::AnotherName,
+            (Some(_), _) => StayReason::NotItsUser,
+        };
+        let without =
+            now.is_some_and(|now| now.method == Method::GoogleSignIn && now.credential.is_none());
+        let name = is.as_ref().or(asked).map(|one| one.name.clone());
+        Self {
+            connection: id.as_str().to_owned(),
+            name: name.unwrap_or_else(|| id.as_str().to_owned()),
+            reason,
+            needs_sign_in: uses_it || without,
+        }
+    }
+}
+
+/// The name is the user's (SEC-041).
+impl std::fmt::Debug for Stayed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stayed")
+            .field("connection", &self.connection)
+            .field("reason", &self.reason)
+            .field("needs_sign_in", &self.needs_sign_in)
+            .finish_non_exhaustive()
+    }
 }
 
 /// `connections.remove_credential` (CON-106, CON-109, SEC-007, SEC-124): a service account key
@@ -664,25 +738,26 @@ async fn sign_out(
     };
     let ended = end_sign_out(context, credential, named).await;
     // Google was asked already, and nobody else will say so: the account may still be here.
-    let (removed, left) = ended.map_err(|error| revocation.told_with(error))?;
+    let (removed, stayed) = ended.map_err(|error| revocation.told_with(error))?;
     Ok(RemoveCredentialOutput {
         removed,
         revocation: Some(revocation),
         manual_page: (revocation == Revocation::NotConfirmed).then_some(MANUAL_REVOCATION_PAGE),
         others,
         perhaps: 0,
-        left,
+        left: stayed.iter().map(|one| one.connection.clone()).collect(),
+        stayed,
     })
 }
 
 /// The part of **Sign out** that follows the revocation: deletes the credential with the connections
 /// `named` that still have the name and the tag they had and lead where they led. Returns the
-/// connections that went and those that stay.
+/// connections that went and those that stay, each with the reason.
 async fn end_sign_out(
     context: &Context,
     credential: &RecordId,
     named: &[(RecordId, Going)],
-) -> Result<(Vec<String>, Vec<String>), Error> {
+) -> Result<(Vec<String>, Vec<Stayed>), Error> {
     let net = context.local().net();
     let mut slot = open(context).await?;
     let (store, keeper, book) = slot.connections()?;
@@ -702,30 +777,39 @@ async fn end_sign_out(
         .sign_out_with(store, credential, &going, also)
         .await?;
     forget(context, book, &removed);
+    // One that was named and is not as it was then stays too, though it was said to go.
+    let kept = named
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| !left.contains(id) && book.entries.contains_key(id));
+    // What they are is read before their credential goes from them below.
+    let stayed: Vec<Stayed> = left
+        .iter()
+        .chain(kept)
+        .map(|id| {
+            let asked = named.iter().find(|(one, _)| one == id);
+            let now = book.get(id).map(|held| &held.record);
+            Stayed::of(id, asked.map(|(_, going)| going), now, credential)
+        })
+        .collect();
     for id in &left {
         if let Some(held) = book.entries.get_mut(id) {
             held.record.credential = None;
             held.holding = net.attach(&held.record, None);
         }
     }
-    // One that was named and is not as it was then stays too, though it was said to go.
-    let stayed = named
-        .iter()
-        .map(|(id, _)| id)
-        .filter(|id| !left.contains(id) && book.entries.contains_key(id));
-    let left: Vec<RecordId> = left.iter().chain(stayed).cloned().collect();
     drop(slot);
     net.detach_account(credential);
     crate::commands::google::announce_account(context, credential);
     let removed: Vec<String> = removed.iter().map(|id| id.as_str().to_owned()).collect();
-    let left: Vec<String> = left.iter().map(|id| id.as_str().to_owned()).collect();
-    if !removed.is_empty() || !left.is_empty() {
+    if !removed.is_empty() || !stayed.is_empty() {
         context.local().changed(|changes| {
             changes.connections.went.extend(removed.iter().cloned());
-            changes.connections.changed.extend(left.iter().cloned());
+            let stayed = stayed.iter().map(|one| one.connection.clone());
+            changes.connections.changed.extend(stayed);
         });
     }
-    Ok((removed, left))
+    Ok((removed, stayed))
 }
 
 impl Command for RemoveCredential {
@@ -887,6 +971,7 @@ impl Command for RemoveCredential {
                 others: count(copies.same),
                 perhaps: count(copies.perhaps),
                 left: Vec::new(),
+                stayed: Vec::new(),
             })
         })
     }

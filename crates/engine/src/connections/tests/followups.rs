@@ -199,12 +199,14 @@ fn the_connections_that_go_with_a_credential_are_read_before_its_removal() {
     assert_eq!(users["kind"], "service_account_key");
     let listed: Vec<String> = serde_json::from_value(users["connections"].clone()).unwrap();
     assert_eq!(listed, sorted(vec![main.clone(), second.clone()]));
-    // Each is told with its project and its tag, as the list has them.
+    // Each is told with its name, its project and its tag, as the list has them.
     let saved = rig.list();
     for (id, going) in listed.iter().zip(users["going"].as_array().unwrap()) {
         let of = saved.iter().find(|it| it["id"] == **id).unwrap();
         let leads = json!({ "project": of["project_id"], "place": "google" });
-        let told = json!({ "connection": id, "leads": leads, "environment": of["environment"] });
+        let told = json!({
+            "connection": id, "name": of["name"], "leads": leads, "environment": of["environment"],
+        });
         assert_eq!(*going, told);
     }
     assert_eq!(users["going"].as_array().unwrap().len(), listed.len());

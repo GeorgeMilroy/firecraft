@@ -2200,6 +2200,53 @@ fn nothing_begins_to_use_an_account_that_is_being_signed_out() {
     rig.add_project(&account, "demo-other");
 }
 
+/// The question names the connections that go: nothing is revoked when one has another name by then,
+/// and one that gets another name while Google is asked stays (CON-109).
+#[test]
+fn signing_out_removes_no_connection_that_was_renamed_meanwhile() {
+    covers!("CON-106", "CON-109");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+    let id = shop.as_str().unwrap();
+    let becomes = |name: &str| {
+        let params = json!({ "connection": id, "name": name });
+        rig.run("connections.update", &params).unwrap();
+    };
+    let out = |name: &str| {
+        let going = Going {
+            connection: id.to_owned(),
+            name: name.to_owned(),
+            leads: LeadsTo::real("demo-project"),
+            environment: Tag::Development,
+        };
+        let given = Given::of(
+            vec![ADDRESS.to_owned()],
+            vec![StatedChange::removed_with_credential(&[going])],
+        );
+        let interface = rig.engine.by(Caller::Interface);
+        let params = json!({ "account": account });
+        let running = interface.invoke_confirming("connections.remove_credential", &params, given);
+        rig.spawner.run_until_stalled();
+        running
+    };
+    becomes("Shop, live");
+    let refused = block_on(out("demo-project").outcome()).unwrap();
+    assert_eq!(code(refused), CONFIRMATION_REQUIRED.as_str());
+    assert!(rig.google.to("/revoke").is_empty());
+    assert_eq!((rig.accounts().len(), rig.stored("connections")), (1, 1));
+
+    rig.google
+        .set(|google| google.revoke = Revoke::NeverAnswers);
+    let running = out("Shop, live");
+    becomes("Shop, archive");
+    let ended = gives_up(&rig, running);
+    assert_eq!(ended["removed"], json!([]));
+    assert_eq!(ended["left"], json!([id]));
+    assert!(rig.accounts().is_empty());
+}
+
 /// The question names the connections that go with their tags: nothing is revoked when one has
 /// another tag by then, and one that gets another tag while Google is asked stays (SEC-051).
 #[test]
@@ -2221,6 +2268,7 @@ fn signing_out_removes_no_connection_that_got_another_tag() {
     let out = |environment: Tag| {
         let going = Going {
             connection: id.to_owned(),
+            name: "demo-project".to_owned(),
             leads: LeadsTo::real("demo-project"),
             environment,
         };

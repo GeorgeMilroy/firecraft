@@ -369,6 +369,31 @@ fn a_key_is_not_removed_when_another_of_its_connections_became_production() {
     }
 }
 
+/// The same when another of its connections was renamed: the answer removes only what it was shown
+/// under the name it was shown.
+#[test]
+fn a_key_is_not_removed_with_a_connection_that_was_renamed_unseen() {
+    covers!(UI: "CON-109", "SEC-131");
+    let answer = "Remove key and its connections";
+    let rig = marked();
+    copied(&rig, SHOP, "Second", Tag::Development);
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    offer(&rig, &mut stage, answer);
+    assert!(in_dialog(&mut stage, "Second"));
+    rig.read(&mut stage);
+    let button = last(&mut stage, "Button", answer);
+    changed(&rig, "Second", &json!({"name": "The one to keep"}));
+    let before = saved(&rig);
+    stage.click(&button);
+    rig.settle(&mut stage);
+    assert_eq!(saved(&rig), before);
+    assert_says(&mut stage, "is not what you were shown any more");
+    offer(&rig, &mut stage, answer);
+    assert!(in_dialog(&mut stage, "The one to keep"));
+    rig.click(&mut stage, "Button", answer);
+    assert_ne!(saved(&rig), before);
+}
+
 /// One of the connections cannot be read here. The answer says all the same which they are, so that
 /// one that came to use the key meanwhile is not removed unasked.
 #[test]
@@ -543,12 +568,19 @@ fn signing_out_shows_the_tags_and_removes_nothing_that_became_production() {
     }
 }
 
-/// A connection that this window never listed is named as such with its tag, and the answer still
-/// says what the others were.
+/// A connection that this window never listed is told as such, by its name and with its tag, and the
+/// answer still says what the others were.
 #[test]
 fn signing_out_with_a_connection_never_listed_holds_what_was_said_of_each() {
     covers!(UI: "SEC-051", "CON-106");
-    for changes in [None, Some("Unseen"), Some("First")] {
+    let production = json!({"environment": "production"});
+    let renamed = json!({"name": "Another"});
+    for changes in [
+        None,
+        Some(("Unseen", &production)),
+        Some(("First", &production)),
+        Some(("Unseen", &renamed)),
+    ] {
         let rig = Rig::open();
         let (mut stage, name) = with_account(&rig);
         changed(&rig, &name, &json!({"name": "First"}));
@@ -557,18 +589,15 @@ fn signing_out_with_a_connection_never_listed_holds_what_was_said_of_each() {
         let _ = rig.engine.take_changes();
         rig.click(&mut stage, "Button", "Sign out");
         assert!(in_dialog(&mut stage, "2 connections are removed"));
-        assert!(in_dialog(
-            &mut stage,
-            "A connection that cannot be read now"
-        ));
+        assert!(in_dialog(&mut stage, "Unseen (cannot be read now)"));
         assert!(in_dialog(&mut stage, "Staging"));
         if changes.is_none() {
             pictures(&rig, &mut stage, "sign-out-connections", true);
         }
         rig.read(&mut stage);
         let button = last(&mut stage, "Button", "Sign out");
-        if let Some(name) = changes {
-            changed(&rig, name, &json!({"environment": "production"}));
+        if let Some((name, change)) = changes {
+            changed(&rig, name, change);
         }
         stage.click(&button);
         rig.settle(&mut stage);

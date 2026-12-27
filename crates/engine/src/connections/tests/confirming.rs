@@ -626,8 +626,8 @@ fn the_interface_changes_no_mark_without_saying_whose_it_is() {
     }
 }
 
-/// The connections that go with a credential are those the question named, where they led and with
-/// the tags they had.
+/// The connections that go with a credential are those the question named, by the names and with the
+/// tags they had and where they led.
 #[test]
 fn a_credential_is_removed_only_with_the_connections_that_were_named() {
     covers!("CON-109", "SEC-131", "LOC-041");
@@ -635,12 +635,14 @@ fn a_credential_is_removed_only_with_the_connections_that_were_named() {
     let shop = json!({ "name": "Shop", "environment": "production" });
     let id = id_of(&rig.add_key(&shop));
     let params = json!({ "connection": id });
-    let at = |id: &str, project: &str, environment| Going {
+    let named = |id: &str, name: &str, project: &str, environment| Going {
         connection: id.to_owned(),
+        name: name.to_owned(),
         leads: LeadsTo::real(project),
         environment,
     };
-    let as_it_is = |id: &str| at(id, "demo-project", Tag::Production);
+    let at_copy = |id: &str, project: &str, environment| named(id, "Copy", project, environment);
+    let as_it_is = |id: &str| named(id, "Shop", "demo-project", Tag::Production);
     let shown = |going: Vec<Going>| {
         let change = StatedChange::removed_with_credential(&going);
         Given::of(vec!["Shop".to_owned()], vec![change])
@@ -655,16 +657,26 @@ fn a_credential_is_removed_only_with_the_connections_that_were_named() {
     let command = "connections.remove_credential";
     for going in [
         vec![as_it_is(&id)],
-        vec![as_it_is(&id), at(&copy, "demo-other", Tag::Production)],
-        // The other one had another tag when it was named.
-        vec![as_it_is(&id), at(&copy, "demo-project", Tag::Development)],
+        vec![as_it_is(&id), at_copy(&copy, "demo-other", Tag::Production)],
+        // The other one had another tag, or another name, when it was named.
+        vec![
+            as_it_is(&id),
+            at_copy(&copy, "demo-project", Tag::Development),
+        ],
+        vec![
+            as_it_is(&id),
+            named(&copy, "Second", "demo-project", Tag::Production),
+        ],
     ] {
         let refused = rig.given(command, &params, shown(going));
         assert!(is_outdated(&unconfirmed(refused)));
         assert_eq!(rig.list().len(), 2);
     }
     // In whatever order they are named.
-    let both = vec![as_it_is(&copy), as_it_is(&id)];
+    let both = vec![
+        at_copy(&copy, "demo-project", Tag::Production),
+        as_it_is(&id),
+    ];
     rig.given(command, &params, shown(both)).unwrap();
     assert!(rig.list().is_empty());
 }

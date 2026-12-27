@@ -464,7 +464,8 @@ pub struct RemoveCredentialOutput {
     /// whether it is the same one.
     pub perhaps: u64,
     /// The connections of a signed-out account that stay and need a sign-in: what was confirmed to go
-    /// did not name them, or named them where they led before or with the tag they had before.
+    /// did not name them, or named them where they led before or with the tag or the name they had
+    /// before.
     pub left: Vec<String>,
 }
 
@@ -537,7 +538,7 @@ fn going(book: &Book, users: &[RecordId]) -> Vec<Going> {
     named.map(|(_, going)| going).collect()
 }
 
-/// The connections `users`, each with where it leads and its tag.
+/// The connections `users`, each with its name, where it leads and its tag.
 fn named_users(book: &Book, users: &[RecordId]) -> Vec<(RecordId, Going)> {
     let named = |id: &RecordId| Some((id.clone(), Going::of_record(&book.get(id)?.record)));
     users.iter().filter_map(named).collect()
@@ -618,8 +619,8 @@ fn sign_out_decision(
 }
 
 /// **Sign out** (CON-106): revokes the refresh token first, with ten seconds on the clock, then
-/// deletes the credential whatever Google answered, with the connections `named` that still lead
-/// where they led, and have the tag they had, when that was confirmed. The store is let go meanwhile: any other connection that
+/// deletes the credential whatever Google answered, with the connections `named` that still are as
+/// they were named when that was confirmed. The store is let go meanwhile: any other connection that
 /// uses the credential by then stays, and needs a sign-in. `_running` refuses new ones.
 async fn sign_out(
     context: &Context,
@@ -675,7 +676,8 @@ async fn sign_out(
 }
 
 /// The part of **Sign out** that follows the revocation: deletes the credential with the connections
-/// `named` that still lead where they led and have the tag they had. Returns the connections that went and those that stay.
+/// `named` that still have the name and the tag they had and lead where they led. Returns the
+/// connections that went and those that stay.
 async fn end_sign_out(
     context: &Context,
     credential: &RecordId,
@@ -915,8 +917,8 @@ pub struct CredentialUsersOutput {
     /// What becomes of the service account key when the connection named alone no longer uses it, as
     /// when its credential is replaced (CON-101); `None` for another kind, or an account.
     pub key: Option<OldKey>,
-    /// The same connections in the same order, each with where it leads and its environment tag, so
-    /// that a question can name one that the list of connections cannot show (LOC-015).
+    /// The same connections in the same order, each with its name, where it leads and its environment
+    /// tag, so that a question can name one that the list of connections cannot show (LOC-015).
     pub going: Vec<Going>,
 }
 

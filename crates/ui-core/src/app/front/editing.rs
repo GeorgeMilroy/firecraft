@@ -910,7 +910,7 @@ impl User {
     fn name(&self) -> String {
         match self {
             Self::Listed(view) => view.name.clone(),
-            Self::Unlisted(going) => going.connection.clone(),
+            Self::Unlisted(going) => going.name.clone(),
         }
     }
 

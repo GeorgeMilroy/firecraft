@@ -108,7 +108,7 @@ impl StatedChange {
     }
 
     /// Removing a credential with the connections `going` that use it (CON-109, CON-106): which they
-    /// are, by ID, and where each leads and its environment tag (SEC-051).
+    /// are, by ID, and the name of each, where it leads and its environment tag (SEC-051).
     #[must_use]
     pub fn removed_with_credential(going: &[Going]) -> Self {
         let connections: serde_json::Map<String, Value> = going
@@ -282,10 +282,12 @@ impl std::fmt::Debug for LeadsTo {
 }
 
 /// A connection that goes with a credential, as the question about the credential names it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Going {
     /// Its ID.
     pub connection: String,
+    /// Its name.
+    pub name: String,
     /// Where it leads.
     pub leads: LeadsTo,
     /// Its environment tag (SEC-051).
@@ -298,6 +300,7 @@ impl Going {
     pub fn of(view: &ConnectionView) -> Self {
         Self {
             connection: view.id.clone(),
+            name: view.name.clone(),
             leads: LeadsTo::of(view),
             environment: view.environment,
         }
@@ -307,14 +310,28 @@ impl Going {
     pub(crate) fn of_record(record: &ConnectionRecord) -> Self {
         Self {
             connection: record.id.as_str().to_owned(),
+            name: record.name.clone(),
             leads: LeadsTo::of_record(record),
             environment: Tag::from(record.environment),
         }
     }
 
-    /// Where it leads and its tag, as a value to compare.
+    /// Its name, where it leads and its tag, as a value to compare.
     fn stated(&self) -> Value {
-        serde_json::json!({ "leads": self.leads.stated(), "environment": self.environment })
+        serde_json::json!({
+            "name": self.name, "leads": self.leads.stated(), "environment": self.environment,
+        })
+    }
+}
+
+/// The name is the user's (SEC-041).
+impl std::fmt::Debug for Going {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Going")
+            .field("connection", &self.connection)
+            .field("leads", &self.leads)
+            .field("environment", &self.environment)
+            .finish_non_exhaustive()
     }
 }
 

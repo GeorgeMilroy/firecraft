@@ -1244,7 +1244,7 @@ impl AppView {
                         .children(users.iter().map(|user| match user {
                             User::Listed(view) => named(view, theme).into_any_element(),
                             User::Unlisted(going) => {
-                                goes(going, &going.connection, theme).into_any_element()
+                                goes(going, &unread(&going.name), theme).into_any_element()
                             }
                         }))
                         .child(text(&if flow.key_stays() {
@@ -1408,13 +1408,11 @@ impl AppView {
         };
         let connections = &self.front.connections;
         let going = sign_out.going.iter().flatten().map(|going| {
-            let known = connections.known(&going.connection);
-            let name = match known.map(|view| view.name.as_str()) {
-                Some(name) if connections.get(&going.connection).is_some() => name.to_owned(),
-                Some(name) => tr!("{name} (cannot be read now)", name = name),
-                None => tr!("A connection that cannot be read now"),
-            };
-            goes(going, &name, theme)
+            if connections.get(&going.connection).is_some() {
+                goes(going, &going.name, theme)
+            } else {
+                goes(going, &unread(&going.name), theme)
+            }
         });
         // What the engine cannot read either is not among them.
         let missed = connections.misses_some().then(|| {
@@ -1973,6 +1971,11 @@ impl Settings {
 /// A connection by its name, project and tag.
 pub(super) fn named(view: &ConnectionView, theme: &Theme) -> gpui::Stateful<Div> {
     goes(&Going::of(view), &view.name, theme)
+}
+
+/// The name of a connection that the list cannot show, as a question tells it.
+fn unread(name: &str) -> String {
+    tr!("{name} (cannot be read now)", name = name)
 }
 
 /// A connection that a question names, as it is called there, with its project and tag.

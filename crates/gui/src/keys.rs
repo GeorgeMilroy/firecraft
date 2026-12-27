@@ -5,8 +5,8 @@ use std::cell::Cell;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ElementId, IntoElement, KeyBinding, KeyContext, KeyDownEvent, Modifiers,
-    Window, actions, div,
+    AnyElement, App, ElementId, FocusHandle, Global, IntoElement, KeyBinding, KeyContext,
+    KeyDownEvent, Modifiers, Window, actions, div,
 };
 
 use firecraft_i18n::tr;
@@ -19,6 +19,24 @@ actions!(firecraft, [FocusNext, FocusPrevious]);
 thread_local! {
     /// Whether the keyboard is a Mac's. The interface lives on one thread.
     static MAC: Cell<bool> = const { Cell::new(cfg!(target_os = "macos")) };
+}
+
+/// What Tab or Shift+Tab moved the focus to last, until it was asked for.
+#[derive(Default)]
+struct Reached(Option<FocusHandle>);
+
+impl Global for Reached {}
+
+/// Remembers that Tab or Shift+Tab moved the focus to where it is now.
+pub(crate) fn reached(window: &Window, cx: &mut App) {
+    let now = window.focused(cx);
+    cx.set_global(Reached(now));
+}
+
+/// Whether it was Tab or Shift+Tab that brought the focus to `focus`, and not a dialog that gave
+/// it back or a window that came to the front again. True once.
+pub(crate) fn was_reached(focus: &FocusHandle, cx: &mut App) -> bool {
+    cx.default_global::<Reached>().0.take().as_ref() == Some(focus)
 }
 
 /// Whether shortcuts are those of a Mac: Cmd where another system has Ctrl. In a browser this is
@@ -207,10 +225,12 @@ impl RenderOnce for Root {
             .on_action(|_: &FocusNext, window, cx| {
                 tooltip::focus_moves(cx);
                 window.focus_next(cx);
+                reached(window, cx);
             })
             .on_action(|_: &FocusPrevious, window, cx| {
                 tooltip::focus_moves(cx);
                 window.focus_prev(cx);
+                reached(window, cx);
             })
             .child(self.content)
     }

@@ -582,3 +582,23 @@ fn a_masked_field_gives_its_text_up_as_a_secret_and_takes_a_whole_key() {
     assert_eq!(value(&mut stage), "");
     assert_eq!(events(&mut stage).last(), Some(&Event::TooLong));
 }
+
+/// Tab takes the whole text, so that what is typed replaces it. A window that comes to the front
+/// again does not: the user types on where he was.
+#[test]
+fn what_is_typed_on_after_another_window_replaces_nothing() {
+    covers!(UI: "UX-121");
+    let mut stage = form(|field| field.text("users"));
+    stage.enter("orders");
+    assert_eq!(value(&mut stage), "orders", "Tab takes the whole text");
+    stage.go_away_and_back();
+    stage.enter("/ada");
+    assert_eq!(value(&mut stage), "orders/ada");
+    // Asked for anew, as by a shortcut, it is taken whole again.
+    stage.change(|_, window, cx| window.blur(cx));
+    stage.change(|form, window, cx| {
+        form.field.update(cx, |field, cx| field.focus(window, cx));
+    });
+    stage.enter("teams");
+    assert_eq!(value(&mut stage), "teams");
+}

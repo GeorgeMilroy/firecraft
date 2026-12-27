@@ -156,8 +156,7 @@ fn a_number_that_does_not_fit_stays_with_its_reason_and_is_not_saved() {
     assert_says(&mut stage, "Enter a port from 1 to 65535.");
     assert_eq!(rig.setting("behavior.emulator_ui_port"), 4_000);
     fill(&rig, &mut stage, "Emulator UI port", "4001");
-    // It is applied when the field is left too, which only the window in front hears of.
-    stage.change(|_, window, _| window.activate_window());
+    // It is applied when the field is left too.
     rig.press(&mut stage, "tab");
     assert!(!says(&mut stage, "Enter a port from 1 to 65535."));
     assert_eq!(rig.setting("behavior.emulator_ui_port"), 4_001);

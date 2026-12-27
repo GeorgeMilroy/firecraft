@@ -15,6 +15,7 @@ mod code;
 mod places;
 mod rows;
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use firecraft_i18n::tr;
@@ -300,6 +301,8 @@ pub struct TextField {
     /// All of the row of the caret was in view in the last frame.
     caret_seen: bool,
     dragging: bool,
+    /// It had the focus before, and nobody asked for it anew.
+    was_in: Cell<bool>,
     _focus: [Subscription; 2],
 }
 
@@ -317,7 +320,15 @@ impl TextField {
         let focus = cx.focus_handle().tab_stop(true);
         let subscriptions = [
             cx.on_focus(&focus, window, |this, window, cx| {
-                if window.last_input_was_keyboard() && !this.dragging && this.code.is_none() {
+                // A dialog that gives the focus back, and a window that comes to the front again,
+                // leave the caret where the user had it: what is typed on replaces nothing.
+                let is_new = !this.was_in.replace(true);
+                let goes_there = keys::was_reached(&this.focus, cx) || is_new;
+                if goes_there
+                    && window.last_input_was_keyboard()
+                    && !this.dragging
+                    && this.code.is_none()
+                {
                     this.selected = 0..this.text.len();
                     this.reversed = false;
                     cx.notify();
@@ -362,6 +373,7 @@ impl TextField {
             shows_caret: false,
             caret_seen: false,
             dragging: false,
+            was_in: Cell::new(false),
             _focus: subscriptions,
         }
     }
@@ -566,6 +578,7 @@ impl TextField {
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.was_in.set(false);
         window.focus(&self.focus, cx);
     }
 

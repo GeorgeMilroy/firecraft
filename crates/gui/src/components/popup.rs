@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::{App, Div, FocusHandle, Pixels, Window, div, px};
 
 use super::tooltip;
+use crate::keys;
 use crate::theme::Theme;
 
 /// The editor of a cell, which a dialog opens over.
@@ -98,6 +99,7 @@ pub(crate) fn walk(focus: &FocusHandle, forward: bool, window: &mut Window, cx: 
             .as_ref()
             .is_some_and(|now| now != focus && focus.contains(now, window));
         if inside {
+            keys::reached(window, cx);
             return;
         }
         if now == start || now.is_none() {

@@ -186,6 +186,9 @@ impl Setup {
             window,
             frames,
         };
+        // The window that a user works in. In another one the toolkit tells nobody that the focus
+        // came or went.
+        stage.cx.update(|window, _| window.activate_window());
         stage.cx.simulate_accessibility_activation();
         stage.settle();
         stage
@@ -235,6 +238,14 @@ impl<V: Render + 'static> Stage<V> {
     pub fn settle(&mut self) {
         self.cx.update(|window, _| window.refresh());
         self.cx.run_until_parked();
+    }
+
+    /// Goes to another window and comes back to this one.
+    pub fn go_away_and_back(&mut self) {
+        self.cx.deactivate_window();
+        self.settle();
+        self.cx.update(|window, _| window.activate_window());
+        self.settle();
     }
 
     /// Moves the clock on.

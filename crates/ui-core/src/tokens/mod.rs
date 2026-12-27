@@ -277,6 +277,10 @@ pub mod shell {
     pub const SIDE_MAX_SHARE: f32 = 0.4;
     /// The widest the details of a document may be dragged, as a share of their pane.
     pub const INSPECTOR_MAX_SHARE: f32 = 0.6;
+    /// How wide a panel of the panel view is until the user drags its edge, and the widest it can be
+    /// dragged (UX-214).
+    pub const PANEL: f32 = 260.0;
+    pub const PANEL_MAX: f32 = 640.0;
     /// The widest a column of reading text and settings grows in the workspace.
     pub const COLUMN: f32 = 720.0;
     /// How much of a commit hash About shows.

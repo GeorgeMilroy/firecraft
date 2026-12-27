@@ -511,6 +511,12 @@ impl Below {
         })
     }
 
+    /// Whether what would be read below `path` waits for the answer to a question.
+    pub(super) fn waits(&self, path: &str) -> bool {
+        let branch = self.branches.get(path);
+        branch.is_some_and(|branch| branch.asks.is_some())
+    }
+
     /// How many are listed directly below `path`.
     pub(super) fn len(&self, path: &str) -> usize {
         self.branches.get(path).map_or(0, Branch::len)

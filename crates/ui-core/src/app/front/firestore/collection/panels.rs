@@ -392,6 +392,8 @@ pub struct Panel {
     pub read: bool,
     /// What stands after the items.
     pub ending: Option<Tail>,
+    /// Whether that waits for the answer to a question before a large read.
+    pub waits: bool,
 }
 
 /// All panels, from the collection on.
@@ -554,6 +556,11 @@ impl Collection {
             Some(path) => self.below.standing(path),
             None => (true, None, 0),
         };
+        let waits = match of.asked().and_then(Spot::path) {
+            _ if level == 0 => self.asks.is_some(),
+            Some(path) => self.below.waits(path),
+            None => false,
+        };
         Panel {
             chosen: self.panels.path.chosen(level).cloned(),
             view: self.panels.path.view(level),
@@ -565,6 +572,7 @@ impl Collection {
             unread,
             read,
             ending,
+            waits,
         }
     }
 
@@ -651,6 +659,13 @@ impl Collection {
             let (read, ending, _) = self.below.standing(path);
             !read && ending.is_none()
         })
+    }
+
+    /// The panel in use. What was read since can have ended the path before it: what is shown says
+    /// which it is then.
+    #[must_use]
+    pub fn focused_panel(&self) -> usize {
+        self.panels.path.focus
     }
 
     /// Gives the panel at `level` the focus, or the last where there are not so many.

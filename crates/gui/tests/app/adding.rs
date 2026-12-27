@@ -470,6 +470,25 @@ fn a_project_named_before_its_key_is_the_one_that_is_added() {
 }
 
 #[test]
+fn a_project_that_cannot_be_one_is_told_where_it_is_typed() {
+    covers!(UI: "CON-100");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Use a service account key");
+    let field = |stage: &mut Stage<AppView>| stage.node("TextInput", "Project ID");
+    assert!(field(&mut stage).description.contains("opens for this"));
+    paste(&rig, &mut stage, "Project ID", "my project");
+    let refused = field(&mut stage).description;
+    assert!(refused.contains("This is not a project ID"), "{refused}");
+    assert!(!refused.contains("opens for this project"), "{refused}");
+    stage.press("ctrl-a");
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    let taken = field(&mut stage).description;
+    assert!(taken.contains("opens for this project"), "{taken}");
+    assert!(!taken.contains("not a project ID"), "{taken}");
+}
+
+#[test]
 fn a_key_of_another_account_replaces_only_after_a_question() {
     covers!(UI: "CON-101", "CON-012");
     let rig = Rig::open();

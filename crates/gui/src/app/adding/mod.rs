@@ -18,7 +18,7 @@ use firecraft_ports::PlatformKind;
 use firecraft_ui_core::app::add::google::shown_address;
 use firecraft_ui_core::app::add::methods::{self, Method};
 use firecraft_ui_core::app::add::{
-    KEY_FILE_LIMIT, principal_shown, service_accounts_page, words as said,
+    KEY_FILE_LIMIT, no_page_for, principal_shown, service_accounts_page, words as said,
 };
 use firecraft_ui_core::app::capability::safer_choice;
 use firecraft_ui_core::app::connections;
@@ -549,6 +549,7 @@ impl AppView {
                         (None, Use::Disabled(reason.into()))
                     }
                 }
+                (Field::Project, Page::Key) => (no_page_for(wanted), Use::Ready),
                 _ => (None, Use::Ready),
             };
             input.shown.update(cx, |field, cx| {

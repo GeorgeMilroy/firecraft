@@ -24,16 +24,30 @@ use crate::{web_page, wire};
 const SERVICE_ACCOUNTS_PAGE: &str =
     web_page!("https://console.cloud.google.com/iam-admin/serviceaccounts");
 
+/// `project` as it may stand in an address, or `None` when it cannot be an ID.
+fn in_address(project: &str) -> Option<&str> {
+    let project = project.trim();
+    let fits = !project.is_empty()
+        && project.len() <= PROJECT_IN_ADDRESS
+        && project.bytes().all(|byte| byte.is_ascii_graphic());
+    fits.then_some(project)
+}
+
+/// Why the page of the keys does not open for `typed`; `None` when it does, or nothing is typed.
+#[must_use]
+pub fn no_page_for(typed: &str) -> Option<String> {
+    let refused = !typed.trim().is_empty() && in_address(typed).is_none();
+    refused.then(|| {
+        tr!("This is not a project ID, so the page opens without one and asks for the project.")
+    })
+}
+
 /// The page where the keys of `project` are created, or the one that asks for the project when
 /// none is named, or none that may stand in an address (CON-100, SEC-011). That the console takes
 /// the project from the parameter is inferred (KC-184): where it does not, it asks for it.
 #[must_use]
 pub fn service_accounts_page(project: Option<&str>) -> String {
-    let named = project.map(str::trim).filter(|project| {
-        !project.is_empty()
-            && project.len() <= PROJECT_IN_ADDRESS
-            && project.bytes().all(|byte| byte.is_ascii_graphic())
-    });
+    let named = project.and_then(in_address);
     match (named, Url::parse(SERVICE_ACCOUNTS_PAGE)) {
         (Some(project), Ok(mut page)) => {
             page.query_pairs_mut()
@@ -140,7 +154,7 @@ mod tests {
     use firecraft_ports::Url;
     use firecraft_testkit::covers;
 
-    use super::{SERVICE_ACCOUNTS_PAGE, service_accounts_page};
+    use super::{SERVICE_ACCOUNTS_PAGE, no_page_for, service_accounts_page};
 
     #[test]
     fn the_page_of_keys_takes_a_named_project_as_one_encoded_value() {
@@ -180,7 +194,10 @@ mod tests {
             long.as_str(),
         ] {
             assert_eq!(of(project), general, "{project:?}");
+            // That the page opens without it is said, unless nothing is typed.
+            assert_eq!(no_page_for(project).is_some(), !project.trim().is_empty());
         }
+        assert_eq!(no_page_for(" demo-project "), None);
         assert_ne!(of(&"a".repeat(128)), general);
     }
 }

@@ -1496,6 +1496,31 @@ mod a_change {
     }
 
     #[test]
+    fn says_in_every_question_of_a_deletion_what_it_leaves_out() {
+        covers!("SEC-052");
+        for left_out in [0, 2] {
+            let mut rig = Rig::with_users(1);
+            let tab = rig.open("users");
+            let spot = rig.root().at("users/u0000");
+            let says = |rig: &Rig| {
+                let lines = rig.question().lines.join(" ");
+                lines.contains("2 selected paths have no document")
+            };
+            rig.other_writes("users/u0000", json!({"n": {"stringValue": "newer"}}));
+            rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, left_out));
+            assert_eq!(says(&rig), left_out > 0);
+            // It changes twice: each version is asked about.
+            for value in ["newest", "last"] {
+                rig.answer_sheet(Answer::Yes);
+                assert!(matches!(rig.sheet(), Some(Sheet::Differs(_))));
+                rig.answer_sheet(Answer::Yes);
+                assert_eq!(says(&rig), left_out > 0, "{value}");
+                rig.other_writes("users/u0000", json!({"n": {"stringValue": value}}));
+            }
+        }
+    }
+
+    #[test]
     fn deletes_the_selected_documents_together_or_none() {
         covers!("SEC-052");
         let mut rig = Rig::with_users(4);

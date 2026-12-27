@@ -583,6 +583,8 @@ pub struct Differs {
     tab: Option<TabId>,
     /// The deletion is of everything that a result holds.
     all_of: Option<Everything>,
+    /// How many were selected besides at which there is no document: the next question says so too.
+    left_out: usize,
 }
 
 impl Differs {
@@ -2608,7 +2610,7 @@ impl Writing {
                     undoes: None,
                     decided: Vec::new(),
                     all: differs.all_of,
-                    left_out: 0,
+                    left_out: differs.left_out,
                     step: 0,
                 };
                 self.send(engine, change, Given::default());
@@ -3655,6 +3657,7 @@ impl Writing {
                 unsure,
                 tab: None,
                 all_of: None,
+                left_out: change.left_out,
             });
             self.open_sheet(sheet, false);
             return;
@@ -3677,6 +3680,7 @@ impl Writing {
                     undoes: None,
                     tab: change.tab,
                     all_of: None,
+                    left_out: change.left_out,
                 });
                 self.open_sheet(sheet, false);
             }
@@ -3734,6 +3738,7 @@ impl Writing {
                     undoes: None,
                     tab: change.tab,
                     all_of: change.all,
+                    left_out: change.left_out,
                 });
                 self.open_sheet(sheet, false);
             }

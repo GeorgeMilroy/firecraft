@@ -8,6 +8,7 @@ mod what_is_below_a_document {
 
     use super::super::super::collection::{Collection, DataView, Expansion, TreeDeed};
     use super::super::super::many::Among;
+    use super::super::super::versions::Version;
     use super::super::super::writing::{Answer, Landed, New, Now, WriteDeed};
     use super::super::super::{Asker, Reading};
     use super::super::{Mood, Rig, SECRET};
@@ -98,6 +99,20 @@ mod what_is_below_a_document {
             making.set_id(id.to_owned());
             self.answer_sheet(Answer::Yes);
             self.agree();
+        }
+
+        /// The document at `path` of `database` turns out to be `now`.
+        fn lands(&mut self, database: &str, path: &str, now: Now) {
+            let mut spot = self.root().at(path);
+            spot.database = database.to_owned();
+            let landed = Landed {
+                to: self.front.firestore.leads[&spot.connection].clone(),
+                this: DatabaseName::new("demo-project", database).unwrap(),
+                path: DocumentPath::from_text(path).unwrap(),
+                spot,
+                now,
+            };
+            self.front.firestore.land(landed);
         }
 
         /// The value `n` of the document at `steps`.
@@ -445,7 +460,7 @@ mod what_is_below_a_document {
         };
         let nine = Value::Integer(9);
         let _ = row.fields.insert(String::from("n"), nine);
-        let mut now = super::super::super::versions::Version::of_row(&row).unwrap();
+        let mut now = Version::of_row(&row).unwrap();
         now.updated = Timestamp::parse_rfc3339("2026-12-22T00:00:00Z").unwrap();
         let of = DocumentPath::from_text(spot.path().unwrap()).unwrap();
         let collection = rig.front.firestore.collection_mut(tab).unwrap();
@@ -544,18 +559,7 @@ mod what_is_below_a_document {
     #[test]
     fn is_read_again_where_a_page_on_its_way_can_hold_it_as_it_was() {
         covers!("FS-205");
-        let landed = |rig: &Rig, database: &str, now| {
-            let path = "users/ada/orders/o01";
-            let mut spot = rig.root().at(path);
-            spot.database = database.to_owned();
-            Landed {
-                to: rig.front.firestore.leads[&spot.connection].clone(),
-                this: DatabaseName::new("demo-project", database).unwrap(),
-                path: DocumentPath::from_text(path).unwrap(),
-                spot,
-                now,
-            }
-        };
+        let path = "users/ada/orders/o01";
         // In another database it is another document.
         for (database, is_this) in [("other", false), ("(default)", true)] {
             let (mut rig, tab) = ada(3);
@@ -563,15 +567,49 @@ mod what_is_below_a_document {
             rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
             rig.spawner.run_until_stalled();
             rig.forget();
-            let again = landed(&rig, database, Now::Read);
-            rig.front.firestore.land(again);
+            rig.lands(database, path, Now::Read);
             rig.settle();
             assert_eq!(rig.sent(), usize::from(is_this), "{database}");
             // Where that is refused, the tab says so.
-            let unread = landed(&rig, database, Now::Unread);
-            rig.front.firestore.land(unread);
+            rig.lands(database, path, Now::Unread);
             let says = rig.shows(tab).not_refreshed().is_some();
             assert_eq!(says, is_this, "{database}");
+        }
+    }
+
+    #[test]
+    fn is_as_it_is_by_then_when_it_is_asked_for_again_after_a_stop() {
+        covers!("FS-205", "FS-005");
+        let created = || Version {
+            fields: Default::default(),
+            created: None,
+            updated: Timestamp::parse_rfc3339("2026-12-22T00:00:00Z").unwrap(),
+        };
+        // Stopped by itself, and with the node that is closed while everything is expanded.
+        for expands in [false, true] {
+            let (mut rig, tab) = ada(3);
+            rig.load(tab, "0");
+            let deed = if expands {
+                TreeDeed::ExpandAll(node("0/orders"), 100)
+            } else {
+                TreeDeed::Load(node("0/orders"))
+            };
+            rig.ask(Reading::Tree(tab, deed));
+            rig.spawner.run_until_stalled();
+            // The page that is on its way has not brought it when it is stopped.
+            rig.lands("(default)", "users/ada/orders/o99", Now::Is(created()));
+            assert_eq!(rig.listed_at(tab, "0/orders"), "loading");
+            let collection = rig.front.firestore.collection_mut(tab).unwrap();
+            if expands {
+                collection.collapse_all(&node("0/orders"));
+            } else {
+                assert!(collection.stop_below());
+            }
+            assert_eq!(rig.listed_at(tab, "0/orders"), "not loaded");
+            let gone = Now::Gone(Some(created().updated));
+            rig.lands("(default)", "users/ada/orders/o99", gone);
+            rig.load(tab, "0/orders");
+            assert_eq!(rig.listed_at(tab, "0/orders"), "o00 o01 o02");
         }
     }
 

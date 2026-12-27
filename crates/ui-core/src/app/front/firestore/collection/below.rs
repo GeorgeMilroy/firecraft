@@ -611,6 +611,9 @@ impl Below {
         if let Some(branch) = self.branches.get_mut(path) {
             branch.running = None;
             branch.asks = None;
+            // They make good what that page would have brought. The one that is asked for next is
+            // read after them.
+            branch.patches.clear();
         }
     }
 

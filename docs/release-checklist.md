@@ -208,6 +208,9 @@ On macOS:
    answers clicks and keys at once.
 3. **Cmd+W** closes the window.
 
+The record of 2026-12-20 was made with the program before this one, whose window another toolkit
+drew. UX-007 needs a new record, made with the new program, before that ships.
+
 **Record:** each step that did not behave as written, with what happened instead.
 
 ### UX-368 · The window comes back where it was

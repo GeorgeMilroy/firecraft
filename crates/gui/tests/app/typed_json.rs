@@ -4,13 +4,14 @@
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
+use firecraft_ui_core::tokens::data::CHECK_PAUSE;
 use serde_json::json;
 
-use crate::editing::{beside, in_its_tab};
+use crate::editing::{beside, held, in_its_tab};
 use crate::firestore::{DEFAULT, stocked};
 use crate::pictures::pictures;
 use crate::rig::{Rig, window};
-use crate::say::{assert_says, enabled, says};
+use crate::say::{assert_says, enabled, has, says};
 
 const TEXT: &str = "Fields as Typed JSON";
 
@@ -199,6 +200,11 @@ fn the_address_at_the_caret_is_opened_after_the_question() {
     assert!(!enabled(&mut stage, "Open link…"));
 }
 
+/// Whether the text is marked as one that cannot be saved.
+fn is_invalid(stage: &mut Stage<AppView>) -> bool {
+    stage.node("MultilineTextInput", TEXT).invalid
+}
+
 /// The document of `count` booleans in its editor, with the caret behind the first brace.
 pub fn with_flags(rig: &Rig, count: usize) -> Stage<AppView> {
     let flags = vec![json!({"booleanValue": true}); count];
@@ -212,6 +218,81 @@ pub fn with_flags(rig: &Rig, count: usize) -> Stage<AppView> {
     stage.press("ctrl-home");
     stage.press("right");
     stage
+}
+
+/// A large text waits for a pause to be judged, and what is saved is what is typed by then. The
+/// clock of the window stands still between a key and what follows it.
+#[test]
+fn what_is_saved_of_a_large_text_is_what_is_typed_now() {
+    covers!(UI: "UX-112", "FS-086");
+    let rig = stocked();
+    let mut stage = with_flags(&rig, 150_000);
+    let asks = |stage: &mut Stage<AppView>| has(stage, "Dialog", "Save ada?");
+    let commits = |rig: &Rig| rig.network.commits();
+
+    // What was typed last is judged, though the pause is not over.
+    stage.enter("\"a\": 1,");
+    assert!(!is_invalid(&mut stage));
+    rig.press(&mut stage, "ctrl-s");
+    assert!(asks(&mut stage));
+    assert!(has(&mut stage, "ListItem", "Added: a"));
+    rig.press(&mut stage, "escape");
+
+    // The last verdict was that it can be saved, which is not so any more.
+    stage.enter("#");
+    assert!(!is_invalid(&mut stage), "it was judged with the key");
+    assert!(enabled(&mut stage, "Save…"));
+    rig.press(&mut stage, "ctrl-s");
+    assert!(!asks(&mut stage));
+    assert!(is_invalid(&mut stage), "nothing says why it is not saved");
+    assert!(!enabled(&mut stage, "Save…"));
+    stage.press("backspace");
+    assert!(enabled(&mut stage, "Save…"));
+    stage.enter("#");
+    stage.click_on("Button", "Save…");
+    rig.follow(&mut stage);
+    assert!(!asks(&mut stage) && is_invalid(&mut stage));
+
+    // The last verdict was that it cannot be, and it can.
+    let node = stage.node("MultilineTextInput", TEXT);
+    let [left, top, ..] = node.bounds.expect("it is drawn");
+    stage.click_at((left + 20.0, top + 12.0));
+    stage.press("end");
+    stage.press("backspace");
+    stage.press("backspace");
+    stage.press("backspace");
+    stage.enter("2,");
+    rig.press(&mut stage, "ctrl-s");
+    assert!(asks(&mut stage));
+    assert_eq!(commits(&rig), 0);
+    rig.click(&mut stage, "Button", "Save");
+    assert_eq!(commits(&rig), 1);
+    let sent = held(&rig, "users/ada").expect("it is there");
+    assert_eq!(sent["a"], json!({"integerValue": "2"}));
+}
+
+#[test]
+fn a_large_text_is_judged_after_a_pause_and_a_small_one_with_every_key() {
+    covers!(UI: "UX-112", "UX-365");
+    let rig = stocked();
+    let mut stage = with_flags(&rig, 150_000);
+    let half = CHECK_PAUSE.checked_div(2).expect("two is not zero");
+    stage.enter("#");
+    stage.advance(half);
+    stage.enter("#");
+    stage.advance(half);
+    assert!(!is_invalid(&mut stage), "each key begins the pause again");
+    // It is not saved all the same, and is not left without a question.
+    rig.click(&mut stage, "Button", "Discard…");
+    assert!(has(&mut stage, "AlertDialog", "Discard your changes?"));
+    rig.press(&mut stage, "escape");
+    stage.advance(CHECK_PAUSE);
+    assert!(is_invalid(&mut stage));
+
+    let rig = stocked();
+    let mut stage = with_flags(&rig, 10);
+    stage.enter("#");
+    assert!(is_invalid(&mut stage));
 }
 
 /// The caret stays in view wherever a key takes it, in a window that is 1,600 points high.

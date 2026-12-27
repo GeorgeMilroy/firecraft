@@ -158,13 +158,16 @@ fn not_all_saved(edit: &Edit) -> String {
     }
 }
 
-/// Why it cannot be saved now, as the button says it.
+/// Why it cannot be saved now, as the button says it. A large text that was typed since it was
+/// judged is judged when the button is pressed, and what is wrong is said then.
 fn not_saved(edit: &Edit, verdict: &Verdict) -> Option<String> {
     if edit.is_elsewhere() {
         return Some(tr!("The connection leads elsewhere now."));
     }
     closed(edit).or_else(|| {
-        if let Some(fault) = &verdict.fault {
+        if edit.is_stale() {
+            None
+        } else if let Some(fault) = &verdict.fault {
             Some(fault.said.clone())
         } else if verdict.edited.is_none() {
             Some(tr!("Nothing is changed."))
@@ -359,6 +362,9 @@ impl AppView {
         let edit = tab.and_then(|tab| self.edit_in(tab));
         if let Some(number) = edit.filter(|edit| edit.can_be_saved()).map(|it| it.number) {
             self.write(WriteDeed::Review(number), window, cx);
+        } else {
+            // What is typed was judged by this: its editor says what is wrong.
+            self.settle(window, cx);
         }
     }
 
@@ -631,7 +637,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = theme.colors;
-        let verdict = edit.verdict();
+        let verdict = edit.seen();
         let number = edit.number;
         let fields = self.editors.open.get(&number).map(|it| it.view.clone());
         let deed = |deed: WriteDeed, cx: &Context<Self>| -> Click {
@@ -692,7 +698,7 @@ impl AppView {
             .edited
             .as_ref()
             .map(|edited| in_numbers(&edited.diff))
-            .filter(|_| edit.is_open());
+            .filter(|_| edit.is_open() && changed);
         let state = count.unwrap_or_else(|| {
             if changed {
                 not_all_saved(edit)
@@ -823,7 +829,7 @@ impl AppView {
         if let Some(fault) = verdict
             .fault
             .as_ref()
-            .filter(|_| edit.is_open() && form == Form::Fields)
+            .filter(|_| edit.is_open() && form == Form::Fields && !edit.is_stale())
         {
             let said = tr!(
                 "It cannot be saved yet. {reason}",

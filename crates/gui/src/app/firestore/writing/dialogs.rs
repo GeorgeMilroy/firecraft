@@ -1244,10 +1244,15 @@ impl AppView {
         let view = &cx.entity().downgrade();
         let number = making.number;
         let typed = match &making.holds {
-            Holds::Typed(drafts) => Some(drafts.borrow().verdict().clone()),
+            Holds::Typed(drafts) => {
+                let drafts = drafts.borrow();
+                Some((drafts.seen(), drafts.is_stale()))
+            }
             Holds::CopyOf(_) => None,
         };
-        let fault = typed.as_ref().and_then(|verdict| verdict.fault.clone());
+        // A large text that was typed since it was judged is judged when the button is pressed.
+        let judged = typed.as_ref().filter(|(_, stale)| !stale);
+        let fault = judged.and_then(|(verdict, _)| verdict.fault.clone());
         let label = if typed.is_some() {
             tr!("Create")
         } else {

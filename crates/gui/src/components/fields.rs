@@ -22,10 +22,11 @@ use firecraft_ui_core::data_views::json::{Markers, max_text_bytes, value_text};
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::dates::size;
 use firecraft_ui_core::status::Status;
+use firecraft_ui_core::tokens::data::CHECK_PAUSE;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Role,
-    ScrollHandle, SharedString, Subscription, Window, div, px,
+    ScrollHandle, SharedString, Subscription, Task, Window, div, px,
 };
 
 pub use self::typed::Showing;
@@ -98,6 +99,8 @@ pub struct FieldsEditor {
     wanted: Option<Row>,
     column: Entity<Column<Row>>,
     scroll: ScrollHandle,
+    /// The check of a large text that waits until nothing more is typed.
+    later: Option<Task<()>>,
     _json: Subscription,
 }
 
@@ -226,10 +229,11 @@ impl FieldsEditor {
             field::Event::Changed => {
                 let text = json.read(cx).value().to_owned();
                 this.drafts.borrow_mut().set_text(text);
-                this.judge_json(cx);
-                this.renew_hints(cx);
-                cx.emit(Event::Changed);
-                cx.notify();
+                if this.drafts.borrow().is_stale() {
+                    this.judge_later(cx);
+                } else {
+                    this.judged(cx);
+                }
             }
             field::Event::TooLong => json.update(cx, |json, cx| {
                 let said = tr!(
@@ -255,16 +259,42 @@ impl FieldsEditor {
             wanted: None,
             column: cx.new(|_| Column::default()),
             scroll: ScrollHandle::new(),
+            later: None,
             _json: typed,
         };
         editor.judge_json(cx);
         editor
     }
 
+    /// What is typed was judged: that is shown, and what its values say.
+    fn judged(&mut self, cx: &mut Context<Self>) {
+        self.later = None;
+        self.judge_json(cx);
+        self.renew_hints(cx);
+        cx.emit(Event::Changed);
+        cx.notify();
+    }
+
+    /// A large text is judged when nothing more is typed for a moment, or sooner when something
+    /// depends on it.
+    fn judge_later(&mut self, cx: &mut Context<Self>) {
+        self.later = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CHECK_PAUSE).await;
+            // The editor may be gone by then, and what was typed is judged when it is asked for.
+            let _ = this.update(cx, Self::judged);
+        }));
+        cx.emit(Event::Changed);
+        cx.notify();
+    }
+
     /// Brings the controls in line with the drafts when those were changed elsewhere, and lets
     /// nothing be typed while there is a reason.
     pub fn sync(&mut self, closed: Option<String>, show: &Showing, cx: &mut Context<Self>) {
         self.show_as(show, cx);
+        // Something depended on what is typed, so that it was judged: what is wrong is said now.
+        if self.later.is_some() && !self.drafts.borrow().is_stale() {
+            self.judged(cx);
+        }
         let closed = closed.map(SharedString::from);
         if self.closed != closed {
             let usable = closed.clone().map_or(Use::Ready, Use::Disabled);
@@ -359,6 +389,7 @@ impl FieldsEditor {
         self.shape = shape;
         self.form = form;
         self.refused = None;
+        self.later = None;
         self.controls.clear();
         self.column.update(cx, |column, _| column.forget());
         if form == Form::Json && self.json.read(cx).value() != text {
@@ -373,7 +404,7 @@ impl FieldsEditor {
         if self.form != Form::Json {
             return;
         }
-        let verdict = self.drafts.borrow().verdict().clone();
+        let verdict = self.drafts.borrow().verdict();
         let fault = verdict.fault.as_ref();
         self.json.update(cx, |json, cx| {
             json.set_wrong(fault.and_then(|fault| fault.offset), cx);
@@ -1245,7 +1276,7 @@ impl FieldsEditor {
                     Some(action),
                     theme,
                 ));
-            } else if let Some(fault) = &drafts.verdict().fault
+            } else if let Some(fault) = &drafts.seen().fault
                 && value.is_some()
                 && fault.at.as_ref() == Some(&record_path(drafts.entries(), at))
             {

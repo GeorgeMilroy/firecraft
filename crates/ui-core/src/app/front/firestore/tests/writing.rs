@@ -786,6 +786,53 @@ mod a_change {
         );
     }
 
+    /// A large text is not judged with every key, and nothing is decided by an earlier verdict.
+    #[test]
+    fn a_large_text_is_judged_before_anything_is_decided_by_it() {
+        covers!("FS-086");
+        let (mut rig, tab, spot) = Rig::with_alice();
+        let edit = rig.edit(tab, &spot);
+        let drafts = rig.front.firestore.writing.edit(edit).unwrap().drafts();
+        let drafts = drafts.clone();
+        drafts.borrow_mut().switch(Form::Json).unwrap();
+        let flags = vec!["true"; 250_000].join(",");
+        let sound = format!("{{\"name\": \"Ali\", \"flags\": [{flags}]}}");
+        let types = |text: &str| {
+            drafts.borrow_mut().set_text(text.to_owned());
+            assert!(drafts.borrow().is_stale() && drafts.borrow().is_changed());
+        };
+
+        types(&sound);
+        assert!(drafts.borrow().seen().edited.is_none());
+        rig.write(WriteDeed::Review(edit));
+        assert!(matches!(rig.sheet(), Some(Sheet::Review(_))));
+        assert!(!drafts.borrow().is_stale());
+        rig.answer_sheet(Answer::No);
+        assert!(rig.sheet().is_none());
+
+        // The last verdict was that it can be saved.
+        types(&format!("{sound}#"));
+        assert!(drafts.borrow().seen().fault.is_none());
+        let is_sound = |rig: &Rig| {
+            rig.front
+                .firestore
+                .writing
+                .edit(edit)
+                .unwrap()
+                .can_be_saved()
+        };
+        assert!(!is_sound(&rig));
+        types(&sound);
+        types(&format!("{sound}#"));
+        rig.write(WriteDeed::Review(edit));
+        assert!(rig.sheet().is_none());
+        assert!(drafts.borrow().seen().fault.is_some());
+        // And now that it cannot.
+        types(&sound);
+        assert!(drafts.borrow_mut().switch(Form::Fields).is_ok());
+        assert_eq!(drafts.borrow().entries().len(), 2);
+    }
+
     #[test]
     fn as_typed_json_is_the_same_change() {
         covers!("FS-086");
@@ -819,7 +866,7 @@ mod a_change {
         drafts
             .borrow_mut()
             .set_text(written.replace("\"Alice\"", "\"Ali"));
-        let verdict = drafts.borrow().verdict().clone();
+        let verdict = drafts.borrow().verdict();
         assert!(verdict.fault.as_ref().unwrap().offset.is_some());
         // What cannot be read back is neither sent nor lost by going back to the fields.
         assert!(drafts.borrow_mut().switch(Form::Fields).is_err());

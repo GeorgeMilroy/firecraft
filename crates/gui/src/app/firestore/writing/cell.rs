@@ -479,7 +479,7 @@ impl AppView {
             .kind(Kind::Primary)
             .height(Height::Compact)
             .shortcut(keys::shown(shortcuts::SAVE));
-        let save = match super::not_saved(edit, &edit.verdict()) {
+        let save = match super::not_saved(edit, &edit.seen()) {
             Some(reason) => save.disabled(reason),
             None => save.on_click(cx.listener(|this, _, window, cx| this.save_cell(window, cx))),
         };

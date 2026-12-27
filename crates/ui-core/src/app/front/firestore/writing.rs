@@ -1787,7 +1787,7 @@ impl Writing {
         // What was typed would go with the document.
         if spots
             .iter()
-            .any(|spot| self.edit_at(spot).is_some_and(Edit::is_unsaved))
+            .any(|spot| self.edit_at(spot).is_some_and(Edit::would_be_lost))
         {
             self.say(
                 Status::Warning,
@@ -1882,7 +1882,7 @@ impl Writing {
                 "A change is under way in one of the documents. Try again once it has ended."
             ));
         }
-        let unsaved = |spot: &Spot| self.edit_at(spot).is_some_and(Edit::is_unsaved);
+        let unsaved = |spot: &Spot| self.edit_at(spot).is_some_and(Edit::would_be_lost);
         spots.iter().any(unsaved).then(|| {
             tr!("One of the documents has changes that are not saved. Save or discard them first.")
         })
@@ -2751,7 +2751,7 @@ impl Writing {
                 let call = match &making.holds {
                     Holds::CopyOf(of) => sending::duplicate(of, &making.id),
                     Holds::Typed(drafts) => {
-                        let verdict = drafts.borrow().verdict().clone();
+                        let verdict = drafts.borrow().verdict();
                         let Some(fields) =
                             verdict.fields.clone().filter(|_| verdict.fault.is_none())
                         else {

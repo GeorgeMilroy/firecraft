@@ -284,9 +284,22 @@ impl Edit {
         &self.opened
     }
 
+    /// What is typed now, judged.
     #[must_use]
     pub fn verdict(&self) -> Rc<Verdict> {
-        self.drafts.borrow().verdict().clone()
+        self.drafts.borrow().verdict()
+    }
+
+    /// The last verdict, to be drawn and never to decide by; see [`Self::is_stale`].
+    #[must_use]
+    pub fn seen(&self) -> Rc<Verdict> {
+        self.drafts.borrow().seen()
+    }
+
+    /// Whether a large text was typed since it was judged.
+    #[must_use]
+    pub fn is_stale(&self) -> bool {
+        self.drafts.borrow().is_stale()
     }
 
     #[must_use]
@@ -300,9 +313,16 @@ impl Edit {
         self.elsewhere.as_ref().or(self.problem.as_ref())
     }
 
-    /// Whether something would be lost with it.
+    /// Whether something would be lost with it. This is asked with every key: a large text that
+    /// was not judged yet counts when it is another one, whatever it means.
     #[must_use]
     pub fn is_unsaved(&self) -> bool {
+        !matches!(self.state, State::Open) || self.drafts.borrow().is_changed()
+    }
+
+    /// The same, asked when it is about to be lost: what is typed is judged first.
+    #[must_use]
+    pub fn would_be_lost(&self) -> bool {
         !matches!(self.state, State::Open) || self.verdict().changed
     }
 

@@ -1,8 +1,10 @@
 //! The fields of a document while they are typed: one draft for each value, or the whole as Typed
 //! JSON (UX-112, UX-113, FS-081 to FS-086). What is typed is judged at once, and says where it
-//! cannot be saved and how much of it differs from what was read.
+//! cannot be saved and how much of it differs from what was read. A large text is judged when the
+//! user pauses, or when something depends on what it is: [`Drafts::verdict`] is always of the text
+//! as it is now.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
@@ -17,6 +19,7 @@ use crate::data_views::editors::{
 };
 use crate::data_views::json::{EditContext, check, fields_text, rule_text};
 use crate::data_views::value::inert;
+use crate::tokens::data::LARGE_VALUE_BYTES;
 use crate::wire;
 
 /// How the fields are typed.
@@ -72,7 +75,9 @@ pub struct Drafts {
     changing: Option<Changing>,
     /// Counts the changes that were not typed, after which a view builds its controls anew.
     shape: u64,
-    verdict: Rc<Verdict>,
+    verdict: RefCell<Rc<Verdict>>,
+    /// The verdict is of an earlier text.
+    stale: Cell<bool>,
 }
 
 /// Counts only: all of it is the project's data (SEC-091).
@@ -81,7 +86,7 @@ impl std::fmt::Debug for Drafts {
         f.debug_struct(wire!("drafts"))
             .field(wire!("form"), &self.form)
             .field(wire!("fields"), &self.entries.len())
-            .field(wire!("changed"), &self.verdict.changed)
+            .field(wire!("changed"), &self.is_changed())
             .finish_non_exhaustive()
     }
 }
@@ -91,7 +96,7 @@ impl Drafts {
     #[must_use]
     pub fn of(base: Map, path: DocumentPath, this: DatabaseName, edition: Edition) -> Self {
         let held = entries(&base, &this);
-        let mut drafts = Self {
+        let drafts = Self {
             this,
             edition,
             path,
@@ -103,7 +108,8 @@ impl Drafts {
             base_text: String::new(),
             changing: None,
             shape: 0,
-            verdict: Rc::default(),
+            verdict: RefCell::default(),
+            stale: Cell::new(false),
         };
         drafts.judge();
         drafts
@@ -119,7 +125,7 @@ impl Drafts {
     ) -> Rc<Verdict> {
         let mut drafts = Self::of(base, path, this, edition);
         drafts.take(fields);
-        drafts.verdict
+        drafts.verdict()
     }
 
     /// Holds `fields`, as if they had been typed.
@@ -171,9 +177,37 @@ impl Drafts {
         self.changing.as_ref()
     }
 
+    /// What is typed now, judged. Whatever is decided by it asks for this one.
     #[must_use]
-    pub const fn verdict(&self) -> &Rc<Verdict> {
-        &self.verdict
+    pub fn verdict(&self) -> Rc<Verdict> {
+        if self.stale.get() {
+            self.judge();
+        }
+        self.seen()
+    }
+
+    /// The last verdict, which may be of an earlier text while [`Self::is_stale`]: to be drawn,
+    /// and never to decide by.
+    #[must_use]
+    pub fn seen(&self) -> Rc<Verdict> {
+        Rc::clone(&self.verdict.borrow())
+    }
+
+    /// Whether the text was typed since it was judged.
+    #[must_use]
+    pub const fn is_stale(&self) -> bool {
+        self.stale.get()
+    }
+
+    /// Whether something typed would be lost, without judging it: until a large text is judged,
+    /// any other text than the one that was read counts.
+    #[must_use]
+    pub fn is_changed(&self) -> bool {
+        if self.stale.get() {
+            self.text != self.base_text
+        } else {
+            self.verdict.borrow().changed
+        }
     }
 
     fn reshaped(&mut self) {
@@ -245,10 +279,15 @@ impl Drafts {
         }
     }
 
+    /// Takes over the text as it is typed. A large one is not judged with every key.
     pub fn set_text(&mut self, text: String) {
         if self.text != text {
             self.text = text;
-            self.judge();
+            if self.text.len() > LARGE_VALUE_BYTES {
+                self.stale.set(true);
+            } else {
+                self.judge();
+            }
         }
     }
 
@@ -261,8 +300,9 @@ impl Drafts {
         if form == self.form {
             return Ok(());
         }
-        let Some(fields) = self.verdict.fields.clone() else {
-            let said = self.verdict.fault.as_ref();
+        let verdict = self.verdict();
+        let Some(fields) = verdict.fields.clone() else {
+            let said = verdict.fault.as_ref();
             return Err(said.map(|fault| fault.said.clone()).unwrap_or_default());
         };
         match form {
@@ -327,7 +367,7 @@ impl Drafts {
         })
     }
 
-    fn judge(&mut self) {
+    fn judge(&self) {
         let mut verdict = match self.form {
             Form::Fields => self.judge_entries(),
             Form::Json => self.judge_text(),
@@ -341,7 +381,8 @@ impl Drafts {
         if verdict.fault.is_none() {
             verdict.changed = verdict.edited.is_some();
         }
-        self.verdict = Rc::new(verdict);
+        self.verdict.replace(Rc::new(verdict));
+        self.stale.set(false);
     }
 
     fn judge_entries(&self) -> Verdict {

@@ -206,7 +206,7 @@ impl Front {
     fn edits_of(&self, tabs: Option<&[TabId]>) -> Vec<u64> {
         let edits = self.firestore.writing.edits().iter();
         edits
-            .filter(|edit| tabs.is_none_or(|tabs| tabs.contains(&edit.tab)) && edit.is_unsaved())
+            .filter(|edit| tabs.is_none_or(|tabs| tabs.contains(&edit.tab)) && edit.would_be_lost())
             .map(|edit| edit.number)
             .collect()
     }
@@ -245,7 +245,7 @@ impl Front {
     fn would_lose(&self, given_up: &[u64]) -> bool {
         let writing = &self.firestore.writing;
         let mut edits = writing.edits().iter();
-        edits.any(|edit| edit.is_unsaved() && !edit.is_saving())
+        edits.any(|edit| edit.would_be_lost() && !edit.is_saving())
             || writing.is_making()
             || writing.under_way().iter().any(|it| !given_up.contains(it))
     }

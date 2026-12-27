@@ -11,12 +11,11 @@ pub mod secret;
 pub mod words;
 
 use firecraft_engine::commands::connections::PrincipalShown;
-use firecraft_engine::connections::view::Tag;
+use firecraft_engine::connections::view::{Tag, is_project_id};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_ports::{PlatformKind, Url};
 
-use crate::tokens::data::PROJECT_IN_ADDRESS;
 use crate::{web_page, wire};
 
 /// The console page where service accounts and their keys are created. Google's own pages give
@@ -24,13 +23,10 @@ use crate::{web_page, wire};
 const SERVICE_ACCOUNTS_PAGE: &str =
     web_page!("https://console.cloud.google.com/iam-admin/serviceaccounts");
 
-/// `project` as it may stand in an address, or `None` when it cannot be an ID.
+/// `project` as it may stand in an address, or `None` when the engine would refuse to add it.
 fn in_address(project: &str) -> Option<&str> {
     let project = project.trim();
-    let fits = !project.is_empty()
-        && project.len() <= PROJECT_IN_ADDRESS
-        && project.bytes().all(|byte| byte.is_ascii_graphic());
-    fits.then_some(project)
+    is_project_id(project).then_some(project)
 }
 
 /// Why the page of the keys does not open for `typed`; `None` when it does, or nothing is typed.
@@ -168,13 +164,7 @@ mod tests {
         );
         assert_eq!(of(" demo-project "), of("demo-project"));
         // Everything else of the address stays, and the value comes back as it was.
-        for project in [
-            "example.com:shop",
-            "a&b=c#d?e/../f",
-            "%26",
-            "a+b",
-            "@evil.example",
-        ] {
+        for project in ["example.com:shop", "p-123", "a"] {
             let page = Url::parse(&of(project)).unwrap();
             assert_eq!(page.host_str(), Some("console.cloud.google.com"));
             assert_eq!(page.path(), "/iam-admin/serviceaccounts");
@@ -182,7 +172,7 @@ mod tests {
             let pairs: Vec<_> = page.query_pairs().into_owned().collect();
             assert_eq!(pairs, [("project".to_owned(), project.to_owned())]);
         }
-        // What cannot be an ID is not sent anywhere.
+        // What the engine would not add is not sent anywhere.
         let long = "a".repeat(129);
         for project in [
             "",
@@ -191,6 +181,12 @@ mod tests {
             "a\nb",
             "pr\u{f6}ject",
             "a\u{202e}b",
+            "RV_UPPER",
+            "1demo",
+            "a&b=c#d?e/../f",
+            "%26",
+            "a+b",
+            "@evil.example",
             long.as_str(),
         ] {
             assert_eq!(of(project), general, "{project:?}");

@@ -647,6 +647,13 @@ pub(crate) fn parse_id(text: &str) -> Result<RecordId, firecraft_model::Error> {
     })
 }
 
+/// Whether `text` is a project ID by the rule that every command which adds a connection keeps, so
+/// that an interface says the same of what is typed before it is sent.
+#[must_use]
+pub fn is_project_id(text: &str) -> bool {
+    ProjectId::parse(text).is_ok()
+}
+
 // ----- the connection test ---------------------------------------------------------------------
 
 /// A service of the connection test (CON-002).

@@ -518,10 +518,12 @@ fn a_project_that_cannot_be_one_is_told_where_it_is_typed() {
     let mut stage = open(&rig, tall(), "Use a service account key");
     let field = |stage: &mut Stage<AppView>| stage.node("TextInput", "Project ID");
     assert!(field(&mut stage).description.contains("opens for this"));
-    paste(&rig, &mut stage, "Project ID", "my project");
-    let refused = field(&mut stage).description;
-    assert!(refused.contains("This is not a project ID"), "{refused}");
-    assert!(!refused.contains("opens for this project"), "{refused}");
+    for typed in ["my project", "RV_UPPER"] {
+        paste(&rig, &mut stage, "Project ID", typed);
+        let refused = field(&mut stage).description;
+        assert!(refused.contains("This is not a project ID"), "{refused}");
+        assert!(!refused.contains("opens for this project"), "{refused}");
+    }
     stage.press("ctrl-a");
     stage.enter(PROJECT);
     rig.settle(&mut stage);

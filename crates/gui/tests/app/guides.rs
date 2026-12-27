@@ -70,12 +70,14 @@ fn a_key_is_explained_with_its_page_and_with_what_is_safer() {
     assert_says(&mut stage, &page);
     open_all(&rig, &mut stage);
     assert_eq!(opened(&rig), [ACCOUNTS, &page]);
-    // What is typed is one value of the address, whatever it holds.
+    // What cannot be a project goes into no address.
     rig.click(&mut stage, "TextInput", "Project ID");
     stage.press("end");
     stage.enter("&x=1#y");
     rig.settle(&mut stage);
-    assert_says(&mut stage, &format!("{page}%26x%3D1%23y"));
+    assert!(!says(&mut stage, "?project="));
+    open_all(&rig, &mut stage);
+    assert_eq!(opened(&rig), [ACCOUNTS, &page, ACCOUNTS]);
     assert!(rig.network.sent().is_empty());
 }
 

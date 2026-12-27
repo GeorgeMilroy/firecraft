@@ -2295,6 +2295,16 @@ impl Collection {
         &self.selected
     }
 
+    /// How many of the selected rows that are shown are paths without a document.
+    #[must_use]
+    pub fn selected_missing(&self) -> usize {
+        let missing = self.shown.missing.iter();
+        let selected = missing.filter(|at| self.selected.contains(at));
+        selected
+            .filter(|at| self.shown.ordered.place_of(**at).is_some())
+            .count()
+    }
+
     /// Whether the selected rows were selected all at once, not picked.
     #[must_use]
     pub fn is_all_selected(&self) -> bool {

@@ -489,14 +489,25 @@ impl AppView {
                 let (count, loaded) = self.loaded_spots(tab);
                 offers.push(Offer::Line);
                 offers.extend(selected.filter(Meant::are_several).and_then(
-                    |Meant { all, among, .. }| {
-                        self.field_offer(tab, among, (all.len(), &all), Some(column), false)
+                    |Meant {
+                         all,
+                         among,
+                         left_out,
+                         ..
+                     }| {
+                        self.field_offer(
+                            tab,
+                            among,
+                            (all.len(), &all, left_out),
+                            Some(column),
+                            false,
+                        )
                     },
                 ));
                 offers.extend(self.field_offer(
                     tab,
                     Among::Loaded,
-                    (count, &loaded),
+                    (count, &loaded, 0),
                     Some(column),
                     false,
                 ));
@@ -694,6 +705,7 @@ impl AppView {
                 among: Among::Picked,
                 field: path.map(FieldPath::format).unwrap_or_default(),
                 spots: vec![spot.clone()],
+                left_out: 0,
             };
             vec![Action::Firestore(Reading::Write(WriteDeed::ChangeMany(
                 tab, wish,

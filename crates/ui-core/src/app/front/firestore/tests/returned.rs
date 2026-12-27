@@ -43,7 +43,7 @@ mod a_later_page {
 
         fn deletes(&mut self, tab: TabId, id: &str) {
             let spot = self.root().at(format!("users/{id}"));
-            self.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
+            self.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0));
             self.agree();
             assert!(self.held(&format!("users/{id}")).is_none(), "{id}");
         }

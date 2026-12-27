@@ -34,7 +34,7 @@ use super::drafts::{Drafts, Form, Shared};
 use super::edit::{Edit, Meanwhile, Planned, State};
 use super::is_emulator;
 use super::logged::{Found, Logged};
-use super::many::{Among, Doing, Many, Opened, Wish, too_many};
+use super::many::{Among, Doing, Many, Opened, Wish, left_out_words, too_many};
 use super::pasting::Pasted;
 use super::rows;
 use super::running::{Reader, Running, Step};
@@ -69,8 +69,9 @@ pub enum WriteDeed {
     /// Creates one at a place that the tab need not show.
     CreateNew(TabId, New),
     Duplicate(TabId, Spot),
-    /// Asks before the documents are deleted, each in the version that the tab shows.
-    Delete(TabId, Vec<Spot>, Among),
+    /// Asks before the documents are deleted, each in the version that the tab shows. The last is how
+    /// many were chosen besides at which there is no document.
+    Delete(TabId, Vec<Spot>, Among, usize),
     /// Shows what changing a field does to each of several documents, and asks.
     ChangeMany(TabId, Wish),
     /// Shows what pasted values do to the documents they fall on, and asks.
@@ -450,6 +451,8 @@ struct Change {
     decided: Vec<Both>,
     /// It is of everything that a result holds, not of what the user picked.
     all: Option<Everything>,
+    /// How many were chosen besides at which there is no document.
+    left_out: usize,
     /// The number of what it does among the changes of this session, once it is sent.
     step: u64,
 }
@@ -1436,8 +1439,8 @@ impl Writing {
                 Some(held) => self.make(engine, connections, tab, &spot, held, true),
                 None => self.say(Status::Warning, not_shown()),
             },
-            WriteDeed::Delete(tab, spots, _) => {
-                self.delete(engine, connections, tab, &spots, (all, held));
+            WriteDeed::Delete(tab, spots, _, left_out) => {
+                self.delete(engine, connections, tab, (&spots, left_out), (all, held));
             }
             WriteDeed::ChangeMany(tab, wish) => {
                 self.change_many(connections, tab, (&wish, None), (all, held));
@@ -1448,6 +1451,7 @@ impl Writing {
                     among: Among::Picked,
                     field: String::new(),
                     spots: pasted.spots.clone(),
+                    left_out: 0,
                 };
                 self.change_many(connections, tab, (&wish, Some(pasted)), (None, held));
             }
@@ -1768,7 +1772,7 @@ impl Writing {
         engine: &Reader,
         connections: &Connections,
         tab: TabId,
-        spots: &[Spot],
+        (spots, left_out): (&[Spot], usize),
         (all, held): (Option<Everything>, impl Fn(TabId, &Spot) -> Option<Held>),
     ) {
         let Some(first) = spots.first() else {
@@ -1822,6 +1826,7 @@ impl Writing {
             undoes: None,
             decided: Vec::new(),
             all,
+            left_out,
             step: 0,
         };
         self.send(engine, change, Given::default());
@@ -1976,6 +1981,7 @@ impl Writing {
             undoes: None,
             decided: Vec::new(),
             all: many.all.clone(),
+            left_out: many.without_document,
             step: 0,
         };
         self.send(engine, change, Given::default());
@@ -2309,6 +2315,7 @@ impl Writing {
             undoes: Some(done.clone()),
             decided,
             all: None,
+            left_out: 0,
             step: 0,
         };
         self.send(engine, change, Given::default());
@@ -2374,6 +2381,7 @@ impl Writing {
             undoes: None,
             decided: Vec::new(),
             all: None,
+            left_out: 0,
             step: 0,
         };
         let sent = planned.edited.fields.clone();
@@ -2600,6 +2608,7 @@ impl Writing {
                     undoes: None,
                     decided: Vec::new(),
                     all: differs.all_of,
+                    left_out: 0,
                     step: 0,
                 };
                 self.send(engine, change, Given::default());
@@ -2670,6 +2679,7 @@ impl Writing {
             undoes: None,
             decided: Vec::new(),
             all: None,
+            left_out: 0,
             step: 0,
         };
         self.send_edit(engine, number, change, mine, on);
@@ -2777,6 +2787,7 @@ impl Writing {
                     undoes: None,
                     decided: Vec::new(),
                     all: None,
+                    left_out: 0,
                     step: 0,
                 }
             }
@@ -3928,7 +3939,7 @@ impl Writing {
             Call::Delete(_) | Call::DeleteSelected(_) => What::Delete,
             Call::Undo(_) => What::Back(change.way().unwrap_or(Way::Undo)),
         };
-        let mut lines = Vec::new();
+        let mut lines = Vec::from_iter(left_out_words(change.left_out));
         if let Call::UpdateMany(params, _) = &change.call {
             lines.extend(params.change.as_ref().map(field_words));
             if doing_of(params) == Doing::Paste {

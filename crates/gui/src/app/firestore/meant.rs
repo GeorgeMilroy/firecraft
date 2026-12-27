@@ -26,6 +26,8 @@ pub(super) struct Meant {
     /// All of them, in the order they are shown.
     pub all: Vec<Spot>,
     pub among: Among,
+    /// How many are selected besides at which there is no document: what changes these says so.
+    pub left_out: usize,
     /// They are of a selection of items under different parents (UX-218): what is offered says that
     /// it is for each of them.
     pub across: Option<Across>,
@@ -48,6 +50,7 @@ impl Meant {
             one: Some(spot.clone()),
             all: vec![spot],
             among: Among::Picked,
+            left_out: 0,
             across: None,
         }
     }
@@ -83,19 +86,20 @@ impl AppView {
         let pane = self.pane(tab)?;
         let held = pane.held(way)?;
         let of_menu = row.is_some();
-        let (row, is_in, all_at_once, selected) = match pane.surface(way)? {
-            Surface::Cards(cards) => (row.or(cards.read(cx).pointed()), true, false, Vec::new()),
+        let (row, is_in, all_at_once, selected, left_out) = match pane.surface(way)? {
+            Surface::Cards(cards) => (row.or(cards.read(cx).pointed()), true, false, Vec::new(), 0),
             Surface::Grid(table) => {
                 let table = table.read(cx);
                 let row = row.or(table.pointed());
-                let selected = if way == Way::Table {
-                    self.selected_spots(tab)
+                let (selected, left_out) = if way == Way::Table {
+                    (self.selected_spots(tab), collection.selected_missing())
                 } else {
                     let documents = held.documents_among(table.selected()).into_iter();
-                    documents.map(|row| collection.spot_of_row(row)).collect()
+                    let selected = documents.map(|row| collection.spot_of_row(row));
+                    (selected.collect(), held.missing_among(table.selected()))
                 };
                 let is_in = row.is_none_or(|row| table.is_selected(row));
-                (row, is_in, table.is_all_selected(), selected)
+                (row, is_in, table.is_all_selected(), selected, left_out)
             }
         };
         let pointed = row
@@ -109,6 +113,7 @@ impl AppView {
                 one: None,
                 across: Some(across),
                 all: selected,
+                left_out,
                 among: if all_at_once {
                     Among::AllSelected
                 } else {
@@ -116,10 +121,10 @@ impl AppView {
                 },
             });
         }
-        let (all, all_at_once) = if !selected.is_empty() && (is_in || several) {
-            (selected, all_at_once)
+        let (all, all_at_once, left_out) = if !selected.is_empty() && (is_in || several) {
+            (selected, all_at_once, left_out)
         } else {
-            (vec![pointed.clone()?], all_at_once && is_in)
+            (vec![pointed.clone()?], all_at_once && is_in, 0)
         };
         // Those that were selected all at once stand for everything (SEC-061). Cards show the rows
         // of the table without what is selected there.
@@ -140,6 +145,7 @@ impl AppView {
             one,
             all,
             among,
+            left_out,
             across: None,
         })
     }

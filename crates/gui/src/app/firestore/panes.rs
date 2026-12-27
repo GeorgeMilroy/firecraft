@@ -166,6 +166,16 @@ impl Held {
             Self::Lines(lines) => lines.documents_among(rows),
         }
     }
+
+    /// How many of `rows` of a tree are documents that are not there: a text has none of them.
+    pub(super) fn missing_among(&self, rows: &BTreeSet<usize>) -> usize {
+        let Self::Nodes(nodes) = self else {
+            return 0;
+        };
+        let documents = rows.iter().filter_map(|row| nodes.document(*row));
+        let gone = documents.filter(|document| document.itself && !document.there);
+        gone.count()
+    }
 }
 
 /// What is selected in a tree or a text and folded away: it is selected again where it is

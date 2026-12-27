@@ -970,7 +970,11 @@ impl AppView {
             return self.across_offers(tab, &meant, across);
         }
         let Meant {
-            one, all, among, ..
+            one,
+            all,
+            among,
+            left_out,
+            ..
         } = meant;
         let Some(first) = all.first() else {
             return Vec::new();
@@ -1023,7 +1027,7 @@ impl AppView {
         }
         let count = all.len();
         if several {
-            offers.extend(self.field_offer(tab, among, (count, &all), None, false));
+            offers.extend(self.field_offer(tab, among, (count, &all, left_out), None, false));
         }
         let delete = if several {
             tr!(
@@ -1047,7 +1051,9 @@ impl AppView {
             Deed::new(
                 delete,
                 Some(Icon::Trash),
-                vec![read(Reading::Write(WriteDeed::Delete(tab, all, among)))],
+                vec![read(Reading::Write(WriteDeed::Delete(
+                    tab, all, among, left_out,
+                )))],
             )
             .doing(Does::Delete)
             .away(away)
@@ -1063,7 +1069,12 @@ impl AppView {
     /// The same for documents of different collections, selected in the tree (UX-218): each entry
     /// says that it is for each of their paths, and what one of them alone could do is not here.
     fn across_offers(&self, tab: TabId, meant: &Meant, across: Across) -> Vec<Offer> {
-        let Meant { all, among, .. } = meant;
+        let Meant {
+            all,
+            among,
+            left_out,
+            ..
+        } = meant;
         // Those that are not there are none of what is reached.
         let refused = if !across.documents {
             Some(tr!(
@@ -1100,13 +1111,13 @@ impl AppView {
             .collection(tab)
             .filter(|_| among.is_everything())
             .and_then(Collection::why_not_all);
-        let deed = WriteDeed::Delete(tab, all.clone(), *among);
+        let deed = WriteDeed::Delete(tab, all.clone(), *among, *left_out);
         let delete = delete(vec![read(Reading::Write(deed))])
             .unless(self.why_not_written(first))
             .unless(busy.then(|| tr!("A change of them is under way.")))
             .unless(not_all)
             .unless(too_many(count));
-        let fields = self.field_offer(tab, *among, (count, all), None, true);
+        let fields = self.field_offer(tab, *among, (count, all, *left_out), None, true);
         fields.into_iter().chain([delete.into()]).collect()
     }
 
@@ -1173,7 +1184,7 @@ impl AppView {
                 offers.extend(self.edit_file_offers(edit.number));
             }
             let (count, loaded) = self.loaded_spots(tab);
-            offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded), None, false));
+            offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded, 0), None, false));
             let creates = state.collection(tab).is_some_and(|it| !it.is_group());
             if creates && spot.kind() == SpotKind::Collection {
                 offers.push(self.create_offer(tab, &spot).into());

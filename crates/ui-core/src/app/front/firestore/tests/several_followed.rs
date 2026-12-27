@@ -106,7 +106,7 @@ mod a_result {
             .map(|id| rig.root().at(format!("orders/{id}")))
             .to_vec();
         let there = rig.open("orders");
-        rig.write(WriteDeed::Delete(there, gone.clone(), Among::Picked));
+        rig.write(WriteDeed::Delete(there, gone.clone(), Among::Picked, 0));
         rig.answer_sheet(Answer::Yes);
         rig.act(Action::ShowTab(result));
         assert!(rig.held("orders/a0002").is_none());
@@ -147,7 +147,7 @@ mod a_result {
         };
         let first = rig.root().at("orders/a0000");
         let there = rig.open("orders");
-        rig.write(WriteDeed::Delete(there, vec![first], Among::Picked));
+        rig.write(WriteDeed::Delete(there, vec![first], Among::Picked, 0));
         rig.answer_sheet(Answer::Yes);
         rig.act(Action::ShowTab(result));
         assert_eq!(rig.result().marks().deleted, 1);
@@ -598,7 +598,7 @@ mod a_result {
         let there = rig.front();
         assert_ne!(there, tab);
         let gone = vec![rig.root().at(path)];
-        rig.write(WriteDeed::Delete(there, gone, Among::Picked));
+        rig.write(WriteDeed::Delete(there, gone, Among::Picked, 0));
         let asked = rig.question().number;
         rig.ask(Reading::Refresh(tab));
         rig.spawner.run_until_stalled();

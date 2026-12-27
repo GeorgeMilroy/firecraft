@@ -23,6 +23,8 @@ use crate::shell::{is_sound, is_walked, windows};
 
 const ACROSS: &str = "Select across parents";
 
+const ONE_LEFT_OUT: &str = "1 selected path has no document and is left out.";
+
 /// The tree of the users with everything below `ada`.
 fn expanded(rig: &Rig) -> Stage<AppView> {
     let mut stage = tree(rig);
@@ -39,6 +41,12 @@ fn add(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     };
     stage.click_with(cell.middle(), MouseButton::Left, held);
     rig.settle(stage);
+}
+
+fn add_all(rig: &Rig, stage: &mut Stage<AppView>, names: &[&str]) {
+    for name in names {
+        add(rig, stage, name);
+    }
 }
 
 fn selected(stage: &mut Stage<AppView>) -> Vec<String> {
@@ -239,6 +247,7 @@ fn a_document_that_is_not_there_any_more_is_left_out() {
         "Delete document at each of 2 selected paths…",
     );
     assert_says(&mut stage, "It applies to each of the 2 selected paths");
+    assert_says(&mut stage, ONE_LEFT_OUT);
     assert_says(&mut stage, "users/ada/orders/o-03");
     assert!(!says(&mut stage, "users/ada/orders/o-02"));
     stage.enter(PROJECT);
@@ -246,6 +255,60 @@ fn a_document_that_is_not_there_any_more_is_left_out() {
     rig.click(&mut stage, "Button", "Delete 2 documents");
     assert_eq!(rig.network.commits(), before + 1);
     assert!(held(&rig, "users/ada/orders/o-03").is_none() && held(&rig, "users/berto").is_none());
+}
+
+#[test]
+fn a_change_says_how_many_selected_paths_have_no_document() {
+    covers!(UI: "UX-218", "FS-205", "FS-216", "FS-218");
+    let rig = deep();
+    let mut stage = expanded(&rig);
+    for id in ["o-02", "o-04"] {
+        act(&rig, &mut stage, id, "Delete the document…");
+        rig.click(&mut stage, "Button", "Delete the document");
+    }
+    let two = "2 selected paths have no document and are left out.";
+    // Under one parent: in the question, and in the preview of a field.
+    select(&rig, &mut stage, "o-01");
+    add_all(&rig, &mut stage, &["o-02", "o-03", "o-04"]);
+    act(&rig, &mut stage, "o-03", "Delete 2 documents…");
+    assert_says(&mut stage, two);
+    rig.press(&mut stage, "escape");
+    menu_of(&rig, &mut stage, "GridCell", "o-03");
+    rig.click(&mut stage, "MenuItem", "In the 2 selected documents");
+    rig.click(&mut stage, "MenuItem", "Remove a field…");
+    assert_says(&mut stage, two);
+    rig.press(&mut stage, "escape");
+    // With one that is left, and across parents.
+    select(&rig, &mut stage, "o-02");
+    add_all(&rig, &mut stage, &["o-03"]);
+    act(&rig, &mut stage, "o-03", "Delete the document…");
+    assert_says(&mut stage, ONE_LEFT_OUT);
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "Button", ACROSS);
+    add(&rig, &mut stage, "berto");
+    menu_of(&rig, &mut stage, "GridCell", "berto");
+    rig.click(&mut stage, "MenuItem", "At each of the 2 selected paths");
+    rig.click(&mut stage, "MenuItem", "Add a field…");
+    assert_says(&mut stage, ONE_LEFT_OUT);
+    rig.press(&mut stage, "escape");
+    // Nothing is said where nothing is left out.
+    act(&rig, &mut stage, "o-02", "Take out of the selection");
+    act(
+        &rig,
+        &mut stage,
+        "o-03",
+        "Delete document at each of 2 selected paths…",
+    );
+    assert!(!says(&mut stage, "left out"));
+    rig.press(&mut stage, "escape");
+    // In the table it is the same.
+    act(&rig, &mut stage, "berto", "Clear the selection");
+    act(&rig, &mut stage, "berto", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    rig.click(&mut stage, "RadioButton", "Table");
+    select_to(&rig, &mut stage, "ada", "chidi");
+    act(&rig, &mut stage, "ada", "Delete 2 documents…");
+    assert_says(&mut stage, ONE_LEFT_OUT);
 }
 
 #[test]

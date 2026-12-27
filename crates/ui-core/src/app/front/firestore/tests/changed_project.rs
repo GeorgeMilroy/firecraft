@@ -137,12 +137,13 @@ mod a_connection_that_leads_elsewhere {
         // What was offered for the rows of before finds none.
         let wish = crate::app::front::firestore::many::Wish {
             spots: vec![one.clone()],
+            left_out: 0,
             among: Among::Picked,
             doing: Doing::Remove,
             field: String::from("n"),
         };
         for deed in [
-            WriteDeed::Delete(tab, vec![one.clone()], Among::Picked),
+            WriteDeed::Delete(tab, vec![one.clone()], Among::Picked, 0),
             WriteDeed::Duplicate(tab, one.clone()),
             WriteDeed::Edit(tab, one.clone()),
             WriteDeed::ChangeMany(tab, wish),
@@ -158,7 +159,7 @@ mod a_connection_that_leads_elsewhere {
         assert_eq!(rig.ids(tab).len(), 3);
         let this = rig.collection(tab).this().project().to_owned();
         assert_eq!(this, NEW);
-        rig.write(WriteDeed::Delete(tab, vec![one], Among::Picked));
+        rig.write(WriteDeed::Delete(tab, vec![one], Among::Picked, 0));
         rig.agree();
         assert!(rig.held(ONE).is_none());
     }
@@ -306,7 +307,7 @@ mod a_connection_that_leads_elsewhere {
                 making.set_id(String::from("copy"));
                 rig.ask(Reading::Write(WriteDeed::Answer(number, Answer::Yes)));
             } else {
-                let deed = WriteDeed::Delete(tab, vec![one], Among::Picked);
+                let deed = WriteDeed::Delete(tab, vec![one], Among::Picked, 0);
                 rig.ask(Reading::Write(deed));
             }
             rig.settle();
@@ -320,7 +321,7 @@ mod a_connection_that_leads_elsewhere {
     fn has_no_change_undone_that_was_made_before() {
         covers!("LOC-041", "JOB-140");
         let (mut rig, tab, one) = users();
-        rig.write(WriteDeed::Delete(tab, vec![one], Among::Picked));
+        rig.write(WriteDeed::Delete(tab, vec![one], Among::Picked, 0));
         rig.agree();
         assert!(rig.held(ONE).is_none());
         let done = rig.front.firestore.writing.last().unwrap().clone();
@@ -348,7 +349,7 @@ mod a_connection_that_leads_elsewhere {
     fn has_open_questions_refused_with_what_they_hold() {
         covers!("LOC-041", "SEC-052");
         let (mut rig, tab, one) = users();
-        rig.write(WriteDeed::Delete(tab, vec![one], Among::Picked));
+        rig.write(WriteDeed::Delete(tab, vec![one], Among::Picked, 0));
         rig.becomes(NEW);
         rig.answer_sheet(Answer::Yes);
         assert_eq!(rig.sent(), 0);
@@ -574,7 +575,7 @@ mod a_connection_that_leads_elsewhere {
     /// one that others wrote.
     fn deletes(rig: &mut Rig, tab: TabId, one: &Spot) {
         theirs(rig);
-        rig.write(WriteDeed::Delete(tab, vec![one.clone()], Among::Picked));
+        rig.write(WriteDeed::Delete(tab, vec![one.clone()], Among::Picked, 0));
         rig.answer_sheet(Answer::Yes);
     }
 
@@ -677,7 +678,7 @@ mod a_connection_that_leads_elsewhere {
         covers!("LOC-041", "SEC-052");
         let several = |rig: &mut Rig, tab: TabId, one: &Spot| {
             let two = vec![one.clone(), rig.root().at("users/u0002")];
-            rig.write(WriteDeed::Delete(tab, two, Among::Picked));
+            rig.write(WriteDeed::Delete(tab, two, Among::Picked, 0));
         };
         let new = |rig: &mut Rig, tab: TabId, _: &Spot| {
             let users = rig.root().at("users");
@@ -690,6 +691,7 @@ mod a_connection_that_leads_elsewhere {
         let many = |rig: &mut Rig, tab: TabId, one: &Spot| {
             let wish = crate::app::front::firestore::many::Wish {
                 spots: vec![one.clone()],
+                left_out: 0,
                 among: Among::Picked,
                 doing: Doing::Remove,
                 field: String::from("n"),
@@ -697,7 +699,7 @@ mod a_connection_that_leads_elsewhere {
             rig.write(WriteDeed::ChangeMany(tab, wish));
         };
         let undo = |rig: &mut Rig, tab: TabId, one: &Spot| {
-            rig.write(WriteDeed::Delete(tab, vec![one.clone()], Among::Picked));
+            rig.write(WriteDeed::Delete(tab, vec![one.clone()], Among::Picked, 0));
             rig.agree();
         };
         let all: [(&str, Asked); 4] = [
@@ -746,7 +748,7 @@ mod a_connection_that_leads_elsewhere {
     fn has_a_change_undone_after_all_once_it_leads_back() {
         covers!("LOC-041", "JOB-140", "FS-302");
         let (mut rig, tab, one) = users();
-        rig.write(WriteDeed::Delete(tab, vec![one], Among::Picked));
+        rig.write(WriteDeed::Delete(tab, vec![one], Among::Picked, 0));
         rig.agree();
         // The interface asks before it has heard of the change, and the engine refuses.
         rig.is_of(NEW);

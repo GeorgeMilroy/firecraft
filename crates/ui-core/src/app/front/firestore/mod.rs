@@ -1694,7 +1694,7 @@ impl Firestore {
             Reading::Write(deed) => {
                 // An offer that was made for everything stays one, whatever is selected by now.
                 let all_of = match &deed {
-                    WriteDeed::Delete(tab, _, among) => Some((*tab, *among)),
+                    WriteDeed::Delete(tab, _, among, _) => Some((*tab, *among)),
                     WriteDeed::ChangeMany(tab, wish) => Some((*tab, wish.among)),
                     _ => None,
                 };

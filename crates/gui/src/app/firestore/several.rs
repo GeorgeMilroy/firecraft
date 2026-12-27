@@ -570,6 +570,7 @@ impl AppView {
             return None;
         }
         Some(Meant {
+            left_out: selected.len().saturating_sub(all.len()),
             one: match all.as_slice() {
                 [one] => Some(one.clone()),
                 _ => pointed,

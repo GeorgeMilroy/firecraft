@@ -74,6 +74,8 @@ pub struct Wish {
     /// The path of the field, when it is known already.
     pub field: String,
     pub spots: Vec<Spot>,
+    /// How many were chosen besides at which there is no document.
+    pub left_out: usize,
 }
 
 /// The name of a field is the project's (SEC-091).
@@ -84,6 +86,18 @@ impl std::fmt::Debug for Wish {
             .field(wire!("documents"), &self.spots.len())
             .finish_non_exhaustive()
     }
+}
+
+/// That so many of what is selected are left out of a change; none when it is of all.
+#[must_use]
+pub fn left_out_words(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        tr!(
+            one: "{count} selected path has no document and is left out.",
+            other: "{count} selected paths have no document and are left out.",
+            count = count
+        )
+    })
 }
 
 /// Why so many documents cannot be changed in one step, or none when they can (JOB-261).
@@ -362,6 +376,8 @@ pub struct Many {
     pub this: DatabaseName,
     pub edition: Edition,
     pub(super) documents: Vec<One>,
+    /// How many were chosen besides at which there is no document.
+    pub without_document: usize,
     field: String,
     to: String,
     draft: Draft,
@@ -418,6 +434,7 @@ impl Many {
             this: held.this.clone(),
             edition: held.edition,
             documents: documents.collect(),
+            without_document: wish.left_out,
             field: wish.field.clone(),
             to: String::new(),
             draft: blank(Kind::String, &held.this).unwrap_or(Draft::Null),

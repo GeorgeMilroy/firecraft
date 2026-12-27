@@ -9,7 +9,7 @@ use firecraft_model::firestore::{FieldPath, Kind};
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::many::{
-    Among, Block, Doing, Many, Part, Skip, Wish, too_many,
+    Among, Block, Doing, Many, Part, Skip, Wish, left_out_words, too_many,
 };
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::writing::{Answer, WriteDeed};
@@ -240,6 +240,10 @@ pub(super) fn words(many: &Many) -> (String, String, Tone) {
                     sent before you agree below.",
             count = count
         ),
+    };
+    let about = match left_out_words(many.without_document) {
+        Some(left_out) => format!("{about} {left_out}"),
+        None => about,
     };
     let tone = match many.doing {
         Doing::Add => Tone::Neutral,
@@ -744,12 +748,13 @@ impl AppView {
     // ----- where it is offered ------------------------------------------------------------------
 
     /// The changes of a field in `count` documents, which are at `spots`, in a menu of their own.
-    /// `field` is the one that the menu is of. When they are too many, the first alone is enough.
+    /// `left_out` says how many were chosen besides that have none. `field` is the one that the menu
+    /// is of. When they are too many, the first alone is enough.
     pub(in crate::app::firestore) fn field_offer(
         &self,
         tab: TabId,
         among: Among,
-        (count, spots): (usize, &[Spot]),
+        (count, spots, left_out): (usize, &[Spot], usize),
         field: Option<&str>,
         across: bool,
     ) -> Option<Offer> {
@@ -771,6 +776,7 @@ impl AppView {
                 among,
                 field: field.unwrap_or_default().to_owned(),
                 spots: named.to_vec(),
+                left_out,
             };
             let deed = read(Reading::Write(WriteDeed::ChangeMany(tab, wish)));
             Deed::new(label, Some(icon), vec![deed])

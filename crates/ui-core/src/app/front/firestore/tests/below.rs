@@ -86,7 +86,7 @@ mod what_is_below_a_document {
 
         fn deletes_at(&mut self, tab: TabId, path: &str) {
             let spot = self.root().at(path);
-            self.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
+            self.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0));
             self.answer_sheet(Answer::Yes);
         }
 

@@ -27,6 +27,7 @@ use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::say;
 use super::panes::{Held, Seen, Surface, Way, wide};
+use super::pressing::is_typing;
 use super::several;
 use super::show::{Documents, Lines, NAME, Nodes, VALUE};
 use super::tab::strip;
@@ -246,6 +247,9 @@ pub(in crate::app) struct Open {
     place: FocusHandle,
     field: Entity<TextField>,
     opener: Opener,
+    /// That is a text field, which gets the focus back whatever is searched. The editor in a cell is
+    /// none: the table knows whether it is in view.
+    from_text: bool,
     search: Rc<RefCell<Search>>,
     match_case: bool,
     /// The details of the current document are searched, not the rows.
@@ -348,6 +352,7 @@ impl AppView {
 
     /// Opens the bar for the view that has the focus: the details, or the documents.
     fn open_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from_text = is_typing(window) && !self.types_in_cell(window, cx);
         self.end_unchanged_cell(window, cx);
         let details = match self.found_in(true) {
             Some((_, _, Shown::Details(details))) => Some(details),
@@ -366,6 +371,7 @@ impl AppView {
             if !in_bar {
                 open.opener = Opener::remember(window, cx);
                 open.in_details = in_details;
+                open.from_text = from_text;
             }
             let field = open.field.clone();
             field.update(cx, |field, cx| {
@@ -394,6 +400,7 @@ impl AppView {
             place: cx.focus_handle(),
             field,
             opener,
+            from_text,
             search: Rc::default(),
             match_case: false,
             in_details,
@@ -433,6 +440,7 @@ impl AppView {
             let tab = self.front.firestore_tab().map(|(tab, _)| tab);
             // The view that was searched, when what had the focus before is not there.
             match shown {
+                _ if open.from_text => open.opener.give_back(window, cx),
                 // What is being typed goes on where it can be seen.
                 Some(Shown::Table(_)) if tab.is_some_and(|it| self.focus_cell(it, window, cx)) => {}
                 Some(Shown::Table(table)) => window.focus(&table.focus_handle(cx), cx),

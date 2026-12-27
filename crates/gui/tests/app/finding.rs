@@ -8,6 +8,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use serde_json::json;
 
+use crate::editing::{editing, part};
 use crate::firestore::{DEFAULT, collection, ids, menu_of, stocked};
 use crate::pictures::{first, pictures};
 use crate::rig::Rig;
@@ -351,4 +352,26 @@ fn it_speaks_and_can_be_walked_in_every_window() {
         is_sound("find", setup, &mut stage);
     }
     is_walked("find", WIDTHS[3], &mut stage);
+}
+
+/// Find that is opened from a value that is being written searches the table, and Escape goes back
+/// to the value, with its text as it was.
+#[test]
+fn escape_goes_back_to_the_value_that_was_being_written() {
+    covers!(UI: "UX-121", "UX-108");
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    let field = part(&mut stage, "name", "TextInput", "Value");
+    stage.click(&field);
+    stage.enter("!");
+    let on = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let now = tree.focused().unwrap();
+        (now.id.clone(), now.value.clone())
+    };
+    let before = on(&mut stage);
+    find(&rig, &mut stage, "berto");
+    assert_eq!(position(&mut stage), "1 of 2");
+    rig.press(&mut stage, "escape");
+    assert_eq!(on(&mut stage), before);
 }

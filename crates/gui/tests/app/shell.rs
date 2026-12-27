@@ -5,7 +5,7 @@ use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::{Setup, Stage, Tree};
+use firecraft_testkit::gui::{Node, Setup, Stage, Tree};
 
 use crate::pictures::furnished;
 use crate::rig::network::Answer;
@@ -109,13 +109,41 @@ pub fn is_walked(screen: &str, width: f32, stage: &mut Stage<AppView>) {
     let there = stage.walk(true);
     let mut back = stage.walk(false);
     back.reverse();
-    let ids = |nodes: &[firecraft_testkit::gui::Node]| {
+    let ids = |nodes: &[Node]| {
         let mut ids: Vec<_> = nodes.iter().map(|node| node.id.clone()).collect();
         ids.sort();
         ids
     };
     assert_eq!(ids(&there), ids(&back), "{screen} at {width}");
-    assert!(!there.is_empty(), "{screen} at {width}");
+    has_every_control(screen, width, &there, stage);
+}
+
+/// Tab stopped at every control that is drawn, and not only at the same ones in both directions.
+fn has_every_control(screen: &str, width: f32, stops: &[Node], stage: &mut Stage<AppView>) {
+    const CONTROLS: &[&str] = &[
+        "Button",
+        "CheckBox",
+        "ComboBox",
+        "Link",
+        "SearchInput",
+        "Switch",
+        "TextInput",
+    ];
+    assert!(!stops.is_empty(), "{screen} at {width}");
+    let tree = stage.tree();
+    // Under a dialog nothing can be reached, and beside the drawer of the navigator neither.
+    let is_over = |it: &&Node| {
+        let is_drawer = || stops.iter().all(|stop| stop.inside.contains(&it.id));
+        it.role.ends_with("Dialog") || (it.role == "Navigation" && is_drawer())
+    };
+    let over = tree.nodes.iter().rfind(is_over);
+    let missed: Vec<String> = (tree.nodes.iter())
+        .filter(|it| CONTROLS.contains(&it.role.as_str()))
+        .filter(|it| over.is_none_or(|over| tree.is_inside(it, over)))
+        .filter(|it| stops.iter().all(|stop| stop.id != it.id))
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(missed, Vec::<String>::new(), "{screen} at {width}");
 }
 
 /// Windows of every width class, for a mouse and for a finger.

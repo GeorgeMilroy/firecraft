@@ -341,7 +341,9 @@ impl Paint {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::of(cx);
-        let focus = self.focus.unwrap_or_else(|| focus_of(&self.id, window, cx));
+        // One that a view keeps is a tab stop as well, as every button is.
+        let focus = self.focus.map(|focus| focus.tab_stop(true));
+        let focus = focus.unwrap_or_else(|| focus_of(&self.id, window, cx));
         let ready = self.usable.is_ready();
         let busy = self.usable == Use::Busy;
         let on = self.pressed == Some(true);

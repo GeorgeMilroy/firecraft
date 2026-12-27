@@ -1081,6 +1081,32 @@ fn a_connection_without_an_account_is_given_one() {
         "{refused}"
     );
     let name = before["name"].as_str().unwrap();
+    // What each service needs is printed, and the run fails, since nothing was given (CON-103).
+    let probes = [Probe::FirestoreDatabases, Probe::ProjectGet];
+    for probe in probes {
+        google.apis.answer(probe, ProbeAnswer::ServiceDisabled);
+    }
+    let run = machine.run("connections.set_credential", &params, Some(name));
+    assert_eq!(run.status.code(), Some(1), "{run:?}");
+    let refused = serde_json::from_slice::<Value>(&run.stderr).unwrap()["error"].clone();
+    assert_eq!(
+        refused["code"], "connections.project_not_reached",
+        "{refused}"
+    );
+    assert_eq!(
+        fact(&refused, "reason"),
+        Some(&json!("refused")),
+        "{refused}"
+    );
+    let told: Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(told["not_given"], "refused", "{told}");
+    let command = &told["test"]["services"][0]["remedy"]["command"];
+    let enable = "gcloud services enable firestore.googleapis.com --project=demo-project";
+    assert_eq!(command, enable, "{told}");
+    assert!(machine.connections()[0]["credential"].is_null());
+    for probe in probes {
+        google.apis.answer(probe, ProbeAnswer::Success);
+    }
     let given = machine.confirmed("connections.set_credential", &params, name);
     assert_eq!(given["connection"]["credential"], json!(account), "{given}");
     assert_eq!(given["connection"]["environment"], "staging", "{given}");

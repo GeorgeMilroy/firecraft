@@ -24,6 +24,8 @@ pub enum Answer {
     Reachable,
     /// Refused for want of a permission.
     Refused,
+    /// Refused since the API is disabled.
+    Disabled,
     /// Nothing answers.
     Unreachable,
     /// The token endpoint refuses the key or the renewal (`invalid_grant`).
@@ -276,6 +278,7 @@ impl Network {
         }
         match state.answer {
             Answer::Refused => Ok(response(403, DENIED)),
+            Answer::Disabled => Ok(response(403, &disabled(&host))),
             Answer::Unreachable => unreachable(),
             Answer::Reachable | Answer::RefuseTokens => {
                 let known: BTreeSet<&str> =
@@ -374,4 +377,12 @@ impl HttpClient for Network {
             self.reply(&request)
         })
     }
+}
+
+/// What Google answers when its API `host` is not enabled for the project.
+fn disabled(host: &str) -> String {
+    let project = PROJECT;
+    format!(
+        r#"{{"error":{{"code":403,"status":"PERMISSION_DENIED","message":"disabled","details":[{{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com","metadata":{{"consumer":"projects/{project}","service":"{host}"}}}}]}}}}"#
+    )
 }

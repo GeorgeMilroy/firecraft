@@ -1309,6 +1309,11 @@ impl AppView {
                 .as_deref(),
         ))
         .children(cannot.map(|cannot| note(&cannot, theme)))
+        .children(
+            adding
+                .refused()
+                .map(|(test, address)| self.report(test, address, &view.project_id, theme, cx)),
+        )
     }
 
     /// Whether replacing the key `key` deletes it here, or who keeps it (SEC-076, SEC-007).

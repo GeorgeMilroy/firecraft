@@ -25,8 +25,8 @@ use super::{account, meant, open, real_project_tag, shown};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::Held;
 use crate::connections::view::{
-    ARRANGEMENT_INCOMPLETE, ConnectionView, MethodName, QuotaProject, SETTING_INVALID, Shown, Tag,
-    TestReport, WRONG_KIND, parse_id, setting_refused,
+    ARRANGEMENT_INCOMPLETE, ConnectionView, MethodName, PROJECT_NOT_REACHED, QuotaProject,
+    SETTING_INVALID, Shown, Tag, TestReport, WRONG_KIND, parse_id, setting_refused,
 };
 use crate::dispatch::outdated;
 use crate::given::StatedChange;
@@ -71,6 +71,36 @@ pub struct SetCredentialParams {
     pub account: Option<String>,
 }
 
+/// Why a connection was not given the Google account, with which the test reached no service of its
+/// project (CON-101).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotGiven {
+    /// Google does not know the project for the account.
+    ProjectUnknown,
+    /// The account has granted none of the services.
+    NotGranted,
+    /// Google refused; the test says for each service what is missing (CON-103).
+    Refused,
+    /// There was no usable answer.
+    Failed,
+}
+
+impl NotGiven {
+    /// The same as an error, for a caller that tells a refusal by one, as the CLI does: the code
+    /// [`PROJECT_NOT_REACHED`] with the fact `reason`.
+    #[must_use]
+    pub fn to_error(self) -> Error {
+        let (category, reason) = match self {
+            Self::ProjectUnknown => (Category::NotFound, text!("project_unknown")),
+            Self::NotGranted => (Category::Permission, text!("not_granted")),
+            Self::Refused => (Category::Permission, text!("refused")),
+            Self::Failed => (Category::Network, text!("failed")),
+        };
+        Error::new(category, PROJECT_NOT_REACHED).with_fact(text!("reason"), reason)
+    }
+}
+
 /// What `connections.set_credential` returns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SetCredentialOutput {
@@ -81,7 +111,11 @@ pub struct SetCredentialOutput {
     pub kept_for_unreadable: bool,
     /// What became of the service account key it used before, if it used one (SEC-076).
     pub old_key: Option<OldKey>,
-    /// For a Google account, what its test with the connection's project found per service.
+    /// Why the connection was not given the Google account: it is as it was, and `test` says what
+    /// each service answered. `None` when it has the new credential.
+    pub not_given: Option<NotGiven>,
+    /// For a Google account, what its test with the connection's project found per service, also
+    /// when it was not given (CON-103).
     pub test: Option<TestReport>,
 }
 
@@ -375,6 +409,7 @@ impl Command for SetCredential {
                 connection: view,
                 kept_for_unreadable,
                 old_key,
+                not_given: None,
                 test: None,
             })
         })

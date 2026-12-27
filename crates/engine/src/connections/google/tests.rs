@@ -126,6 +126,8 @@ struct GoogleState {
     issued: u32,
     /// The status every service of a project answers with.
     services_answer: u16,
+    /// Whether every API of a project is disabled.
+    disabled: bool,
     received: Vec<Received>,
 }
 
@@ -211,6 +213,7 @@ impl Google {
                 display_name: String::from("Name"),
                 issued: 0,
                 services_answer: 200,
+                disabled: false,
                 received: Vec::new(),
             })),
             source: source.clone(),
@@ -319,6 +322,17 @@ impl Google {
                 200,
                 &format!(r#"{{"results":[{}]}}"#, results.join(",")),
             ));
+        }
+        if state.disabled {
+            let body = json!({ "error": {
+                "code": 403, "status": "PERMISSION_DENIED", "message": "The API is disabled.",
+                "details": [{
+                    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                    "reason": "SERVICE_DISABLED", "domain": "googleapis.com",
+                    "metadata": { "consumer": "projects/demo-project", "service": host },
+                }],
+            }});
+            return Some(response(403, &body.to_string()));
         }
         if state.services_answer != 200 {
             return Some(response(state.services_answer, "{}"));
@@ -2642,10 +2656,10 @@ fn an_account_that_cannot_reach_the_project_is_not_given() {
     covers!("LOC-041", "CON-101");
     let everything = scopes_of(&SignInService::ALL);
     let nothing = String::from("openid email");
-    for (status, granted, category, reason) in [
-        (404, &everything, "not_found", "project_unknown"),
-        (403, &everything, "permission", "refused"),
-        (200, &nothing, "permission", "not_granted"),
+    for (status, granted, reason) in [
+        (404, &everything, "project_unknown"),
+        (403, &everything, "refused"),
+        (200, &nothing, "not_granted"),
     ] {
         let rig = rig();
         let shop = stranded(&rig);
@@ -2653,16 +2667,49 @@ fn an_account_that_cannot_reach_the_project_is_not_given() {
         let account = rig.keep_account();
         rig.google.set(|google| google.services_answer = status);
         let before = only(&rig);
-        let refused = rig
+        let answer = rig
             .run("connections.set_credential", &give(&shop, &account))
-            .unwrap_err();
-        assert_eq!(refused.code().as_str(), "connections.project_not_reached");
-        assert_eq!(refused.category().as_str(), category);
-        let told = refused.fact("reason").map(|value| value.to_string());
-        assert_eq!(told.as_deref(), Some(reason));
+            .unwrap();
+        assert_eq!(answer["not_given"], reason);
+        assert_eq!(answer["connection"], before);
+        assert_eq!(answer["test"]["services"].as_array().unwrap().len(), 4);
         assert_eq!(only(&rig), before, "{reason}");
         assert_eq!(rig.accounts()[0]["connections"], json!([]));
     }
+}
+
+/// When every API of the project is disabled, the answer names each with the command that enables it,
+/// exactly as adding the project does (CON-103).
+#[test]
+fn an_account_that_is_not_given_leaves_what_each_service_needs() {
+    covers!("CON-101", "CON-103");
+    let rig = rig();
+    let shop = stranded(&rig);
+    let account = rig.keep_account();
+    rig.google.set(|google| {
+        google.granted = scopes_of(&SignInService::ALL);
+        google.disabled = true;
+    });
+    let account_params = give(&shop, &account);
+    let answer = rig
+        .run("connections.set_credential", &account_params)
+        .unwrap();
+    assert_eq!(answer["not_given"], "refused");
+    let services = answer["test"]["services"].as_array().unwrap();
+    let refused = services
+        .iter()
+        .filter(|service| service["outcome"] == "refused");
+    for service in refused.clone() {
+        let api = service["api"]["shown"].as_str().unwrap();
+        assert_eq!(service["remedy"]["kind"], "enable_service", "{service}");
+        assert_eq!(
+            service["remedy"]["command"],
+            format!("gcloud services enable {api} --project=demo-project"),
+        );
+    }
+    assert!(refused.count() > 0, "{answer}");
+    let added = rig.add_project(&account, "demo-project");
+    assert_eq!(added["test"], answer["test"]);
 }
 
 /// Only a connection of a Google account that has none is given one, and only one that is signed in

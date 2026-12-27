@@ -163,25 +163,35 @@ fn another_account_is_asked_about_before_it_is_tested() {
 
 #[test]
 fn an_account_that_cannot_reach_the_project_leaves_the_connection_as_it_is() {
-    covers!(UI: "LOC-041", "CON-101");
+    covers!(UI: "LOC-041", "CON-101", "CON-103");
     let rig = Rig::open();
     let mut stage = stranded(&rig);
     let before = only(&rig);
     opens(&rig, &mut stage);
     signs_in(&rig, &mut stage, ADDRESS);
-    for (answer, said) in [
-        (
-            Answer::Refused,
-            "Google refused someone@example.com every service",
-        ),
+    const REFUSED: &str = "Google refused someone@example.com every service";
+    for (answer, said, of_each) in [
         (
             Answer::Unreachable,
             "could not be reached with someone@example.com",
+            "No usable answer",
+        ),
+        (
+            Answer::Refused,
+            REFUSED,
+            "the permission firebase.projects.list is missing",
+        ),
+        (
+            Answer::Disabled,
+            REFUSED,
+            "gcloud services enable firestore.googleapis.com --project=demo-project",
         ),
     ] {
         rig.network.answer(answer);
         rig.click(&mut stage, "Button", GIVE);
         assert_says(&mut stage, said);
+        assert_says(&mut stage, "The test of each service");
+        assert_says(&mut stage, of_each);
         assert_says(&mut stage, "The connection Shop was left as it is.");
         assert_eq!(only(&rig), before);
     }

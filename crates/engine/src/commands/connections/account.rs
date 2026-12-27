@@ -4,20 +4,21 @@
 //! A connection comes to need one when its account was signed out without it, or when it was
 //! imported. Nothing gives it one by itself: signing an account in, the same one included, leaves
 //! every such connection as it is. The account is tested with the connection's own project before
-//! it is kept, since a connection that the account cannot reach would only fail later.
+//! it is kept, since a connection that the account cannot reach would only fail later. When it is
+//! not kept, the answer has what each service said, as that of adding a project does (CON-103).
 
 use firecraft_auth::pasted::CredentialPrincipal;
 use firecraft_auth::token_info::Principal as AccountPrincipal;
-use firecraft_model::{Category, Error, text};
+use firecraft_model::{Category, Error};
 use firecraft_store::records::{ConnectionRecord, CredentialRecord, Method, RecordId};
 
-use super::edit::{SetCredentialOutput, judged};
+use super::edit::{NotGiven, SetCredentialOutput, judged};
 use super::{meant, open, run_test, shown, usable};
 use crate::command::Context;
 use crate::commands::google::announce_account;
 use crate::connections::google::NO_SUCH_ACCOUNT;
 use crate::connections::view::{
-    HAS_CREDENTIAL, LastTest, NOT_READY, Outcome, PROJECT_NOT_REACHED, TestReport, WRONG_KIND,
+    HAS_CREDENTIAL, LastTest, NOT_READY, Outcome, TestReport, WRONG_KIND,
 };
 use crate::connections::{Held, Holding, Net};
 use crate::firestore::writes::connection_changed;
@@ -93,9 +94,8 @@ impl Drop for Tried<'_> {
     }
 }
 
-/// Tests the project of `record` with the account of `credential`. Fails with
-/// [`PROJECT_NOT_REACHED`] when no service of it could be reached.
-async fn reached(
+/// Tests the project of `record` with the account of `credential`.
+async fn tested(
     context: &Context,
     record: &ConnectionRecord,
     credential: &CredentialRecord,
@@ -111,45 +111,31 @@ async fn reached(
         return Err(Error::new(Category::InvalidInput, NOT_READY));
     }
     let test = run_test(net, &tried.record, false).await?;
-    match refusal(&test) {
-        Some(refusal) => Err(refusal),
-        None => Ok(LastTest {
-            at: net.clock.now_utc(),
-            test,
-        }),
-    }
+    Ok(LastTest {
+        at: net.clock.now_utc(),
+        test,
+    })
 }
 
 /// Why the account of `test` is not kept: Google does not know the project for it, or none of the
-/// project's services let it in. The fact `reason` says which (`project_unknown`, `not_granted`,
-/// `refused` or `failed`).
-fn refusal(test: &TestReport) -> Option<Error> {
+/// project's services let it in.
+fn refusal(test: &TestReport) -> Option<NotGiven> {
     let found = |wanted: &[Outcome]| {
-        test.services
-            .iter()
-            .find(|service| wanted.contains(&service.outcome))
+        let mut services = test.services.iter();
+        services.any(|service| wanted.contains(&service.outcome))
     };
-    if found(&[Outcome::Reachable, Outcome::ListingWorksDataUnknown]).is_some() {
-        return None;
+    if found(&[Outcome::Reachable, Outcome::ListingWorksDataUnknown]) {
+        None
+    } else if test.project_unknown {
+        Some(NotGiven::ProjectUnknown)
+    } else if found(&[Outcome::Refused]) {
+        Some(NotGiven::Refused)
+    } else if found(&[Outcome::Failed]) {
+        // No answer at all, or no token: what is wrong is the network or the account.
+        Some(NotGiven::Failed)
+    } else {
+        Some(NotGiven::NotGranted)
     }
-    let refused = |category, reason| {
-        Some(Error::new(category, PROJECT_NOT_REACHED).with_fact(text!("reason"), reason))
-    };
-    if test.project_unknown {
-        return refused(Category::NotFound, text!("project_unknown"));
-    }
-    if found(&[Outcome::Refused]).is_some() {
-        return refused(Category::Permission, text!("refused"));
-    }
-    if found(&[Outcome::Failed]).is_none() {
-        return refused(Category::Permission, text!("not_granted"));
-    }
-    // No answer at all, or no token: what is wrong is the network or the account.
-    let category = found(&[Outcome::Failed]).and_then(|service| service.category);
-    let category = Category::ALL
-        .into_iter()
-        .find(|one| Some(one.as_str()) == category);
-    refused(category.unwrap_or(Category::Network), text!("failed"))
 }
 
 /// Gives the connection `id` the account `account`. The store is let go while the account is
@@ -168,7 +154,7 @@ pub(super) async fn give(
         let credential = sign_in(context, &mut slot, account).await?;
         (held.record, credential)
     };
-    let tested = reached(
+    let tested = tested(
         context,
         &with_account(&asked, account, &credential),
         &credential,
@@ -188,6 +174,15 @@ pub(super) async fn give(
         return Err(connection_changed());
     }
     let credential = sign_in(context, &mut slot, account).await?;
+    if let Some(reason) = refusal(&tested.test) {
+        return Ok(SetCredentialOutput {
+            connection: shown(context, &held),
+            kept_for_unreadable: false,
+            old_key: None,
+            not_given: Some(reason),
+            test: Some(tested.test),
+        });
+    }
     judged(context, &held.record, &principal(&credential), None)?;
     let mut record = with_account(&held.record, account, &credential);
     // The test just run used the credential: saved with the connection at once (SEC-009).
@@ -215,6 +210,7 @@ pub(super) async fn give(
         connection: view,
         kept_for_unreadable: false,
         old_key: None,
+        not_given: None,
         test: Some(tested.test),
     })
 }

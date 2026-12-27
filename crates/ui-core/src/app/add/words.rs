@@ -8,10 +8,9 @@
 
 use firecraft_engine::StoreState;
 use firecraft_engine::commands::connections::Notice;
+use firecraft_engine::commands::connections::edit::NotGiven;
 use firecraft_engine::connections::google::{NO_SUCH_ACCOUNT, SIGNING_OUT};
-use firecraft_engine::connections::view::{
-    ConnectionView, HAS_CREDENTIAL, PROJECT_NOT_REACHED, Tag,
-};
+use firecraft_engine::connections::view::{ConnectionView, HAS_CREDENTIAL, Tag};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue};
 use firecraft_ports::PlatformKind;
@@ -42,40 +41,49 @@ pub fn failure(error: &Error) -> String {
     )
 }
 
+/// Why the connection `view` was not given the Google account `address`, with which its test reached
+/// no service (CON-101); what each service answered is told beside it.
+pub fn not_given(reason: NotGiven, address: &str, view: &ConnectionView) -> String {
+    let project = view.project_id.as_str();
+    let why = match reason {
+        NotGiven::ProjectUnknown => tr!(
+            "Google does not know the project {project} for {address}.",
+            project = project,
+            address = address
+        ),
+        NotGiven::NotGranted => tr!(
+            "{address} has granted FireCraft none of the project's services. Sign in with it again \
+             and choose the services.",
+            address = address
+        ),
+        NotGiven::Refused => tr!(
+            "Google refused {address} every service of the project {project}. What each one needs \
+             is below.",
+            address = address,
+            project = project
+        ),
+        NotGiven::Failed => tr!(
+            "The project {project} could not be reached with {address}.",
+            project = project,
+            address = address
+        ),
+    };
+    as_it_was(&why, view)
+}
+
+fn as_it_was(why: &str, view: &ConnectionView) -> String {
+    tr!(
+        "{why} The connection {name} was left as it is.",
+        why = why,
+        name = view.name.as_str()
+    )
+}
+
 /// Why the connection `view` was not given the Google account `address`, in full; `None` for an
 /// `error` that is not about the account (CON-101, LOC-041).
 pub fn account_refusal(error: &Error, address: &str, view: &ConnectionView) -> Option<String> {
     let code = error.code();
-    let project = view.project_id.as_str();
-    let why = if code == PROJECT_NOT_REACHED {
-        let reason = text(error, wire!("reason")).unwrap_or_default();
-        if reason == wire!("project_unknown") {
-            tr!(
-                "Google does not know the project {project} for {address}.",
-                project = project,
-                address = address
-            )
-        } else if reason == wire!("not_granted") {
-            tr!(
-                "{address} has granted FireCraft none of the project's services. Sign in with it \
-                 again and choose the services.",
-                address = address
-            )
-        } else if reason == wire!("refused") {
-            tr!(
-                "Google refused {address} every service of the project {project}.",
-                address = address,
-                project = project
-            )
-        } else {
-            tr!(
-                "The project {project} could not be reached with {address}: {failure}.",
-                project = project,
-                address = address,
-                failure = failure(error)
-            )
-        }
-    } else if code == HAS_CREDENTIAL {
+    let why = if code == HAS_CREDENTIAL {
         tr!("The connection has a Google account by now.")
     } else if code == NO_SUCH_ACCOUNT {
         tr!(
@@ -87,11 +95,7 @@ pub fn account_refusal(error: &Error, address: &str, view: &ConnectionView) -> O
     } else {
         return None;
     };
-    Some(tr!(
-        "{why} The connection {name} was left as it is.",
-        why = why,
-        name = view.name.as_str()
-    ))
+    Some(as_it_was(&why, view))
 }
 
 /// Why the key in `source` (a file's name, or the pasted text) was not used (CON-010).

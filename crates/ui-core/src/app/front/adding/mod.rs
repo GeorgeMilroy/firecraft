@@ -236,6 +236,8 @@ pub struct Adding {
     pub save_key: bool,
     /// The Google account chosen for the connection, by its ID and its address.
     account: Option<(String, String)>,
+    /// What the test of the account found when it was not given to the connection, and its address.
+    refused: Option<(TestReport, String)>,
     /// The sign-in of another account, which the connection can then be given.
     signing: Option<Box<google::Flow>>,
 }
@@ -333,6 +335,7 @@ impl Adding {
             suggested_key: None,
             save_key: false,
             account: None,
+            refused: None,
             signing: None,
         };
         match start {
@@ -984,6 +987,7 @@ impl Adding {
                 account: next.account,
             };
             self.problem = None;
+            self.refused = None;
             let given = self.for_its_place(Given::default());
             let checking = front
                 .engine
@@ -1051,7 +1055,18 @@ impl Adding {
     pub fn choose_account(&mut self, at: usize, front: &Front) {
         if let Some(account) = front.accounts.listed().get(at) {
             self.account = Some((account.id.clone(), shown_address(account.address.as_ref())));
+            // What was said was about the account before.
+            self.problem = None;
+            self.refused = None;
         }
+    }
+
+    /// What each service answered to the account that the connection was not given, and the address
+    /// of that account (CON-103).
+    #[must_use]
+    pub fn refused(&self) -> Option<(&TestReport, &str)> {
+        let (test, address) = self.refused.as_ref()?;
+        Some((test, address))
     }
 
     /// Why no other account can sign in for the connection here.
@@ -1097,7 +1112,10 @@ impl Adding {
         };
         flow.follow(front);
         match flow.signed_in.take() {
-            Some(account) => self.account = Some(account),
+            Some(account) => {
+                self.account = Some(account);
+                self.refused = None;
+            }
             None => self.signing = Some(flow),
         }
     }
@@ -1162,11 +1180,13 @@ impl Adding {
             ));
             self.confirm = None;
             self.account = None;
+            self.refused = None;
             self.flow = Flow::Credential(Box::new(now.clone()));
         } else if elsewhere && !runs && self.outcome.is_none() {
             self.confirm = None;
             self.kept = None;
             self.account = None;
+            self.refused = None;
             self.problem = Some(tr!(
                 "{name} leads elsewhere now, so nothing is saved here. Close this, look at the \
                  connection, and begin again.",
@@ -1294,6 +1314,18 @@ impl Adding {
 
     fn replaced(&mut self, result: Result<SetCredentialOutput, Error>, front: &mut Front) {
         match result {
+            Ok(SetCredentialOutput {
+                not_given: Some(reason),
+                test,
+                connection,
+                ..
+            }) => {
+                let address = self.account.as_ref().map(|(_, address)| address.clone());
+                let address = address.unwrap_or_default();
+                self.stage = Stage::Supply;
+                self.problem = Some(words::not_given(reason, &address, &connection));
+                self.refused = test.map(|test| (test, address));
+            }
             Ok(output) => {
                 // That the key before it was saved is no longer so.
                 front.saving.outcomes.clear();

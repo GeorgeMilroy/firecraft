@@ -54,6 +54,13 @@
 //! because a document changed or breaks a rule, one line before that error with both versions of
 //! each document or with the rules: they are the project's data, which no error holds.
 //!
+//! ## An account that a connection is not given
+//!
+//! When `connections.set_credential` tests a Google account and reaches no service with it, the
+//! account is not given. Standard output has the result all the same, since its `test` says for each
+//! service what is missing and which `gcloud` command would grant it (CON-103); standard error has
+//! `connections.project_not_reached` with the `reason`, and the exit code is 1.
+//!
 //! ## An interrupt of work that cannot be stopped
 //!
 //! A change of a project's data that was sent, and an erasure of all data, are not dropped by the
@@ -87,6 +94,7 @@ mod properties;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use firecraft_engine::commands::connections::edit::NotGiven;
 use firecraft_engine::{
     About, BuildInfo, Caller, Engine, Event, Invoker, Ports, Registry, commands,
 };
@@ -362,7 +370,7 @@ async fn run_command(
             if unread > 0 {
                 output::err(&output::pretty(&output::unread_json(unread)));
             }
-            0
+            not_given(id, &result).map_or(0, |error| failure(&error))
         }
         Err(code) => code,
     }
@@ -384,6 +392,16 @@ fn unread_of(id: &str, result: &Value) -> u64 {
         .filter_map(|place| result.pointer(place)?.as_u64())
         .fold(0, u64::saturating_add)
 }
+
+/// The refusal that the result of `connections.set_credential` tells, beside what the test of the
+/// Google account found: nothing was changed (CON-101).
+fn not_given(id: &str, result: &Value) -> Option<Error> {
+    let reason = result.get("not_given").filter(|_| id == SET_CREDENTIAL)?;
+    let reason = serde_json::from_value::<Option<NotGiven>>(reason.clone());
+    reason.ok()?.map(NotGiven::to_error)
+}
+
+const SET_CREDENTIAL: &str = "connections.set_credential";
 
 /// The commands whose partial results are printed as they arrive, one JSON line each, before
 /// the line of their result (see the module documentation).

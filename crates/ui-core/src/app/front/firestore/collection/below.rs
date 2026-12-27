@@ -4,6 +4,9 @@
 //! It belongs to the documents it is below: it goes with them when they are read again. What comes
 //! stays at its place, so that a node of the tree keeps its path: documents that a change made come
 //! last, and those that were deleted stay, marked (FS-205).
+//!
+//! It is kept by path, not by node: in a collection group a document can stand among the rows and
+//! below another of them, and what is below it is then shown at each of its nodes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,10 +63,8 @@ struct Patch {
     was: Option<Timestamp>,
 }
 
-/// What is known below one node.
+/// What is known below one document or collection.
 struct Branch {
-    /// The node of the tree that it is below.
-    node: NodePath,
     listing: Listing,
     /// A page was answered.
     read: bool,
@@ -84,8 +85,6 @@ pub(super) struct Arrived {
     pub path: String,
     /// How many items it counts as.
     pub items: u64,
-    /// The first of what is new there.
-    pub from: usize,
     /// It was refused, or waits for an answer of the user's.
     pub halted: bool,
 }
@@ -140,9 +139,8 @@ impl Documents {
 }
 
 impl Branch {
-    fn new(node: NodePath, spot: &Spot) -> Self {
+    fn new(spot: &Spot) -> Self {
         Self {
-            node,
             listing: if spot.kind() == SpotKind::Collection {
                 Listing::Documents(Documents::default())
             } else {
@@ -372,9 +370,8 @@ impl Branch {
         }
     }
 
-    /// What the tree shows of it.
-    fn show(&self, into: &mut LoadedChildren) {
-        let node = &self.node;
+    /// What the tree shows of it at `node`.
+    fn show(&self, node: &NodePath, into: &mut LoadedChildren) {
         let ending = match &self.failed {
             _ if self.running.is_some() || self.asks.is_some() => Some(Tail::Loading),
             Some(why) => Some(Tail::Failed(why.clone())),
@@ -410,6 +407,28 @@ fn below<'a>(above: &str, path: &'a str) -> Option<&'a str> {
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
+/// The documents that `path` goes through, itself among them when it is one.
+fn documents_of(path: &str) -> impl Iterator<Item = &str> {
+    let ends = path.match_indices('/').map(|(at, _)| at);
+    let ends = ends.chain(std::iter::once(path.len()));
+    // A collection's part and a document's follow each other, a collection's first.
+    let ends = ends.scan(true, |is_document, end| {
+        *is_document = !*is_document;
+        Some((*is_document, end))
+    });
+    let ends = ends.filter_map(|(is_document, end)| is_document.then_some(end));
+    ends.filter_map(|end| path.get(..end))
+}
+
+/// Where the documents that a branch goes through stand among the rows of the collection.
+pub(super) type Tops<'a> = HashMap<&'a str, Vec<usize>>;
+
+/// The documents that `paths` go through, none of which has a place yet.
+pub(super) fn tops_of<'a>(paths: impl Iterator<Item = &'a str>) -> Tops<'a> {
+    let documents = paths.flat_map(documents_of);
+    documents.map(|path| (path, Vec::new())).collect()
+}
+
 /// Why something was not loaded, in one line.
 fn said(report: &ErrorReport) -> String {
     let why = report.next_step.trim_end_matches('.');
@@ -421,12 +440,11 @@ fn said(report: &ErrorReport) -> String {
 }
 
 impl Below {
-    /// Asks for what comes next below `spot`, which is `node` of the tree: the first page, the page
-    /// after what is there, or the one that did not come. Whether a request went out.
+    /// Asks for what comes next below `spot`: the first page, the page after what is there, or the
+    /// one that did not come. Whether a request went out.
     pub(super) fn load(
         &mut self,
         engine: &Reader,
-        node: NodePath,
         spot: &Spot,
         beside: u64,
         confirmed: Option<LargeRead>,
@@ -435,7 +453,7 @@ impl Below {
             return false;
         };
         let branch = self.branches.entry(path.to_owned());
-        let branch = branch.or_insert_with(|| Branch::new(node, spot));
+        let branch = branch.or_insert_with(|| Branch::new(spot));
         let sent = branch.send(engine, spot, beside, confirmed);
         if sent {
             self.asking.retain(|it| it != path);
@@ -452,6 +470,11 @@ impl Below {
     /// Whether everything directly below `path` was loaded.
     pub(super) fn is_whole(&self, path: &str) -> bool {
         self.branches.get(path).is_some_and(Branch::is_whole)
+    }
+
+    /// How many are listed directly below `path`.
+    pub(super) fn len(&self, path: &str) -> usize {
+        self.branches.get(path).map_or(0, Branch::len)
     }
 
     /// The IDs of the collections below the document at `path`, from the one at `from` on.
@@ -484,16 +507,48 @@ impl Below {
         }
     }
 
-    /// The node of the tree that the document at `path` is, when it was loaded here.
-    pub(super) fn node_of(&self, path: &str) -> Option<NodePath> {
-        let (above, id) = path.rsplit_once('/')?;
-        let branch = self.branches.get(above)?;
-        match &branch.listing {
-            Listing::Documents(documents) => {
-                Some(branch.node.with(Step::Row(*documents.places.get(id)?)))
+    /// The nodes of the tree that the document or the collection at `path` is, those nearest to
+    /// the top first. `tops` has the documents that it goes through.
+    pub(super) fn nodes_of(&self, path: &str, tops: &Tops<'_>) -> Vec<NodePath> {
+        let mut nodes: Vec<NodePath> = Vec::new();
+        let mut here = String::with_capacity(path.len());
+        let mut is_document = true;
+        for id in path.split('/') {
+            is_document = !is_document;
+            let step = if !is_document {
+                Some(Step::Group(id.to_owned()))
+            } else {
+                match self.branches.get(&here).map(|branch| &branch.listing) {
+                    Some(Listing::Documents(documents)) => {
+                        documents.places.get(id).copied().map(Step::Row)
+                    }
+                    _ => None,
+                }
+            };
+            if !here.is_empty() {
+                here.push('/');
             }
-            Listing::Groups(_) => None,
+            here.push_str(id);
+            let below = step.into_iter().flat_map(|step| {
+                let nodes = nodes.iter();
+                nodes.map(move |node| node.with(step.clone()))
+            });
+            let below: Vec<NodePath> = below.collect();
+            let top = tops.get(here.as_str()).filter(|_| is_document);
+            nodes = top
+                .into_iter()
+                .flatten()
+                .copied()
+                .map(NodePath::row)
+                .collect();
+            nodes.extend(below);
         }
+        nodes
+    }
+
+    /// The paths below which something was asked for.
+    pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.branches.keys().map(String::as_str)
     }
 
     /// Whether the document at `path` is loaded, or would be shown if it was there.
@@ -510,7 +565,6 @@ impl Below {
             let Some(branch) = self.branches.get_mut(&path) else {
                 continue;
             };
-            let from = branch.len();
             let Some(result) = branch.follow(&path, this) else {
                 self.awaited.push(path);
                 continue;
@@ -521,7 +575,6 @@ impl Below {
             arrived.push(Arrived {
                 halted: result.is_err(),
                 items: result.unwrap_or_default(),
-                from,
                 path,
             });
         }
@@ -564,24 +617,21 @@ impl Below {
         above.is_some_and(|above| self.is_loading(above))
     }
 
-    /// Lets go of everything below the nodes that `are_gone`, and of what is on its way for it.
-    /// Whether there was anything.
-    pub(super) fn forget(&mut self, are_gone: impl Fn(&NodePath) -> bool) -> bool {
-        let before = self.branches.len();
-        self.branches.retain(|_, branch| !are_gone(&branch.node));
+    /// The paths of what no node of the tree shows any more, now that the rows are `tops`.
+    pub(super) fn homeless(&self, tops: &Tops<'_>) -> Vec<String> {
+        let paths = self.branches.keys();
+        let homeless = paths.filter(|path| self.nodes_of(path, tops).is_empty());
+        homeless.cloned().collect()
+    }
+
+    /// Lets go of what is below `paths`, and of what is on its way for it.
+    pub(super) fn forget(&mut self, paths: &[String]) {
+        for path in paths {
+            self.branches.remove(path);
+        }
         let branches = &self.branches;
         self.awaited.retain(|path| branches.contains_key(path));
         self.asking.retain(|path| branches.contains_key(path));
-        before != self.branches.len()
-    }
-
-    /// The rows of the collection stand at other places now.
-    pub(super) fn renumber(&mut self, to: impl Fn(usize) -> usize) {
-        for branch in self.branches.values_mut() {
-            if let Some(Step::Row(at)) = branch.node.0.first_mut() {
-                *at = to(*at);
-            }
-        }
     }
 
     /// The large read that waits for an answer, and the place it would read.
@@ -590,15 +640,15 @@ impl Below {
         Some((path, self.branches.get(path)?.asks?))
     }
 
-    /// Answers it. The node that it is of, and what was agreed to, when it is to go on.
-    pub(super) fn answer(&mut self, go_on: bool) -> Option<(NodePath, LargeRead)> {
+    /// Answers it. What was agreed to, when it is to go on.
+    pub(super) fn answer(&mut self, go_on: bool) -> Option<LargeRead> {
         let path = self.asking.first()?.clone();
         self.asking.remove(0);
         let branch = self.branches.get_mut(&path)?;
         let asks = branch.asks.take()?;
         if go_on {
             branch.confirmed = Some(asks);
-            return Some((branch.node.clone(), asks));
+            return Some(asks);
         }
         branch.failed = Some(tr!("you chose not to read that much"));
         None
@@ -640,11 +690,13 @@ impl Below {
         unread.fold(0, u64::saturating_add)
     }
 
-    /// The same as the tree takes it.
-    pub(super) fn shown(&self) -> LoadedChildren {
+    /// The same as the tree takes it: at every node that it is below.
+    pub(super) fn shown(&self, tops: &Tops<'_>) -> LoadedChildren {
         let mut children = LoadedChildren::default();
-        for branch in self.branches.values() {
-            branch.show(&mut children);
+        for (path, branch) in &self.branches {
+            for node in self.nodes_of(path, tops) {
+                branch.show(&node, &mut children);
+            }
         }
         children
     }

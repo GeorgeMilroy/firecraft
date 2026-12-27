@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::below::{deep, expand, on, tree};
 use crate::changing::{act, select_to, undo};
 use crate::editing::{held, is_unsaved, select};
-use crate::firestore::{DEFAULT, menu_of};
+use crate::firestore::{DEFAULT, collection, menu_of};
 use crate::meaning::deletions;
 use crate::rig::{PROJECT, Rig, window};
 use crate::say::{assert_says, has, says};
@@ -351,11 +351,75 @@ fn what_is_of_a_page_that_is_taken_out_is_neither_selected_nor_edited() {
     rig.click(&mut stage, "Button", "Load more");
     assert_eq!(rig.network.sent().len(), 1);
     assert_eq!(selected(&mut stage), ["ada"]);
+    on(&rig, &mut stage, "zoe-5", "right");
+    assert!(!has(&mut stage, "GridCell", "bills"));
+    rig.press(&mut stage, "left");
+    select(&rig, &mut stage, "ada");
     expand(&rig, &mut stage, "zoe-5");
     assert!(has(&mut stage, "GridCell", "b-1"));
     assert_eq!(selected(&mut stage), ["ada"]);
     assert!(is_unsaved(&mut stage, "users"));
     assert_eq!(rig.network.commits(), 0);
+}
+
+#[test]
+fn a_document_that_stands_twice_in_a_group_is_one_document() {
+    covers!(UI: "UX-218", "UX-211", "UX-110", "FS-005", "FS-046");
+    let rig = deep();
+    rig.network.firestore(|firestore| {
+        for path in [
+            "team/one",
+            "team/one/team/two",
+            "team/one/team/two/keys/k-1",
+        ] {
+            firestore.put(DEFAULT, path, json!({"size": {"integerValue": "1"}}));
+        }
+    });
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(&rig, &mut stage, "team");
+    menu_of(&rig, &mut stage, "TreeItem", "team");
+    rig.click(
+        &mut stage,
+        "MenuItem",
+        "Query the collection group with this ID",
+    );
+    rig.click(&mut stage, "RadioButton", "Tree");
+    expand(&rig, &mut stage, "team/one");
+    assert!(has(&mut stage, "GridCell", "k-1"));
+    // What was loaded for the one is there at the other, and is not asked for again.
+    rig.network.forget_sent();
+    let count = |stage: &mut Stage<AppView>, name: &str| {
+        let tree = stage.tree();
+        let cells = tree.all("GridCell").filter(|cell| cell.name == name);
+        cells.count()
+    };
+    assert_eq!(count(&mut stage, "k-1"), 1);
+    expand(&rig, &mut stage, "team/one/team/two");
+    assert_eq!(count(&mut stage, "k-1"), 2);
+    assert!(rig.network.sent().is_empty());
+    // A value is typed where it was begun: `size` is there of the first, the second, its key, and
+    // of the two again.
+    let sizes = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let cells = tree.all("GridCell").filter(|cell| cell.name == "size");
+        cells.cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(&mut stage).len(), 5);
+    for at in [1, 3] {
+        let size = sizes(&mut stage)[at].clone();
+        stage.click(&size);
+        rig.press(&mut stage, "enter");
+        let editor = stage.node("Group", "size of two").bounds.unwrap();
+        assert!((editor[1] - size.bounds.unwrap()[1]).abs() < 4.0, "{at}");
+        rig.press(&mut stage, "escape");
+    }
+    // Selected at both, it is changed once.
+    rig.click(&mut stage, "Button", ACROSS);
+    select(&rig, &mut stage, "two");
+    add(&rig, &mut stage, "team/one/team/two");
+    assert_eq!(selected(&mut stage).len(), 2);
+    let one = "Delete document at 1 selected path…";
+    assert_eq!(deletions(&rig, &mut stage), [one]);
 }
 
 #[test]

@@ -32,6 +32,8 @@ pub enum TreeDeed {
 struct Due {
     node: NodePath,
     path: String,
+    /// How much of what is directly below it was expanded.
+    seen: usize,
 }
 
 /// How far expanding everything has come.
@@ -185,6 +187,7 @@ impl Collection {
             into.due.push(Due {
                 node: node.clone(),
                 path: path.to_owned(),
+                seen: self.below.len(path),
             });
         }
     }
@@ -208,9 +211,13 @@ impl Collection {
     }
 
     /// Loads what comes next below `node`.
-    pub(in crate::app::front::firestore) fn load_below(&mut self, engine: &Reader, node: NodePath) {
-        if let Some(spot) = self.spot_of_node(&node)
-            && self.below.load(engine, node, &spot, 0, None)
+    pub(in crate::app::front::firestore) fn load_below(
+        &mut self,
+        engine: &Reader,
+        node: &NodePath,
+    ) {
+        if let Some(spot) = self.spot_of_node(node)
+            && self.below.load(engine, &spot, 0, None)
         {
             self.redraw_tree();
         }
@@ -247,7 +254,7 @@ impl Collection {
     /// Sends the next request of the expansion, unless it waits for something. What to say when it
     /// has ended.
     fn expand_on(&mut self, engine: &Reader) -> Option<String> {
-        let expanding = self.expanding.as_mut()?;
+        let mut expanding = self.expanding.as_mut()?;
         while expanding.awaits.is_none() && !expanding.asks() {
             let Some(due) = expanding.due.pop_front() else {
                 let sent = expanding.sent;
@@ -258,15 +265,34 @@ impl Collection {
             // One that is on its way already is waited for.
             let spot = self.spot.at(due.path.as_str());
             let (items, confirmed) = (expanding.items, expanding.confirmed);
-            let node = due.node.clone();
-            if self.below.load(engine, node, &spot, items, confirmed) {
+            if self.below.load(engine, &spot, items, confirmed) {
                 expanding.sent = expanding.sent.saturating_add(1);
                 expanding.awaits = Some(due);
             } else if self.below.is_loading(&due.path) {
                 expanding.awaits = Some(due);
+            } else {
+                // The user has loaded it meanwhile.
+                self.expand_into(due);
             }
+            expanding = self.expanding.as_mut()?;
         }
         None
+    }
+
+    /// Expands what has come directly below `due`, and goes on with what is below that.
+    fn expand_into(&mut self, mut due: Due) {
+        let mut survey = Survey::default();
+        self.survey_groups(&due.node, &due.path, due.seen, &mut survey);
+        self.survey_documents(&due.node, &due.path, due.seen, &mut survey);
+        due.seen = self.below.len(&due.path);
+        self.looks.open.extend(survey.open);
+        let is_whole = self.below.is_whole(&due.path);
+        if let Some(expanding) = &mut self.expanding {
+            expanding.due.extend(survey.due);
+            if !is_whole {
+                expanding.due.push_front(due);
+            }
+        }
     }
 
     /// Answers whether so many requests are sent.
@@ -360,18 +386,10 @@ impl Collection {
                  stays."
             ));
         }
-        let due = self.expanding.as_mut()?.awaits.take()?;
-        let mut survey = Survey::default();
-        self.survey_groups(&due.node, &due.path, page.from, &mut survey);
-        self.survey_documents(&due.node, &due.path, page.from, &mut survey);
-        self.looks.open.extend(survey.open);
-        let is_whole = self.below.is_whole(&due.path);
         let expanding = self.expanding.as_mut()?;
         expanding.items = expanding.items.saturating_add(page.items);
-        expanding.due.extend(survey.due);
-        if !is_whole {
-            expanding.due.push_front(due);
-        }
+        let due = expanding.awaits.take()?;
+        self.expand_into(due);
         self.expand_on(engine)
     }
 
@@ -385,14 +403,14 @@ impl Collection {
         let mut of_it = expanding
             .as_mut()
             .filter(|it| it.awaits.as_ref().is_some_and(is_it));
-        if let Some((node, asks)) = self.below.answer(go_on) {
+        if let Some(asks) = self.below.answer(go_on) {
             let spot = self.spot.at(path.as_str());
             let mut items = 0;
             if let Some(expanding) = &mut of_it {
                 expanding.confirmed = Some(asks);
                 items = expanding.items;
             }
-            self.below.load(engine, node, &spot, items, Some(asks));
+            self.below.load(engine, &spot, items, Some(asks));
             self.expanding = expanding;
         } else if of_it.is_none() {
             self.expanding = expanding;

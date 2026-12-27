@@ -471,6 +471,147 @@ mod what_is_below_a_document {
         assert_eq!(rig.n_at(tab, "0/orders", 1), 9);
     }
 
+    /// The collection group `c` with `c/a` and `c/a/c/b`, which are both among its rows, `b` below
+    /// `a` too. Below `b` are `lines` of twelve.
+    fn nested() -> (Rig, TabId) {
+        let mut rig = Rig::new();
+        let one = || json!({"n": {"integerValue": "1"}});
+        rig.put("c/a", one());
+        rig.put("c/a/c/b", one());
+        for at in 0..12 {
+            rig.put(&format!("c/a/c/b/lines/l{at:02}"), one());
+        }
+        rig.set("behavior.firestore_page_size", 10);
+        rig.read(Reading::OpenGroup(rig.root().at("c")));
+        let tab = rig.front.firestore_tab().unwrap().0;
+        rig.front.firestore.collection_mut(tab).unwrap().looks.view = DataView::Tree;
+        assert_eq!(rig.ids(tab), ["c/a", "c/a/c/b"]);
+        rig.forget();
+        (rig, tab)
+    }
+
+    #[test]
+    fn that_stands_twice_in_a_group_is_loaded_at_both_of_its_nodes() {
+        covers!("FS-005", "FS-140");
+        for (loads, other) in [("1", "0/c/0"), ("0/c/0", "1")] {
+            let (mut rig, tab) = nested();
+            rig.load(tab, "0");
+            rig.load(tab, "0/c");
+            let lines = |steps: &str| format!("{steps}/lines");
+            rig.load(tab, loads);
+            rig.load(tab, &lines(loads));
+            for steps in [loads, other] {
+                assert_eq!(rig.listed_at(tab, steps), "lines", "{steps}");
+                let listed = rig.listed_at(tab, &lines(steps));
+                assert!(listed.starts_with("l00") && listed.ends_with("l09 more"));
+            }
+            // It goes on at the other, and is asked for once.
+            rig.load(tab, &lines(other));
+            assert_eq!(rig.sent(), 5);
+            for steps in [loads, other] {
+                assert!(rig.listed_at(tab, &lines(steps)).ends_with("l10 l11"));
+            }
+            // All of it is there: expanding either opens it and sends nothing for it.
+            rig.forget();
+            for steps in [loads, other] {
+                assert_eq!(rig.shows(tab).expanding_needs(&node(steps)), Some(12));
+                assert!(!rig.is_open(tab, &lines(steps)));
+            }
+            rig.expand(tab, loads, 100);
+            assert_eq!(rig.sent(), 12);
+            assert!(rig.is_open(tab, &lines(loads)) && !rig.is_open(tab, &lines(other)));
+            rig.expand(tab, other, 100);
+            assert_eq!(rig.sent(), 12);
+            assert!(rig.is_open(tab, &lines(other)));
+        }
+    }
+
+    #[test]
+    fn of_a_group_is_found_wherever_its_documents_stand() {
+        covers!("FS-005", "FS-044", "FS-205");
+        let (mut rig, tab) = nested();
+        for steps in ["1", "1/lines"] {
+            rig.load(tab, steps);
+        }
+        let nodes = |rig: &Rig, path: &str| {
+            let spot = rig.root().at(path);
+            rig.shows(tab).nodes_of(&spot, &mut Default::default())
+        };
+        assert_eq!(nodes(&rig, "c/a/c/b"), [node("1")]);
+        assert_eq!(nodes(&rig, "c/a/c/b/lines/l03"), [node("1/lines/3")]);
+        // The other place comes later, and shows what was loaded before.
+        assert_eq!(rig.listed_at(tab, "0/c/0"), "not loaded");
+        rig.load(tab, "0");
+        rig.load(tab, "0/c");
+        assert_eq!(rig.listed_at(tab, "0/c/0"), "lines");
+        assert_eq!(nodes(&rig, "c/a/c/b"), [node("1"), node("0/c/0")]);
+        let both = ["1/lines/3", "0/c/0/lines/3"].map(node);
+        assert_eq!(nodes(&rig, "c/a/c/b/lines/l03"), both);
+        assert!(nodes(&rig, "c/a/c/z").is_empty() && nodes(&rig, "x/a").is_empty());
+        // A change shows at both.
+        rig.deletes_at(tab, "c/a/c/b/lines/l00");
+        for steps in ["1/lines", "0/c/0/lines"] {
+            assert!(rig.listed_at(tab, steps).starts_with("(l00) l01"));
+        }
+    }
+
+    #[test]
+    fn stays_at_the_node_that_is_left_when_the_page_of_the_other_is_taken_out() {
+        covers!("FS-044", "FS-005", "FS-140");
+        let mut rig = Rig::new();
+        let one = || json!({"n": {"integerValue": "1"}});
+        rig.put("c/a", one());
+        // `c/a/c/x` is the last of twelve, on the second page.
+        for at in 0..10 {
+            rig.put(&format!("c/a/c/b{at}"), one());
+        }
+        rig.put("c/a/c/x", one());
+        rig.put("c/a/c/x/lines/one", one());
+        rig.put("c/z", one());
+        rig.put("c/z/lines/one", one());
+        rig.set("behavior.firestore_page_size", 10);
+        rig.read(Reading::OpenGroup(rig.root().at("c")));
+        let tab = rig.front.firestore_tab().unwrap().0;
+        rig.read(Reading::MoreInTab(tab));
+        let ids = rig.ids(tab);
+        assert_eq!((ids.len(), &*ids[11], &*ids[12]), (13, "c/a/c/x", "c/z"));
+        for steps in ["11", "11/lines", "12", "0", "0/c", "0/c"] {
+            rig.load(tab, steps);
+        }
+        assert_eq!(rig.listed_at(tab, "0/c/10/lines"), "one");
+        rig.forget();
+        rig.read(Reading::PreviousInTab(tab));
+        assert_eq!(rig.listed_at(tab, "0/c/10/lines"), "one");
+        assert_eq!(rig.listed_at(tab, "11/lines"), "not loaded");
+        rig.read(Reading::MoreInTab(tab));
+        assert_eq!(rig.sent(), 1);
+        // It is below the row again; what had no other place is read anew.
+        assert_eq!(rig.listed_at(tab, "11/lines"), "one");
+        assert_eq!(rig.listed_at(tab, "12"), "not loaded");
+    }
+
+    #[test]
+    fn that_is_loaded_by_hand_meanwhile_is_expanded_too() {
+        covers!("FS-005");
+        // Of one page, which is all there is by its turn, and of two, of which one has come.
+        for count in [3, 12] {
+            let (mut rig, tab) = ada(count);
+            rig.put("users/ada/orders/o00/lines/one", json!({}));
+            rig.load(tab, "0");
+            // It begins with the notes, and the orders wait for their turn.
+            rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+            rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+            while rig.shows(tab).is_loading_below() {
+                rig.settle();
+            }
+            assert!(rig.told().contains("is loaded and expanded"));
+            let last = format!("0/orders/{}", count - 1);
+            assert_eq!(rig.listed_at(tab, &last), "", "{count}");
+            assert_eq!(rig.listed_at(tab, "0/orders/0/lines"), "one", "{count}");
+            assert!(rig.is_open(tab, "0/orders/0/lines") && rig.is_open(tab, &last));
+        }
+    }
+
     /// As [`ada`], with ten documents more: `users/z07` is on the second page, with the
     /// collection `orders` of three below it, the first of which cannot be read.
     fn two_pages() -> (Rig, TabId) {

@@ -1511,7 +1511,7 @@ impl Firestore {
                 };
                 let said = match deed {
                     TreeDeed::Load(node) => {
-                        collection.load_below(&engine, node);
+                        collection.load_below(&engine, &node);
                         None
                     }
                     TreeDeed::ExpandAll(node, limit) => collection.expand_all(&engine, node, limit),

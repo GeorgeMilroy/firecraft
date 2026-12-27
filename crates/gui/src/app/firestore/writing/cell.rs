@@ -209,23 +209,31 @@ impl AppView {
 
     fn place_in_tree(&self, cell: &CellEdit, cx: &App) -> Option<Place> {
         let state = &self.front.firestore;
-        let node = if let Some(collection) = state.collection(cell.tab) {
+        let documents = if let Some(collection) = state.collection(cell.tab) {
             let mut seen = cell.seen.get();
-            let node = collection.node_of(&cell.spot, &mut seen);
+            let nodes = collection.nodes_of(&cell.spot, &mut seen);
             cell.seen.set(seen);
-            node?
+            nodes
         } else {
             let document = state.document(cell.tab)?;
-            (*document.spot() == cell.spot).then(|| NodePath::row(0))?
+            let is_it = *document.spot() == cell.spot;
+            Vec::from_iter(is_it.then(|| NodePath::row(0)))
         };
-        let names = cell.path.segments().iter();
-        let node = names.fold(node, |node, name| node.with(Step::Field(name.clone())));
         let Held::Nodes(nodes) = self.pane(cell.tab)?.held(Way::Tree)? else {
             return None;
         };
-        let columns = self.table_of(cell.tab, Way::Tree)?.read(cx).columns();
+        let table = self.table_of(cell.tab, Way::Tree)?.read(cx);
+        let places = documents.into_iter().filter_map(|document| {
+            let names = cell.path.segments().iter();
+            let node = names.fold(document, |node, name| node.with(Step::Field(name.clone())));
+            nodes.place(&node)
+        });
+        let places: Vec<usize> = places.collect();
+        // Where the document is shown more than once, it is typed in the one that the user is at.
+        let active = table.active().row.filter(|row| places.contains(row));
+        let columns = table.columns();
         Some(Place {
-            row: Some(nodes.place(&node)?),
+            row: Some(active.or(places.first().copied())?),
             column: columns.iter().position(|column| column.is(VALUE))?,
         })
     }

@@ -3,12 +3,15 @@
 //! so that none of them acts on what the user does not see marked. What is selected in another
 //! view of the tab counts for nothing until that view is shown again.
 
+use std::collections::HashSet;
+
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::many::Among;
 use firecraft_ui_core::app::front::firestore::pasting::Below;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::tokens::data::PASTE_CELLS;
 use gpui::App;
 
@@ -68,6 +71,20 @@ pub(super) struct Begins {
     pub column: String,
 }
 
+/// Where the documents of `rows` are. In the tree of a collection group one can be selected at
+/// each of its nodes, and is still one document.
+fn each_once(collection: &Collection, rows: Vec<&DataRow>) -> Vec<Spot> {
+    let mut spots: Vec<Spot> = rows
+        .into_iter()
+        .map(|row| collection.spot_of_row(row))
+        .collect();
+    if collection.is_group() {
+        let mut seen = HashSet::new();
+        spots.retain(|spot| seen.insert(spot.clone()));
+    }
+    spots
+}
+
 impl AppView {
     /// The documents that the view shown in `tab` means: for the menu of `row` the selected ones
     /// when it is one of them, and else its own; without a row the selected ones, or where one at
@@ -94,9 +111,12 @@ impl AppView {
                 let (selected, left_out) = if way == Way::Table {
                     (self.selected_spots(tab), collection.selected_missing())
                 } else {
-                    let documents = held.documents_among(table.selected()).into_iter();
-                    let selected = documents.map(|row| collection.spot_of_row(row));
-                    (selected.collect(), held.missing_among(table.selected()))
+                    let there = held.documents_among(table.selected());
+                    let gone = held.missing_among(table.selected());
+                    (
+                        each_once(collection, there),
+                        each_once(collection, gone).len(),
+                    )
                 };
                 let is_in = row.is_none_or(|row| table.is_selected(row));
                 (row, is_in, table.is_all_selected(), selected, left_out)

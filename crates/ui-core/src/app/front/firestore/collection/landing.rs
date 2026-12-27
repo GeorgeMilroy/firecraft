@@ -302,7 +302,6 @@ impl Collection {
             path
         });
         self.looks.open = open.collect();
-        self.below.renumber(&to);
         if let Some(expanding) = &mut self.expanding {
             expanding.renumber(&to);
         }

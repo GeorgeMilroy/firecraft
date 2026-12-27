@@ -32,7 +32,7 @@ use firecraft_model::json::{Style, write};
 
 pub use self::arranged::Laid;
 pub(super) use self::arranged::{Arranged, Arranges, Ids};
-use self::below::Below;
+use self::below::{Below, Tops, tops_of};
 use self::expanding::Expanding;
 pub use self::expanding::{Expansion, TreeDeed};
 pub(super) use self::loaded::Tally;
@@ -1297,7 +1297,29 @@ impl Collection {
     /// What the tree has loaded below the documents.
     #[must_use]
     pub fn children(&self) -> LoadedChildren {
-        self.below.shown()
+        self.below.shown(&self.tops(self.below.paths()))
+    }
+
+    /// Where the documents that `paths` go through stand among the rows. In a collection group
+    /// each part of a path can be there.
+    fn tops<'a>(&self, paths: impl Iterator<Item = &'a str>) -> Tops<'a> {
+        let mut tops = tops_of(paths);
+        // Most rows are told apart by their ID, without the path of each being made.
+        let id_of = |path: &'a str| path.rsplit('/').next().unwrap_or_default();
+        let ids: HashSet<&str> = tops.keys().copied().map(id_of).collect();
+        if ids.is_empty() {
+            return tops;
+        }
+        for (at, row) in self.shown.rows.iter().enumerate() {
+            if !ids.contains(row.id.rsplit('/').next().unwrap_or_default()) {
+                continue;
+            }
+            let spot = self.shown.spot_of(&self.spot, row);
+            if let Some(places) = spot.path().and_then(|path| tops.get_mut(path)) {
+                places.push(at);
+            }
+        }
+        tops
     }
 
     /// Whether something is being loaded below the documents.
@@ -1448,7 +1470,9 @@ impl Collection {
         // What the tree loaded below them goes too: they come again at other places, and what was
         // changed there meanwhile is read then.
         self.expanding = self.expanding.take().filter(|it| !is_gone(it.root()));
-        if self.below.forget(is_gone) {
+        if self.below.paths().next().is_some() {
+            let homeless = self.below.homeless(&self.tops(self.below.paths()));
+            self.below.forget(&homeless);
             self.redraw_tree();
         }
         self.looks.json.prepared = Prepared::default();
@@ -2210,14 +2234,22 @@ impl Collection {
         self.shown.ordered.place_of(self.seen_at(spot, seen)?)
     }
 
-    /// The node of the tree that the document at `spot` is: one of these, or one that was loaded
-    /// below them. It need not be shown. `seen` is as for [`Self::place_of`].
-    pub fn node_of(&self, spot: &Spot, seen: &mut Sighting) -> Option<NodePath> {
-        if let Some(row) = self.seen_at(spot, seen) {
-            return Some(NodePath::row(row));
+    /// The nodes of the tree that the document at `spot` is: one of these, and those that were
+    /// loaded below them. They need not be shown. `seen` is as for [`Self::place_of`].
+    pub fn nodes_of(&self, spot: &Spot, seen: &mut Sighting) -> Vec<NodePath> {
+        let top = self.seen_at(spot, seen).map(NodePath::row);
+        // Only the rows of a collection group are below each other.
+        if top.is_some() && !self.shown.is_group() {
+            return Vec::from_iter(top);
         }
         let same = spot.connection == self.spot.connection && spot.database == self.spot.database;
-        self.below.node_of(spot.path().filter(|_| same)?)
+        match spot.path().filter(|_| same) {
+            Some(path) if self.below.paths().next().is_some() => {
+                let tops = self.tops(std::iter::once(path));
+                self.below.nodes_of(path, &tops)
+            }
+            _ => Vec::from_iter(top),
+        }
     }
 
     fn seen_at(&self, spot: &Spot, seen: &mut Sighting) -> Option<usize> {

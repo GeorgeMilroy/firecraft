@@ -312,6 +312,9 @@ pub struct Front {
     tab_question: Option<TabQuestion>,
     opens: Option<Opens>,
     pub destination: Destination,
+    /// Everything that was asked for, for the tests alone, which compare it with what was sent.
+    #[cfg(feature = "probe")]
+    performed: std::sync::Mutex<Vec<Action>>,
     pub sides: PerClass<Sides>,
     /// The connection in use: the one opened last.
     active: Option<String>,
@@ -353,6 +356,8 @@ impl Front {
             platform: host.platform,
             capabilities: host.capabilities,
             settings: EngineStore::new(engine.clone()),
+            #[cfg(feature = "probe")]
+            performed: std::sync::Mutex::default(),
             resetting: Resetting::default(),
             capturing: Capturing::default(),
             data: Data::default(),
@@ -879,6 +884,17 @@ impl Front {
         self.connections.lose(whole);
     }
 
+    /// What was asked for since the last call. For tests alone, which compare it with the commands
+    /// that were sent (ARC-034).
+    #[cfg(feature = "probe")]
+    pub fn take_performed(&self) -> Vec<Action> {
+        let mut performed = self
+            .performed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *performed)
+    }
+
     /// The connection the workspace shows, which the top bar and the status bar name. Home and
     /// Settings belong to none (UX-005).
     #[must_use]
@@ -1034,6 +1050,11 @@ impl Front {
 
     /// Does what the user asked, in a window of `class`.
     pub fn perform(&mut self, action: Action, class: LayoutClass) {
+        #[cfg(feature = "probe")]
+        self.performed
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(action.clone());
         let action = self.with_its_tabs(action);
         if self.asks_first(&action, class) {
             return;

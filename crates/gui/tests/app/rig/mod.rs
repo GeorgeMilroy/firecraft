@@ -11,10 +11,15 @@
     reason = "test helpers: each test file uses some of them, and the counts are small and fixed"
 )]
 
+#[path = "../../../../ui-core/tests/parity/mod.rs"]
+mod parity;
+
 pub mod browser;
 pub mod key;
 pub mod network;
 
+use std::cell::RefCell;
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use firecraft_engine::commands::connections::{
@@ -262,6 +267,12 @@ pub struct Rig {
     pub picker: FakeFilePicker,
     pub opener: FakeOpener,
     pub clock: FakeClock,
+    /// What the engine wrote to its log since [`Rig::settle`] looked at it last.
+    log: FakeLogSink,
+    /// The parts of it that belong to the commands of the test itself.
+    own: RefCell<Vec<Range<usize>>>,
+    /// What the button of a dialog sends, not an action.
+    of_dialogs: RefCell<Vec<&'static str>>,
     pub engine: Engine,
     pub system: System,
     /// Where the page was served from, in a browser.
@@ -281,6 +292,7 @@ impl Rig {
     pub fn over(platform: PlatformKind, saved: Option<&Saved>) -> Self {
         let spawner = FakeSpawner::new();
         let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+        let log = FakeLogSink::new();
         let network = Network::new();
         let browser = Browser::new();
         let process = FakeProcess::new();
@@ -298,7 +310,7 @@ impl Rig {
         let ports = Ports {
             spawner: Arc::new(spawner.clone()),
             clock: Arc::new(clock.clone()),
-            logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock.clone())),
+            logger: Logger::new(Arc::new(log.clone()), Arc::new(clock.clone())),
         };
         let desktop = platform == PlatformKind::Desktop;
         let signer = FakeSigner::new();
@@ -340,6 +352,9 @@ impl Rig {
             picker: FakeFilePicker::new(),
             opener: FakeOpener::new(),
             clock,
+            log,
+            own: RefCell::default(),
+            of_dialogs: RefCell::default(),
             engine,
             system: System {
                 motion: Some(Motion::Reduced),
@@ -363,9 +378,11 @@ impl Rig {
 
     /// Runs the command `C` as the interface to its end.
     pub fn call<C: Command>(&self, params: C::Params) -> Result<C::Output, Error> {
-        let mut invocation = self.engine.by(Caller::Interface).call::<C>(params);
-        self.spawner.run_until_stalled();
-        block_on(invocation.outcome()).expect("the command ended")
+        self.by_the_test(|| {
+            let mut invocation = self.engine.by(Caller::Interface).call::<C>(params);
+            self.spawner.run_until_stalled();
+            block_on(invocation.outcome()).expect("the command ended")
+        })
     }
 
     /// Runs the command `C` as [`Rig::call`] does, confirmed with `text`.
@@ -374,10 +391,12 @@ impl Rig {
         params: C::Params,
         text: &str,
     ) -> Result<C::Output, Error> {
-        let engine = self.engine.by(Caller::Interface);
-        let mut invocation = engine.call_confirming::<C>(params, vec![text.to_owned()]);
-        self.spawner.run_until_stalled();
-        block_on(invocation.outcome()).expect("the command ended")
+        self.by_the_test(|| {
+            let engine = self.engine.by(Caller::Interface);
+            let mut invocation = engine.call_confirming::<C>(params, vec![text.to_owned()]);
+            self.spawner.run_until_stalled();
+            block_on(invocation.outcome()).expect("the command ended")
+        })
     }
 
     /// Runs the command `C`, which changes documents, as another program does: the interface has to
@@ -387,10 +406,12 @@ impl Rig {
         params: C::Params,
         text: &str,
     ) -> Result<C::Output, Error> {
-        let engine = self.engine.by(Caller::Cli);
-        let mut invocation = engine.call_confirming::<C>(params, vec![text.to_owned()]);
-        self.spawner.run_until_stalled();
-        block_on(invocation.outcome()).expect("the command ended")
+        self.by_the_test(|| {
+            let engine = self.engine.by(Caller::Cli);
+            let mut invocation = engine.call_confirming::<C>(params, vec![text.to_owned()]);
+            self.spawner.run_until_stalled();
+            block_on(invocation.outcome()).expect("the command ended")
+        })
     }
 
     /// Changes the setting `key`, confirmed with its name, as raising a limit asks for.
@@ -648,6 +669,46 @@ impl Rig {
             self.clock.advance(left);
             self.follow(stage);
         }
+        self.compare(stage);
+    }
+
+    /// Compares the commands that were sent since the last time with the rows that the actions
+    /// asked for since then have in the table of ARC-034. Without an action there is nothing to
+    /// compare: the buttons of some dialogs ask the engine themselves.
+    fn compare(&self, stage: &mut Stage<AppView>) {
+        let asked = stage.read(|view| view.front().take_performed());
+        let own = self.own.take();
+        let of_dialogs = self.of_dialogs.take();
+        let sent: Vec<&str> = (self.log.records().iter().enumerate())
+            .filter(|(at, _)| !own.iter().any(|own| own.contains(at)))
+            .filter(|(_, record)| record.message().as_str() == "command started")
+            .filter_map(|(_, record)| record.command())
+            .map(|id| id.as_str())
+            .filter(|id| !of_dialogs.contains(id))
+            .collect();
+        self.log.clear();
+        if !asked.is_empty() {
+            let unnamed = parity::unnamed(&asked, sent);
+            assert_eq!(
+                unnamed,
+                Vec::<&str>::new(),
+                "no row of {asked:?} names them"
+            );
+        }
+    }
+
+    /// The next settling also does what the button of a dialog asked for: `command`.
+    pub fn by_a_dialog(&self, command: &'static str) {
+        self.of_dialogs.borrow_mut().push(command);
+    }
+
+    /// Runs `work`, whose commands are the test's own.
+    fn by_the_test<T>(&self, work: impl FnOnce() -> T) -> T {
+        let from = self.log.records().len();
+        let done = work();
+        let own = from..self.log.records().len();
+        self.own.borrow_mut().push(own);
+        done
     }
 
     /// Everything that needs no time.

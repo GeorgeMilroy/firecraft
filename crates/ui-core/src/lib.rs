@@ -35,6 +35,14 @@ pub mod shortcuts;
 pub mod status;
 pub mod tokens;
 
+/// The table of what each action sends, which the tests of the actions compare with it. It is
+/// shared with tests outside this crate, and so names the crate as they do.
+#[cfg(test)]
+#[path = "../tests/parity/mod.rs"]
+mod parity;
+#[cfg(test)]
+extern crate self as firecraft_ui_core;
+
 /// An identifier that is never shown to the user: an id salt, a font family name, a plugin
 /// name. Made only by `ident!`, which checks at compile time that the text is lower-case
 /// kebab-case, so a phrase meant for people cannot pass as one. It hashes like its text, so it

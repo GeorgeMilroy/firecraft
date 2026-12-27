@@ -843,6 +843,7 @@ fn a_clearing_that_ends_elsewhere_is_said_there() {
     stage.click(button);
     stage.click_on("Button", "Home");
     assert!(!says(&mut stage, "removed"));
+    rig.by_a_dialog("data.clear");
     rig.settle(&mut stage);
     assert!(has(&mut stage, "Heading", "Projects"));
     assert_says(&mut stage, "removed");

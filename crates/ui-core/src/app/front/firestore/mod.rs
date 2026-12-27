@@ -2389,6 +2389,7 @@ mod tests {
     use crate::data_views::json_state::JsonForm;
     use crate::data_views::layout::ColumnKey;
     use crate::data_views::rows::More;
+    use crate::parity;
 
     mod arranging;
     mod away;
@@ -2566,6 +2567,9 @@ mod tests {
         kv: FakeKvStore,
         keys: FakeKeyProtector,
         clock: FakeClock,
+        log: FakeLogSink,
+        /// What was asked for since the last settling, and may still go on.
+        asked: Vec<Action>,
     }
 
     impl Rig {
@@ -2607,6 +2611,7 @@ mod tests {
         fn over(network: Network, kv: FakeKvStore, keys: FakeKeyProtector) -> Self {
             let spawner = FakeSpawner::new();
             let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+            let log = FakeLogSink::new();
             let policy = EgressPolicy::with_conditional(ConditionalHosts::fillable());
             let engine = Engine::with_network(
                 commands::registry(About {
@@ -2622,7 +2627,7 @@ mod tests {
                 Ports {
                     spawner: Arc::new(spawner.clone()),
                     clock: Arc::new(clock.clone()),
-                    logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock.clone())),
+                    logger: Logger::new(Arc::new(log.clone()), Arc::new(clock.clone())),
                 },
                 Some(StorePorts {
                     source: Arc::new(Source(kv.clone(), keys.clone())),
@@ -2668,6 +2673,8 @@ mod tests {
                 kv,
                 keys,
                 clock,
+                log,
+                asked: Vec::new(),
             };
             rig.call::<Open>(OpenParams {});
             rig
@@ -2724,6 +2731,7 @@ mod tests {
                 clock.advance(left);
                 self.follow();
             }
+            self.asked.clear();
         }
 
         /// Everything that needs no time.
@@ -2734,9 +2742,24 @@ mod tests {
             }
         }
 
+        /// Does it, and compares the commands that were sent for it with its row in the table of
+        /// ARC-034.
         fn act(&mut self, action: Action) {
-            self.front.perform(action, LayoutClass::Expanded);
+            self.log.clear();
+            self.front.perform(action.clone(), LayoutClass::Expanded);
+            let mut asked = std::mem::take(&mut self.asked);
+            asked.push(action);
             self.settle();
+            let sent: Vec<_> = (self.log.records().iter())
+                .filter(|record| record.message().as_str() == "command started")
+                .filter_map(|record| record.command())
+                .collect();
+            let unnamed = parity::unnamed(&asked, sent.iter().map(|id| id.as_str()));
+            assert_eq!(
+                unnamed,
+                Vec::<&str>::new(),
+                "no row of {asked:?} names them"
+            );
         }
 
         fn read(&mut self, reading: Reading) {
@@ -2745,8 +2768,9 @@ mod tests {
 
         /// Asks, and answers nothing yet.
         fn ask(&mut self, reading: Reading) {
-            self.front
-                .perform(Action::Firestore(reading), LayoutClass::Expanded);
+            let action = Action::Firestore(reading);
+            self.asked.push(action.clone());
+            self.front.perform(action, LayoutClass::Expanded);
         }
 
         /// Answers the next `count` requests, and refuses those after them.

@@ -188,6 +188,7 @@ fn the_meter_leads_to_the_history_and_is_hidden_until_settings_show_it_again() {
     open(&rig, &mut stage);
     assert!(says(&mut stage, "8 reads."));
     rig.set("interface.cost_meter", true);
+    rig.settle(&mut stage);
     rig.click(&mut stage, "Button", "Home");
     rig.open_project(&mut stage, "Shop, live");
     let shown = meter(&mut stage).unwrap();

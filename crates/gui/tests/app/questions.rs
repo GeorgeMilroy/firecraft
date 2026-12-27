@@ -197,7 +197,7 @@ fn signing_out_removes_only_the_connections_that_were_named_where_they_led() {
 }
 
 /// Whether the open dialog says `text`, in its title too.
-fn in_dialog(stage: &mut Stage<AppView>, text: &str) -> bool {
+pub fn in_dialog(stage: &mut Stage<AppView>, text: &str) -> bool {
     let tree = stage.tree();
     let mut nodes = tree.nodes.iter();
     let dialog = nodes.rfind(|node| node.role == "Dialog" || node.role == "AlertDialog");

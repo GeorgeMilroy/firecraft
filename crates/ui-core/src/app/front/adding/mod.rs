@@ -961,12 +961,15 @@ impl Adding {
     }
 
     /// `given` for the connection as it led when the dialog opened, and for no other place. A
-    /// connection that is given an account is shown with its tag, which is stated too (SEC-051).
+    /// connection that is given an account is shown with its tag, with whether it is read-only and
+    /// with its quota project, which are stated too (SEC-051, SEC-050, CON-023).
     fn for_its_place(&self, given: Given) -> Given {
         match &self.flow {
             Flow::Credential(view) if takes_account(view) => given
                 .prepared_for(LeadsTo::of(view))
-                .tagged(view.environment),
+                .tagged(view.environment)
+                .read_only(view.read_only)
+                .quota(view.quota_project.clone()),
             Flow::Credential(view) => given.prepared_for(LeadsTo::of(view)),
             _ => given,
         }
@@ -1143,9 +1146,14 @@ impl Adding {
         let now = front.connections.get(&view.id);
         let elsewhere = now.is_some_and(|now| leads_elsewhere(view, now));
         let runs = self.pending.is_some() || self.credential_check.is_some();
-        // It is shown by its name and with its tag where it is given an account: it is as it is
-        // now, and the account is chosen anew (SEC-051).
-        let other = now.filter(|now| takes_account(view) && !elsewhere && !shows(view, now));
+        // Where it is given an account it is shown by its name, with its tag, whether it is read-only
+        // and its quota project: it is as it is now, and the account is chosen anew (SEC-051).
+        let same = |now: &ConnectionView| {
+            shows(view, now)
+                && now.read_only == view.read_only
+                && now.quota_project == view.quota_project
+        };
+        let other = now.filter(|now| takes_account(view) && !elsewhere && !same(now));
         if let Some(now) = other.filter(|_| !runs && self.outcome.is_none()) {
             self.problem = Some(tr!(
                 "{name} was changed meanwhile, so nothing was done. Look at it as it is now, and \

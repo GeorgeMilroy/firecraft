@@ -44,6 +44,11 @@ pub fn turned(rig: &Rig, name: &str) {
 
 /// The same with the project `project`.
 pub fn turned_to(rig: &Rig, name: &str, project: &str) {
+    imported(rig, name, &json!({ "projectId": project }));
+}
+
+/// The connection `name` as a file brings it over itself, with `change`.
+pub fn imported(rig: &Rig, name: &str, change: &Value) {
     let of = rig.connections().into_iter().find(|it| it.name == name);
     let id = of.unwrap().id;
     let file = rig
@@ -54,8 +59,9 @@ pub fn turned_to(rig: &Rig, name: &str, project: &str) {
     let mut file: Value = serde_json::from_str(&file.contents).unwrap();
     let all = file.get_mut("connections").unwrap().as_array_mut().unwrap();
     all.retain(|it| it["id"] == json!(id));
-    *all.first_mut().unwrap().get_mut("projectId").unwrap() = json!(project);
-    let of = ["environment", "credential", "hosts"];
+    let one = all.first_mut().unwrap().as_object_mut().unwrap();
+    one.extend(change.as_object().unwrap().clone());
+    let of = ["environment", "credential", "hosts", "read_only"];
     rig.call::<Import>(ImportParams {
         contents: file.to_string(),
         sections: vec![FileSection::Connections],

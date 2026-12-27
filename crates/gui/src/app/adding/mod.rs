@@ -12,7 +12,7 @@ mod report;
 
 use firecraft_engine::commands::connections::edit::Principals;
 use firecraft_engine::commands::connections::{AddOutput, CheckCredentialOutput, NotSaved, OldKey};
-use firecraft_engine::connections::view::{ConnectionView, MethodName, ServiceName};
+use firecraft_engine::connections::view::{ConnectionView, MethodName, QuotaProject, ServiceName};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 use firecraft_ui_core::app::add::google::shown_address;
@@ -1259,7 +1259,12 @@ impl AppView {
                 ),
                 theme,
             ))
-            .children(before.map(|before| note(&before, theme)));
+            .children(before.map(|before| note(&before, theme)))
+            .child(facts(
+                &allowed(view),
+                self.class == LayoutClass::Compact,
+                theme,
+            ));
         let sign_in = if items.is_empty() {
             use_method(Method::GoogleAccount)
         } else {
@@ -1599,6 +1604,29 @@ pub(super) fn replace_body(
         .child(facts(&rows, stacked, theme))
 }
 
+/// What the settings of `view` let the account that it is given do: whether it can change data, and
+/// the quota project when it is not the connection's own (SEC-050, CON-023).
+fn allowed(view: &ConnectionView) -> Vec<(String, String, Type)> {
+    let changes = if view.read_only {
+        tr!("Refused, the connection is read-only")
+    } else {
+        tr!("Allowed, the connection is not read-only")
+    };
+    let mut rows = vec![(tr!("Changes"), changes, Type::Small)];
+    rows.extend(match &view.quota_project {
+        QuotaProject::ConnectionProject => None,
+        QuotaProject::Project { project_id } => {
+            Some((tr!("Quota project"), project_id.clone(), Type::MonoSmall))
+        }
+        QuotaProject::None => Some((
+            tr!("Quota project"),
+            tr!("None, the requests name no project"),
+            Type::Small,
+        )),
+    });
+    rows
+}
+
 /// What is asked before a connection is given a Google account that is not known to be the one it
 /// used before (CON-101).
 fn account_body(
@@ -1622,10 +1650,11 @@ fn account_body(
              what it can reach may change. Its project and its settings stay."
         )
     };
-    let rows = [
+    let mut rows = vec![
         (tr!("Account before"), old, Type::MonoSmall),
         (tr!("Account chosen"), new, Type::MonoSmall),
     ];
+    rows.extend(allowed(view));
     body.child(super::dialogs::named(view, theme))
         .child(text(&sentence, theme))
         .child(facts(&rows, stacked, theme))

@@ -181,8 +181,10 @@ pub(super) async fn give(
     let mut slot = open(context).await?;
     let held = meant(context, &mut slot, id)?;
     needs_one(&held)?;
-    // What was tested is the project it led to then.
-    if LeadsTo::of_record(&held.record) != LeadsTo::of_record(&asked) {
+    // What was tested is the project it led to then, with the quota project it had.
+    if LeadsTo::of_record(&held.record) != LeadsTo::of_record(&asked)
+        || held.record.user_project != asked.user_project
+    {
         return Err(connection_changed());
     }
     let credential = sign_in(context, &mut slot, account).await?;

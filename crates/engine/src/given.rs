@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::commands::connections::OldKey;
 use crate::commands::connections::edit::CheckCredentialOutput;
 use crate::connections::emulators::{AddressView, EmulatorView, addresses};
-use crate::connections::view::{ConnectionView, MethodName, ServiceName, Tag};
+use crate::connections::view::{ConnectionView, MethodName, QuotaProject, ServiceName, Tag};
 use crate::dispatch::Options;
 use crate::local::retention::RetentionReport;
 use crate::settings::SettingChange;
@@ -345,6 +345,7 @@ pub struct Given {
     prepared_for: Option<LeadsTo>,
     tagged: Option<Tag>,
     read_only: Option<bool>,
+    quota: Option<QuotaProject>,
 }
 
 impl Given {
@@ -359,6 +360,7 @@ impl Given {
             prepared_for: None,
             tagged: None,
             read_only: None,
+            quota: None,
         }
     }
 
@@ -389,12 +391,24 @@ impl Given {
         self
     }
 
-    /// Whether the connection of `record` has the tag it says, and is read-only as it says; true
-    /// where it says nothing.
+    /// The same for an answer to a question that said against which project the requests of the
+    /// connection count. It is refused as unconfirmed when that is another by then (CON-023).
+    #[must_use]
+    pub fn quota(mut self, project: QuotaProject) -> Self {
+        self.quota = Some(project);
+        self
+    }
+
+    /// Whether the connection of `record` has the tag it says, is read-only as it says and has the
+    /// quota project it says; true where it says nothing.
     pub(crate) fn fits_shown(&self, record: &ConnectionRecord) -> bool {
         let tag = Tag::from(record.environment);
         self.tagged.is_none_or(|shown| shown == tag)
             && self.read_only.is_none_or(|shown| shown == record.read_only)
+            && self
+                .quota
+                .as_ref()
+                .is_none_or(|shown| *shown == QuotaProject::from(&record.user_project))
     }
 
     /// Whether it says where what it is given for was prepared for.
@@ -454,6 +468,7 @@ impl std::fmt::Debug for Given {
             .field("prepared_for", &self.prepared_for)
             .field("tagged", &self.tagged)
             .field("read_only", &self.read_only)
+            .field("quota", &self.quota.is_some())
             .finish()
     }
 }

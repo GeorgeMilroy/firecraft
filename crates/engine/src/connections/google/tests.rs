@@ -2692,6 +2692,7 @@ fn what_changed_while_an_account_was_tested_is_respected() {
         ("notes", None),
         ("tag", Some(CONFIRMATION_REQUIRED.as_str())),
         ("place", Some("connections.changed_meanwhile")),
+        ("quota", Some("connections.changed_meanwhile")),
         // Whose access it had before is another's now, which was never compared.
         ("before", Some(CONFIRMATION_REQUIRED.as_str())),
         ("account", Some(super::NO_SUCH_ACCOUNT.as_str())),
@@ -2717,6 +2718,9 @@ fn what_changed_while_an_account_was_tested_is_respected() {
         match what {
             "notes" => change(json!({ "notes": "Ask twice" })),
             "tag" => change(json!({ "environment": "staging" })),
+            "quota" => change(json!({
+                "quota_project": { "kind": "project", "project_id": "demo-third" },
+            })),
             "place" => turned(&rig, &shop, &json!({ "projectId": "demo-third" })),
             "before" => turned(&rig, &shop, &json!({ "principal": OTHER_ADDRESS })),
             _ => {

@@ -10,8 +10,9 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use serde_json::json;
 
-use crate::elsewhere::{changed, turned};
+use crate::elsewhere::{changed, imported, turned};
 use crate::pictures::pictures;
+use crate::questions::in_dialog;
 use crate::rig::network::Answer;
 use crate::rig::{ADDRESS, OTHER_PROJECT, PROJECT, Rig, window};
 use crate::say::{assert_says, enabled, has, says};
@@ -196,8 +197,17 @@ fn an_account_that_cannot_reach_the_project_leaves_the_connection_as_it_is() {
 #[test]
 fn an_account_is_not_given_to_what_the_connection_was_changed_into() {
     covers!(UI: "LOC-041", "SEC-051");
+    let production = json!({"environment": "production"});
+    let writable = json!({"read_only": false});
+    let quota = json!({"quota_project": {"kind": "project", "project_id": "demo-third"}});
     for seen in [true, false] {
-        for elsewhere in [true, false] {
+        for (change, now) in [
+            (None, ""),
+            (Some(&production), "Production"),
+            (Some(&writable), "Allowed, the connection is not read-only"),
+            (Some(&quota), "demo-third"),
+        ] {
+            let elsewhere = change.is_none();
             let rig = Rig::open();
             let mut stage = stranded(&rig);
             opens(&rig, &mut stage);
@@ -206,10 +216,10 @@ fn an_account_is_not_given_to_what_the_connection_was_changed_into() {
             assert!(!button.disabled);
             rig.read(&mut stage);
             rig.network.forget_sent();
-            if elsewhere {
-                turned(&rig, SHOP);
+            if let Some(change) = change {
+                changed(&rig, SHOP, change);
             } else {
-                changed(&rig, SHOP, &json!({"environment": "production"}));
+                turned(&rig, SHOP);
             }
             if seen {
                 rig.settle(&mut stage);
@@ -224,7 +234,7 @@ fn an_account_is_not_given_to_what_the_connection_was_changed_into() {
                 assert_eq!(only(&rig).project_id, OTHER_PROJECT);
                 assert_says(&mut stage, "leads elsewhere now");
             } else {
-                assert_says(&mut stage, "Production");
+                assert_says(&mut stage, now);
                 assert!(!enabled(&mut stage, GIVE));
                 assert_says(&mut stage, "was changed meanwhile");
                 rig.click(
@@ -237,6 +247,41 @@ fn an_account_is_not_given_to_what_the_connection_was_changed_into() {
             }
         }
     }
+}
+
+/// A file can bring a connection that changes data and counts its requests against another project:
+/// both are shown before an account is given to it, and in the question.
+#[test]
+fn what_an_imported_connection_lets_an_account_do_is_shown_first() {
+    covers!(UI: "CON-101", "LOC-041");
+    let (writes, quota) = ("Allowed, the connection is not read-only", "demo-billing");
+    let rig = Rig::open();
+    let mut stage = stranded(&rig);
+    opens(&rig, &mut stage);
+    assert_says(&mut stage, "Refused, the connection is read-only");
+    assert!(!says(&mut stage, "Quota project"), "it is its own");
+    rig.press(&mut stage, "escape");
+    imported(
+        &rig,
+        SHOP,
+        &json!({
+            "readOnly": false, "principal": OTHER_ADDRESS,
+            "quotaProject": {"kind": "project", "projectId": quota},
+        }),
+    );
+    rig.settle(&mut stage);
+    opens(&rig, &mut stage);
+    for shown in [writes, "Quota project", quota] {
+        assert_says(&mut stage, shown);
+    }
+    signs_in(&rig, &mut stage, ADDRESS);
+    rig.network.forget_sent();
+    rig.click(&mut stage, "Button", GIVE);
+    assert_says(&mut stage, "Give Shop this account?");
+    for shown in [writes, quota] {
+        assert!(in_dialog(&mut stage, shown), "{shown}");
+    }
+    assert!(rig.network.sent().is_empty());
 }
 
 /// The sign-in of another account can be left: the choice is as it was, and nothing is kept.

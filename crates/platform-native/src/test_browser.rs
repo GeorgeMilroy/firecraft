@@ -23,6 +23,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use firecraft_model::{Category, Error, error_code};
@@ -270,13 +271,44 @@ impl Opener for TestBrowser {
             }
             let page = self.page.ok_or_else(not_opened)?;
             let visit = check_address(url)?;
+            // Counted before this returns, so that no wait that begins after it can miss it.
+            let under_way = UnderWay::begin();
             std::thread::Builder::new()
                 .name(String::from("test-browser"))
-                .spawn(move || browse(page, &visit, &script))
+                .spawn(move || {
+                    browse(page, &visit, &script);
+                    drop(under_way);
+                })
                 .map(|_| ())
                 .map_err(|_| not_opened())
         });
         Box::pin(async move { opened })
+    }
+}
+
+/// The addresses this process's browsers are still following.
+static UNDER_WAY: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether a browser of this process is still following an address: it has not sent all that its
+/// script says, or has not read the answer to it. A clock that cuts waits short lets none end
+/// before that ([`crate::test_clock`]).
+pub(crate) fn is_browsing() -> bool {
+    UNDER_WAY.load(Ordering::SeqCst) > 0
+}
+
+/// Counts an address as being followed for as long as it lives.
+struct UnderWay;
+
+impl UnderWay {
+    fn begin() -> Self {
+        UNDER_WAY.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        UNDER_WAY.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

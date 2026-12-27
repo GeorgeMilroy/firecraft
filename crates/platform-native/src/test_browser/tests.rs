@@ -2,12 +2,13 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::time::Duration;
 
-use firecraft_ports::{Opener, Url};
+use firecraft_ports::{Clock as _, Opener, Url};
 use firecraft_testkit::covers;
 use firecraft_testkit::standins::oauth::{HOST, OAuth};
 use firecraft_testkit::standins::signin::{CLIENT_ID, PageRefusal};
 
 use super::{Script, TestBrowser, UserAnswer, check_address};
+use crate::test_clock::HurriedClock;
 
 /// A challenge of the 43 characters S256 gives.
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
@@ -131,6 +132,36 @@ fn consent_follows_the_pages_redirect_to_the_listener() {
     let shown = pages[0].as_ref().unwrap();
     assert_eq!(shown.scopes, ["openid", "email"]);
     assert_eq!(shown.redirect_uri, format!("http://127.0.0.1:{port}"));
+}
+
+/// The five minutes of a sign-in do not pass on the hurried clock while the browser still waits
+/// for the page, however long that takes, and pass at once when it is done.
+#[test]
+fn no_wait_is_cut_short_while_the_browser_follows_an_address() {
+    covers!("QA-057");
+    let page = firecraft_testkit::loopback_listener().unwrap();
+    let browser = TestBrowser::new(
+        Some(page.local_addr().unwrap()),
+        Script::parse("nothing").unwrap(),
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let clock = HurriedClock::new(Duration::from_millis(10));
+            browser.open_url(&address(4321, "")).await.unwrap();
+            let mut five_minutes = clock.sleep(Duration::from_secs(300));
+            let early = tokio::time::timeout(Duration::from_millis(400), &mut five_minutes).await;
+            assert!(
+                early.is_err(),
+                "the wait ended before the page had answered"
+            );
+            assert!(first_request(&page).starts_with("POST /o/oauth2/v2/auth "));
+            tokio::time::timeout(Duration::from_secs(30), five_minutes)
+                .await
+                .unwrap();
+        });
 }
 
 /// A refusal sends Google's error redirect, without a code.

@@ -5,6 +5,10 @@
 //! test-only `testkit` feature, which no release build turns on (ARC-091, proven by
 //! `cargo xtask layers`).
 //!
+//! No wait is cut short while the test build's browser still follows an address
+//! ([`crate::test_browser`]): it would end before an answer that is on its way whenever the machine
+//! is slower than the limit. The browser gives up on a peer that does not answer, so this ends.
+//!
 //! The limit comes from [`WAIT_LIMIT_VARIABLE`], in milliseconds; without it a test build's
 //! program uses the [`SystemClock`] as a release build does. Both readings move on together, and
 //! neither ever goes back: a jump only adds to how far the clock is ahead of the system's.
@@ -20,6 +24,7 @@ use firecraft_model::{Category, Error, MonotonicTime, UtcTime, error_code};
 use firecraft_ports::{BoxFuture, Clock};
 
 use crate::SystemClock;
+use crate::test_browser::is_browsing;
 
 /// The variable that gives the longest wait, in milliseconds, that a test build's program waits
 /// in full. Only a build with the `testkit` feature reads it.
@@ -27,6 +32,9 @@ pub const WAIT_LIMIT_VARIABLE: &str = "FIRECRAFT_TEST_WAIT_LIMIT_MS";
 
 /// The longest limit the variable may give: a minute.
 const MAX_LIMIT_MS: u64 = 60_000;
+
+/// How often a wait whose limit has passed looks whether the browser is done.
+const LOOK: Duration = Duration::from_millis(5);
 
 /// The system clock with waits cut to a limit (see the module documentation).
 #[derive(Clone, Debug)]
@@ -101,8 +109,9 @@ impl Clock for HurriedClock {
     }
 
     /// Waits as [`SystemClock::sleep`] does, on the timer of the `tokio` runtime that polls it,
-    /// but at most the limit at a time: when more than the limit is left, it waits the limit and
-    /// then moves the clock on to the deadline. It completes only once [`Clock::monotonic`] has
+    /// but at most the limit at a time: when more than the limit is left, it waits the limit, and
+    /// for the browser if that still follows an address, and then moves the clock on to the
+    /// deadline. It completes only once [`Clock::monotonic`] has
     /// reached the deadline, and a wait already due on a later turn than its first poll.
     fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
         let clock = self.clone();
@@ -119,6 +128,9 @@ impl Clock for HurriedClock {
                 }
                 if left > clock.limit {
                     tokio::time::sleep(clock.limit).await;
+                    while is_browsing() && clock.monotonic() < deadline {
+                        tokio::time::sleep(LOOK).await;
+                    }
                     clock.jump_to(deadline);
                 } else {
                     tokio::time::sleep(left).await;

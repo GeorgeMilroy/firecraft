@@ -717,7 +717,7 @@ impl Firestore {
             return;
         }
         let (now, was) = match now {
-            Now::Is(version) => (Some(version), None),
+            Now::Is(version) => (Some(Arc::new(version)), None),
             Now::Gone(was) => (None, was),
             Now::Read => {
                 let shown = self.tabs.values().any(|content| match content {
@@ -760,7 +760,7 @@ impl Firestore {
                     collection.landed(&spot, &path, now.as_ref(), was);
                 }
                 Content::Document(document) if *document.spot() == spot => {
-                    document.landed(&path, now.as_ref());
+                    document.landed(&path, now.as_deref());
                 }
                 Content::Document(_) => {}
             }
@@ -774,7 +774,7 @@ impl Firestore {
             && *peeked.spot() == spot
             && (peeked.found().is_some() || peeked.is_loading())
         {
-            peeked.landed(&path, now.as_ref());
+            peeked.landed(&path, now.as_deref());
         }
         for listed in self.listed.values_mut() {
             listed.landed(&spot, now.is_some());

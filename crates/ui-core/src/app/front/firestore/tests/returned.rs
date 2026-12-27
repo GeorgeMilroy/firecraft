@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod a_later_page {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use firecraft_model::firestore::query::{Direction, FieldOperator};
@@ -281,11 +282,11 @@ mod a_later_page {
             let documents = rig.network.documents.lock().unwrap();
             documents.update_time("(default)", "users/u0061").unwrap()
         };
-        let version = Version {
+        let version = Arc::new(Version {
             fields: Default::default(),
             created: None,
             updated: firecraft_model::firestore::Timestamp::parse_rfc3339(&updated).unwrap(),
-        };
+        });
         let root = rig.root();
         let collection = rig.front.firestore.collection_mut(tab).unwrap();
         let mut most = 0;
@@ -348,11 +349,11 @@ mod a_later_page {
             let documents = rig.network.documents.lock().unwrap();
             documents.update_time("(default)", "users/u0000").unwrap()
         };
-        let version = Version {
+        let version = Arc::new(Version {
             fields: Default::default(),
             created: None,
             updated: firecraft_model::firestore::Timestamp::parse_rfc3339(&updated).unwrap(),
-        };
+        });
         let root = rig.root();
         let collection = rig.front.firestore.collection_mut(tab).unwrap();
         for at in 0..=REMEMBERED_CHANGES {
@@ -522,11 +523,11 @@ mod a_later_page {
             collection.read_times().unwrap().0.to_owned()
         };
         rig.adds(tab, "u0062-new");
-        let version = Version {
+        let version = Arc::new(Version {
             fields: Default::default(),
             created: None,
             updated: firecraft_model::firestore::Timestamp::parse_rfc3339(&first).unwrap(),
-        };
+        });
         let root = rig.root();
         rig.read(Reading::CountShown(tab));
         for at in 0..REMEMBERED_CHANGES {
@@ -560,13 +561,13 @@ mod a_later_page {
             documents.update_time("(default)", "users/u0061").unwrap()
         };
         let size = 1_000_000;
-        let version = Version {
+        let version = Arc::new(Version {
             fields: [(String::from("t"), Value::String("x".repeat(size)))]
                 .into_iter()
                 .collect(),
             created: None,
             updated: firecraft_model::firestore::Timestamp::parse_rfc3339(&updated).unwrap(),
-        };
+        });
         let root = rig.root();
         let collection = rig.front.firestore.collection_mut(tab).unwrap();
         // The same document again and again is remembered once.

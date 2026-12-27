@@ -3,9 +3,11 @@
 //! The pages of a query are read as it was when the first was (FS-011), so a page that comes later,
 //! or again (FS-044), holds what a change since then made otherwise. The changes are remembered for
 //! that, by each collection and by each target of a query on several. When they become too many,
-//! the pages that follow are read at the current time instead.
+//! for a collection or for all targets together, the pages that follow are read at the current time
+//! instead.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use firecraft_model::firestore::{DocumentPath, Timestamp, document_size};
 
@@ -18,8 +20,8 @@ use crate::tokens::data::{REMEMBERED_CHANGE_BYTES, REMEMBERED_CHANGES};
 /// What a change left of a document, which a page read before it holds as it was.
 pub(super) struct Change {
     pub path: DocumentPath,
-    /// None when the document was deleted.
-    pub now: Option<Version>,
+    /// None when the document was deleted. All that remember a version have the same one.
+    pub now: Option<Arc<Version>>,
     /// When the version that was deleted was written.
     pub was: Option<Timestamp>,
 }
@@ -56,9 +58,9 @@ impl Changes {
         self.all.is_empty()
     }
 
-    #[cfg(test)]
-    pub(super) fn count(&self) -> usize {
-        self.all.len()
+    /// How many they are, and how many bytes.
+    pub(super) fn size(&self) -> (usize, usize) {
+        (self.all.len(), self.bytes)
     }
 
     pub(super) fn get(&self, spot: &Spot) -> Option<&Change> {
@@ -95,13 +97,22 @@ impl Changes {
 
     /// Lets go of those that no page needs any more, or of all when they are too many.
     pub(super) fn settle(&mut self, first: Option<&String>) {
-        let many = self.all.len() > REMEMBERED_CHANGES;
-        if self.are_kept(first) && !many && self.bytes <= REMEMBERED_CHANGE_BYTES {
-            return;
+        if !self.are_kept(first) || are_too_many(self.size()) {
+            self.lost |= first.is_some();
+            self.let_go();
         }
-        self.lost |= first.is_some();
+    }
+
+    /// Lets go of all of them.
+    fn let_go(&mut self) {
         self.all = HashMap::new();
         self.bytes = 0;
+    }
+
+    /// Lets go of all of them for others: what is read from here on is read as it is now.
+    pub(super) fn make_room(&mut self) {
+        self.lose();
+        self.let_go();
     }
 
     /// One of them is not known: what is read from here on is read as it is now.
@@ -146,8 +157,13 @@ impl Changes {
         there: &HashSet<Spot>,
     ) -> impl Iterator<Item = (&Spot, &DocumentPath, &Version)> {
         let all = self.all.iter().filter(|(spot, _)| !there.contains(*spot));
-        all.filter_map(|(spot, change)| Some((spot, &change.path, change.now.as_ref()?)))
+        all.filter_map(|(spot, change)| Some((spot, &change.path, change.now.as_deref()?)))
     }
+}
+
+/// Whether so many documents of so many bytes are more than are remembered.
+pub(super) const fn are_too_many((count, bytes): (usize, usize)) -> bool {
+    count > REMEMBERED_CHANGES || bytes > REMEMBERED_CHANGE_BYTES
 }
 
 /// `row` of a document that was deleted: it shows what it was, and is a path without a document to

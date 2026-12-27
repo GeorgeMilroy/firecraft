@@ -84,7 +84,7 @@ const fn with(at: usize, new: usize) -> usize {
 impl Collection {
     #[cfg(test)]
     pub(in crate::app::front::firestore) fn changes_kept(&self) -> usize {
-        self.shown.changes.count()
+        self.shown.changes.size().0
     }
 
     fn row_with(&self, spot: &Spot) -> Option<usize> {
@@ -110,7 +110,7 @@ impl Collection {
         &mut self,
         spot: &Spot,
         path: &DocumentPath,
-        now: Option<&Version>,
+        now: Option<&Arc<Version>>,
         was: Option<Timestamp>,
     ) {
         let at = self.row_with(spot);
@@ -138,7 +138,7 @@ impl Collection {
                 }
             }
         }
-        if self.read && self.put_in_place(at, spot, path, now) {
+        if self.read && self.put_in_place(at, spot, path, now.map(|now| &**now)) {
             self.show();
         }
     }
@@ -296,7 +296,7 @@ impl Collection {
             if let Some(change) = changes.get(spot)
                 && row.is_some_and(|row| change.is_after(row))
             {
-                let now = change.now.as_ref();
+                let now = change.now.as_deref();
                 patched |= self.put_in_place(Some(*at), spot, &change.path, now);
             }
         }

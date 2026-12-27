@@ -4,6 +4,7 @@
 
 #[cfg(test)]
 mod a_later_page_of_a_target {
+    use std::sync::Arc;
     use std::time::Duration;
 
     use firecraft_model::firestore::query::FieldOperator;
@@ -18,7 +19,7 @@ mod a_later_page_of_a_target {
     use crate::app::front::firestore::writing::{Answer, Landed, Now, WriteDeed};
     use crate::data_views::editors::Draft;
     use crate::data_views::rows::Mark;
-    use crate::tokens::data::REMEMBERED_CHANGES;
+    use crate::tokens::data::{REMEMBERED_CHANGE_BYTES, REMEMBERED_CHANGES};
 
     const DEFAULT: &str = "(default)";
 
@@ -115,11 +116,11 @@ mod a_later_page_of_a_target {
             let documents = rig.network.documents.lock().unwrap();
             documents.update_time(DEFAULT, path).unwrap()
         };
-        let version = Version {
+        let version = Arc::new(Version {
             fields: Default::default(),
             created: None,
             updated: Timestamp::parse_rfc3339(&updated).unwrap(),
-        };
+        });
         let root = rig.root();
         let several = rig.front.firestore.results.get_mut(&result).unwrap();
         for at in 0..REMEMBERED_CHANGES {
@@ -393,13 +394,13 @@ mod a_later_page_of_a_target {
             rig.spawner.run_until_stalled();
             // The answer is there, and was not taken in yet.
             let updated = Timestamp::parse_rfc3339("2026-12-22T00:00:00Z").unwrap();
-            let version = Version {
+            let version = Arc::new(Version {
                 fields: [(String::from("n"), Value::Integer(7_777))]
                     .into_iter()
                     .collect(),
                 created: None,
                 updated,
-            };
+            });
             let several = rig.front.firestore.results.get_mut(&result).unwrap();
             for (id, now) in [
                 ("a0012", Some(&version)),
@@ -539,6 +540,119 @@ mod a_later_page_of_a_target {
         rig.read(Reading::MoreOf(result, 0));
         assert_eq!(row_in(&rig, result, 0, "a0030").unwrap().1, whole(5_555));
         assert_eq!(times(&rig), (None, None));
+    }
+
+    /// The document `id` of the database `of` is `version` now.
+    fn lands(rig: &mut Rig, result: TabId, of: &str, id: &str, version: &Arc<Version>) {
+        let path = format!("orders/{id}");
+        let spot = Spot::database(&rig.connection, of).at(&path);
+        let path = DocumentPath::from_text(&path).unwrap();
+        let several = rig.front.firestore.results.get_mut(&result).unwrap();
+        several.landed(&spot, &path, Some(version), None);
+    }
+
+    /// A version with a text of `size` bytes.
+    fn of_size(size: usize) -> Arc<Version> {
+        Arc::new(Version {
+            fields: [(String::from("t"), Value::String("x".repeat(size)))]
+                .into_iter()
+                .collect(),
+            created: None,
+            updated: Timestamp::parse_rfc3339("2026-12-22T00:00:00Z").unwrap(),
+        })
+    }
+
+    #[test]
+    fn shares_the_bound_of_what_is_kept_with_the_other_targets() {
+        covers!("FS-205", "FS-011");
+        let kept = |rig: &Rig, result: TabId| {
+            let several = rig.front.firestore.several(result).unwrap();
+            (several.changes_kept(0), several.changes_kept(1))
+        };
+        // Too many together, though not of one of them.
+        let (mut rig, _, result) = results(25);
+        let small = of_size(1);
+        let half = REMEMBERED_CHANGES / 2;
+        for at in 0..half {
+            lands(&mut rig, result, "other", &format!("z{at:04}"), &small);
+            lands(&mut rig, result, DEFAULT, &format!("z{at:04}"), &small);
+        }
+        assert_eq!(kept(&rig, result), (half, half));
+        lands(&mut rig, result, DEFAULT, "zz", &small);
+        assert_eq!(kept(&rig, result), (0, half), "that with most goes");
+        // Its next page is read as it is now, and that of the other at its own time.
+        rig.other_writes("orders/a0000", json!({}));
+        rig.read(Reading::MoreOf(result, 0));
+        rig.read(Reading::MoreOf(result, 1));
+        let lines = rig.front.firestore.several(result).unwrap().lines();
+        assert!(lines[0].two_times().is_some() && lines[1].two_times().is_none());
+
+        // Too large together: the few that are the largest go, and not the many small ones.
+        let (mut rig, _, result) = results(25);
+        for at in 0..20 {
+            lands(&mut rig, result, DEFAULT, &format!("z{at:04}"), &small);
+        }
+        let size = 1_000_000;
+        let large = of_size(size);
+        let fit = REMEMBERED_CHANGE_BYTES / size;
+        for at in 0..fit {
+            lands(&mut rig, result, "other", &format!("z{at:04}"), &large);
+        }
+        assert_eq!(kept(&rig, result), (20, fit));
+        lands(&mut rig, result, DEFAULT, "zz", &large);
+        assert_eq!(kept(&rig, result), (21, 0));
+    }
+
+    #[test]
+    fn lets_go_of_what_is_too_much_once_the_page_that_needs_it_ended() {
+        covers!("FS-205", "FS-011");
+        for stops in [false, true] {
+            let (mut rig, _, result) = results(35);
+            let version = of_size(1);
+            let half = REMEMBERED_CHANGES / 2;
+            for at in 0..half {
+                lands(&mut rig, result, "other", &format!("z{at:04}"), &version);
+            }
+            rig.ask(Reading::MoreOf(result, 0));
+            rig.spawner.run_until_stalled();
+            for at in 0..=half {
+                lands(&mut rig, result, DEFAULT, &format!("z{at:04}"), &version);
+            }
+            let kept = |rig: &Rig| {
+                let several = rig.front.firestore.several(result).unwrap();
+                (several.changes_kept(0), several.changes_kept(1))
+            };
+            assert_eq!(kept(&rig), (half + 1, half));
+            if stops {
+                rig.ask(Reading::Stop(result));
+                assert_eq!(kept(&rig), (0, half));
+            }
+            rig.settle();
+            assert_eq!(kept(&rig), (0, half));
+        }
+    }
+
+    #[test]
+    fn has_one_version_with_all_that_remember_it() {
+        covers!("FS-205");
+        let (mut rig, tab) = alike(25);
+        rig.act(Action::ShowTab(tab));
+        rig.read(Reading::ChooseTargets(tab));
+        rig.choose_databases(&[DEFAULT]);
+        let choosing = rig.front.firestore.choosing.as_mut().unwrap();
+        assert!(choosing.add_path("orders", true));
+        rig.read(Reading::RunOnTargets(true));
+        let result = rig.front();
+        let version = of_size(1);
+        lands(&mut rig, result, DEFAULT, "a0012", &version);
+        let several = rig.front.firestore.several(result).unwrap();
+        assert_eq!((several.changes_kept(0), several.changes_kept(1)), (1, 1));
+        let path = DocumentPath::from_text("orders/a0012").unwrap();
+        let spot = order(&rig, "a0012");
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.landed(&spot, &path, Some(&version), None);
+        assert_eq!(collection.changes_kept(), 1);
+        assert_eq!(Arc::strong_count(&version), 4);
     }
 
     #[test]

@@ -1351,7 +1351,7 @@ mod a_change {
         let name = |fields: &firecraft_model::firestore::Map| fields.get("name").cloned();
         let new = Some(Value::String("Alicia".into()));
         let of = rig.front.firestore.collection_mut(there).unwrap();
-        of.landed(&spot, &path, Some(&old), None);
+        of.landed(&spot, &path, Some(&std::sync::Arc::new(old.clone())), None);
         assert_eq!(name(&of.rows().get(0).unwrap().fields), new);
         let of = rig.front.firestore.document_mut(tab).unwrap();
         of.landed(&path, Some(&old));

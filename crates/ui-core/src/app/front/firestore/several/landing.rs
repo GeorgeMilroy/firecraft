@@ -14,7 +14,9 @@ use firecraft_model::firestore::query::Query;
 use firecraft_model::firestore::{DocumentPath, Timestamp};
 
 use super::{Body, Line, Plan, Several};
-use crate::app::front::firestore::changes::{Change, deleted, place_among, was_read_after};
+use crate::app::front::firestore::changes::{
+    Change, are_too_many, deleted, place_among, was_read_after,
+};
 use crate::app::front::firestore::halted::Halted;
 use crate::app::front::firestore::rows::changed_at;
 use crate::app::front::firestore::spot::Spot;
@@ -48,7 +50,7 @@ impl Judge {
 struct News<'a> {
     spot: &'a Spot,
     path: &'a DocumentPath,
-    now: Option<&'a Version>,
+    now: Option<&'a Arc<Version>>,
     /// When the version that was deleted was written, as far as that or a row says it.
     was: Option<Timestamp>,
 }
@@ -166,7 +168,7 @@ impl Body {
             let held = row.and_then(|row| self.rows.get(row));
             let read = held.and_then(|held| changed_at(held));
             // A read that began before the last change brings what the document was.
-            let is_late = |now: &Version| read.is_some_and(|read| read > now.updated);
+            let is_late = |now: &Arc<Version>| read.is_some_and(|read| read > now.updated);
             if news.now.is_some_and(is_late) {
                 continue;
             }
@@ -242,7 +244,7 @@ impl Several {
     /// How many changes the target `at` remembers.
     #[cfg(test)]
     pub(in crate::app::front::firestore) fn changes_kept(&self, at: usize) -> usize {
-        self.shown.lines.get(at).map_or(0, |it| it.changes.count())
+        self.shown.lines.get(at).map_or(0, |it| it.changes.size().0)
     }
 
     /// What judges the documents that were changed, while any is remembered.
@@ -315,7 +317,7 @@ impl Several {
         &mut self,
         spot: &Spot,
         path: &DocumentPath,
-        now: Option<&Version>,
+        now: Option<&Arc<Version>>,
         was: Option<Timestamp>,
     ) {
         let Some(judge) = self.plan.as_deref().map(Judge::of) else {
@@ -334,6 +336,35 @@ impl Several {
         };
         for body in [Some(&mut self.shown), self.coming.as_mut()] {
             self.recounts |= body.is_some_and(|body| body.landed(&news, &judge));
+        }
+        self.bound_changes();
+    }
+
+    /// Lets go of what is remembered of one target after the other, that with most of it first,
+    /// while all of them together remember more than a result does.
+    pub(super) fn bound_changes(&mut self) {
+        loop {
+            let bodies = [Some(&mut self.shown), self.coming.as_mut()];
+            let lines = bodies.into_iter().flatten();
+            let lines: Vec<&mut Line> = lines.flat_map(|body| &mut body.lines).collect();
+            let (mut count, mut bytes) = (0_usize, 0_usize);
+            for (its_count, its_bytes) in lines.iter().map(|line| line.changes.size()) {
+                count = count.saturating_add(its_count);
+                bytes = bytes.saturating_add(its_bytes);
+            }
+            if !are_too_many((count, bytes)) {
+                return;
+            }
+            let of_bytes = are_too_many((0, bytes));
+            let most = lines.into_iter().max_by_key(|line| {
+                let (count, bytes) = line.changes.size();
+                if of_bytes { bytes } else { count }
+            });
+            // The page on its way needs them, so that they go once it ended.
+            let Some(line) = most.filter(|line| !line.is_loading()) else {
+                return;
+            };
+            line.changes.make_room();
         }
     }
 

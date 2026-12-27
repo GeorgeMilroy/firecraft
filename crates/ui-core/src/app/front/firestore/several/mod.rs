@@ -1274,6 +1274,7 @@ impl Several {
             line.stop();
             line.totals.stop();
         }
+        self.bound_changes();
         self.show();
     }
 
@@ -1426,6 +1427,9 @@ impl Several {
             {
                 (over, changed) = (true, true);
             }
+        }
+        if over {
+            self.bound_changes();
         }
         if changed {
             self.show();

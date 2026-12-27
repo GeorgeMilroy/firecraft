@@ -11,6 +11,12 @@ use firecraft_model::outside::MARK;
 use gpui::{Pixels, SharedString, TextRun, WindowTextSystem};
 use unicode_segmentation::UnicodeSegmentation as _;
 
+/// How many bytes of a letter are kept together: more than any that is written has, of which the
+/// longest join a family of emoji. A document may hold one of a megabyte.
+const LETTER: usize = 128;
+/// The most bytes of a row, however little room they take: a letter may have marks without end.
+const ROW: usize = 4_096;
+
 /// A part of a line that is drawn in a row of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Part {
@@ -90,9 +96,10 @@ fn is_plain(text: &str) -> bool {
     text.bytes().all(|byte| matches!(byte, b' '..=b'~'))
 }
 
-/// The letters of `line` with their places, as `grapheme_indices` finds them. Of two ASCII
-/// characters that follow each other the first is a letter of its own, unless they end a line
-/// together, so that most of a text is not looked up in the tables of Unicode.
+/// The letters of `line` with their places, as `grapheme_indices` finds them, of which one that is
+/// longer than [`LETTER`] is cut. Of two ASCII characters that follow each other the first is a
+/// letter of its own, unless they end a line together, so that most of a text is not looked up in
+/// the tables of Unicode.
 fn letters(line: &str) -> impl Iterator<Item = (usize, &str)> {
     let bytes = line.as_bytes();
     let mut at = 0_usize;
@@ -104,7 +111,8 @@ fn letters(line: &str) -> impl Iterator<Item = (usize, &str)> {
         at = if is_alone {
             from.saturating_add(1)
         } else {
-            let letter = line.get(from..)?.graphemes(true).next()?;
+            let most = line.floor_char_boundary(from.saturating_add(LETTER));
+            let letter = line.get(from..most)?.graphemes(true).next()?;
             from.saturating_add(letter.len())
         };
         Some((from, line.get(from..at)?))
@@ -188,7 +196,8 @@ impl Rows {
     /// row, or into another one where that is full.
     fn put(&mut self, at: usize, bytes: usize, columns: usize, drawn: usize) {
         let to = at.saturating_add(bytes);
-        let is_full = self.filled.saturating_add(columns) > self.columns;
+        let is_full = self.filled.saturating_add(columns) > self.columns
+            || to.saturating_sub(self.begun.from) > ROW;
         if at > self.begun.from && is_full {
             self.done.push(self.begun);
             self.begun = Part {
@@ -210,7 +219,7 @@ mod tests {
 
     use unicode_segmentation::UnicodeSegmentation as _;
 
-    use super::{Part, count, letters, parts};
+    use super::{LETTER, Part, ROW, count, letters, parts};
 
     /// Ideographs take two columns, a letter of Tamil three, and an accent none.
     fn width(c: char) -> usize {
@@ -257,6 +266,25 @@ mod tests {
                     "{line} {columns}"
                 );
             }
+        }
+    }
+
+    /// A letter that never ends is cut between two characters, and no row is without end.
+    #[test]
+    fn a_letter_without_end_goes_on_in_the_next_row() {
+        covers!(UI: "UX-216");
+        let emoji = "\u{1f469}\u{200d}".repeat(20_000);
+        let marks = format!("a{}", "\u{301}".repeat(20_000));
+        for (line, longest) in [(&emoji, 40 * 4), (&marks, ROW)] {
+            assert!(letters(line).all(|(_, letter)| letter.len() <= LETTER));
+            let rows = parts(line, Some(40), |c| c, width);
+            assert!(rows.len() > 9);
+            assert!(
+                rows.iter()
+                    .all(|it| it.to > it.from && it.to.saturating_sub(it.from) <= longest)
+            );
+            let joined: String = rows.iter().map(|it| part_of(line, it)).collect();
+            assert_eq!(&joined, line);
         }
     }
 

@@ -1059,6 +1059,8 @@ All notable changes to FireCraft are recorded here. The format follows
   shows all of each row. The end of a row could be outside of the editor.
 - Clicking a joined emoji in a JSON text, or moving up or down to it, no longer puts the caret inside
   it.
+- A text in which very many characters are joined to one letter no longer makes the editor wait for
+  seconds with each key.
 - A text of several lines stays where it is scrolled to, wherever the caret stands. It went back to
   the caret at once. Any key that moves the caret or changes the text brings the caret back into
   view.

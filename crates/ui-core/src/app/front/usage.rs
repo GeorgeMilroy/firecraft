@@ -330,6 +330,25 @@ impl Row {
         }
     }
 
+    /// What the reads are made of, where a part of them is counted and a part estimated (FS-142);
+    /// none where the count itself says all.
+    #[must_use]
+    pub fn reads_in_parts(&self) -> Option<String> {
+        let estimated = self.totals.estimated_reads;
+        let exact = self.totals.reads.saturating_sub(estimated);
+        if estimated == 0 || exact == 0 || self.edition == Edition::Enterprise {
+            return None;
+        }
+        let reads = |count: u64| tr!(one: "{count} read", other: "{count} reads", count = count);
+        let estimated = tr!("~{figure}", figure = reads(estimated));
+        Some(tr!(
+            "{exact} counted, and {estimated} estimated for counts, sums, averages and documents \
+             that were not there",
+            exact = reads(exact),
+            estimated = estimated
+        ))
+    }
+
     /// The five counts: what is shown, and what is said for it. What is not exact is marked.
     #[must_use]
     pub fn counts(&self) -> [(String, String); 5] {
@@ -591,11 +610,26 @@ mod tests {
         assert_eq!(reads.1, "at least about 12");
         assert_eq!([&*writes.0, &*deletes.0, &*failed.0], ["1", "0", "0"]);
         assert_eq!(unknown.0, "~3");
+        let parts = row.reads_in_parts().unwrap();
+        assert!(parts.starts_with("10 reads counted, and ~2 reads estimated"));
+        // Of one kind alone, the count says it.
+        for estimated_reads in [0, 12] {
+            let totals = Totals {
+                estimated_reads,
+                ..row.totals
+            };
+            let row = Row {
+                totals,
+                ..row.clone()
+            };
+            assert!(row.reads_in_parts().is_none());
+        }
         let row = Row {
             edition: Edition::Enterprise,
             ..row
         };
         assert_eq!(row.counts()[1].0, "~1");
+        assert!(row.reads_in_parts().is_none());
     }
 
     #[test]

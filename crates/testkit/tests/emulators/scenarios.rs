@@ -115,6 +115,10 @@ fn paging_and_counting() {
     // The estimate of the count makes the sum one.
     let counted = of_orders(&mut play);
     assert!(counted.contains(r#"GridCell "about 101""#), "{counted}");
+    // Its tip names the two parts of it.
+    let parts = "100 reads counted, and ~1 read estimated for counts";
+    assert!(counted.contains(parts), "{counted}");
+    assert!(!pages.contains("estimated for counts"), "{pages}");
     play.end();
 }
 

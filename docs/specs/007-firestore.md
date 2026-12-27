@@ -352,8 +352,8 @@ Proves FS-005, FS-006, FS-007.
 user opens it by Go to path, then 50 are shown with "more may exist" and no count request was sent; when they
 choose Load more, then 100 rows are shown; when they choose Previous, then the first 50 are shown
 again and no request was sent; when they choose Count, then the count 120 is shown with its time,
-and the meter shows, for the path `orders`, 100 reads and `~1` read for the count, labeled as
-emulator requests.
+and the meter shows, for the path `orders`, the sum of `~101` reads, whose tip names its two parts,
+100 reads counted and `~1` read estimated for the count, labeled as emulator requests.
 Proves FS-009, FS-010, FS-044, FS-140, FS-142, FS-144.
 
 **A3 · A query the builder refuses.** Given the query builder on `orders`, when the user adds

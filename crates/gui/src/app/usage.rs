@@ -73,7 +73,9 @@ impl Rows for Listing {
         let count = COUNTS.iter().position(|it| *it == column);
         if let Some((shown, said)) = count.and_then(|at| row.counts().into_iter().nth(at)) {
             let cell = Cell::new(shown).spoken(said);
-            return cell.manner(Manner::Data(Value::Number));
+            let cell = cell.manner(Manner::Data(Value::Number));
+            let parts = row.reads_in_parts().filter(|_| column == "reads");
+            return parts.into_iter().fold(cell, Cell::tip);
         }
         match column {
             "day" => Cell::new(row.day.clone()).manner(Manner::Strong),

@@ -50,7 +50,8 @@ const PAUSE: Duration = Duration::from_millis(50);
 /// How long the second one waits for an answer: an app that hangs gives none. An app that ends has
 /// this time for its last writes, which take two seconds at most.
 const LIMIT: Duration = Duration::from_secs(3);
-/// How long after an app took its place it may still be opening its window.
+/// How long after an app took its place it may still be opening its window. This value and
+/// [`LIMIT`] are repeated in `tests/second_start_windows.rs`: change them there too.
 const OPENS: Duration = Duration::from_secs(15);
 /// How long the second one waits at least once its question is there: the first looks for it only
 /// now and then, and shows its window before it takes it away. No start waits longer than [`OPENS`]

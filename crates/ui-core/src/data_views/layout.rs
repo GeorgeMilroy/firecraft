@@ -95,6 +95,9 @@ pub struct ColumnLayout {
     /// What a collapsed record of the tree shows on its line; none for what the settings say
     /// (UX-209).
     pub preview: Option<Arc<RecordPreview>>,
+    /// How wide the user made the name column of the tree, in points; none for as wide as what it
+    /// shows (UX-208).
+    pub name_width: Option<f32>,
 }
 
 impl ColumnLayout {
@@ -107,6 +110,7 @@ impl ColumnLayout {
                 ..LayoutColumn::new(ColumnKey::Id)
             }],
             preview: None,
+            name_width: None,
         }
     }
 
@@ -181,6 +185,7 @@ impl ColumnLayout {
         Self {
             columns,
             preview: self.preview.clone(),
+            name_width: self.name_width,
         }
     }
 

@@ -241,11 +241,11 @@ pub const TREE_NAME_MAX: f32 = 640.0;
 /// How many nodes of the tree, from the first, set the name column's automatic width.
 pub const TREE_MEASURED_NODES: usize = 1_000;
 /// The default of `behavior.expand_all_requests` (UX-208).
-pub const EXPAND_ALL_REQUESTS: u32 = 20;
+pub const EXPAND_ALL_REQUESTS: u32 = firecraft_engine::firestore::DEFAULT_EXPAND_ALL_REQUESTS;
 /// The least `behavior.expand_all_requests` may be.
-pub const EXPAND_ALL_REQUESTS_MIN: u32 = 1;
+pub const EXPAND_ALL_REQUESTS_MIN: u32 = *firecraft_engine::firestore::EXPAND_ALL_REQUESTS.start();
 /// The most `behavior.expand_all_requests` may be.
-pub const EXPAND_ALL_REQUESTS_MAX: u32 = 1_000;
+pub const EXPAND_ALL_REQUESTS_MAX: u32 = *firecraft_engine::firestore::EXPAND_ALL_REQUESTS.end();
 
 // ----- The JSON view and editor, the typed editors and the difference view (UX-111 to UX-114,
 // UX-216, FS-081 to FS-086, FS-220) -------------------------------------------------------------

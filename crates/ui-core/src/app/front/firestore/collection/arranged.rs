@@ -502,6 +502,13 @@ impl<'a> Laid<'a> {
         self.arranged.layout.preview.as_ref()
     }
 
+    /// How wide the user made the name column of the tree, in points; none for as wide as what it
+    /// shows (UX-208).
+    #[must_use]
+    pub const fn name_width(self) -> Option<f32> {
+        self.arranged.layout.name_width
+    }
+
     /// Counts the changes of the columns that are shown.
     #[must_use]
     pub const fn arrangement(self) -> u64 {

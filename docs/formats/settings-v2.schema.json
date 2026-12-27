@@ -832,6 +832,11 @@
           "minimum": 1,
           "type": "integer"
         },
+        "behavior.expand_all_requests": {
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
         "behavior.find_emulators_at_start": {
           "type": "boolean"
         },

@@ -4,10 +4,12 @@
 
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, FieldPath, Value};
 
+use super::list::List;
 use super::previews::{self, RecordPreview, SystemField};
 use super::rows::{DataRow, MetaValue, MetadataColumn, More, TableAction};
 use super::settings::DisplaySettings;
@@ -101,6 +103,12 @@ impl NodePath {
         Some((record, *row, column))
     }
 
+    /// Whether this node is the one at `other`, or below it.
+    #[must_use]
+    pub fn is_in(&self, other: &Self) -> bool {
+        self.0.starts_with(&other.0)
+    }
+
     pub fn parent(&self) -> &[Step] {
         self.0.split_last().map_or(&[], |(_, parent)| parent)
     }
@@ -118,10 +126,26 @@ pub enum Lazy {
     /// A group's records, and whether more exist.
     Rows {
         /// The records loaded.
-        rows: Vec<DataRow>,
+        rows: List<Arc<DataRow>>,
         /// Whether more exist beyond them.
         more: More,
+        /// How many of them were deleted since (FS-205).
+        deleted: usize,
+        /// How many arrived that cannot be read here (SEC-061).
+        unread: u64,
     },
+}
+
+/// What stands after the children that are loaded, when there are more of them.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum Tail {
+    /// More exist, and load on request.
+    #[default]
+    More,
+    /// The request for more is out.
+    Loading,
+    /// It failed: why, in words that name no remote data.
+    Failed(String),
 }
 
 /// The children the caller has loaded, by the path of the record or group they belong to.
@@ -129,6 +153,8 @@ pub enum Lazy {
 #[derive(Clone, Default)]
 pub struct LoadedChildren {
     loaded: HashMap<NodePath, Lazy>,
+    /// What stands after some of them. Without one, the records of a group say it themselves.
+    tails: HashMap<NodePath, Tail>,
     version: u64,
 }
 
@@ -148,8 +174,22 @@ impl LoadedChildren {
         self.version = self.version.wrapping_add(1);
     }
 
+    /// Says what stands after what is loaded below `path`.
+    pub fn set_tail(&mut self, path: NodePath, tail: Tail) {
+        self.tails.insert(path, tail);
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// What stands after what is loaded below `path`; none when that is all there is, as far as is
+    /// known.
+    #[must_use]
+    pub fn tail(&self, path: &[Step]) -> Option<&Tail> {
+        self.tails.get(path)
+    }
+
     /// Forgets what is loaded below `path`.
     pub fn remove(&mut self, path: &[Step]) {
+        self.tails.remove(path);
         if self.loaded.remove(path).is_some() {
             self.version = self.version.wrapping_add(1);
         }
@@ -158,6 +198,7 @@ impl LoadedChildren {
     /// Forgets everything: the result was loaded again.
     pub fn clear(&mut self) {
         self.loaded.clear();
+        self.tails.clear();
         self.version = self.version.wrapping_add(1);
     }
 
@@ -323,7 +364,7 @@ pub enum Node<'a> {
     Record(&'a DataRow),
     Value(&'a Value),
     Group(Option<&'a Lazy>),
-    Status(Option<&'a Lazy>),
+    Status(Option<&'a Lazy>, Option<&'a Tail>),
 }
 
 /// The node at `steps`, resolved against the rows and the loaded children.
@@ -337,11 +378,11 @@ pub fn resolve<'a>(input: &TreeInput<'a>, steps: &[Step]) -> Option<Node<'a>> {
 /// The node at `steps`, the first of which leads to the record `row`, whether or not the rows
 /// handed in have it.
 pub fn resolve_in<'a>(input: &TreeInput<'a>, row: &'a DataRow, steps: &[Step]) -> Option<Node<'a>> {
-    let mut rows: &'a [DataRow] = &[];
+    let mut rows: Option<&'a List<Arc<DataRow>>> = None;
     let mut node = Some(Node::Record(row));
     for (at, step) in steps.iter().enumerate().skip(1) {
         node = Some(match (step, node) {
-            (Step::Row(index), Some(Node::Group(_))) => Node::Record(rows.get(*index)?),
+            (Step::Row(index), Some(Node::Group(_))) => Node::Record(rows?.get(*index)?),
             (Step::Field(name), Some(Node::Record(row))) => Node::Value(row.fields.get(name)?),
             (Step::Field(name), Some(Node::Value(Value::Map(map)))) => Node::Value(map.get(name)?),
             (Step::Index(index), Some(Node::Value(Value::Array(items)))) => {
@@ -349,12 +390,16 @@ pub fn resolve_in<'a>(input: &TreeInput<'a>, row: &'a DataRow, steps: &[Step]) -
             }
             (Step::Group(_), Some(Node::Record(_))) => {
                 let lazy = input.children.get(steps.get(..=at)?);
-                if let Some(Lazy::Rows { rows: loaded, .. }) = lazy {
-                    rows = loaded;
-                }
+                rows = match lazy {
+                    Some(Lazy::Rows { rows, .. }) => Some(rows),
+                    _ => None,
+                };
                 Node::Group(lazy)
             }
-            (Step::Status, Some(_)) => Node::Status(input.children.get(steps.get(..at)?)),
+            (Step::Status, Some(_)) => {
+                let above = steps.get(..at)?;
+                Node::Status(input.children.get(above), input.children.tail(above))
+            }
             _ => return None,
         });
     }
@@ -387,10 +432,18 @@ impl Builder<'_, '_> {
         });
     }
 
-    fn rows(&mut self, rows: &[DataRow], more: More, depth: usize) {
-        let status = (more != More::None).then_some(StatusKind::More);
-        let total = rows.len().saturating_add(usize::from(status.is_some()));
-        for (index, row) in rows.iter().enumerate() {
+    fn rows<'r>(
+        &mut self,
+        rows: impl Iterator<Item = &'r DataRow>,
+        count: usize,
+        more: More,
+        depth: usize,
+    ) {
+        let status = self
+            .tail()
+            .or_else(|| (more != More::None).then_some(StatusKind::More));
+        let total = count.saturating_add(usize::from(status.is_some()));
+        for (index, row) in rows.enumerate() {
             self.path.push(Step::Row(index));
             self.record(row, depth, (index.saturating_add(1), total));
             self.path.pop();
@@ -398,6 +451,15 @@ impl Builder<'_, '_> {
         if let Some(status) = status {
             self.status(status, depth, (total, total));
         }
+    }
+
+    /// The line after what is loaded below the node that is gone through.
+    fn tail(&self) -> Option<StatusKind> {
+        self.input.children.tail(&self.path).map(|tail| match tail {
+            Tail::More => StatusKind::More,
+            Tail::Loading => StatusKind::Loading,
+            Tail::Failed(_) => StatusKind::Failed,
+        })
     }
 
     fn status(&mut self, status: StatusKind, depth: usize, place: (usize, usize)) {
@@ -427,7 +489,9 @@ impl Builder<'_, '_> {
         let extra = match below {
             Below::Nothing => 0,
             Below::Status(_) => 1,
-            Below::Groups(names) => names.len(),
+            Below::Groups(names) => names
+                .len()
+                .saturating_add(usize::from(self.tail().is_some())),
         };
         let total = row.fields.len().saturating_add(extra);
         let child = depth.saturating_add(1);
@@ -448,6 +512,9 @@ impl Builder<'_, '_> {
                     self.group(child, (place, total));
                     self.path.pop();
                 }
+                if let Some(tail) = self.tail() {
+                    self.status(tail, child, (total, total));
+                }
             }
         }
     }
@@ -462,10 +529,14 @@ impl Builder<'_, '_> {
             None => self.status(StatusKind::NotLoaded, child, (1, 1)),
             Some(Lazy::Loading) => self.status(StatusKind::Loading, child, (1, 1)),
             Some(Lazy::Failed(_)) => self.status(StatusKind::Failed, child, (1, 1)),
-            Some(Lazy::Rows { rows, more }) if rows.is_empty() && *more == More::None => {
+            Some(Lazy::Rows { rows, more, .. })
+                if rows.is_empty() && *more == More::None && self.tail().is_none() =>
+            {
                 self.status(StatusKind::Empty, child, (1, 1));
             }
-            Some(Lazy::Rows { rows, more }) => self.rows(rows, *more, child),
+            Some(Lazy::Rows { rows, more, .. }) => {
+                self.rows(rows.iter().map(|row| &**row), rows.len(), *more, child);
+            }
             Some(Lazy::Groups(_)) => self.status(StatusKind::Empty, child, (1, 1)),
         }
     }
@@ -503,6 +574,34 @@ impl Builder<'_, '_> {
     }
 }
 
+/// The nodes of `row`, which is at `path`, that hold others: itself first, then its maps and
+/// arrays, whether or not they are open.
+pub fn holders(row: &DataRow, path: &NodePath, into: &mut Vec<NodePath>) {
+    into.push(path.clone());
+    for (name, value) in row.fields.iter() {
+        holders_in(value, &path.with(Step::Field(name.clone())), into);
+    }
+}
+
+/// The same for `value` at `path`.
+pub fn holders_in(value: &Value, path: &NodePath, into: &mut Vec<NodePath>) {
+    match value {
+        Value::Map(map) if !map.is_empty() => {
+            into.push(path.clone());
+            for (name, inner) in map.iter() {
+                holders_in(inner, &path.with(Step::Field(name.clone())), into);
+            }
+        }
+        Value::Array(items) if !items.is_empty() => {
+            into.push(path.clone());
+            for (index, inner) in items.iter().enumerate() {
+                holders_in(inner, &path.with(Step::Index(index)), into);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// What a record shows below its fields.
 pub enum Below<'a> {
     Nothing,
@@ -518,7 +617,7 @@ pub fn nodes(input: &TreeInput<'_>, expanded: Option<&HashSet<NodePath>>) -> Vec
         out: Vec::new(),
         path: Vec::new(),
     };
-    builder.rows(input.rows, More::None, 0);
+    builder.rows(input.rows.iter(), input.rows.len(), More::None, 0);
     builder.out
 }
 
@@ -548,18 +647,25 @@ pub fn name_of(flat: &Flat, node: Option<&Node<'_>>, input: &TreeInput<'_>) -> S
         // A name is cut as a value is: inert, on one line, at most 1,000 characters (FS-026).
         (Some(Step::Field(name) | Step::Group(name)), _) => previews::one_line(name),
         (Some(Step::Index(index)), _) => format!("[{index}]"),
-        (Some(Step::Status), Some(Node::Status(lazy))) => match flat.kind {
+        (Some(Step::Status), Some(Node::Status(lazy, tail))) => match flat.kind {
             Kind::Status(StatusKind::NotLoaded) => tr!("Not loaded: press Enter to load"),
             Kind::Status(StatusKind::Loading) => tr!("Loading…"),
-            Kind::Status(StatusKind::Failed) => match lazy {
-                Some(Lazy::Failed(why)) => tr!(
+            Kind::Status(StatusKind::Failed) => match (lazy, tail) {
+                (Some(Lazy::Failed(why)), _) | (_, Some(Tail::Failed(why))) => tr!(
                     "Could not load: {why}. Press Enter to try again.",
                     why = why.as_str()
                 ),
                 _ => tr!("Could not load. Press Enter to try again."),
             },
             Kind::Status(StatusKind::More) => tr!("More may exist: press Enter to load more"),
-            _ => tr!("Nothing here"),
+            _ => match lazy {
+                Some(Lazy::Rows { unread, .. }) if *unread > 0 => tr!(
+                    one: "{count} document cannot be read here",
+                    other: "{count} documents cannot be read here",
+                    count = unread
+                ),
+                _ => tr!("Nothing here"),
+            },
         },
         _ => String::new(),
     }

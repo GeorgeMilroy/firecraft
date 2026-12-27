@@ -11,6 +11,7 @@ use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
+use firecraft_ui_core::app::front::firestore::rows::path_of;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::previews::{
     PreviewMode, PreviewRecord, Previewing, RecordPreview, SystemField,
@@ -56,9 +57,23 @@ impl Origin {
     }
 
     fn path(&self, row: &DataRow) -> String {
+        if let Some(path) = path_of(row) {
+            return path.to_owned();
+        }
         match &self.collection {
             Some(collection) => format!("{collection}/{}", row.id),
             None => row.id.clone(),
+        }
+    }
+
+    /// Whether `row` is of a collection below a document of these, which was read by itself.
+    fn is_below(&self, row: &DataRow) -> bool {
+        let above = path_of(row).and_then(|path| path.rsplit_once('/'));
+        match (&self.collection, above) {
+            (Some(collection), Some((above, _))) => above != collection,
+            // The IDs of a group are paths, and those below its documents are not.
+            (None, Some(_)) => !row.id.contains('/'),
+            (_, None) => false,
         }
     }
 
@@ -75,9 +90,13 @@ impl Origin {
             // As the rows have them.
             SystemField::CreateTime => time(0),
             SystemField::UpdateTime => time(1),
-            SystemField::ReadTime => Some(self.read.map_or(MetaValue::NotKnown, |at| {
-                MetaValue::Value(Value::Timestamp(at))
-            })),
+            SystemField::ReadTime => Some(
+                self.read
+                    .filter(|_| !self.is_below(row))
+                    .map_or(MetaValue::NotKnown, |at| {
+                        MetaValue::Value(Value::Timestamp(at))
+                    }),
+            ),
             SystemField::Size => {
                 let path = DocumentPath::from_text(&self.path(row))?;
                 let size = i64::try_from(document_size(&path, &row.fields)).ok()?;

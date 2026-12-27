@@ -469,6 +469,7 @@ fn find_key(setting: Setting) -> Option<&'static str> {
         }
         Setting::ColumnWidth
         | Setting::PageSize
+        | Setting::ExpandRequests
         | Setting::ToastSeconds
         | Setting::RetryAttempts
         | Setting::LargeRead

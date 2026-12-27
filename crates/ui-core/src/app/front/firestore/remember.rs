@@ -22,9 +22,7 @@ use firecraft_model::json::{Style, Value as Json, write};
 
 use super::asking::place_of;
 use super::collection::{DataView, Entry, Kept, Outlook, Standing};
-use super::columns::{
-    from_json, is_arranged, kept, put_preview, sort_from, sort_json, with_preview,
-};
+use super::columns::{from_json, is_arranged, kept, put_tree, sort_from, sort_json, with_tree};
 use super::document::{Document, Section};
 use super::library::answers_of;
 use super::query::check::{asks_where, elsewhere};
@@ -252,10 +250,12 @@ fn view_noted(present: Option<&Arc<str>>, looked: &Outlook, stood: Stood) -> Opt
         let section = name_of_section(looked.section).to_owned();
         own.push((DETAILS.to_owned(), Json::String(section)));
     }
-    let preview = |looked: &Outlook| looked.columns.as_ref().and_then(|it| it.preview.clone());
-    let record = preview(looked);
-    if preview(&before) != record {
-        put_preview(&mut own, record.as_deref());
+    let tree = |looked: &Outlook| {
+        let columns = looked.columns.as_ref();
+        columns.map_or((None, None), |it| (it.preview.clone(), it.name_width))
+    };
+    if tree(&before) != tree(looked) {
+        put_tree(&mut own, looked.columns.as_ref());
     }
     noted.preview = write(&Json::Object(own), Style::Compact);
     // A tab whose view takes more room than there is would not be saved at all: it goes without
@@ -312,7 +312,7 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
             .find(|section| own(DETAILS) == Some(name_of_section(*section)))
             .unwrap_or_default(),
         sort: sort_from(&state.sort),
-        columns: with_preview(from_json(&state.columns), preview.as_ref()).filter(is_arranged),
+        columns: with_tree(from_json(&state.columns), preview.as_ref()).filter(is_arranged),
         saved: None,
     };
     (looked, stood)

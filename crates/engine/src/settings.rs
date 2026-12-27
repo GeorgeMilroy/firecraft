@@ -224,6 +224,9 @@ pub struct Settings {
     /// `behavior.firestore_page_size` (FS-009): how many documents a page of a listing or a
     /// query asks for, from 10 to 1,000.
     pub firestore_page_size: u32,
+    /// `behavior.expand_all_requests` (UX-208): how many requests expanding everything below a
+    /// node of a tree sends before it asks, from 1 to 1,000.
+    pub expand_all_requests: u32,
     /// The settings of saved data (LOC-044): `retention.*`, `undo.*` and
     /// `store.size_limit_mib`.
     pub data: DataSettings,
@@ -268,6 +271,7 @@ impl Default for Settings {
             cost_meter: true,
             retry_attempts: RetryAttempts::DEFAULT,
             firestore_page_size: crate::firestore::DEFAULT_PAGE_SIZE,
+            expand_all_requests: crate::firestore::DEFAULT_EXPAND_ALL_REQUESTS,
             data: DataSettings::default(),
             large_read_items: crate::firestore::queries::DEFAULT_LARGE_READ_ITEMS,
             production_confirm_items: crate::safety::DEFAULT_PRODUCTION_CONFIRM_ITEMS,
@@ -337,6 +341,7 @@ pub const TABLE: &[Setting] = &[
     // Shown in Behavior with the proxy settings of SEC-123, whatever its key's first part.
     setting("network.retry_attempts", Section::Behavior),
     setting("behavior.firestore_page_size", Section::Behavior),
+    setting("behavior.expand_all_requests", Section::Behavior),
     // The settings of saved data (LOC-044), each of which weakens a protection when changed as
     // SEC-065 says.
     data::ROWS[0],
@@ -440,6 +445,7 @@ pub(crate) fn key_text(key: &'static str) -> StaticText {
         "interface.cost_meter" => text!("interface.cost_meter"),
         "network.retry_attempts" => text!("network.retry_attempts"),
         "behavior.firestore_page_size" => text!("behavior.firestore_page_size"),
+        "behavior.expand_all_requests" => text!("behavior.expand_all_requests"),
         "safety.large_read_items" => text!("safety.large_read_items"),
         "safety.production_confirm_items" => text!("safety.production_confirm_items"),
         _ => data::key_text(key)
@@ -529,6 +535,7 @@ impl Settings {
             "interface.cost_meter" => Value::from(self.cost_meter),
             "network.retry_attempts" => Value::from(self.retry_attempts.get()),
             "behavior.firestore_page_size" => Value::from(self.firestore_page_size),
+            "behavior.expand_all_requests" => Value::from(self.expand_all_requests),
             "safety.large_read_items" => Value::from(self.large_read_items),
             "safety.production_confirm_items" => Value::from(self.production_confirm_items),
             _ => match self.data.get(key).or_else(|| self.display.get(key)) {
@@ -627,6 +634,13 @@ impl Settings {
                     return Err(invalid("behavior.firestore_page_size"));
                 }
                 self.firestore_page_size = size;
+            }
+            "behavior.expand_all_requests" => {
+                let requests: u32 = read("behavior.expand_all_requests", value)?;
+                if !crate::firestore::EXPAND_ALL_REQUESTS.contains(&requests) {
+                    return Err(invalid("behavior.expand_all_requests"));
+                }
+                self.expand_all_requests = requests;
             }
             "safety.large_read_items" => {
                 let items: u32 = read("safety.large_read_items", value)?;
@@ -900,6 +914,11 @@ fn value_schema(key: &str) -> Value {
             "type": "integer",
             "minimum": crate::firestore::PAGE_SIZES.start(),
             "maximum": crate::firestore::PAGE_SIZES.end(),
+        }),
+        "behavior.expand_all_requests" => serde_json::json!({
+            "type": "integer",
+            "minimum": crate::firestore::EXPAND_ALL_REQUESTS.start(),
+            "maximum": crate::firestore::EXPAND_ALL_REQUESTS.end(),
         }),
         "safety.large_read_items" => serde_json::json!({
             "type": "integer",

@@ -567,6 +567,9 @@ impl AppView {
                 count = hidden
             ));
         }
+        let below = self.below_progress(tab, collection, cx);
+        let (progress, stop_below) = below.unzip();
+        said.extend(progress);
         let loading = collection.is_loading();
         let more = (collection.has_next() || loading).then(|| {
             let button = Button::new("load-more", tr!("Load more")).height(Height::Compact);
@@ -622,6 +625,7 @@ impl AppView {
             }))
             // It is about what is loaded, unlike the query over the documents.
             .child(Self::filter_button(tab, collection.filter(), cx))
+            .children(stop_below)
             .children(stop)
             .children(previous)
             .children(more)

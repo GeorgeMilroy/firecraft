@@ -823,6 +823,7 @@ impl Several {
     pub(super) fn as_view(&self) -> ViewState {
         let columns = self.arranged.layout().map(|layout| ColumnLayout {
             preview: None,
+            name_width: None,
             ..layout
         });
         state_of(&Outlook {

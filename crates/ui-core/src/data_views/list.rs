@@ -158,6 +158,15 @@ impl<T> Default for List<T> {
     }
 }
 
+impl<T: Clone + Weigh + PartialEq> PartialEq for List<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.root, &other.root)
+            || (self.len() == other.len() && self.iter().eq(other.iter()))
+    }
+}
+
+impl<T: Clone + Weigh + Eq> Eq for List<T> {}
+
 /// How many items there are: they may be the project's data (SEC-091).
 impl<T> fmt::Debug for List<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

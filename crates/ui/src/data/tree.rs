@@ -371,7 +371,7 @@ fn shown_of(
             shown.full_chars = shown.text.chars().count();
             shown
         }
-        Some(Node::Group(Some(Lazy::Rows { rows, more }))) => {
+        Some(Node::Group(Some(Lazy::Rows { rows, more, .. }))) => {
             let mut shown = value::show(None, cx);
             shown.text = match more {
                 More::None => tr!(

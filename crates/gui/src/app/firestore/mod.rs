@@ -34,5 +34,6 @@ mod query;
 pub(super) mod several;
 mod show;
 pub(super) mod tab;
+mod tree;
 pub(super) mod views;
 pub(super) mod writing;

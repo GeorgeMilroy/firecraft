@@ -101,7 +101,9 @@ impl Collection {
 
     /// Whether the document at `spot` is shown, or has a place among the rows if it is there.
     pub(in crate::app::front::firestore) fn knows(&self, spot: &Spot, path: &DocumentPath) -> bool {
-        self.row_with(spot).is_some() || (self.read && self.place_for(spot, path).is_some())
+        self.row_with(spot).is_some()
+            || (self.read && self.place_for(spot, path).is_some())
+            || spot.path().is_some_and(|path| self.below.knows(path))
     }
 
     /// The document at `spot` is `now`, or is not there any more: the version that was written at
@@ -113,6 +115,11 @@ impl Collection {
         now: Option<&Arc<Version>>,
         was: Option<Timestamp>,
     ) {
+        let here =
+            |of: &Spot| of.connection == self.spot.connection && of.database == self.spot.database;
+        if here(spot) && self.below.landed(spot, path, now.map(|now| &**now), was) {
+            self.redraw_tree();
+        }
         let at = self.row_with(spot);
         // A read that began before the last change brings what the document was.
         let held = at.and_then(|at| self.shown.rows.get(at));
@@ -278,6 +285,10 @@ impl Collection {
             path
         });
         self.looks.open = open.collect();
+        self.below.renumber(&to);
+        if let Some(expanding) = &mut self.expanding {
+            expanding.renumber(&to);
+        }
         self.redraw_rows();
     }
 

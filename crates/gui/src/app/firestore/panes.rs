@@ -141,8 +141,8 @@ impl Held {
                 Some((shown, !documents.is_missing(at)))
             }
             Self::Nodes(nodes) => {
-                let (at, _) = nodes.document(row)?;
-                Some((nodes.documents().get(at)?, !nodes.is_missing(at)))
+                let document = nodes.document(row)?;
+                Some((document.row, document.there))
             }
             Self::Lines(lines) => Some((lines.document(row)?.0, true)),
         }
@@ -159,12 +159,9 @@ impl Held {
                     .collect()
             }
             Self::Nodes(nodes) => {
-                let itself = |row: &&usize| nodes.document(**row).is_some_and(|(_, itself)| itself);
-                let rows = rows.iter().filter(itself);
-                let there = rows.filter_map(|row| self.document(*row));
-                there
-                    .filter_map(|(row, there)| there.then_some(row))
-                    .collect()
+                let documents = rows.iter().filter_map(|row| nodes.document(*row));
+                let there = documents.filter(|document| document.itself && document.there);
+                there.map(|document| document.row).collect()
             }
             Self::Lines(lines) => lines.documents_among(rows),
         }
@@ -202,6 +199,10 @@ pub(super) struct Seen {
     form: JsonForm,
     /// Of the tree: what its closed documents show.
     preview: Option<Arc<RecordPreview>>,
+    /// Of the tree: the state of what is loaded below its documents, and how wide the user made
+    /// the names.
+    below: u64,
+    names: Option<f32>,
     settings: DisplaySettings,
     /// The size of the interface, which the widths of the columns follow.
     scale: f32,
@@ -213,6 +214,7 @@ impl Seen {
     pub(super) fn of_text(&self) -> Self {
         Self {
             folds: 0,
+            names: None,
             scale: 1.0,
             compact: false,
             ..self.clone()
@@ -227,6 +229,7 @@ impl Seen {
             loads: self.loads,
             arrangement: self.arrangement,
             preview: self.preview.clone(),
+            below: self.below,
             ..before.clone()
         };
         self.of_text() == before.of_text()
@@ -265,6 +268,8 @@ pub(in crate::app) struct Pane {
     pub(super) scroll: ScrollHandle,
     /// Counts what the user folded and unfolded.
     folds: u64,
+    /// How wide the user made the names of the fields of a document, in points.
+    pub(super) name_width: Option<f32>,
     prepared: Option<Rc<Prepared>>,
     /// The controls of the query that is written, while it is unfolded.
     pub(super) query: Option<Inputs>,
@@ -458,7 +463,14 @@ fn table_columns(collection: &Collection, show: &Showing, theme: &Theme) -> Vec<
         .collect()
 }
 
-fn tree_columns(names: usize, compact: bool, theme: &Theme) -> Vec<Column> {
+/// How many characters wide one level of a tree is.
+fn indent(theme: &Theme) -> usize {
+    whole(f64::from((theme.shell.indent / wide(1, theme)).ceil()))
+}
+
+/// The columns of a tree whose names are `names` characters wide, or as wide as the user made them,
+/// `given`, in points (UX-208).
+fn tree_columns(names: usize, given: Option<f32>, compact: bool, theme: &Theme) -> Vec<Column> {
     let [narrow, widest] = theme.widths.column;
     let name = (wide(names, theme) + theme.shell.indent * 4.0).clamp(narrow * 2.0, widest / 1.5);
     let name = if compact {
@@ -466,6 +478,8 @@ fn tree_columns(names: usize, compact: bool, theme: &Theme) -> Vec<Column> {
     } else {
         name
     };
+    let given = given.map(|width| (width * theme.scale).clamp(narrow, widest));
+    let name = given.unwrap_or(name);
     let mut columns = vec![Column::new(NAME, tr!("Name"), name)];
     // In a narrow window the icon of the type, which says it too, stands for its name.
     if !compact {
@@ -604,6 +618,7 @@ impl AppView {
             way: None,
             scroll: ScrollHandle::new(),
             folds: 0,
+            name_width: None,
             prepared: None,
             query: None,
             written: cx.focus_handle(),
@@ -647,6 +662,8 @@ impl AppView {
             folds: pane.folds,
             form,
             preview: None,
+            below: 0,
+            names: None,
             settings: self.display_in(tab),
             scale: Theme::of(cx).scale,
             compact: self.class_in(tab) == LayoutClass::Compact,
@@ -678,6 +695,8 @@ impl AppView {
         }
         if way == Way::Tree {
             seen.preview = Some(self.preview_in(tab));
+            seen.below = collection.tree_revision();
+            seen.names = collection.laid().name_width();
         }
         let busy = collection.is_loading();
         let stale = pane.kept.get(&way).is_none_or(|kept| kept.seen != seen);
@@ -703,9 +722,8 @@ impl AppView {
                 }
                 Way::Tree => {
                     let nodes = Rc::new(Nodes::of(collection, self.preview_in(tab), show));
-                    let widest = collection.widest_id();
-                    let columns =
-                        tree_columns(widest, self.class_in(tab) == LayoutClass::Compact, &theme);
+                    let widest = collection.widest_id().max(nodes.widest(indent(&theme)));
+                    let columns = tree_columns(widest, seen.names, seen.compact, &theme);
                     let held = Held::Nodes(nodes.clone());
                     self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);
                 }
@@ -797,20 +815,16 @@ impl AppView {
         };
         let form = document.json.form;
         let rows = (document.revision(), document.loads());
-        let seen = self.seen(tab, rows, pane, form, cx);
+        let mut seen = self.seen(tab, rows, pane, form, cx);
+        seen.names = pane.name_width.filter(|_| way == Way::Tree);
         if pane.kept.get(&way).is_some_and(|kept| kept.seen == seen) {
             return Some(());
         }
         let show = self.showing(document.this());
         if way == Way::Tree {
-            let widest = row
-                .fields
-                .iter()
-                .map(|(name, _)| name.chars().count())
-                .max()
-                .unwrap_or(0);
             let nodes = Rc::new(Nodes::alone(row.clone(), &document.open, show));
-            let columns = tree_columns(widest, self.class_in(tab) == LayoutClass::Compact, &theme);
+            let widest = nodes.widest(indent(&theme));
+            let columns = tree_columns(widest, seen.names, seen.compact, &theme);
             let held = Held::Nodes(nodes.clone());
             let name = tr!("Fields of {document}", document = pane.spot.id());
             self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);
@@ -850,13 +864,20 @@ impl AppView {
             let table = table.clone();
             table.update(cx, |table, cx| {
                 table.set_ruled(ruled, cx);
-                // The widths the user gave the columns of a tree stay.
+                // The widths the user gave the other columns of a tree stay.
                 let resized = kept.seen.scale != seen.scale
                     || kept.seen.compact != seen.compact
                     || kept.seen.settings != seen.settings;
-                if way != Way::Tree || resized {
-                    table.set_columns(columns, cx);
-                }
+                let columns = if way == Way::Tree && !resized {
+                    let as_it_was = |column: Column| match column.is(NAME) {
+                        true => column,
+                        false => column.as_wide_as(table.columns()),
+                    };
+                    columns.into_iter().map(as_it_was).collect()
+                } else {
+                    columns
+                };
+                table.set_columns(columns, cx);
                 // The state knows which rows of the table are selected.
                 let mut places = table.places(way != Way::Table);
                 places.steady = kept.seen.loads == seen.loads
@@ -1260,11 +1281,15 @@ impl AppView {
                         window,
                         cx,
                     );
+                } else if way == Way::Tree {
+                    self.set_name_width(tab, column, Some(width), window, cx);
                 }
             }
             Event::Fits(column) => {
                 if way == Way::Table {
                     self.arrange(tab, column, |key| Arrange::Width(key, None), window, cx);
+                } else if way == Way::Tree {
+                    self.set_name_width(tab, column, None, window, cx);
                 }
             }
             Event::Moved {
@@ -1420,11 +1445,15 @@ impl AppView {
         let spot = match self.pane(tab).and_then(|pane| pane.held(way)) {
             Some(Held::Documents(_)) => self.document_at(tab, way, row),
             Some(Held::Nodes(nodes)) => {
+                if let Some(node) = nodes.to_load(row).filter(|_| !nodes.is_group(row)) {
+                    self.load_below(tab, node, window, cx);
+                    return;
+                }
                 if let Some(firecraft_model::firestore::Value::Reference(reference)) =
                     nodes.value(row)
                 {
                     self.reference_spot(tab, reference)
-                } else if nodes.document(row).is_some_and(|(_, itself)| itself) {
+                } else if nodes.document(row).is_some_and(|it| it.itself) {
                     self.document_at(tab, way, row)
                 } else {
                     None
@@ -1462,6 +1491,7 @@ impl AppView {
             return;
         };
         let state = &mut self.front.firestore;
+        let mut loads = None;
         match held {
             Held::Nodes(nodes) => {
                 if nodes.open(row).is_none() {
@@ -1479,6 +1509,8 @@ impl AppView {
                 };
                 if !open.remove(&path) {
                     open.insert(path);
+                    // The documents of a collection are read once it is opened (UX-110).
+                    loads = nodes.to_load(row);
                 }
             }
             Held::Lines(lines) => {
@@ -1489,6 +1521,9 @@ impl AppView {
             Held::Documents(_) => return,
         }
         self.folded(tab, window, cx);
+        if let Some(node) = loads {
+            self.load_below(tab, node, window, cx);
+        }
     }
 
     /// The JSON view of `tab`.

@@ -112,6 +112,7 @@ impl Section {
                 Setting::HubPort,
                 Setting::UiPort,
                 Setting::PageSize,
+                Setting::ExpandRequests,
                 Setting::RetryAttempts,
                 Setting::SwitcherGrouping,
                 Setting::ToastPosition,
@@ -184,6 +185,7 @@ pub enum Setting {
     HubPort,
     UiPort,
     PageSize,
+    ExpandRequests,
     RetryAttempts,
     SwitcherGrouping,
     /// Where toasts appear, how long they stay, and whether successes are told (UX-353).
@@ -212,7 +214,7 @@ pub enum Setting {
 
 impl Setting {
     /// Every setting, in the order of the sections.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::Theme,
         Self::Density,
         Self::Scale,
@@ -239,6 +241,7 @@ impl Setting {
         Self::HubPort,
         Self::UiPort,
         Self::PageSize,
+        Self::ExpandRequests,
         Self::RetryAttempts,
         Self::SwitcherGrouping,
         Self::ToastPosition,
@@ -288,6 +291,7 @@ impl Setting {
             Self::HubPort => tr!("Emulator Hub port"),
             Self::UiPort => tr!("Emulator UI port"),
             Self::PageSize => tr!("Documents on a page"),
+            Self::ExpandRequests => tr!("Requests of Expand all"),
             Self::RetryAttempts => tr!("Attempts of a request"),
             Self::SwitcherGrouping => tr!("Projects in the switcher"),
             Self::ToastPosition => tr!("Place of short messages"),
@@ -354,6 +358,7 @@ impl Setting {
             | Self::HubPort
             | Self::UiPort
             | Self::PageSize
+            | Self::ExpandRequests
             | Self::RetryAttempts
             | Self::LargeRead
             | Self::QueryHistoryDays
@@ -459,6 +464,10 @@ impl Setting {
             Self::UiPort => {
                 tr!("The port of the Emulator UI that FireCraft asks when it looks for emulators.")
             }
+            Self::ExpandRequests => tr!(
+                "Expand all in the tree loads what is below a node. When that needs more requests \
+                 than this, FireCraft says how many and asks first."
+            ),
             Self::PageSize => tr!(
                 "How many documents a collection or a query reads at once. Each one is billed as \
                  a read."
@@ -564,6 +573,7 @@ impl Setting {
             Self::HubPort => tr!("Reset Emulator Hub port"),
             Self::UiPort => tr!("Reset Emulator UI port"),
             Self::PageSize => tr!("Reset documents on a page"),
+            Self::ExpandRequests => tr!("Reset requests of Expand all"),
             Self::RetryAttempts => tr!("Reset attempts of a request"),
             Self::SwitcherGrouping => tr!("Reset projects in the switcher"),
             Self::ToastPosition => tr!("Reset place of short messages"),
@@ -592,6 +602,7 @@ impl Setting {
             Self::HubPort | Self::UiPort => numbers::PORTS,
             Self::ColumnWidth => numbers::COLUMN_WIDTHS,
             Self::PageSize => firecraft_engine::firestore::PAGE_SIZES,
+            Self::ExpandRequests => firecraft_engine::firestore::EXPAND_ALL_REQUESTS,
             Self::RetryAttempts => numbers::ATTEMPTS,
             Self::ToastSeconds => numbers::TOAST_SECONDS,
             Self::LargeRead => firecraft_engine::firestore::queries::LARGE_READ_ITEMS,
@@ -617,6 +628,7 @@ impl Setting {
             Self::UiPort => preferences.emulator_ui_port as u32,
             Self::ColumnWidth => preferences.display.column_width as u32,
             Self::PageSize => preferences.page_size,
+            Self::ExpandRequests => preferences.expand_requests,
             Self::RetryAttempts => preferences.retry_attempts,
             Self::ToastSeconds => preferences.toast_seconds,
             Self::LargeRead => preferences.large_read,
@@ -689,6 +701,7 @@ impl Setting {
                 display.column_width = port.unwrap_or(display.column_width);
             }
             Self::PageSize => preferences.page_size = number,
+            Self::ExpandRequests => preferences.expand_requests = number,
             Self::RetryAttempts => preferences.retry_attempts = number,
             Self::ToastSeconds => preferences.toast_seconds = number,
             Self::LargeRead => preferences.large_read = number,

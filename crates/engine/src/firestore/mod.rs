@@ -87,6 +87,13 @@ pub const DEFAULT_PAGE_SIZE: u32 = 50;
 /// The page sizes a listing of documents may have (FS-009).
 pub const PAGE_SIZES: std::ops::RangeInclusive<u32> = 10..=1_000;
 
+/// How many requests expanding everything below a node sends before it asks, when the setting does
+/// not say (UX-208).
+pub const DEFAULT_EXPAND_ALL_REQUESTS: u32 = 20;
+
+/// What `behavior.expand_all_requests` may be (UX-208).
+pub const EXPAND_ALL_REQUESTS: std::ops::RangeInclusive<u32> = 1..=1_000;
+
 /// The key of the page size setting (FS-009).
 pub const PAGE_SIZE_SETTING: &str = "behavior.firestore_page_size";
 

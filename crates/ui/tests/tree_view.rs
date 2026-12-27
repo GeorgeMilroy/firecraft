@@ -17,6 +17,8 @@
     reason = "a failed unwrap or assertion is how a test reports"
 )]
 
+use std::sync::Arc;
+
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
@@ -450,8 +452,13 @@ fn children_load_only_when_a_node_is_opened() {
     harness.state_mut().children.set(
         group.clone(),
         Lazy::Rows {
-            rows: vec![row("l1", &[("qty", Value::Integer(2))])],
+            rows: [row("l1", &[("qty", Value::Integer(2))])]
+                .map(Arc::new)
+                .into_iter()
+                .collect(),
             more: More::MayExist,
+            deleted: 0,
+            unread: 0,
         },
     );
     harness.run_ok();
@@ -488,8 +495,13 @@ fn pictures_of_children_not_loaded_loading_and_loaded() {
             view.children.set(
                 group.clone(),
                 Lazy::Rows {
-                    rows: vec![row("l1", &[("qty", Value::Integer(2))])],
+                    rows: [row("l1", &[("qty", Value::Integer(2))])]
+                        .map(Arc::new)
+                        .into_iter()
+                        .collect(),
                     more: More::MayExist,
+                    deleted: 0,
+                    unread: 0,
                 },
             );
             view.state.expand(group);
@@ -543,8 +555,13 @@ fn expand_all_opens_everything_below_and_loads_what_is_missing() {
         harness.state_mut().children.set(
             group,
             Lazy::Rows {
-                rows: vec![row("c", &[("n", Value::Integer(1))])],
+                rows: [row("c", &[("n", Value::Integer(1))])]
+                    .map(Arc::new)
+                    .into_iter()
+                    .collect(),
                 more: More::None,
+                deleted: 0,
+                unread: 0,
             },
         );
     }
@@ -605,8 +622,10 @@ fn expand_all_asks_before_more_requests_than_the_setting_and_can_be_cancelled() 
     harness.state_mut().children.set(
         NodePath::row(0).with(Step::Group(String::from("g0"))),
         Lazy::Rows {
-            rows: vec![row("kept", &[])],
+            rows: [row("kept", &[])].map(Arc::new).into_iter().collect(),
             more: More::None,
+            deleted: 0,
+            unread: 0,
         },
     );
     harness.run_ok();

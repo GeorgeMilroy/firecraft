@@ -3,6 +3,7 @@
 //! so that none of them acts on what the user does not see marked. What is selected in another
 //! view of the tab counts for nothing until that view is shown again.
 
+use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::many::Among;
 use firecraft_ui_core::app::front::firestore::pasting::Below;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
@@ -156,12 +157,18 @@ impl AppView {
     }
 
     /// The name of the document at `spot` where an entry stands away from it: with its path where
-    /// the rows of `tab` are of several collections, in which IDs may be the same.
+    /// the rows of `tab` are of several collections, in which IDs may be the same,
+    /// and where it is not of the collection that `tab` shows.
     pub(super) fn name_away(&self, tab: TabId, spot: &Spot) -> String {
         let collection = self.front.firestore.collection(tab);
+        // The tree shows documents of collections below its own too.
+        let elsewhere = |it: &Collection| {
+            let above = spot.path().and_then(|path| path.rsplit_once('/'));
+            it.is_group() || above.map(|(above, _)| above) != it.spot().path()
+        };
         match spot
             .path()
-            .filter(|_| self.is_result(tab) || collection.is_some_and(|it| it.is_group()))
+            .filter(|_| self.is_result(tab) || collection.is_some_and(elsewhere))
         {
             Some(path) => short_name(path),
             None => short(spot.id()),

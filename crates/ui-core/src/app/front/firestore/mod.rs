@@ -60,7 +60,7 @@ use firecraft_model::firestore::{DatabaseName, Edition, Map};
 use firecraft_ports::LocalTimeFormat;
 
 use self::asking::{Asking, Then, ids_in, place_of};
-use self::collection::{Answered, Arranges, Collection, Kept, Laid};
+use self::collection::{Answered, Arranges, Collection, Kept, Laid, TreeDeed};
 use self::columns::{Arrange, Layouts};
 use self::counting::Counts;
 use self::databases::Databases;
@@ -144,6 +144,8 @@ pub enum Reading {
     MoreInTab(TabId),
     /// Takes the last page out of the view, without a request (FS-044).
     PreviousInTab(TabId),
+    /// Loads what is below the documents in the tree of a tab, or stops that (UX-110, UX-208).
+    Tree(TabId, TreeDeed),
     /// Asks once more for a read that was refused, stopped or not agreed to.
     Again(TabId),
     Stop(TabId),
@@ -536,12 +538,12 @@ impl Firestore {
                     read,
                 });
             }
-            let collection = self.collection(tab)?;
+            let (spot, read) = self.collection(tab)?.asks()?;
             Some(Question {
                 targets: 1,
                 asker: Asker::Tab(tab),
-                spot: collection.spot().clone(),
-                read: collection.asks()?,
+                spot,
+                read,
             })
         });
         of_tab.or_else(|| {
@@ -639,12 +641,14 @@ impl Firestore {
             Content::Document(_) => return None,
             Content::Collection(collection) => {
                 let row = row_at(collection, spot).map(|(_, row)| row);
-                if row.is_none() && collection.spot() != spot {
+                // What the tree has loaded below a document is whole.
+                let below = collection.found_below(spot).filter(|_| row.is_none());
+                if row.is_none() && below.is_none() && collection.spot() != spot {
                     return None;
                 }
                 (
-                    row.and_then(Version::of_row),
-                    collection.is_partial(),
+                    row.or(below).and_then(Version::of_row),
+                    collection.is_partial() && below.is_none(),
                     collection.this().clone(),
                     collection.spot().clone(),
                 )
@@ -695,6 +699,13 @@ impl Firestore {
                 found.cloned()
             }
             Content::Collection(collection) => {
+                if let Some(row) = collection.found_below(spot) {
+                    return Some(if row.is_deleted() {
+                        document::Found::Missing { gone: true }
+                    } else {
+                        document::Found::Document(row.clone())
+                    });
+                }
                 if collection.is_partial() {
                     return None;
                 }
@@ -898,11 +909,14 @@ impl Firestore {
     fn take_in(&mut self, reader: &Reader) -> bool {
         let mut ended = self.peek.as_mut().is_some_and(Peek::follow);
         let mut without = Vec::new();
+        let mut told = Vec::new();
         for (tab, content) in &mut self.tabs {
             let engine = reader.in_tab(*tab);
             ended |= match content {
                 Content::Collection(collection) => {
-                    let over = collection.follow(&engine).is_some();
+                    let (below, said) = collection.follow_below(&engine);
+                    told.extend(said);
+                    let over = collection.follow(&engine).is_some() || below;
                     if over {
                         let spot = collection.spot();
                         self.library.ran(&spot.connection, &spot.database);
@@ -926,6 +940,9 @@ impl Firestore {
             } else {
                 self.list_once(reader, &spot, Some(tab));
             }
+        }
+        for said in told {
+            self.writing.say(Status::Info, said);
         }
         ended
     }
@@ -1485,6 +1502,26 @@ impl Firestore {
             Reading::PreviousInTab(tab) => {
                 if let Some(collection) = self.collection_mut(tab) {
                     collection.previous();
+                }
+            }
+            Reading::Tree(tab, deed) => {
+                let engine = of_tab(tab);
+                let Some(collection) = self.collection_mut(tab) else {
+                    return false;
+                };
+                let said = match deed {
+                    TreeDeed::Load(node) => {
+                        collection.load_below(&engine, node);
+                        None
+                    }
+                    TreeDeed::ExpandAll(node, limit) => collection.expand_all(&engine, node, limit),
+                    TreeDeed::GoOn(go_on) => collection.go_on_expanding(&engine, go_on),
+                    TreeDeed::Stop => collection
+                        .stop_below()
+                        .then(|| tr!("Loading was stopped. What was loaded stays.")),
+                };
+                if let Some(said) = said {
+                    self.writing.say(Status::Info, said);
                 }
             }
             Reading::Again(tab) => match self.tabs.get_mut(&tab) {
@@ -2343,6 +2380,7 @@ mod tests {
 
     mod arranging;
     mod away;
+    mod below;
     mod by_itself;
     mod changed_project;
     mod document_files;

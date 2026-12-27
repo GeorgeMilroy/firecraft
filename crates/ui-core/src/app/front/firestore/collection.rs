@@ -3,6 +3,8 @@
 //! looks at them. The documents live here only, and go with the tab (FS-012, SEC-091).
 
 mod arranged;
+mod below;
+mod expanding;
 mod landing;
 mod loaded;
 mod viewed;
@@ -30,6 +32,9 @@ use firecraft_model::json::{Style, write};
 
 pub use self::arranged::Laid;
 pub(super) use self::arranged::{Arranged, Arranges, Ids};
+use self::below::Below;
+use self::expanding::Expanding;
+pub use self::expanding::{Expansion, TreeDeed};
 pub(super) use self::loaded::Tally;
 use self::loaded::{Lens, Loaded};
 pub use self::loaded::{Ordered, Rows};
@@ -55,7 +60,7 @@ use crate::data_views::list::List;
 use crate::data_views::listed_json::ListedJson;
 use crate::data_views::rows::{DataRow, MAX_SORT_KEYS, Marks, More, ReadAt, SortKey};
 use crate::data_views::settings::DisplaySettings;
-use crate::data_views::tree_nodes::{NodePath, Step as TreeStep};
+use crate::data_views::tree_nodes::{LoadedChildren, NodePath, Step as TreeStep};
 use crate::dates::SystemTime;
 use crate::dates::number;
 use crate::tokens::data::{LET_GO_AT_ONCE, TAKEN_AT_ONCE, TAKEN_BYTES};
@@ -466,6 +471,12 @@ pub struct Collection {
     known: RefCell<KnownSoFar>,
     /// Their JSON, once it was looked at.
     written: Option<Written>,
+    /// What the tree has loaded below the documents.
+    below: Below,
+    /// Everything below a node of the tree is being expanded.
+    expanding: Option<Expanding>,
+    /// Counts the changes of what is below the documents.
+    tree_revision: u64,
     /// More of a page is there than was taken in.
     behind: bool,
     /// Rows that others took the place of, which are let go a part at a time.
@@ -1003,6 +1014,9 @@ impl Collection {
             asks: None,
             known: RefCell::default(),
             written: None,
+            below: Below::default(),
+            expanding: None,
+            tree_revision: 0,
             behind: false,
             leaving: Rows::default(),
         }
@@ -1258,6 +1272,7 @@ impl Collection {
 
     pub(super) fn answer(&mut self, engine: &Reader, go_on: bool) {
         let Some(asks) = self.asks.take() else {
+            self.answer_below(engine, go_on);
             return;
         };
         if go_on {
@@ -1266,6 +1281,36 @@ impl Collection {
         } else {
             self.halt(Halted::declined);
         }
+    }
+
+    /// The tree is drawn anew: something below its documents changed.
+    const fn redraw_tree(&mut self) {
+        self.tree_revision = self.tree_revision.wrapping_add(1);
+    }
+
+    /// Counts the changes of what the tree has loaded below the documents.
+    #[must_use]
+    pub const fn tree_revision(&self) -> u64 {
+        self.tree_revision
+    }
+
+    /// What the tree has loaded below the documents.
+    #[must_use]
+    pub fn children(&self) -> LoadedChildren {
+        self.below.shown()
+    }
+
+    /// Whether something is being loaded below the documents.
+    #[must_use]
+    pub const fn is_loading_below(&self) -> bool {
+        self.below.is_busy() || self.expanding.is_some()
+    }
+
+    /// The document at `spot`, when the tree has loaded it below one of these.
+    pub(super) fn found_below(&self, spot: &Spot) -> Option<&DataRow> {
+        let same = spot.connection == self.spot.connection && spot.database == self.spot.database;
+        let found = self.below.found(spot.path().filter(|_| same)?)?;
+        Some(found)
     }
 
     /// Whether what arrives is shown as it comes: all but a refresh, which takes the place of
@@ -1463,6 +1508,8 @@ impl Collection {
         self.selected_all = false;
         self.current = None;
         self.looks.open.clear();
+        self.below = Below::default();
+        self.expanding = None;
         // The text of documents that are gone goes with them; the view writes it again.
         self.looks.json.prepared = Prepared::default();
         self.looks.json.matches.clear();
@@ -2239,7 +2286,12 @@ impl Collection {
     /// that the user picked goes on.
     #[must_use]
     pub fn why_not_all(&self) -> Option<String> {
-        not_all(self.unread())
+        // Only the tree shows what is below the documents.
+        let below = match self.looks.view {
+            DataView::Tree => self.below.unread(),
+            DataView::Table | DataView::Json => 0,
+        };
+        not_all(self.unread().saturating_add(below))
     }
 
     /// How the documents at `spots`, for which something is offered now, were chosen. The rows that
@@ -2475,10 +2527,15 @@ impl Collection {
         self.shown.is_listing()
     }
 
-    /// The large read that waits for an answer.
+    /// The large read that waits for an answer, and the collection that it would read: this one, or
+    /// one below a document of it.
     #[must_use]
-    pub const fn asks(&self) -> Option<LargeRead> {
-        self.asks
+    pub fn asks(&self) -> Option<(Spot, LargeRead)> {
+        if let Some(asks) = self.asks {
+            return Some((self.spot.clone(), asks));
+        }
+        let (path, asks) = self.below.asks()?;
+        Some((self.spot.at(path), asks))
     }
 
     /// Writes what the JSON view shows: every loaded document that passes, by its ID, as one

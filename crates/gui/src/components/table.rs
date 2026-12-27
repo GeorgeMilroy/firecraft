@@ -376,6 +376,15 @@ impl Column {
         self
     }
 
+    /// It with the width that the column of its id has among `columns`.
+    #[must_use]
+    pub fn as_wide_as(mut self, columns: &[Self]) -> Self {
+        if let Some(same) = columns.iter().find(|column| column.id == self.id) {
+            self.width = same.width;
+        }
+        self
+    }
+
     /// Its id.
     #[must_use]
     pub fn name(&self) -> &str {

@@ -70,6 +70,15 @@ pub(super) const READ_TIME: &str = wire!("read_time");
 /// The key of the whole path of a document.
 pub(super) const PATH: &str = wire!("path");
 
+/// The path of the document of `row`, as the server gave it.
+#[must_use]
+pub fn path_of(row: &DataRow) -> Option<&str> {
+    match row.metadata.as_slice() {
+        [_, _, Some(MetaValue::Value(Value::String(path))), ..] => Some(path),
+        _ => None,
+    }
+}
+
 /// What the cell of the metadata column `key` holds in `row`.
 #[must_use]
 pub fn meta_of<'a>(row: &'a DataRow, key: &str) -> CellValue<'a> {

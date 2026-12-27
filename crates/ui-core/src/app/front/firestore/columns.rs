@@ -51,6 +51,8 @@ pub enum Arrange {
     Reset,
     /// A closed document of the tree shows this on its line, or what the settings say (UX-209).
     Preview(Option<Arc<RecordPreview>>),
+    /// The name column of the tree is this wide, in points, or as wide as what it shows (UX-208).
+    NameWidth(Option<f32>),
 }
 
 /// Widths come from the pointer and from what was read, and are numbers both times.
@@ -75,9 +77,11 @@ pub(super) fn arranged(
         Arrange::Hide(key, _) | Arrange::Pin(key, _) | Arrange::Step(key, _) => vec![key],
         Arrange::Width(key, _) | Arrange::Add(key) | Arrange::Split(key, _) => vec![key],
         Arrange::Place(key, target, _) => vec![key, target],
-        Arrange::Remove(_) | Arrange::UnsplitAll | Arrange::Reset | Arrange::Preview(_) => {
-            Vec::new()
-        }
+        Arrange::Remove(_)
+        | Arrange::UnsplitAll
+        | Arrange::Reset
+        | Arrange::Preview(_)
+        | Arrange::NameWidth(_) => Vec::new(),
     };
     let mut after = layout.over(found);
     named
@@ -102,6 +106,7 @@ pub(super) fn arranged(
         Arrange::UnsplitAll => after.unsplit_all(),
         Arrange::Reset => after.columns = ColumnLayout::automatic().over(found).columns,
         Arrange::Preview(preview) => after.preview.clone_from(preview),
+        Arrange::NameWidth(width) => after.name_width = width.map(in_range),
     }
     if after == before {
         return None;
@@ -195,7 +200,7 @@ impl Layouts {
                         let layout = output.layout;
                         let mut columns = layout.as_ref().and_then(|it| from_json(&it.columns));
                         of.preview = layout.map_or_else(String::new, |it| it.preview);
-                        columns = with_preview(columns, part_of(&of.preview).as_ref());
+                        columns = with_tree(columns, part_of(&of.preview).as_ref());
                         // What the user did meanwhile is newer, of the columns it was done to.
                         let changed = std::mem::take(&mut of.changed);
                         if columns.is_none() && !changed.is_empty() {
@@ -233,7 +238,7 @@ impl Layouts {
                 of.reading = Some(ask(engine, pattern));
             } else if let Some(layout) = &of.layout {
                 of.unsaved = false;
-                of.preview = preview_text(&of.preview, layout.preview.as_deref());
+                of.preview = preview_text(&of.preview, layout);
                 of.saving = Some(engine.call::<SaveLayout>(SaveLayoutParams {
                     service: Service::Firestore,
                     pattern: pattern.clone(),
@@ -307,7 +312,7 @@ pub(super) fn pattern(path: &str, group: bool) -> String {
 
 /// Whether the user arranged anything in `layout`.
 pub(super) fn is_arranged(layout: &ColumnLayout) -> bool {
-    layout.preview.is_some() || has_arranged_columns(layout)
+    layout.preview.is_some() || layout.name_width.is_some() || has_arranged_columns(layout)
 }
 
 pub(super) fn has_arranged_columns(layout: &ColumnLayout) -> bool {
@@ -317,11 +322,33 @@ pub(super) fn has_arranged_columns(layout: &ColumnLayout) -> bool {
 /// The member of a kept preview that says what a closed document shows.
 const RECORD: &str = wire!("record");
 
-/// Puts `preview` among `members`, the preview of a view or a layout as it is kept, or takes it
-/// out.
-pub(super) fn put_preview(members: &mut Vec<(String, Value)>, preview: Option<&RecordPreview>) {
-    members.retain(|(name, _)| name != RECORD);
-    let Some(preview) = preview else {
+/// The member that says how wide the name column of the tree is.
+const NAME_WIDTH: &str = wire!("name_width");
+
+/// A width as a column can have it.
+fn in_range(width: f32) -> f32 {
+    width.clamp(COLUMN_MIN, COLUMN_MAX)
+}
+
+/// The same of a number that was kept.
+fn width_from(number: &Number) -> Option<f32> {
+    let width = number.as_f64()?;
+    let width = width.clamp(f64::from(COLUMN_MIN), f64::from(COLUMN_MAX));
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "held between two small numbers"
+    )]
+    Some(width as f32)
+}
+
+/// Puts what `layout` says of the tree among `members`, the preview of a view or a layout as it is
+/// kept, or takes it out: what a closed document shows, and how wide the names are.
+pub(super) fn put_tree(members: &mut Vec<(String, Value)>, layout: Option<&ColumnLayout>) {
+    members.retain(|(name, _)| name != RECORD && name != NAME_WIDTH);
+    let width = layout.and_then(|layout| layout.name_width);
+    let width = width.and_then(|width| Number::from_f64(f64::from(width.round())));
+    members.extend(width.map(|width| (NAME_WIDTH.to_owned(), Value::Number(width))));
+    let Some(preview) = layout.and_then(|layout| layout.preview.as_deref()) else {
         return;
     };
     let text = |text: String| Value::String(text);
@@ -338,7 +365,7 @@ pub(super) fn put_preview(members: &mut Vec<(String, Value)>, preview: Option<&R
     members.push((RECORD.to_owned(), value));
 }
 
-/// What [`put_preview`] put into `kept`; none when there is none that this build knows.
+/// The preview that [`put_tree`] put into `kept`; none when there is none that this build knows.
 fn preview_in(kept: &Value) -> Option<Arc<RecordPreview>> {
     let kept = kept.get(RECORD)?;
     let read = match kept.as_str() {
@@ -358,32 +385,41 @@ fn preview_in(kept: &Value) -> Option<Arc<RecordPreview>> {
     RecordPreview::from_kept(&read).map(Arc::new)
 }
 
-/// `layout` with the preview that is in `kept`.
-pub(super) fn with_preview(
+/// The width that it put there.
+fn name_width_in(kept: &Value) -> Option<f32> {
+    width_from(kept.get(NAME_WIDTH)?.as_number()?)
+}
+
+/// `layout` with what `kept` says of the tree.
+pub(super) fn with_tree(
     layout: Option<ColumnLayout>,
     kept: Option<&Value>,
 ) -> Option<ColumnLayout> {
-    let Some(preview) = kept.and_then(preview_in) else {
+    let (preview, name_width) = (kept.and_then(preview_in), kept.and_then(name_width_in));
+    if preview.is_none() && name_width.is_none() {
         return layout;
-    };
+    }
     Some(ColumnLayout {
-        preview: Some(preview),
+        preview,
+        name_width,
         ..layout.unwrap_or_else(ColumnLayout::automatic)
     })
 }
 
-/// `kept`, the preview of a layout as it is kept, once it is `preview`. What a later build added
-/// stays as it is.
-fn preview_text(kept: &str, preview: Option<&RecordPreview>) -> String {
+/// `kept`, the preview of a layout as it is kept, once the tree is as `layout` says. What a later
+/// build added stays as it is.
+fn preview_text(kept: &str, layout: &ColumnLayout) -> String {
     let before = part_of(kept);
-    if before.as_ref().and_then(preview_in).as_deref() == preview {
+    let preview = before.as_ref().and_then(preview_in);
+    let width = before.as_ref().and_then(name_width_in);
+    if preview == layout.preview && width == layout.name_width.map(f32::round) {
         return kept.to_owned();
     }
     let mut members = match before {
         Some(Value::Object(members)) => members,
         _ => Vec::new(),
     };
-    put_preview(&mut members, preview);
+    put_tree(&mut members, Some(layout));
     if members.is_empty() {
         return String::new();
     }
@@ -519,15 +555,7 @@ pub(super) fn from_json(text: &str) -> Option<ColumnLayout> {
             continue;
         }
         let width = column.get(wire!("width")).and_then(Value::as_number);
-        let width = width.and_then(Number::as_f64);
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "held between two small numbers"
-        )]
-        let width = width.map(|width| {
-            let most = f64::from(COLUMN_MAX);
-            width.clamp(f64::from(COLUMN_MIN), most) as f32
-        });
+        let width = width.and_then(width_from);
         layout.columns.push(LayoutColumn {
             // The ID is always there to tell the documents apart.
             hidden: flag(wire!("hidden")) && key != ColumnKey::Id,

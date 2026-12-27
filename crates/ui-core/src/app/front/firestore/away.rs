@@ -4,6 +4,7 @@
 
 use firecraft_i18n::tr;
 
+use super::collection::TreeDeed;
 use super::library::LibraryDeed;
 use super::{Asker, Firestore, Reading};
 use crate::app::connections::Connections;
@@ -59,6 +60,14 @@ impl Firestore {
                 let mut chosen = self.choosing.as_ref()?.databases.chosen();
                 return chosen.find_map(|pick| connections.view(&pick.connection).err());
             }
+            Reading::Tree(tab, TreeDeed::ExpandAll(node, _)) => {
+                // What is loaded is expanded all the same.
+                let needs = self.collection(*tab)?.expanding_needs(node)?;
+                if needs == 0 {
+                    return None;
+                }
+                return self.why_tab_away(*tab, workspace, connections);
+            }
             Reading::MoreOf(tab, line)
             | Reading::ReadTarget(tab, line)
             | Reading::StartAfter(tab, line, _) => {
@@ -81,6 +90,7 @@ impl Firestore {
             Reading::Load(tab)
             | Reading::Refresh(tab)
             | Reading::MoreInTab(tab)
+            | Reading::Tree(tab, TreeDeed::Load(_) | TreeDeed::GoOn(true))
             | Reading::ShowMissing(tab, _)
             | Reading::Run(tab)
             | Reading::RunFilter(tab)

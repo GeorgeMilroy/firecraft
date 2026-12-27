@@ -1,0 +1,541 @@
+//! What the tree of a collection loads below its documents, and **Expand all**.
+
+#[cfg(test)]
+mod what_is_below_a_document {
+    use firecraft_model::firestore::{DocumentPath, Timestamp, Value};
+    use firecraft_testkit::covers;
+    use serde_json::json;
+
+    use super::super::super::collection::{Collection, DataView, Expansion, TreeDeed};
+    use super::super::super::many::Among;
+    use super::super::super::writing::{Answer, New, WriteDeed};
+    use super::super::super::{Asker, Reading};
+    use super::super::{Mood, Rig, SECRET};
+    use crate::app::front::firestore::columns::Arrange;
+    use crate::app::workspace::model::TabId;
+    use crate::data_views::editors::Draft;
+    use crate::data_views::rows::DataRow;
+    use crate::data_views::tree_nodes::{Lazy, NodePath, Step, Tail};
+
+    /// The node at `steps`: a number is a document, and a name a collection.
+    fn node(steps: &str) -> NodePath {
+        let step = |step: &str| match step.parse() {
+            Ok(at) => Step::Row(at),
+            Err(_) => Step::Group(step.to_owned()),
+        };
+        NodePath(steps.split('/').map(step).collect())
+    }
+
+    impl Rig {
+        fn load(&mut self, tab: TabId, steps: &str) {
+            self.read(Reading::Tree(tab, TreeDeed::Load(node(steps))));
+        }
+
+        fn expand(&mut self, tab: TabId, steps: &str, limit: u32) {
+            self.read(Reading::Tree(tab, TreeDeed::ExpandAll(node(steps), limit)));
+        }
+
+        fn shows(&self, tab: TabId) -> &Collection {
+            self.front.firestore.collection(tab).unwrap()
+        }
+
+        /// The collections below a document, or the IDs of the documents of a collection, those
+        /// that were deleted in brackets, and what ends them.
+        fn listed_at(&self, tab: TabId, steps: &str) -> String {
+            let children = self.shows(tab).children();
+            let node = node(steps);
+            let id = |row: &std::sync::Arc<DataRow>| {
+                if row.is_deleted() {
+                    format!("({})", row.id)
+                } else {
+                    row.id.clone()
+                }
+            };
+            let mut said = match children.get(node.steps()) {
+                None => return String::from("not loaded"),
+                Some(Lazy::Loading) => return String::from("loading"),
+                Some(Lazy::Failed(why)) => return format!("failed: {why}"),
+                Some(Lazy::Groups(names)) => names.join(" "),
+                Some(Lazy::Rows { rows, .. }) => rows.iter().map(id).collect::<Vec<_>>().join(" "),
+            };
+            match children.tail(node.steps()) {
+                None => {}
+                Some(Tail::More) => said.push_str(" more"),
+                Some(Tail::Loading) => said.push_str(" loading"),
+                Some(Tail::Failed(_)) => said.push_str(" failed"),
+            }
+            said
+        }
+
+        fn is_open(&self, tab: TabId, steps: &str) -> bool {
+            self.shows(tab).looks.open.contains(&node(steps))
+        }
+
+        /// What was said since the last time.
+        fn told(&mut self) -> String {
+            let news = self.news().into_iter().map(|it| it.text);
+            news.collect::<Vec<_>>().join("\n")
+        }
+
+        fn wants(&mut self, tab: TabId, edit: &str, n: &str) {
+            let spot = self.root().at(edit);
+            let edit = self.edit(tab, &spot);
+            self.types(edit, "n", Draft::Integer(n.to_owned()));
+            self.send(edit);
+        }
+
+        fn deletes_at(&mut self, tab: TabId, path: &str) {
+            let spot = self.root().at(path);
+            self.write(WriteDeed::Delete(tab, vec![spot], Among::Picked));
+            self.answer_sheet(Answer::Yes);
+        }
+
+        fn makes(&mut self, tab: TabId, collection: &str, id: &str) {
+            let spot = self.root().at(collection);
+            self.write(WriteDeed::CreateNew(tab, New::Document(spot)));
+            let number = self.sheet().unwrap().number();
+            let making = self.front.firestore.writing.making_mut(number).unwrap();
+            making.set_id(id.to_owned());
+            self.answer_sheet(Answer::Yes);
+            self.agree();
+        }
+
+        /// The value `n` of the document at `steps`.
+        fn n_at(&self, tab: TabId, steps: &str, at: usize) -> i64 {
+            let children = self.shows(tab).children();
+            let Some(Lazy::Rows { rows, .. }) = children.get(node(steps).steps()) else {
+                panic!("nothing is loaded there");
+            };
+            match rows.get(at).unwrap().fields.get("n") {
+                Some(Value::Integer(n)) => *n,
+                _ => panic!("no number"),
+            }
+        }
+    }
+
+    /// `users/ada` with the collections `notes` of one document and `orders` of `count`, and
+    /// `users/bo` with none. A page is ten documents.
+    fn ada(count: usize) -> (Rig, TabId) {
+        let mut rig = Rig::new();
+        let one = || json!({"n": {"integerValue": "1"}});
+        rig.put(
+            "users/ada",
+            json!({"n": {"integerValue": "1"},
+                "m": {"mapValue": {"fields": {"in": {"arrayValue": {"values":
+                    [{"nullValue": null}]}}}}}}),
+        );
+        rig.put("users/bo", one());
+        rig.put("users/ada/notes/first", one());
+        for at in 0..count {
+            rig.put(&format!("users/ada/orders/o{at:02}"), one());
+        }
+        rig.set("behavior.firestore_page_size", 10);
+        let tab = rig.open("users");
+        rig.front.firestore.collection_mut(tab).unwrap().looks.view = DataView::Tree;
+        rig.forget();
+        (rig, tab)
+    }
+
+    #[test]
+    fn is_loaded_a_page_at_a_time_and_only_when_it_is_asked_for() {
+        covers!("FS-005", "FS-140");
+        let (mut rig, tab) = ada(12);
+        assert_eq!(rig.listed_at(tab, "0"), "not loaded");
+        rig.load(tab, "0");
+        assert_eq!(
+            (rig.sent(), rig.listed_at(tab, "0")),
+            (1, "notes orders".into())
+        );
+        assert_eq!(rig.listed_at(tab, "0/orders"), "not loaded");
+        rig.load(tab, "0/orders");
+        assert_eq!(rig.sent(), 2);
+        assert!(rig.listed_at(tab, "0/orders").ends_with("o09 more"));
+        let reads = |rig: &Rig| {
+            let meter = &rig.front.firestore.meter;
+            let figures = meter.of_tab(&super::super::tab_name(tab), &rig.root(), true);
+            figures.exact.reads
+        };
+        let before = reads(&rig);
+        rig.load(tab, "0/orders");
+        assert_eq!(reads(&rig), before + 2, "the tab counts what came");
+        assert!(rig.listed_at(tab, "0/orders").ends_with("o10 o11"));
+        // What is whole is not asked for once more, nor one that is on its way.
+        rig.load(tab, "0/orders");
+        rig.load(tab, "0");
+        assert_eq!(rig.sent(), 3);
+        rig.ask(Reading::Tree(tab, TreeDeed::Load(node("1"))));
+        rig.load(tab, "1");
+        assert_eq!((rig.sent(), rig.listed_at(tab, "1")), (4, String::new()));
+        // A document knows its own place, however deep it is, and a node that is not there none.
+        let of = |steps: &str| {
+            let spot = rig.shows(tab).spot_of_node(&node(steps));
+            spot.map(|spot| spot.path().unwrap().to_owned())
+        };
+        assert_eq!(of("0/orders/11").unwrap(), "users/ada/orders/o11");
+        assert_eq!(of("0/notes").unwrap(), "users/ada/notes");
+        assert!(of("0/orders/12").is_none() && of("7").is_none());
+        assert!(
+            rig.shows(tab)
+                .spot_of_node(&node("0").with(Step::Field("m".into())))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn that_is_refused_says_why_and_can_be_asked_for_again() {
+        covers!("FS-005");
+        let (mut rig, tab) = ada(12);
+        rig.mood(Mood::Refuses);
+        rig.load(tab, "0");
+        assert!(rig.listed_at(tab, "0").starts_with("failed: "));
+        rig.answer_all();
+        rig.load(tab, "0");
+        rig.load(tab, "0/orders");
+        rig.mood(Mood::Refuses);
+        rig.load(tab, "0/orders");
+        assert!(
+            rig.listed_at(tab, "0/orders").ends_with("o09 failed"),
+            "its rows stay"
+        );
+        rig.answer_all();
+        rig.load(tab, "0/orders");
+        assert!(rig.listed_at(tab, "0/orders").ends_with("o11"));
+    }
+
+    #[test]
+    fn is_expanded_whole_within_the_limit_without_a_question() {
+        covers!("FS-005", "FS-140");
+        let (mut rig, tab) = ada(12);
+        rig.put(
+            "users/ada/orders/o11/lines/one",
+            json!({"m": {"mapValue": {}}}),
+        );
+        assert_eq!(rig.shows(tab).expanding_needs(&node("0")), Some(1));
+        rig.expand(tab, "0", 100);
+        assert!(rig.shows(tab).expansion().is_none());
+        assert_eq!(rig.listed_at(tab, "0/orders/11/lines"), "one");
+        // The collections of 15 documents, and the pages of 3 collections.
+        assert_eq!(rig.sent(), 1 + 1 + 12 + 1 + 2 + 1 + 1);
+        for steps in [
+            "0",
+            "0/orders",
+            "0/orders/11",
+            "0/orders/11/lines",
+            "0/notes/0",
+        ] {
+            assert!(rig.is_open(tab, steps), "{steps}");
+        }
+        assert!(!rig.is_open(tab, "1"));
+        let map = node("0").with(Step::Field("m".into()));
+        let list = map.with(Step::Field("in".into()));
+        let open = &rig.shows(tab).looks.open;
+        assert!(open.contains(&map) && open.contains(&list));
+        assert!(rig.told().contains("is loaded and expanded"));
+        // All of it is there: once more asks for nothing.
+        rig.forget();
+        assert_eq!(rig.shows(tab).expanding_needs(&node("0")), Some(0));
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.collapse_all(&node("0/orders"));
+        assert!(rig.is_open(tab, "0") && rig.is_open(tab, "0/notes"));
+        assert!(!rig.is_open(tab, "0/orders") && !rig.is_open(tab, "0/orders/11/lines"));
+        rig.expand(tab, "0", 1);
+        assert_eq!(rig.sent(), 0);
+        assert!(rig.is_open(tab, "0/orders/11/lines"));
+    }
+
+    #[test]
+    fn is_asked_about_above_the_limit_and_again_when_more_turns_out_to_be_needed() {
+        covers!("FS-005", "FS-140");
+        let (mut rig, tab) = ada(8);
+        rig.expand(tab, "0", 3);
+        // The collections of the document, then the documents of both, then eight and one more.
+        let asks = rig.shows(tab).expansion().unwrap();
+        assert_eq!((rig.sent(), rig.told()), (2, String::new()));
+        assert_eq!(
+            asks,
+            Expansion::Asks {
+                sent: 2,
+                due: 2,
+                up_to: 7
+            }
+        );
+        rig.read(Reading::Tree(tab, TreeDeed::GoOn(true)));
+        let Some(Expansion::Asks { sent, due, .. }) = rig.shows(tab).expansion() else {
+            panic!("it went on without asking");
+        };
+        assert!(sent <= 7 && sent + due > 7);
+        assert_eq!(rig.sent(), sent);
+        // What came is there when the user wants no more.
+        rig.read(Reading::Tree(tab, TreeDeed::GoOn(false)));
+        assert_eq!(rig.sent(), sent);
+        assert!(rig.shows(tab).expansion().is_none());
+        assert!(rig.told().contains("What was loaded stays"));
+        assert_eq!(rig.listed_at(tab, "0"), "notes orders");
+        // An answer to no question does nothing.
+        rig.read(Reading::Tree(tab, TreeDeed::GoOn(true)));
+        assert_eq!(rig.sent(), sent);
+    }
+
+    #[test]
+    fn is_stopped_at_any_request_and_keeps_what_came() {
+        covers!("FS-005", "FS-140");
+        let (mut rig, tab) = ada(12);
+        rig.load(tab, "0");
+        rig.forget();
+        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        for _ in 0..3 {
+            rig.spawner.run_until_stalled();
+            rig.front.follow();
+        }
+        assert!(matches!(
+            rig.shows(tab).expansion(),
+            Some(Expansion::Runs { sent: 4, .. })
+        ));
+        assert!(rig.shows(tab).is_loading_below());
+        rig.read(Reading::Tree(tab, TreeDeed::Stop));
+        assert_eq!(rig.sent(), 3, "the one that was on its way was never begun");
+        assert!(!rig.shows(tab).is_loading_below());
+        assert!(rig.told().contains("was stopped"));
+        assert_eq!(rig.listed_at(tab, "0/notes"), "first");
+        // It goes on from there, and closing the node ends it too.
+        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.collapse_all(&node("0"));
+        assert!(!rig.shows(tab).is_loading_below());
+        rig.settle();
+        assert_eq!(rig.sent(), 3);
+    }
+
+    #[test]
+    fn that_fails_ends_the_expansion_and_says_so() {
+        covers!("FS-005");
+        let (mut rig, tab) = ada(3);
+        rig.refuse_after(2);
+        rig.expand(tab, "0", 100);
+        assert_eq!(rig.sent(), 3, "none is sent after the one that failed");
+        assert!(rig.shows(tab).expansion().is_none());
+        assert!(rig.told().contains("a request failed"));
+        assert_eq!(rig.listed_at(tab, "0/notes"), "first");
+    }
+
+    #[test]
+    fn asks_before_it_is_a_large_read() {
+        covers!("PRD-015");
+        let (mut rig, tab) = ada(40);
+        rig.set("safety.large_read_items", 15);
+        rig.load(tab, "0");
+        rig.load(tab, "0/orders");
+        rig.load(tab, "0/orders");
+        let question = rig.front.firestore.question(Some(tab)).unwrap();
+        assert_eq!(question.spot.path(), Some("users/ada/orders"));
+        let Asker::Tab(of) = question.asker else {
+            panic!("the tab asks");
+        };
+        assert_eq!(of, tab);
+        rig.forget();
+        rig.no(tab);
+        assert_eq!(rig.sent(), 0);
+        assert!(rig.listed_at(tab, "0/orders").ends_with("o09 failed"));
+        // In an expansion the answer lets it go on, and a refusal ends it.
+        rig.expand(tab, "0/orders", 100);
+        assert_eq!(rig.sent(), 10, "what is below the documents that are there");
+        let asker = rig.front.firestore.question(Some(tab)).unwrap().asker;
+        rig.read(Reading::Answer(asker, true));
+        assert!(rig.sent() > 10);
+        assert!(!rig.listed_at(tab, "0/orders").ends_with("o09 failed"));
+        while rig.front.firestore.question(Some(tab)).is_some() {
+            rig.no(tab);
+        }
+        assert!(rig.shows(tab).expansion().is_none());
+    }
+
+    #[test]
+    fn shows_the_users_own_changes_after_every_later_page() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, tab) = ada(12);
+        rig.load(tab, "0");
+        rig.load(tab, "0/orders");
+        rig.wants(tab, "users/ada/orders/o03", "7");
+        assert_eq!(rig.n_at(tab, "0/orders", 3), 7);
+        rig.deletes_at(tab, "users/ada/orders/o04");
+        assert!(rig.listed_at(tab, "0/orders").contains(" (o04) "));
+        // It is not there any more to what acts.
+        let gone = rig.root().at("users/ada/orders/o04");
+        let known = rig.front.firestore.known_in(tab, None, &gone);
+        assert!(matches!(known, Some(super::super::Found::Missing { .. })));
+        rig.makes(tab, "users/ada/orders", "o03b");
+        rig.makes(tab, "users/ada/orders", "zz");
+        assert!(
+            rig.listed_at(tab, "0/orders").ends_with("o09 o03b more"),
+            "one comes later"
+        );
+        rig.load(tab, "0/orders");
+        let all = "o00 o01 o02 o03 (o04) o05 o06 o07 o08 o09 o03b o10 o11 zz";
+        assert_eq!(
+            rig.listed_at(tab, "0/orders"),
+            all,
+            "each once, and each at its place"
+        );
+        assert_eq!(rig.n_at(tab, "0/orders", 3), 7);
+        // A new collection is listed with its first document.
+        rig.makes(tab, "users/ada/paid", "one");
+        assert_eq!(rig.listed_at(tab, "0"), "notes orders paid");
+    }
+
+    #[test]
+    fn stays_below_its_document_when_another_comes_before_it() {
+        covers!("FS-205", "FS-005");
+        let (mut rig, tab) = ada(2);
+        rig.put("users/bo/bills/b0", json!({}));
+        rig.expand(tab, "1", 100);
+        assert_eq!(rig.listed_at(tab, "1/bills"), "b0");
+        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        rig.makes(tab, "users", "aa");
+        assert_eq!(rig.ids(tab), ["aa", "ada", "bo"]);
+        assert_eq!(rig.listed_at(tab, "2/bills"), "b0");
+        assert_eq!(rig.listed_at(tab, "0"), "not loaded");
+        assert_eq!(
+            rig.listed_at(tab, "1/orders"),
+            "o00 o01",
+            "it went on below its document"
+        );
+        let spot = rig.shows(tab).spot_of_node(&node("2/bills/0")).unwrap();
+        assert_eq!(spot.path(), Some("users/bo/bills/b0"));
+    }
+
+    #[test]
+    fn shows_a_change_that_a_page_on_its_way_does_not_know() {
+        covers!("FS-205");
+        let (mut rig, tab) = ada(5);
+        rig.load(tab, "0");
+        let spot = rig.root().at("users/ada/orders/o01");
+        rig.read(Reading::OpenInNewTab(spot.clone()));
+        let edit = rig.front.workspace.focused_tab().unwrap().id();
+        // The page is answered as the documents were, and taken in after the changes.
+        rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+        rig.spawner.run_until_stalled();
+        let gone = rig.root().at("users/ada/orders/o02");
+        let path = DocumentPath::from_text(gone.path().unwrap());
+        let path = path.unwrap();
+        let number = rig.front.firestore.known_in(edit, None, &spot);
+        let Some(super::super::Found::Document(mut row)) = number else {
+            panic!("the document is open");
+        };
+        let nine = Value::Integer(9);
+        let _ = row.fields.insert(String::from("n"), nine);
+        let mut now = super::super::super::versions::Version::of_row(&row).unwrap();
+        now.updated = Timestamp::parse_rfc3339("2026-12-22T00:00:00Z").unwrap();
+        let of = DocumentPath::from_text(spot.path().unwrap()).unwrap();
+        let collection = rig.front.firestore.collection_mut(tab).unwrap();
+        collection.landed(&spot, &of, Some(&std::sync::Arc::new(now)), None);
+        collection.landed(&gone, &path, None, None);
+        rig.settle();
+        assert_eq!(rig.listed_at(tab, "0/orders"), "o00 o01 (o02) o03 o04");
+        assert_eq!(rig.n_at(tab, "0/orders", 1), 9);
+    }
+
+    #[test]
+    fn that_cannot_be_read_stops_an_action_on_everything() {
+        covers!("SEC-061");
+        let (mut rig, tab) = ada(3);
+        rig.load(tab, "0");
+        let documents = std::sync::Arc::clone(&rig.network.documents);
+        let mut held = documents.lock().unwrap();
+        held.put(
+            "(default)",
+            "users/ada/orders/o01",
+            json!({"n": {"laterValue": "x"}}),
+        );
+        drop(held);
+        assert!(rig.shows(tab).why_not_all().is_none());
+        rig.load(tab, "0/orders");
+        assert_eq!(rig.listed_at(tab, "0/orders"), "o00 o02");
+        assert!(rig.shows(tab).why_not_all().is_some());
+        // The table shows none of these.
+        rig.front.firestore.collection_mut(tab).unwrap().looks.view = DataView::Table;
+        assert!(rig.shows(tab).why_not_all().is_none());
+    }
+
+    #[test]
+    fn goes_with_the_documents_when_they_are_read_again() {
+        covers!("FS-012", "FS-005");
+        let (mut rig, tab) = ada(3);
+        rig.expand(tab, "0", 100);
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(rig.listed_at(tab, "0"), "not loaded");
+        assert!(!rig.is_open(tab, "0"));
+        // One that is under way goes with them.
+        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        rig.read(Reading::Refresh(tab));
+        assert!(!rig.shows(tab).is_loading_below());
+    }
+
+    #[test]
+    fn stays_and_is_not_added_to_while_the_connection_cannot_be_read() {
+        covers!("LOC-015", "FS-012");
+        let (mut rig, tab) = ada(12);
+        rig.load(tab, "0");
+        rig.load(tab, "0/orders");
+        let connection = rig.connection.clone();
+        rig.front.connections.lose_one(&connection);
+        rig.settle();
+        rig.forget();
+        rig.told();
+        rig.load(tab, "0/orders");
+        assert!(rig.told().starts_with("Nothing was done. "));
+        rig.expand(tab, "0", 100);
+        assert_eq!(rig.sent(), 0);
+        assert!(rig.told().starts_with("Nothing was done. "));
+        assert!(rig.listed_at(tab, "0/orders").ends_with("o09 more"));
+        // What is loaded already is expanded all the same.
+        rig.expand(tab, "0/orders", 100);
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn has_a_name_column_as_wide_as_it_was_dragged_for_its_pattern() {
+        covers!("FS-022");
+        let (mut rig, tab) = ada(1);
+        rig.read(Reading::OpenInNewTab(rig.root().at("users")));
+        let other = rig.front.workspace.focused_tab().unwrap().id();
+        assert_eq!(rig.shows(tab).laid().name_width(), None);
+        rig.arrange(tab, Arrange::NameWidth(Some(333.0)));
+        assert_eq!(rig.shows(tab).laid().name_width(), Some(333.0));
+        assert_eq!(
+            rig.shows(other).laid().name_width(),
+            Some(333.0),
+            "of the same pattern"
+        );
+        let mut rig = rig.started_again();
+        let tab = rig.open("users");
+        assert_eq!(rig.shows(tab).laid().name_width(), Some(333.0));
+        rig.arrange(tab, Arrange::NameWidth(None));
+        assert_eq!(rig.shows(tab).laid().name_width(), None);
+        let mut rig = rig.started_again();
+        let tab = rig.open("users");
+        assert_eq!(rig.shows(tab).laid().name_width(), None);
+    }
+
+    #[test]
+    fn prints_nothing_of_the_users() {
+        covers!("SEC-091");
+        let mut rig = Rig::new();
+        rig.put(&format!("users/a/{SECRET}/{SECRET}"), json!({}));
+        rig.put("users/a", json!({SECRET: {"stringValue": SECRET}}));
+        let tab = rig.open("users");
+        rig.expand(tab, "0", 100);
+        let of = node(&format!("0/{SECRET}"));
+        for form in [
+            format!("{:?}", rig.front.firestore),
+            format!("{:?}", rig.shows(tab)),
+            format!("{:?}", rig.shows(tab).children()),
+            format!(
+                "{:?}",
+                Reading::Tree(tab, TreeDeed::ExpandAll(of.clone(), 1))
+            ),
+            format!("{:?}", TreeDeed::Load(of)),
+        ] {
+            assert!(!form.contains(SECRET), "{form}");
+        }
+    }
+}

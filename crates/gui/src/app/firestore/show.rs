@@ -26,10 +26,12 @@ use firecraft_ui_core::data_views::rows::{
 };
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::tree_nodes::{
-    self, Flat, LoadedChildren, Node, NodePath, Step, TreeInput,
+    self, Flat, Kind as NodeKind, Lazy, LoadedChildren, Node, NodePath, StatusKind, Step, Tail,
+    TreeInput,
 };
 use firecraft_ui_core::data_views::value::{self, ShowContext, Shown, show, show_id};
 use firecraft_ui_core::dates::SystemTime;
+use firecraft_ui_core::tokens::data::TREE_MEASURED_NODES;
 
 use super::previewing::{Origin, Writes};
 use crate::components::details::Field;
@@ -418,7 +420,9 @@ pub(super) struct Nodes {
     /// The tree shows one document, whose fields are at the top.
     alone: bool,
     show: Showing,
+    /// What is loaded below the documents, and the state of it.
     children: LoadedChildren,
+    below: u64,
     /// What writes the lines of closed documents.
     writes: Writes,
     /// The revision since which rows were only added after these; none for one document.
@@ -437,7 +441,8 @@ impl Nodes {
             open: collection.looks.open.clone(),
             alone: false,
             show,
-            children: LoadedChildren::default(),
+            children: collection.children(),
+            below: collection.tree_revision(),
             writes: Writes {
                 previewing: Rc::new(Previewing::new(preview)),
                 origin: Origin::of(collection),
@@ -461,6 +466,7 @@ impl Nodes {
             alone: true,
             show,
             children: LoadedChildren::default(),
+            below: 0,
             writes: Writes::default(),
             base: None,
         };
@@ -511,7 +517,14 @@ impl Nodes {
 
     /// The row of the document that `row` is, or is in, while no document is open.
     pub(super) fn folded(&self, row: usize) -> Option<usize> {
-        self.nth(self.document(row)?.0)
+        let at = match self.at(row)? {
+            At::Closed(at) => at,
+            At::Open(flat) => match flat.path.steps().first() {
+                Some(Step::Row(at)) => *at,
+                _ => return None,
+            },
+        };
+        self.nth(at)
     }
 
     /// How many documents are shown.
@@ -564,7 +577,8 @@ impl Nodes {
         for flat in self.flats_of(at, None) {
             let steps = flat.path.steps();
             let below = steps.get(1..).unwrap_or_default();
-            if below.is_empty() && self.alone {
+            // A line that says what is not loaded is no part of the document.
+            if (below.is_empty() && self.alone) || matches!(flat.kind, NodeKind::Status(_)) {
                 continue;
             }
             let node = self.resolve(&input, steps);
@@ -722,18 +736,13 @@ impl Nodes {
         shown && self.resolve(&self.input(), steps).is_some()
     }
 
-    /// Whether there is no document at the path that is the row `at`.
-    pub(super) fn is_missing(&self, at: usize) -> bool {
-        self.missing.contains(&at)
-    }
-
     pub(super) const fn documents(&self) -> &Loaded {
         &self.rows
     }
 
     /// How many documents from the first on are as they were in `before`: all of those, or none.
     pub(super) fn same_as(&self, before: &Self) -> usize {
-        if self.base.is_some() && self.base == before.base {
+        if self.base.is_some() && self.base == before.base && self.below == before.below {
             before.rows.len()
         } else {
             0
@@ -747,7 +756,8 @@ impl Nodes {
             more: More::None,
             count: None,
             editable: false,
-            lazy: false,
+            // The tab of a document shows its fields alone.
+            lazy: !self.alone,
             children: &self.children,
             record_kind: "",
             group_kind: "",
@@ -768,22 +778,88 @@ impl Nodes {
         }
     }
 
-    /// The document that `row` is, or is in, as its place among the rows, and whether it is the
-    /// document itself.
-    pub(super) fn document(&self, row: usize) -> Option<(usize, bool)> {
-        match self.at(row)? {
-            At::Closed(at) => Some((at, true)),
-            At::Open(flat) => {
-                let (_, at, _) = flat.path.cell()?;
-                Some((at, flat.path.steps().len() == 1))
-            }
+    /// The document that `row` is, or a value in it; none for a collection below one and for the
+    /// line that says what is not loaded, which are no part of it.
+    pub(super) fn document(&self, row: usize) -> Option<InTree<'_>> {
+        if let At::Closed(at) = self.at(row)? {
+            return Some(InTree {
+                row: self.rows.get(at)?,
+                there: !self.missing.contains(&at),
+                itself: true,
+            });
         }
+        let path = self.path(row)?;
+        if let Some(Step::Group(_) | Step::Status) = path.steps().last() {
+            return None;
+        }
+        let (document, at, _) = path.cell()?;
+        let Node::Record(row) = self.resolve(&self.input(), document.steps())? else {
+            return None;
+        };
+        Some(InTree {
+            row,
+            there: match document.steps() {
+                [_] => !self.missing.contains(&at),
+                _ => !row.is_deleted(),
+            },
+            itself: document == path,
+        })
+    }
+
+    /// Whether `row` only says what is not loaded.
+    pub(super) fn is_status(&self, row: usize) -> bool {
+        matches!(self.at(row), Some(At::Open(flat)) if matches!(flat.kind, NodeKind::Status(_)))
+    }
+
+    /// Whether `row` is a collection below a document.
+    pub(super) fn is_group(&self, row: usize) -> bool {
+        matches!(
+            self.path(row).as_ref().map(NodePath::steps),
+            Some([.., Step::Group(_)])
+        )
+    }
+
+    /// The node that a press on `row` loads something below: what the line that says that it is
+    /// not loaded is about, or a collection that is opened for the first time.
+    pub(super) fn to_load(&self, row: usize) -> Option<NodePath> {
+        let path = self.path(row)?;
+        match path.steps().split_last()? {
+            (Step::Status, above) => {
+                let node = self.flat(row)?.kind;
+                let loads = matches!(
+                    node,
+                    NodeKind::Status(StatusKind::NotLoaded | StatusKind::Failed | StatusKind::More)
+                );
+                loads.then(|| NodePath(above.to_vec()))
+            }
+            (Step::Group(_), _) => self.children.get(path.steps()).is_none().then_some(path),
+            _ => None,
+        }
+    }
+
+    /// How many characters wide the names are, of the first nodes that are open, each with how
+    /// deep it is: the level of each counts for `indent` characters (UX-208).
+    pub(super) fn widest(&self, indent: usize) -> usize {
+        let input = self.input();
+        let flats = self.unfolded.iter().flat_map(|open| &open.flats);
+        let wide = |flat: &Flat| {
+            let node = self.resolve(&input, flat.path.steps());
+            let name = match tree_status(flat, node.as_ref()) {
+                Some([name, _]) => name.chars().count(),
+                None => tree_nodes::name_of(flat, node.as_ref(), &input)
+                    .chars()
+                    .count(),
+            };
+            let depth = flat.depth.saturating_sub(usize::from(self.alone));
+            name.saturating_add(depth.saturating_mul(indent))
+        };
+        let flats = flats.take(TREE_MEASURED_NODES);
+        flats.map(wide).max().unwrap_or(0)
     }
 
     /// What the closed document `record` at `row` shows on its line (UX-209).
     fn line(&self, row: usize, record: &DataRow) -> Option<String> {
-        let (at, _) = self.document(row)?;
-        if self.missing.contains(&at) || self.open.contains(&NodePath::row(at)) {
+        if !self.document(row)?.there || self.open.contains(&self.path(row)?) {
             return None;
         }
         let Writes { previewing, origin } = &self.writes;
@@ -802,15 +878,105 @@ impl Nodes {
     pub(super) fn raw_name(&self, row: usize) -> String {
         let path = self.path(row);
         match path.as_ref().and_then(|path| path.steps().last()) {
-            Some(Step::Row(at)) => self
-                .rows
-                .get(*at)
-                .map_or_else(String::new, |row| row.id.clone()),
+            Some(Step::Row(_)) => self
+                .document(row)
+                .map_or_else(String::new, |document| document.row.id.clone()),
             Some(Step::Field(name) | Step::Group(name)) => name.clone(),
             Some(Step::Index(at)) => format!("[{at}]"),
             Some(Step::Status) | None => String::new(),
         }
     }
+}
+
+/// A document of the tree, as [`Nodes::document`] finds it.
+pub(super) struct InTree<'a> {
+    pub row: &'a DataRow,
+    /// There is one at its path.
+    pub there: bool,
+    /// What was asked about is the document itself, not a value in it.
+    pub itself: bool,
+}
+
+/// What the line `flat` says of what is not loaded: its state, and what the user can do. None for
+/// a node of the data.
+fn tree_status(flat: &Flat, node: Option<&Node<'_>>) -> Option<[String; 2]> {
+    let NodeKind::Status(kind) = flat.kind else {
+        return None;
+    };
+    let below_document = matches!(flat.path.parent().last(), Some(Step::Row(_)));
+    let unread = match node {
+        Some(Node::Status(Some(Lazy::Rows { unread, .. }), _)) => *unread,
+        _ => 0,
+    };
+    let what = if below_document {
+        tr!("Collections")
+    } else {
+        tr!("Documents")
+    };
+    Some(match kind {
+        StatusKind::NotLoaded => [what, tr!("Not loaded. Press Enter to load them.")],
+        StatusKind::Loading => [tr!("Loading…"), String::new()],
+        StatusKind::Failed => [
+            tr!("Not loaded"),
+            tr!(
+                "{why}. Press Enter to try again.",
+                why = failure(node).unwrap_or_default()
+            ),
+        ],
+        StatusKind::More => [
+            tr!("More may exist"),
+            tr!("Press Enter to load the next page."),
+        ],
+        StatusKind::Empty if unread > 0 => [unread_words(unread), String::new()],
+        StatusKind::Empty => [tr!("No documents"), String::new()],
+    })
+}
+
+/// Why what the line `node` stands for could not be loaded, with a capital letter at first.
+fn failure(node: Option<&Node<'_>>) -> Option<String> {
+    let Some(Node::Status(Some(Lazy::Failed(why)), _) | Node::Status(_, Some(Tail::Failed(why)))) =
+        node
+    else {
+        return None;
+    };
+    let mut characters = why.chars();
+    let first = characters.next().into_iter().flat_map(char::to_uppercase);
+    Some(first.chain(characters).collect())
+}
+
+fn unread_words(count: u64) -> String {
+    tr!(
+        one: "{count} document cannot be read here",
+        other: "{count} documents cannot be read here",
+        count = count
+    )
+}
+
+/// What the line of a collection says of what is loaded of it.
+fn group_words(lazy: Option<&Lazy>, more: bool) -> String {
+    let Some(Lazy::Rows {
+        rows,
+        deleted,
+        unread,
+        ..
+    }) = lazy
+    else {
+        return tr!("Not loaded");
+    };
+    let count = rows.len().saturating_sub(*deleted);
+    let mut said = if more {
+        tr!(
+            one: "{count} document loaded, more may exist",
+            other: "{count} documents loaded, more may exist",
+            count = count
+        )
+    } else {
+        tr!(one: "{count} document", other: "{count} documents", count = count)
+    };
+    if *unread > 0 {
+        said = [said, unread_words(*unread)].join(". ");
+    }
+    said
 }
 
 impl Rows for Nodes {
@@ -830,17 +996,37 @@ impl Rows for Nodes {
         };
         let input = self.input();
         let node = self.resolve(&input, flat.path.steps());
+        if let Some([name, said]) = tree_status(&flat, node.as_ref()) {
+            let cell = |text: String| Cell::new(text).manner(Manner::Quiet);
+            return match column {
+                NAME => cell(name),
+                VALUE if !said.is_empty() => {
+                    let cell = cell(said);
+                    match failure(node.as_ref()) {
+                        Some(why) => cell.tip(why),
+                        None => cell,
+                    }
+                }
+                _ => cell(String::new()).spoken(tr!("empty")),
+            };
+        }
         match (column, &node) {
             (NAME, Some(Node::Record(record))) => {
-                let missing = self
-                    .document(row)
-                    .is_some_and(|(at, _)| self.missing.contains(&at));
+                let missing = self.document(row).is_some_and(|document| !document.there);
                 let cell = id_cell(record, missing, &self.show);
                 if missing {
                     cell
                 } else {
                     cell.icon(Icon::FileText)
                 }
+            }
+            (NAME, Some(Node::Group(_))) => {
+                Cell::new(tree_nodes::name_of(&flat, node.as_ref(), &input)).icon(Icon::Folder)
+            }
+            (KIND, Some(Node::Group(_))) => Cell::new(tr!("Collection")).manner(Manner::Quiet),
+            (VALUE, Some(Node::Group(lazy))) => {
+                let more = self.children.tail(flat.path.steps()).is_some();
+                Cell::new(group_words(*lazy, more)).manner(Manner::Quiet)
             }
             (NAME, _) => Cell::new(tree_nodes::name_of(&flat, node.as_ref(), &input)),
             (KIND, Some(Node::Record(_))) => Cell::new(tr!("Document")).manner(Manner::Quiet),
@@ -1330,6 +1516,7 @@ mod tests {
                     alone: false,
                     show,
                     children: LoadedChildren::default(),
+                    below: 0,
                     writes: Writes::default(),
                     base: Some(0),
                 };
@@ -1383,6 +1570,7 @@ mod tests {
                     system: Rc::new(SystemTime::new(Arc::new(UnknownTimeFormat))),
                 },
                 children: LoadedChildren::default(),
+                below: 0,
                 writes: Writes::default(),
                 base: Some(0),
             };

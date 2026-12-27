@@ -15,6 +15,7 @@ use firecraft_ui_core::app::front::editing::{
     COLOURS, CredentialRemoval, Field, Form, Naming, Quota, REAL_TAGS, User, colour_name,
     colour_place, counts_cost, groups, hosts, takes_quota,
 };
+use firecraft_ui_core::app::front::firestore::collection::TreeDeed;
 use firecraft_ui_core::app::front::firestore::writing::{Answer, WriteDeed};
 use firecraft_ui_core::app::front::firestore::{Asker, Question, Reading, is_emulator};
 use firecraft_ui_core::app::front::leaving::{Leave, Leaving};
@@ -27,6 +28,7 @@ use firecraft_ui_core::app::google::address;
 use firecraft_ui_core::app::home::SavedWith;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::view::Load;
+use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::app::{connections, importing, importing::environment_of};
 use firecraft_ui_core::dates::number;
 use firecraft_ui_core::status::Status;
@@ -54,6 +56,29 @@ use crate::components::toggle::Toggle;
 use crate::icons::Icon;
 use crate::text::Type;
 use crate::theme::Theme;
+
+/// What **Expand all** says before it sends more requests than it may without asking: how many are
+/// known to be needed, after the `sent` ones.
+fn expansion_words(sent: usize, due: usize) -> String {
+    let needs = if sent == 0 {
+        tr!(
+            one: "This needs {count} request, and deeper levels may need more.",
+            other: "This needs {count} requests, and deeper levels may need more.",
+            count = due
+        )
+    } else {
+        tr!(
+            one: "This needs {count} more request, and deeper levels may need more.",
+            other: "This needs {count} more requests, and deeper levels may need more.",
+            count = due
+        )
+    };
+    tr!(
+        "{needs} Each request reads up to a page of documents, or lists the collections below one \
+         document.",
+        needs = needs
+    )
+}
 
 /// What a large read is of, and how much of it there would be.
 fn read_facts(question: &Question) -> Vec<(String, String, Type)> {
@@ -120,6 +145,8 @@ pub(super) enum Kind {
     Link(u64),
     /// A read above the limit the user set waits for an answer (PRD-015).
     LargeRead(Asker),
+    /// **Expand all** in this tab needs more requests than it sends without asking (UX-208).
+    ExpandAll(TabId),
     /// Changes of the app's settings that must be confirmed, as they are said (SEC-131). Others
     /// are another dialog, so that an answer is always to what was read.
     Change(Vec<String>),
@@ -277,6 +304,10 @@ impl AppView {
                 self.large_read()
                     .map(|question| Kind::LargeRead(question.asker))
             })
+            .or_else(|| {
+                self.expansion_asked()
+                    .map(|asked| Kind::ExpandAll(asked.tab))
+            })
     }
 
     fn wanted_of_settings(&self) -> Option<Kind> {
@@ -331,6 +362,11 @@ impl AppView {
                 let question = self.large_read();
                 let read = question.map(|question| (question.targets, question.read.items));
                 (0, read)
+            }
+            Kind::ExpandAll(_) => {
+                let asked = self.expansion_asked();
+                let needs = |due| u64::try_from(due).unwrap_or(u64::MAX);
+                (0, asked.map(|asked| (asked.sent, needs(asked.due))))
             }
             _ => (0, None),
         }
@@ -750,6 +786,13 @@ impl AppView {
                     .unwrap_or_default(),
                 Tone::Warning,
             ),
+            Kind::ExpandAll(_) => (
+                tr!("Load everything below it?"),
+                self.expansion_asked()
+                    .map(|asked| expansion_words(asked.sent, asked.due))
+                    .unwrap_or_default(),
+                Tone::Warning,
+            ),
             Kind::Change(changes) => (
                 tr!(
                     one: "Change this setting?",
@@ -872,6 +915,10 @@ impl AppView {
                 let answer = Reading::Answer(asker.clone(), false);
                 self.front.perform(Action::Firestore(answer), self.class);
             }
+            Kind::ExpandAll(tab) => {
+                let answer = Reading::Tree(*tab, TreeDeed::GoOn(false));
+                self.front.perform(Action::Firestore(answer), self.class);
+            }
         }
         self.settle(window, cx);
     }
@@ -968,6 +1015,10 @@ impl AppView {
             }
             (Kind::LargeRead(asker), _) => {
                 let answer = Reading::Answer(asker.clone(), true);
+                front.perform(Action::Firestore(answer), self.class);
+            }
+            (Kind::ExpandAll(tab), _) => {
+                let answer = Reading::Tree(*tab, TreeDeed::GoOn(true));
                 front.perform(Action::Firestore(answer), self.class);
             }
             (
@@ -1316,6 +1367,23 @@ impl AppView {
                     None => el,
                 }),
                 main(tr!("Read on")),
+            ),
+            Kind::ExpandAll(_) => (
+                body().map(|el| match self.expansion_asked() {
+                    Some(asked) => {
+                        let spot = front.spot_of(asked.tab);
+                        let view = spot.and_then(|spot| front.connections.known(&spot.connection));
+                        el.children(view.map(|view| named(view, theme)))
+                            .child(text(&tr!(
+                                "If you go on, FireCraft asks again before it has sent more than \
+                                 {requests} requests for this. You can stop it at any time, and \
+                                 what was loaded stays.",
+                                requests = asked.up_to
+                            )))
+                    }
+                    None => el,
+                }),
+                main(tr!("Load everything")),
             ),
             Kind::Settings(_) => {
                 let saving = front.editing.settings.is_saving();

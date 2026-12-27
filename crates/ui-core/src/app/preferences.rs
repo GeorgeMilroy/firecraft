@@ -90,6 +90,8 @@ pub struct Preferences {
     pub cost_meter: bool,
     /// How many documents a page asks for (FS-009).
     pub page_size: u32,
+    /// How many requests expanding everything below a node of a tree sends before it asks (UX-208).
+    pub expand_requests: u32,
     /// How many attempts a request gets in all (ARC-052).
     pub retry_attempts: u32,
     /// Above how many documents a read asks before it goes on (PRD-015).
@@ -204,6 +206,7 @@ impl Preferences {
         engine.success_toasts = self.success_toasts;
         engine.cost_meter = self.cost_meter;
         engine.firestore_page_size = self.page_size;
+        engine.expand_all_requests = self.expand_requests;
         engine.large_read_items = self.large_read;
         let mut own = self.clone();
         // Twice, since a number may fit only beside the new value of one that comes after it.
@@ -257,6 +260,7 @@ impl Preferences {
             success_toasts: engine.success_toasts,
             cost_meter: engine.cost_meter,
             page_size: engine.firestore_page_size,
+            expand_requests: engine.expand_all_requests,
             large_read: engine.large_read_items,
             capture: engine
                 .get(CAPTURE)

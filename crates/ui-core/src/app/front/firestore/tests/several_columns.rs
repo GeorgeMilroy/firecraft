@@ -426,6 +426,7 @@ mod a_result {
         let small = ColumnLayout {
             columns: vec![column("a".into())],
             preview: None,
+            name_width: None,
         };
         let text = kept(&goals, Some(&small)).unwrap();
         let (read, layout) = read_kept(Some(&text));
@@ -434,6 +435,7 @@ mod a_result {
         let huge = ColumnLayout {
             columns: columns.collect(),
             preview: None,
+            name_width: None,
         };
         let text = kept(&goals, Some(&huge)).unwrap();
         assert!(text.len() <= 65_536 + 8);

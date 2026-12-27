@@ -10,7 +10,7 @@ use firecraft_model::firestore::{DatabaseName, FieldPath, Kind, Value};
 
 use super::super::changes::Changes;
 use super::super::query::local::LocalFilter;
-use super::super::rows::{PATH, metadata};
+use super::super::rows::{PATH, metadata, path_of};
 use super::super::running::LargeRead;
 use super::super::spot::Spot;
 use super::{Column, Source};
@@ -816,10 +816,20 @@ impl Loaded {
     /// Where the document of `row` is, of the collection at `spot`.
     pub(super) fn spot_of(&self, spot: &Spot, row: &DataRow) -> Spot {
         // A row of a collection group is named by its whole path (FS-046).
-        if self.is_group() {
-            spot.at(row.id.as_str())
-        } else {
-            spot.below(&row.id)
+        if self.is_group() && row.id.contains('/') {
+            return spot.at(row.id.as_str());
+        }
+        // What the tree has loaded below a document is of another collection, and its path says of
+        // which.
+        let above = spot.path().unwrap_or_default();
+        let is_deeper = |path: &&str| {
+            let below = path.strip_prefix(above).and_then(|it| it.strip_prefix('/'));
+            let is_its = || path.rsplit('/').next() == Some(row.id.as_str());
+            (self.is_group() || below.is_some_and(|below| below.contains('/'))) && is_its()
+        };
+        match path_of(row).filter(is_deeper) {
+            Some(path) => spot.at(path),
+            None => spot.below(&row.id),
         }
     }
 

@@ -252,8 +252,9 @@ impl AppView {
                     return;
                 };
                 let show = self.showing(&this);
-                let lines: Vec<String> = rows
-                    .iter()
+                // What says that something is not loaded is nothing of the data.
+                let of_data = rows.iter().filter(|row| !nodes.is_status(**row));
+                let lines: Vec<String> = of_data
                     .map(|row| match nodes.value(*row) {
                         Some(value) if typed => value_text(value, &this),
                         Some(value) if several => {
@@ -1035,11 +1036,23 @@ impl AppView {
         let Some(Held::Nodes(nodes)) = self.pane(tab).and_then(|pane| pane.held(Way::Tree)) else {
             return Vec::new();
         };
+        if nodes.is_status(row) {
+            return self.load_offer(tab, row).into_iter().collect();
+        }
+        if nodes.is_group(row) {
+            return self.below_group_offers(tab, row);
+        }
         // The tab of a document shows its fields alone.
         let alone = || Some(self.front.firestore.document(tab)?.spot().clone());
         let spot = self.document_at(tab, Way::Tree, row).or_else(alone);
         if nodes.value(row).is_some() {
-            return self.value_offers(tab, row, nodes, spot.as_ref());
+            let mut offers = self.value_offers(tab, row, nodes, spot.as_ref());
+            // A value that holds no others has nothing to expand.
+            if nodes.open(row).is_some() {
+                offers.push(Offer::Line);
+                offers.extend(self.below_offers(tab, row));
+            }
+            return offers;
         }
         let Some(spot) = spot else {
             return Vec::new();
@@ -1047,12 +1060,11 @@ impl AppView {
         let name = self.name_away(tab, &spot);
         let mut offers = self.opening_offers(tab, &spot, true);
         offers.push(Offer::Line);
-        let missing = nodes
-            .document(row)
-            .is_some_and(|(at, _)| nodes.is_missing(at));
+        let missing = nodes.document(row).is_some_and(|it| !it.there);
         if missing {
             offers.push(self.create_offer(tab, &spot).into());
-        } else {
+        } else if nodes.level(row) == 0 {
+            // The query is of the documents at the top.
             offers.extend(self.start_offer(tab, Way::Tree, row, meant.as_ref()));
         }
         offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it)));
@@ -1063,9 +1075,31 @@ impl AppView {
         let pointed = self.pointed(tab, Way::Tree, row).filter(|_| !missing);
         let copies = pointed.map(|pointed| Self::copy_document_offers(&pointed, &name));
         offers.extend(copies.into_iter().flatten());
+        offers.push(Offer::Line);
+        offers.extend(self.below_offers(tab, row));
         if let Some(preview) = self.preview_offer(tab) {
             offers.extend([Offer::Line, preview]);
         }
+        offers
+    }
+
+    /// What the menu of a collection below a document offers.
+    fn below_group_offers(&self, tab: TabId, row: usize) -> Vec<Offer> {
+        let nodes = self.pane(tab).and_then(|pane| pane.held(Way::Tree));
+        let spot = match (nodes, self.front.firestore.collection(tab)) {
+            (Some(Held::Nodes(nodes)), Some(collection)) => nodes
+                .path(row)
+                .and_then(|path| collection.spot_of_node(&path)),
+            _ => None,
+        };
+        let Some(spot) = spot else {
+            return Vec::new();
+        };
+        let path = short_name(spot.path().unwrap_or_default());
+        let mut offers = about(&path, self.spot_offers(&spot));
+        offers.push(Offer::Line);
+        offers.extend(self.load_offer(tab, row));
+        offers.extend(self.below_offers(tab, row));
         offers
     }
 

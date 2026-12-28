@@ -495,7 +495,7 @@ impl Details {
         };
         let count = self.fits.len();
         let total = (0..count).map(high).sum();
-        let view = column.view(&self.scroll, window, [0.0, column.shrunk(total)]);
+        let view = column.view(&self.scroll, window, total);
         let seen: Vec<usize> = inview::pieces(count, high, view, &[])
             .into_iter()
             .filter_map(|piece| match piece {

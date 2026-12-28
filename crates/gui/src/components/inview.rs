@@ -209,36 +209,58 @@ impl<K: Clone + Eq + Hash + 'static> Column<K> {
             .collect();
     }
 
-    /// How much less than it was laid out with last the column takes now that it is `high`.
-    pub(super) fn shrunk(&self, high: f32) -> f32 {
-        (self.high - high).max(0.0)
+    /// Where it started and where it ended when it was laid out last.
+    pub(super) fn laid(&self) -> [f32; 2] {
+        [self.top, self.top + self.high]
     }
 
-    /// From where to where the column is built while `handle` scrolls it: what is in view, and
-    /// half as much on either side. `above` is how much what stands above the column has
-    /// [shrunk](Self::shrunk) since the last frame, and `all` how much everything has that scrolls
-    /// with it.
-    pub(super) fn view(
-        &self,
-        handle: &ScrollHandle,
-        window: &Window,
-        [above, all]: [f32; 2],
-    ) -> [f32; 2] {
-        let high = f32::from(handle.bounds().size.height);
-        // Before the first frame nothing is measured: no more than a window is in view.
-        let high = if high > 0.0 {
-            high
-        } else {
-            f32::from(window.viewport_size().height)
-        };
-        // A turn of the wheel can go beyond either end, and so does the offset when there is less to
-        // scroll through than before. Only when the area is laid out does it go back, which may
-        // be the last frame for a while: what is built is what will be in view then.
-        let most = f32::from(handle.max_offset().y) - all;
-        let down = (-f32::from(handle.offset().y)).min(most).max(0.0);
-        let from = down - (self.top - above);
-        [from - high * HALF, from + high + high * HALF]
+    /// The [`view`] of a column that scrolls alone and is `high` now.
+    pub(super) fn view(&self, handle: &ScrollHandle, window: &Window, high: f32) -> [f32; 2] {
+        view(handle, window, self.top, self.high - high)
     }
+}
+
+/// Where each of some columns that stand one below the other starts, now that they are `high`, and
+/// how much less there is of all of them than when they were [`laid`](Column::laid) out last: less
+/// than nothing where there is more. What stands between two that are new is not known before
+/// they are laid out, and is taken for nothing.
+pub(super) fn stacked(laid: &[[f32; 2]], high: &[f32]) -> (Vec<f32>, f32) {
+    let mut starts = Vec::with_capacity(high.len());
+    let first = laid.first().map_or(0.0, |[start, _]| *start);
+    let (mut end, mut between) = (first, 0.0_f32);
+    for (place, high) in high.iter().enumerate() {
+        if let Some([[_, before], [start, _]]) = place
+            .checked_sub(1)
+            .and_then(|before| laid.get(before..=place))
+        {
+            between = start - before;
+        }
+        let start = if place == 0 { first } else { end + between };
+        starts.push(start);
+        end = start + high;
+    }
+    let less = laid.last().map_or(0.0, |[_, last]| last - end);
+    (starts, less)
+}
+
+/// From where to where a column that starts at `top` is built while `handle` scrolls it: what is in
+/// view, and half as much on either side. All that is scrolled takes `less` room than in the last
+/// frame.
+pub(super) fn view(handle: &ScrollHandle, window: &Window, top: f32, less: f32) -> [f32; 2] {
+    let high = f32::from(handle.bounds().size.height);
+    // Before the first frame nothing is measured: no more than a window is in view.
+    let high = if high > 0.0 {
+        high
+    } else {
+        f32::from(window.viewport_size().height)
+    };
+    // A turn of the wheel can go beyond either end, and so does the offset when there is less to
+    // scroll through than before. Only when the area is laid out does it go back, which may
+    // be the last frame for a while: what is built is what will be in view then.
+    let most = f32::from(handle.max_offset().y) - less;
+    let down = (-f32::from(handle.offset().y)).min(most).max(0.0);
+    let from = down - top;
+    [from - high * HALF, from + high + high * HALF]
 }
 
 /// Whether `handle` was scrolled to its end when it was drawn last.
@@ -325,7 +347,7 @@ pub(super) fn room(height: f32) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Heights, Piece, pieces};
+    use super::{Heights, Piece, pieces, stacked};
     use firecraft_testkit::covers;
     use firecraft_testkit::property::config;
     use firecraft_testkit::property::proptest::prelude::*;
@@ -354,6 +376,21 @@ mod tests {
         assert_eq!(pieces(0, high, [0.0, 100.0], &[]), []);
         let all = pieces(4, high, [f32::MIN, f32::MAX], &[]);
         assert_eq!(all.len(), 4);
+    }
+
+    #[test]
+    fn columns_that_change_start_where_those_above_them_end() {
+        covers!(UI: "UX-128");
+        // Labels of 20 stand above both, and 10 between the first and the label of the second.
+        let laid = [[20.0, 120.0], [150.0, 550.0]];
+        assert_eq!(stacked(&laid, &[100.0, 400.0]), (vec![20.0, 150.0], 0.0));
+        assert_eq!(stacked(&laid, &[100.0]), (vec![20.0], 430.0));
+        assert_eq!(stacked(&laid, &[5.0, 700.0]), (vec![20.0, 55.0], -205.0));
+        let three = stacked(&laid, &[100.0, 50.0, 10.0]);
+        assert_eq!(three, (vec![20.0, 150.0, 230.0], 310.0));
+        assert_eq!(stacked(&laid, &[]), (vec![], 530.0));
+        // Nothing was laid out yet.
+        assert_eq!(stacked(&[], &[100.0, 50.0]), (vec![0.0, 100.0], 0.0));
     }
 
     proptest! {

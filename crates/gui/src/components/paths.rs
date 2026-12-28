@@ -174,7 +174,7 @@ impl Render for Paths {
         let assumed = Self::assumed(&theme);
         let high = |at: usize| column.height(&at).unwrap_or(assumed);
         let total = (0..self.all.len()).map(high).sum();
-        let view = column.view(&self.scroll, window, [0.0, column.shrunk(total)]);
+        let view = column.view(&self.scroll, window, total);
         let pieces = inview::pieces(self.all.len(), high, view, &[self.active]);
         let rows: Vec<AnyElement> = pieces
             .into_iter()

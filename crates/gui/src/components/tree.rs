@@ -333,6 +333,8 @@ struct Kept {
     handles: HashMap<SharedString, FocusHandle>,
     held: Option<Held>,
     taken: Option<Taken>,
+    /// The column of each section, by its place.
+    columns: Vec<Entity<Column<SharedString>>>,
 }
 
 /// The last press.
@@ -794,38 +796,32 @@ impl RenderOnce for Tree {
             Some(_) => column.height(&node.id).unwrap_or(side),
             None => side,
         };
-        let columns: Vec<_> = (0..self.sections.len())
-            .map(|place| {
-                let key = (
-                    self.id.clone(),
-                    SharedString::from(format!("column-{place}")),
-                );
-                window.use_keyed_state(key, cx, |_, _| Column::<SharedString>::default())
-            })
-            .collect();
-        let shrunk: Vec<f32> = self
+        // Those of the last frame, with the ones of sections that are gone.
+        let mut columns = kept.read(cx).columns.clone();
+        let laid: Vec<[f32; 2]> = columns.iter().map(|it| it.read(cx).laid()).collect();
+        columns.resize_with(self.sections.len(), || cx.new(|_| Column::default()));
+        kept.update(cx, |kept, _| kept.columns.clone_from(&columns));
+        let highs: Vec<f32> = self
             .sections
             .iter()
             .zip(&columns)
             .map(|(section, column)| {
                 let column = column.read(cx);
                 let nodes = section.nodes.iter();
-                column.shrunk(nodes.map(|node| high(column, node)).sum())
+                nodes.map(|node| high(column, node)).sum()
             })
             .collect();
-        let all: f32 = shrunk.iter().sum();
-        let mut above = 0.0_f32;
+        let (starts, less) = inview::stacked(&laid, &highs);
         let mut first = 0_usize;
         let mut sections = Vec::new();
         let mut built = HashMap::new();
-        let each = self.sections.iter().zip(columns).zip(shrunk);
-        for (place, ((section, column), shrunk)) in each.enumerate() {
+        let each = self.sections.iter().zip(columns).zip(starts);
+        for (place, ((section, column), top)) in each.enumerate() {
             let folds = section.nodes.iter().any(|node| node.open.is_some());
             let high = |node: &Node| high(column.read(cx), node);
             let view = self.scroll.as_ref().map_or([f32::MIN, f32::MAX], |scroll| {
-                column.read(cx).view(scroll, window, [above, all])
+                inview::view(scroll, window, top, less)
             });
-            above += shrunk;
             let always = current.checked_sub(first);
             let pieces = inview::pieces(
                 section.nodes.len(),

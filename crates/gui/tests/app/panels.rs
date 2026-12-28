@@ -524,6 +524,28 @@ fn a_menu_gives_the_focus_to_the_panel_when_its_line_went() {
     }
 }
 
+/// What the menu led to keeps the focus, though the line went that the menu was of.
+#[test]
+fn a_dialog_that_a_menu_opened_has_the_focus_when_its_line_went() {
+    covers!(UI: "UX-121");
+    let rig = deep();
+    let mut stage = panels(&rig, first());
+    choose(&rig, &mut stage, "ada");
+    choose(&rig, &mut stage, "orders");
+    choose(&rig, &mut stage, "o-02");
+    rig.network.gate.hold();
+    rig.press(&mut stage, "secondary-r");
+    rig.press(&mut stage, "shift-f10");
+    rig.network
+        .firestore(|firestore| firestore.remove(DEFAULT, "users/ada"));
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Add a collection…");
+    let tree = stage.tree();
+    let dialog = tree.all("Dialog").next().unwrap();
+    assert!(tree.is_inside(tree.focus_owner().unwrap(), dialog));
+}
+
 /// The second of two quick presses is not a new wish, but one on another button is.
 #[test]
 fn a_press_on_the_button_of_another_collection_is_not_lost() {

@@ -1018,6 +1018,55 @@ mod what_is_below_a_document {
         assert!(!there(&rig, "cy"));
     }
 
+    /// The page on its way was read before the document was written, which was missed after that.
+    #[test]
+    fn that_was_missed_during_a_refresh_stays_away_after_it() {
+        covers!("FS-205", "FS-012");
+        for too_many in [false, true] {
+            let (mut rig, tab) = ada(1);
+            rig.ask(Reading::Refresh(tab));
+            rig.spawner.run_until_stalled();
+            rig.lands("(default)", "users/az", Now::Gone(Some(time(LATER))));
+            if too_many {
+                let path = DocumentPath::from_text("users/bo").unwrap();
+                let spot = rig.root().at("users/bo");
+                let collection = rig.front.firestore.collection_mut(tab).unwrap();
+                collection.lost(&spot, &path);
+            }
+            rig.settle();
+            let there = |rig: &Rig| rig.shows(tab).rows().iter().any(|it| it.id == "az");
+            rig.lands("(default)", "users/az", Now::Is(version(5, THEN)));
+            assert!(!there(&rig), "{too_many}");
+            rig.lands("(default)", "users/az", Now::Is(version(6, AFTER)));
+            assert!(there(&rig), "{too_many}");
+        }
+    }
+
+    /// What the rest of a page would hold is not known, and what is in the part that came is.
+    #[test]
+    fn that_a_page_that_broke_off_did_not_find_does_not_appear_when_it_is_told_late() {
+        covers!("FS-205");
+        let mut rig = Rig::new();
+        for path in ["users/ada", "users/bo", "users/cy"] {
+            rig.put(path, json!({}));
+        }
+        // From the first change on, a read has the time of the last.
+        rig.other_writes("users/dee", json!({}));
+        rig.mood(Mood::Breaks(2));
+        let tab = rig.open("users");
+        let ids = |rig: &Rig| {
+            let rows = rig.shows(tab).rows().iter();
+            rows.map(|it| it.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&rig), ["ada", "bo"]);
+        for path in ["users/az", "users/cy"] {
+            rig.lands("(default)", path, Now::Is(version(5, BEFORE)));
+        }
+        assert_eq!(ids(&rig), ["ada", "bo"]);
+        rig.lands("(default)", "users/az", Now::Is(version(6, LATER)));
+        assert_eq!(ids(&rig), ["ada", "az", "bo"]);
+    }
+
     #[test]
     fn that_a_refresh_did_not_find_does_not_appear_when_an_older_version_is_told_late() {
         covers!("FS-205", "FS-012");

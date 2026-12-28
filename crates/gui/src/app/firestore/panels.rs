@@ -764,13 +764,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let went_on = window.focused(cx).is_some_and(|now| now != *opener);
         let pane = self
             .front
             .firestore_tab()
             .and_then(|(tab, _)| self.pane(tab));
         let mut levels = pane.into_iter().flat_map(|pane| &pane.panels.levels);
-        if !went_on && !levels.any(|it| it.area.contains(opener, window)) {
+        if !levels.any(|it| it.area.contains(opener, window)) {
             self.focus_panel(window, cx);
         }
     }

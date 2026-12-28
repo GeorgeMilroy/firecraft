@@ -171,8 +171,7 @@ impl Collection {
         path: &DocumentPath,
         now: Option<&Arc<Version>>,
     ) -> bool {
-        // The end of a page that is still coming is not known.
-        if at.is_some() || !self.read || self.shown.is_partly_read() {
+        if at.is_some() || !self.read {
             return false;
         }
         let place = self.place_for(spot, path);

@@ -77,6 +77,7 @@ hand, nothing shows any of these:
 | That the fuzz targets still build | The same command. No row of the gate builds them, because they need the nightly toolchain; a change that breaks one is noticed only then |
 | The cross-origin canary every night | `cargo xtask canary` |
 | The dry run of the packaging and the rehearsal of the comparison of digests on every commit | `cargo xtask package` with its subcommands, for the machine's own system |
+| The budgets of ARC-060 to ARC-067 | The benchmarks, `--profile bench --cargo-profile release`, on the reference machine (QA-067). No row of the gate runs them |
 | That the gate passes on a clean machine | A fresh clone, or another machine |
 
 - The maintainer's machine becomes worth attacking. The code of dependencies and of pull requests
@@ -93,6 +94,12 @@ hand, nothing shows any of these:
 - **No release is made until the owner has decided how releases are built.** SEC-084 asks that
   artifacts are built only by continuous integration from a tag. That aim stays, and nothing meets
   it now. Artifacts built by hand are not published as a release.
+- **Open: the report of the benchmarks.** No row of the gate writes the report `bench`. The tests
+  that carry a B marker today run among the ordinary tests as well, and the trace takes their result
+  from there: a debug build, in which they do not hold the times of ARC-061. For a benchmark that
+  runs nowhere else, the report would be missing, and it is not one of the two proofs that the gate
+  lets be missing. Whether the gate gets a row for the benchmarks, or they become a third such
+  proof, is decided when M0 is closed.
 - The proposals of Dependabot for updates stop. An update that nobody looks for is not made.
 
 **How it comes back.** All of it is in the Git history: commit

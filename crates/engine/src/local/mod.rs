@@ -489,6 +489,7 @@ impl Local {
         // The accounts' own entries and a decision that waits go with the store (CON-132).
         self.net.forget_google();
         self.net.forget_gcloud();
+        self.net.standings.forget();
         self.net.marks.set_saved_read(false);
         if let Some(book) = slot.book.take() {
             for id in book.entries.keys() {

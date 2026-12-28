@@ -29,6 +29,17 @@ pub(crate) struct Standings {
     last: Mutex<BTreeMap<RecordId, Error>>,
 }
 
+impl Standings {
+    /// Forgets what was found: the entries it is about went with the store. A need for attention
+    /// that is found again is then another one, and is announced.
+    pub(crate) fn forget(&self) {
+        self.last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
 /// The driver's [`Watcher`], for the instance whose driver it is.
 pub(crate) struct StandingWatch(pub(crate) Weak<Local>);
 

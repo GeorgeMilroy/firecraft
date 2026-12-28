@@ -3196,6 +3196,31 @@ fn what_an_ordinary_request_finds_of_an_account_is_announced() {
     assert_eq!(ask(&first), (none(), none()), "all is well again");
 }
 
+/// Whatever reads the connections again forgets that the account was refused, and shows it as well:
+/// a refusal that comes after is announced again (CON-130, LOC-042).
+#[test]
+fn a_refusal_after_the_connections_were_cleared_is_announced_again() {
+    covers!("CON-130", "LOC-042");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    rig.google.set(|google| google.ends_grants = true);
+    let rig = rig.restarted();
+    let listing = json!({ "account": account });
+    for round in ["first", "after the clearing"] {
+        assert_eq!(rig.accounts()[0]["state"]["state"], "ready", "{round}");
+        let _ = rig.engine.take_changes();
+        assert!(rig.run("projects.list", &listing).is_err());
+        let state = rig.accounts()[0]["state"]["state"].clone();
+        assert_eq!(state, "needs_attention", "{round}");
+        let announced = rig.engine.take_changes().connections.accounts;
+        assert_eq!(announced, [account.clone()].into(), "{round}");
+        let family = json!({ "family": "connections" });
+        rig.run_confirmed("data.clear", &family, Some("connections"))
+            .unwrap();
+    }
+}
+
 /// One of an account's connections was refused, and the user lists the projects of another while the
 /// token endpoint gives no answer: the tokens that one holds, which still work, are used on, for the
 /// listing and for every other request (CON-050, CON-130).

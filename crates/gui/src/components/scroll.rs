@@ -439,14 +439,14 @@ struct Kept {
     /// Where the focus ring was in the content, so that the area scrolls to it when it moves
     /// and not again when the user scrolls away from it.
     ring: Option<reveal::Ring>,
-    /// The offset at which the last frame left the caret in view. When the caret is out of view at
-    /// the same offset, the layout has moved it and not the user.
+    /// The offset at which the last frame left the ring or the caret in view. When it is out of view
+    /// at the same offset, the layout has moved it and not the user.
     shown_at: Option<Point<Pixels>>,
 }
 
 impl Kept {
-    /// Scrolls to a ring that has moved, or to a caret that the layout took out of view, and asks
-    /// for one more frame when the bars, which are drawn from what the last frame measured, or the
+    /// Scrolls to a ring that has moved, or to one that the layout took out of view, and asks for
+    /// one more frame when the bars, which are drawn from what the last frame measured, or the
     /// offset are not right in this one. Says how far it scrolls.
     fn settle(
         &mut self,
@@ -480,19 +480,16 @@ impl Kept {
                 .into_iter()
                 .all(|axis| (within(axis) - axis.of(now)).abs() < 0.01)
         });
-        let caret = seen
-            .ring
-            .filter(|ring| ring.asked.is_some() && !ring.inner)
-            .map(|ring| ring.bounds);
-        let lost = kept && caret.is_some_and(|caret| is_lost(&caret, &view, margin, scale));
+        let own = seen.ring.filter(|ring| !ring.inner).map(|ring| ring.bounds);
+        let lost = kept && own.is_some_and(|ring| is_lost(&ring, &view, margin, scale));
         if moved {
             self.ring = in_content;
         }
         if moved || lost {
             wanted = wanted.or(seen.ring.map(|ring| ring.bounds));
         }
-        let shown = seen.once.is_none()
-            && caret.is_some_and(|caret| moved || kept || is_within(&caret, &view));
+        let shown =
+            seen.once.is_none() && own.is_some_and(|ring| moved || kept || is_within(&ring, &view));
         if let Some(wanted) = wanted {
             let by = |axis: Axis| {
                 let (low, from) = (axis.start(&view), axis.start(&wanted));
@@ -530,13 +527,13 @@ fn is_within(bounds: &Bounds<Pixels>, view: &Bounds<Pixels>) -> bool {
         && bounds.bottom() <= view.bottom()
 }
 
-/// Whether a caret that was in `view` is out of it by more than rounding makes of it. In a view
-/// that is too small for the caret and the `margin`, it is enough that its start is there.
-fn is_lost(caret: &Bounds<Pixels>, view: &Bounds<Pixels>, margin: f32, scale: f32) -> bool {
+/// Whether a ring that was in `view` is out of it by more than rounding makes of it. In a view
+/// that is too small for the ring and the `margin`, it is enough that its start is there.
+fn is_lost(ring: &Bounds<Pixels>, view: &Bounds<Pixels>, margin: f32, scale: f32) -> bool {
     let (margin, room) = (f64::from(margin), f64::from(PIXELS / scale));
     [Axis::Across, Axis::Down].into_iter().any(|axis| {
-        let from = axis.start(caret) - axis.start(view);
-        let over = from + axis.length(caret) - axis.length(view);
+        let from = axis.start(ring) - axis.start(view);
+        let over = from + axis.length(ring) - axis.length(view);
         from < -room || (over > room && from > margin + room)
     })
 }

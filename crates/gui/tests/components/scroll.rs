@@ -486,6 +486,64 @@ fn a_caret_in_view_stays_in_view_when_the_layout_changes() {
     }
 }
 
+/// A control with the focus is seen after a change of the layout too, and is left alone where the
+/// user has scrolled away from it.
+#[test]
+fn a_control_in_view_stays_in_view_when_the_layout_changes() {
+    covers!(UI: "UX-085", "UX-121");
+    let (notice, area) = (Rc::new(Cell::new(0.0_f32)), ScrollHandle::new());
+    let (state, handle) = (notice.clone(), area.clone());
+    let mut stage = scene(Setup::new(232.0, 332.0), move |_, _| {
+        let content = div()
+            .child(Button::new("one", "One"))
+            .child(div().h(px(600.0)))
+            .child(Button::new("two", "Two"))
+            .child(div().h(px(600.0)));
+        let names = ["Down".into(), "Across".into()];
+        div()
+            .w(px(200.0))
+            .h(px(300.0))
+            .flex()
+            .flex_col()
+            .child(div().flex_none().h(px(state.get())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(ScrollArea::new("area", names, content).handle(handle.clone())),
+            )
+            .into_any_element()
+    });
+    let change = |stage: &mut Stage<_>, height: f32| {
+        notice.set(height);
+        stage.settle();
+        stage.settle();
+    };
+    stage.press("tab tab");
+    let is_seen = |stage: &mut Stage<_>| {
+        let [_, top, _, bottom] = stage.node("Button", "Two").bounds.expect("it is drawn");
+        let view = area.bounds();
+        top >= f32::from(view.top()) && bottom <= f32::from(view.bottom())
+    };
+    assert!(is_seen(&mut stage));
+    for height in [120.0, 40.0, 200.0, 0.0] {
+        change(&mut stage, height);
+        assert!(is_seen(&mut stage), "a notice of {height}");
+    }
+    stage.wheel((100.0, 150.0), (0.0, 400.0));
+    stage.settle();
+    assert!(!is_seen(&mut stage));
+    let before = f32::from(area.offset().y);
+    for height in [120.0, 40.0, 200.0, 0.0] {
+        change(&mut stage, height);
+        let after = f32::from(area.offset().y);
+        assert!(
+            (after - before).abs() < 0.1,
+            "a notice of {height}: {before} {after}"
+        );
+    }
+}
+
 /// A text that the user has scrolled away from the caret is left there by the same changes.
 #[test]
 fn a_text_that_is_scrolled_away_stays_away_when_the_layout_changes() {

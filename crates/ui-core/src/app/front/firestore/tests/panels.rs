@@ -27,6 +27,7 @@ mod the_panels_of_a_tab {
     use crate::data_views::editors::Draft;
     use crate::data_views::tree_nodes::Tail;
     use crate::tokens::data::PANEL_PATH_BYTES;
+    use crate::tokens::shell::{PANEL, PANEL_MAX, SIDE_MIN};
 
     fn document(id: &str) -> Item {
         Item::Document(id.to_owned())
@@ -131,6 +132,12 @@ mod the_panels_of_a_tab {
         making.set_id(id.to_owned());
         rig.answer_sheet(Answer::Yes);
         rig.agree();
+    }
+
+    /// How wide the first `count` panels are, in points.
+    fn widths(rig: &mut Rig, tab: TabId, count: usize) -> Vec<f32> {
+        let path = panels(rig, tab).panel_path().clone();
+        (0..count).map(|level| path.width(level)).collect()
     }
 
     fn saved(rig: &Rig) -> Vec<Tab> {
@@ -447,6 +454,13 @@ mod the_panels_of_a_tab {
         panels(&mut rig, tab).view_panel(9, PanelView::Json);
         panels(&mut rig, tab).focus_panel(2);
         panels(&mut rig, tab).filter_panel(0, "typed");
+        // One that is not there has no width, and one that got its usual width back has none.
+        for (level, width) in [(0, 300.0), (1, 400.4), (4, 9_999.0), (5, 400.0), (0, 0.0)] {
+            panels(&mut rig, tab).set_panel_width(level, Some(width));
+        }
+        panels(&mut rig, tab).set_panel_width(0, None);
+        let wide = [PANEL, 400.0, PANEL, PANEL, PANEL_MAX, PANEL];
+        assert_eq!(widths(&mut rig, tab, 6), wide);
         rig.settle();
 
         let mut again = rig.started_again();
@@ -469,6 +483,7 @@ mod the_panels_of_a_tab {
         assert_eq!(collection.shown_panels().focused, 2);
         let views = [0, 1, 2].map(|level| collection.panel_path().view(level));
         assert_eq!(views, [PanelView::List, PanelView::Json, PanelView::List]);
+        assert_eq!(widths(&mut again, tab, 6), wide);
         // It is saved as it was.
         again.settle();
         assert_eq!(saved(&again), saved(&rig));
@@ -494,7 +509,7 @@ mod the_panels_of_a_tab {
             // What a later version may add ends the path there.
             (
                 format!(
-                    r#"{{"path":[{known},["shelf","x"],["document","o00"]],"views":["json","board"],"focus":"9"}}"#
+                    r#"{{"path":[{known},["shelf","x"],["document","o00"]],"views":["json","board"],"focus":"9","widths":["1","x","65535","400"]}}"#
                 ),
                 2,
             ),
@@ -511,6 +526,8 @@ mod the_panels_of_a_tab {
                 String::from(r#"{"path":[["document","ada"],["field","m"],["index","-1"]]}"#),
                 2,
             ),
+            (String::from(r#"{"widths":[400,"70000","-1",["400"]]}"#), 0),
+            (String::from(r#"{"path":7,"widths":"400"}"#), 0),
             (String::new(), 0),
             (String::from("[7"), 0),
             ("[".repeat(9_000), 0),
@@ -548,6 +565,12 @@ mod the_panels_of_a_tab {
         let views_of = [0, 1].map(|level| first.panel_path().view(level));
         assert_eq!(views_of, [PanelView::Json, PanelView::List]);
         assert_eq!(first.shown_panels().focused, 2);
+        // A width is one that a panel can have, of a panel that is there.
+        let sound = [SIDE_MIN, PANEL, PANEL_MAX, PANEL];
+        assert_eq!(widths(&mut again, tabs[3], 4), sound);
+        for tab in &tabs[4..] {
+            assert_eq!(widths(&mut again, *tab, 4), [PANEL; 4]);
+        }
         // Nothing of it is saved as something else before the user changes it.
         again.act(Action::PinTab(tabs[0]));
         let kept: Vec<_> = saved(&again).into_iter().map(|tab| tab.view).collect();
@@ -637,11 +660,13 @@ mod the_panels_of_a_tab {
         let (mut rig, tab) = ada(3);
         goes(&mut rig, tab, &[document("ada"), group("orders")]);
         panels(&mut rig, tab).filter_panel(0, "typed");
+        panels(&mut rig, tab).set_panel_width(2, Some(400.0));
         rig.saves_view(tab, "Path", false);
         // One that shows no panels keeps no path.
         panels(&mut rig, tab).looks.view = DataView::Table;
         rig.saves_view(tab, "Rows", false);
         rig.does(ViewDeed::Leave(tab));
+        panels(&mut rig, tab).set_panel_width(2, None);
         panels(&mut rig, tab).choose_in_panel(0, None);
         rig.forget();
         let apply = |rig: &mut Rig, tab, name: &str| {
@@ -657,6 +682,7 @@ mod the_panels_of_a_tab {
             shown(&rig, tab),
             ["ada* bo", "notes orders* m n", "o00 o01 o02"]
         );
+        assert_eq!(widths(&mut rig, tab, 3), [PANEL, PANEL, 400.0]);
 
         // Going from one view to another is seen, though neither was changed since.
         rig.does(ViewDeed::Leave(tab));
@@ -692,6 +718,7 @@ mod the_panels_of_a_tab {
         assert!(said.contains("from its first panel"), "{said}");
         assert_eq!(panels(&mut rig, other).looks.view, DataView::Panels);
         assert_eq!(shown(&rig, other).len(), 1);
+        assert_eq!(widths(&mut rig, other, 3), [PANEL; 3]);
         assert_eq!(apply(&mut rig, other, "Rows"), None);
 
         // Beside the values of a local filter, both come back or neither does.
@@ -729,15 +756,23 @@ mod the_panels_of_a_tab {
         rig.settle();
         goes(&mut rig, tab, &[document("ada"), group("orders")]);
         panels(&mut rig, tab).filter_panel(0, "a");
+        panels(&mut rig, tab).set_panel_width(1, Some(400.0));
         let state = |rig: &mut Rig, tab| {
             rig.read(Reading::Load(tab));
             let shown = panels(rig, tab).shown_panels();
-            (shown.panels.len(), shown.panels[0].filter.clone())
+            let filter = shown.panels[0].filter.clone();
+            let count = shown.panels.len();
+            (count, filter, widths(rig, tab, 2))
         };
-        let kept = (3, String::from("a"));
+        let wide = vec![PANEL, 400.0];
+        let kept = (3, String::from("a"), wide.clone());
         rig.act(Action::DuplicateTab(tab));
         let copy = rig.focused();
         assert_eq!(state(&mut rig, copy), kept);
+        // Each has its own from here on.
+        panels(&mut rig, tab).set_panel_width(0, Some(300.0));
+        assert_eq!(state(&mut rig, copy), kept);
+        panels(&mut rig, tab).set_panel_width(0, None);
         rig.read(Reading::Open(rig.root().at("users/bo")));
         rig.read(Reading::Back(copy));
         assert_eq!(state(&mut rig, copy), kept);
@@ -745,7 +780,7 @@ mod the_panels_of_a_tab {
         rig.act(Action::SetConnection(copy, there));
         assert_eq!(rig.sent(), 0);
         rig.put("users/ada", json!({}));
-        assert_eq!(state(&mut rig, copy), (3, String::new()));
+        assert_eq!(state(&mut rig, copy), (3, String::new(), wide));
         assert_eq!(state(&mut rig, tab), kept);
     }
 

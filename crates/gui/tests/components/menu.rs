@@ -228,3 +228,19 @@ fn a_submenu_never_lies_over_the_item_that_opens_it() {
         assert_eq!(chosen(&mut stage), ["long"]);
     }
 }
+
+#[test]
+fn one_of_several_entries_is_the_one_that_is_chosen() {
+    covers!(UI: "UX-081", "UX-120");
+    let views = [("table", false), ("tree", true)];
+    let views = views.map(|(id, chosen)| Item::new(id, id).one_of(chosen).into());
+    let mut stage = stage_of(900.0, false, views.into());
+    stage.press("tab enter");
+    let tree = stage.tree();
+    assert_eq!(tree.problems(), Vec::<String>::new());
+    let on = |name: &str| tree.get("MenuItemRadio", name).toggled.clone();
+    assert_eq!(on("table").as_deref(), Some("False"));
+    assert_eq!(on("tree").as_deref(), Some("True"));
+    stage.press("enter");
+    assert_eq!(chosen(&mut stage), ["table"]);
+}

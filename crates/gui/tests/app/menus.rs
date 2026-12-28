@@ -20,7 +20,11 @@ use crate::rig::{Rig, window};
 use crate::several::{peopled, result};
 
 fn open_items(stage: &mut Stage<AppView>) -> Vec<Node> {
-    stage.tree().all("MenuItem").cloned().collect()
+    let tree = stage.tree();
+    // What is chosen already is nothing to choose.
+    let others = tree.all("MenuItemRadio");
+    let others = others.filter(|it| it.toggled.as_deref() != Some("True"));
+    tree.all("MenuItem").chain(others).cloned().collect()
 }
 
 /// The entries of the open menu that can be chosen, those of its inner menus among them.

@@ -297,7 +297,7 @@ fn read_view(state: Option<&str>) -> (Outlook, Stood) {
     let Some(state) = state.and_then(view_split) else {
         return Default::default();
     };
-    let view = DataView::KEPT
+    let view = DataView::ALL
         .into_iter()
         .find(|view| name_of(*view) == state.view_kind)
         .unwrap_or_default();

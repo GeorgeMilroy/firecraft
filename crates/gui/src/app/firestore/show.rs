@@ -606,6 +606,19 @@ impl Nodes {
         steps.next().filter(|_| steps.next().is_none()).cloned()
     }
 
+    /// The row of the document with this `id`.
+    pub(super) fn row_with(&self, id: &str) -> Option<usize> {
+        let at = self.rows.iter().position(|row| row.id == id)?;
+        self.place(&NodePath::row(at))
+    }
+
+    /// The row at the top that `step` leads to from what the tree is of.
+    pub(super) fn row_at_top(&self, step: Step) -> Option<usize> {
+        let mut path = self.root.clone()?;
+        path.0.push(step);
+        self.place(&path)
+    }
+
     /// The document at the top whose node `row` is.
     pub(super) fn id(&self, row: usize) -> Option<&str> {
         match self.path(row)?.steps() {

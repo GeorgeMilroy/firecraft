@@ -61,6 +61,7 @@ mod overview;
 mod palette;
 mod panel_views;
 mod panels;
+mod panels_offered;
 mod pasting;
 mod peeking;
 mod pictures;

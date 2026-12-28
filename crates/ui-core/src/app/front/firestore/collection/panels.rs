@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use firecraft_i18n::tr;
 use firecraft_model::firestore::Value;
 use firecraft_model::json::{Limits, Style, Value as Json, read, write};
 
@@ -23,6 +24,7 @@ use crate::data_views::find::matches;
 use crate::data_views::rows::{DataRow, More, SortKey};
 use crate::data_views::tree_nodes::Tail;
 use crate::tokens::data::{PANEL_PATH_BYTES, PANELS_JSON_DEPTH};
+use crate::tokens::shell::{PANEL, PANEL_MAX, SIDE_MIN};
 use crate::wire;
 
 /// What can be chosen in a panel, by its name there.
@@ -104,6 +106,23 @@ pub enum PanelView {
 impl PanelView {
     pub const ALL: [Self; 4] = [Self::List, Self::Table, Self::Tree, Self::Json];
 
+    /// Those in which a panel of documents, or of something else, can be shown: only documents
+    /// have columns.
+    pub fn of(documents: bool) -> impl Iterator<Item = Self> {
+        let all = Self::ALL.into_iter();
+        all.filter(move |view| documents || *view != Self::Table)
+    }
+
+    #[must_use]
+    pub fn name(self) -> String {
+        match self {
+            Self::List => tr!("List"),
+            Self::Table => tr!("Table"),
+            Self::Tree => tr!("Tree"),
+            Self::Json => tr!("JSON"),
+        }
+    }
+
     const fn kind(self) -> &'static str {
         match self {
             Self::List => wire!("list"),
@@ -117,6 +136,17 @@ impl PanelView {
 const PATH: &str = wire!("path");
 const VIEWS: &str = wire!("views");
 const FOCUS: &str = wire!("focus");
+const WIDTHS: &str = wire!("widths");
+
+/// A width that a panel can have, in whole points.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "within the range that is kept, which the clamp sees to"
+)]
+fn whole(width: f32) -> u16 {
+    width.round().clamp(SIDE_MIN, PANEL_MAX) as u16
+}
 
 /// What of the panels is kept with the tab for the next start (UX-024). The filters are not: they
 /// hold what was typed.
@@ -127,6 +157,9 @@ pub struct PanelPath {
     /// How each panel shows what it holds. Those after the last are lists.
     views: Vec<PanelView>,
     focus: usize,
+    /// How wide the user made each, in points. A panel keeps its width when something else is
+    /// chosen before it, and those after the last are as wide as usual.
+    widths: Vec<Option<u16>>,
 }
 
 /// Counts only (SEC-091).
@@ -149,6 +182,29 @@ impl PanelPath {
     #[must_use]
     pub fn view(&self, level: usize) -> PanelView {
         self.views.get(level).copied().unwrap_or_default()
+    }
+
+    /// How wide the panel at `level` is, in points.
+    #[must_use]
+    pub fn width(&self, level: usize) -> f32 {
+        let own = self.widths.get(level).copied().flatten();
+        own.map_or(PANEL, f32::from)
+    }
+
+    fn set_width(&mut self, level: usize, width: Option<f32>) {
+        if self.widths.len() <= level {
+            self.widths.resize(level.saturating_add(1), None);
+        }
+        if let Some(there) = self.widths.get_mut(level) {
+            *there = width.map(whole);
+        }
+        self.trim_widths();
+    }
+
+    fn trim_widths(&mut self) {
+        while self.widths.last() == Some(&None) {
+            self.widths.pop();
+        }
     }
 
     /// Leaves nothing of the panels after the one at `level`.
@@ -184,6 +240,12 @@ impl PanelPath {
             return None;
         }
         let mut kept = self.clone();
+        // No more than the panels that there are.
+        kept.widths.truncate(kept.chosen.len().saturating_add(1));
+        kept.trim_widths();
+        if kept == Self::default() {
+            return None;
+        }
         loop {
             let text = kept.written();
             if text.len() <= PANEL_PATH_BYTES {
@@ -191,6 +253,7 @@ impl PanelPath {
             }
             let last = kept.chosen.len().checked_sub(1)?;
             kept.end_at(last);
+            kept.widths.truncate(last.saturating_add(1));
         }
     }
 
@@ -199,13 +262,19 @@ impl PanelPath {
         let path = self.chosen.iter();
         let path = path.map(|item| Json::Array(vec![string(item.kind()), string(&item.name())]));
         let views = self.views.iter().map(|view| string(view.kind()));
-        let members = [
+        let mut members = vec![
             (PATH, Json::Array(path.collect())),
             (VIEWS, Json::Array(views.collect())),
             (FOCUS, string(&self.focus.to_string())),
         ];
+        if !self.widths.is_empty() {
+            let width = |width: &Option<u16>| width.map(|it| it.to_string()).unwrap_or_default();
+            let widths = self.widths.iter().map(|it| string(&width(it)));
+            members.push((WIDTHS, Json::Array(widths.collect())));
+        }
+        let members = members.into_iter();
         let members = members.map(|(name, value)| (name.to_owned(), value));
-        write(&Json::Object(members.into()), Style::Compact)
+        write(&Json::Object(members.collect()), Style::Compact)
     }
 
     /// What [`Self::to_text`] wrote. A path is taken as far as this build knows it, and what is
@@ -244,12 +313,20 @@ impl PanelPath {
         let views = views.map(|view| view_of(view).unwrap_or_default());
         let panels = chosen.len().saturating_add(1);
         let focus = text(&kept, FOCUS).and_then(|focus| focus.parse().ok());
+        let width_of = |width: &Json| match width {
+            Json::String(width) => width.parse::<u16>().ok(),
+            _ => None,
+        };
+        let widths = list(WIDTHS).iter().take(panels);
+        let widths = widths.map(|width| width_of(width).map(|it| whole(f32::from(it))));
         let mut path = Self {
             views: views.take(panels).collect(),
             focus: focus.unwrap_or(0_usize).min(chosen.len()),
             chosen,
+            widths: widths.collect(),
         };
         path.trim();
+        path.trim_widths();
         path
     }
 }
@@ -764,6 +841,14 @@ impl Collection {
         if level < self.places().len() {
             Arc::make_mut(&mut self.panels.path).set_view(level, view);
             self.panels.changed();
+        }
+    }
+
+    /// The user made the panel at `level` this wide, in points, or as wide as usual. What the panels
+    /// hold stays as it is, so that nothing is made anew while an edge is dragged.
+    pub fn set_panel_width(&mut self, level: usize, width: Option<f32>) {
+        if level <= self.panels.path.chosen.len() {
+            Arc::make_mut(&mut self.panels.path).set_width(level, width);
         }
     }
 

@@ -33,6 +33,8 @@ pub(super) struct Deed {
     icon: Option<Icon>,
     shortcut: Option<String>,
     danger: bool,
+    /// Whether it is the one of its kind that is chosen, where one is.
+    chosen: Option<bool>,
     /// What it is called where it stands away from what it is about, as in the palette, and what
     /// it does there when that is something else.
     away: Option<String>,
@@ -106,6 +108,7 @@ impl Deed {
             icon,
             shortcut: None,
             danger: false,
+            chosen: None,
             away: None,
             away_act: None,
             reason: None,
@@ -137,6 +140,12 @@ impl Deed {
 
     pub(super) fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    /// Is one of several, of which one is chosen. The one that is has nothing to do in the palette.
+    pub(super) const fn one_of(mut self, chosen: bool) -> Self {
+        self.chosen = Some(chosen);
         self
     }
 
@@ -228,7 +237,7 @@ pub(super) fn alone(offers: Vec<Offer>, menu: Option<&str>) -> Vec<Alone> {
         let Offer::Do(deed) = offer else {
             continue;
         };
-        if deed.reason.is_some() {
+        if deed.reason.is_some() || deed.chosen == Some(true) {
             continue;
         }
         let label = match (deed.away, menu) {
@@ -278,6 +287,9 @@ fn entries(offers: Vec<Offer>, deeds: &mut Vec<(Vec<Action>, Option<Act>)>) -> V
             }
             if deed.danger {
                 item = item.danger();
+            }
+            if let Some(chosen) = deed.chosen {
+                item = item.one_of(chosen);
             }
             if let Some(note) = deed.note {
                 item = item.note(note);

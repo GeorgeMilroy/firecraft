@@ -25,6 +25,7 @@ use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::say;
 use super::columns::Sheet;
+use super::panes::Way;
 use super::show::Showing;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
@@ -140,12 +141,13 @@ impl Origin {
 }
 
 /// Which documents the choice is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::app) enum Of {
     /// Every one without a choice of its own.
     App,
-    /// Those of the collection path that the tab shows.
-    Tab(TabId),
+    /// Those of the collection path that the tab shows, or the panel of it that is of this
+    /// collection.
+    Tab(TabId, Option<Spot>),
 }
 
 /// The choice while it is open.
@@ -176,28 +178,40 @@ impl Open {
 }
 
 impl AppView {
-    /// What a closed document in the tree of `tab` shows: as chosen for its collection path, or
-    /// as the settings say.
-    pub(super) fn preview_in(&self, tab: TabId) -> Arc<RecordPreview> {
-        let laid = self.front.firestore.laid(tab);
+    /// What a closed document in the tree of `tab`, or in that of its panel of the collection
+    /// `place`, shows: as chosen for its collection path, or as the settings say.
+    pub(super) fn preview_in(&self, tab: TabId, place: Option<&Spot>) -> Arc<RecordPreview> {
+        let laid = self.front.firestore.laid_at(tab, place);
         let own = laid.and_then(|laid| laid.preview());
         own.unwrap_or(&self.front.preferences().record_preview)
             .clone()
     }
 
-    /// Whether `tab` shows documents as a tree.
-    fn has_tree(&self, tab: TabId) -> bool {
-        let collection = self.front.firestore.collection(tab);
-        collection.is_some_and(|it| it.looks.view == DataView::Tree)
+    /// Whose documents `tab` shows as a tree, in the panel in use where it shows panels.
+    fn of_tree(&self, tab: TabId) -> Option<Of> {
+        let place = match self.front.firestore.collection(tab)?.looks.view {
+            DataView::Tree => None,
+            DataView::Panels => {
+                let way = self.current_way(tab)?;
+                self.nodes_in(tab, way)?;
+                match way {
+                    Way::Panel(level) => Some(self.listed_in(tab, level)?),
+                    _ => return None,
+                }
+            }
+            DataView::Table | DataView::Json => return None,
+        };
+        Some(Of::Tab(tab, place))
     }
 
     pub(in crate::app) fn preview_offer(&self, tab: TabId) -> Option<Offer> {
+        let of = self.of_tree(tab)?;
         let deed = Deed::does(
             tr!("Preview of the documents…"),
             Some(Icon::Eye),
-            move |this, window, cx| this.open_preview(Of::Tab(tab), window, cx),
+            move |this, window, cx| this.open_preview(of.clone(), window, cx),
         );
-        self.has_tree(tab).then(|| deed.into())
+        Some(deed.into())
     }
 
     pub(in crate::app) fn open_preview(
@@ -209,9 +223,9 @@ impl AppView {
         if self.is_covered() {
             return;
         }
-        let current = match of {
+        let current = match &of {
             Of::App => self.front.preferences().record_preview.clone(),
-            Of::Tab(tab) => self.preview_in(tab),
+            Of::Tab(tab, place) => self.preview_in(*tab, place.as_ref()),
         };
         let fields = match &*current {
             RecordPreview::Fields(paths) => {
@@ -289,10 +303,12 @@ impl AppView {
 
     /// Closes the choice when what it is for is not in front any more.
     pub(in crate::app) fn sync_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let there = match self.previewing.as_ref().map(|open| open.of) {
+        let there = match self.previewing.as_ref().map(|open| &open.of) {
             None => return,
             Some(Of::App) => self.settings.is_some(),
-            Some(Of::Tab(tab)) => self.tab_in_front() == Some(tab) && self.has_tree(tab),
+            Some(of @ Of::Tab(tab, _)) => {
+                self.tab_in_front() == Some(*tab) && self.of_tree(*tab).as_ref() == Some(of)
+            }
         };
         if !there {
             self.close_preview(window, cx);
@@ -306,7 +322,7 @@ impl AppView {
         };
         match open.written(cx) {
             Ok(preview) => {
-                let of = open.of;
+                let of = open.of.clone();
                 self.close_preview(window, cx);
                 self.choose_preview(of, Some(preview), window, cx);
             }
@@ -334,8 +350,8 @@ impl AppView {
                 let preview = preview.unwrap_or_default();
                 self.change_settings(|it| it.record_preview = preview, window, cx);
             }
-            Of::Tab(tab) => {
-                let how = Reading::Arrange(tab, None, Arrange::Preview(preview));
+            Of::Tab(tab, place) => {
+                let how = Reading::Arrange(tab, place, Arrange::Preview(preview));
                 self.perform(Action::Firestore(how), window, cx);
             }
         }
@@ -343,15 +359,17 @@ impl AppView {
 
     /// The line of a document that is loaded, as the choice would write it.
     fn example(&self, open: &Open, cx: &Context<Self>) -> Option<String> {
-        let Of::Tab(tab) = open.of else {
+        let Of::Tab(tab, place) = &open.of else {
             return None;
         };
-        let collection = self.front.firestore.collection(tab)?;
-        let mut rows = collection.rows().iter().enumerate();
-        let (_, row) = rows.find(|(at, _)| !collection.missing().contains(at))?;
+        let collection = self.front.firestore.collection(*tab)?;
+        let place = place.as_ref().unwrap_or_else(|| collection.spot());
+        let table = collection.table_of(place)?;
+        let mut rows = table.rows().iter().enumerate();
+        let (_, row) = rows.find(|(at, _)| !table.missing().contains(at))?;
         let writes = Previewing::new(Arc::new(open.written(cx).ok()?));
-        let show = self.showing_in(tab, collection.this());
-        let line = Origin::of(collection).line(row, &writes, &show)?;
+        let show = self.showing_in(*tab, collection.this());
+        let line = Origin::of_place(collection, place).line(row, &writes, &show)?;
         Some(if line.is_empty() {
             tr!("The first loaded document would show nothing.")
         } else {
@@ -366,9 +384,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let open = self.previewing.as_ref()?;
-        let title = match open.of {
+        let title = match &open.of {
             Of::App => tr!("Preview of a document"),
-            Of::Tab(_) => tr!("Preview of the documents"),
+            Of::Tab(..) => tr!("Preview of the documents"),
         };
         let quiet = |text: &str| say(text, Type::Caption, theme.colors.text_secondary, theme);
         let modes = PreviewMode::ALL.into_iter().enumerate();
@@ -385,9 +403,9 @@ impl AppView {
                 cx.notify();
             }
         }));
-        let laid = match open.of {
+        let laid = match &open.of {
             Of::App => None,
-            Of::Tab(tab) => self.front.firestore.laid(tab),
+            Of::Tab(tab, place) => self.front.firestore.laid_at(*tab, place.as_ref()),
         };
         let note = laid.map_or_else(
             || tr!("For every tree of documents without a choice for its collection path."),
@@ -397,7 +415,7 @@ impl AppView {
             .kind(Kind::Primary)
             .height(Height::Compact)
             .on_click(cx.listener(|this, _, window, cx| this.apply_preview(window, cx)));
-        let of = open.of;
+        let of = open.of.clone();
         let usual = laid.map(|laid| {
             let usual = Button::new("usual-preview", tr!("As the settings say"))
                 .kind(Kind::Quiet)
@@ -407,7 +425,7 @@ impl AppView {
             }
             usual.on_click(cx.listener(move |this, _, window, cx| {
                 this.close_preview(window, cx);
-                this.choose_preview(of, None, window, cx);
+                this.choose_preview(of.clone(), None, window, cx);
             }))
         });
         let content = div()

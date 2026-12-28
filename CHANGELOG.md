@@ -813,6 +813,19 @@ All notable changes to FireCraft are recorded here. The format follows
   are left out.
 - The column of names in the tree is as wide as its names, and can be dragged; each collection path
   keeps its width. A double click makes it follow the names again.
+- **Panels**, a fourth view of a collection beside Table, Tree and JSON, show a path side by side:
+  choose a document, and a panel beside it lists its collections and fields; choose one of those, and
+  the next panel shows what is in it, as deep as it goes. The arrow keys go from panel to panel, and
+  a narrow window shows one at a time with a button back. A panel reads its first page when it is
+  opened, and more only when asked.
+  - Each panel has a filter over the names that are loaded, a menu for each of its lines, and a
+    button that shows it as a list, a table, a tree or JSON, whatever the others are. A table is for
+    documents only.
+  - Values are edited in the tables and the trees of the panels, documents that are selected in one
+    are changed, copied or deleted together, and Find searches the panel that is in use.
+  - The path, the view and the width of each panel come back after a restart, and with a saved view.
+  - Taking a block of cells and pasting are done in the table of the collection itself, which a
+    panel says when it is asked for one of them.
 
 ### Changed
 

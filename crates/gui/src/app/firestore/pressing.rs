@@ -65,7 +65,15 @@ impl AppView {
             let Some(tab) = self.tab_with_focused_query(window, cx) else {
                 let table = self.tab_with_focused_table(window, cx);
                 let Some(tab) = table.filter(|_| !copies) else {
-                    return false;
+                    let refused = !copies && self.is_panel_table_focused(window, cx);
+                    if refused && !event.is_held {
+                        let said = tr!(
+                            "Nothing is pasted into a panel. Open its collection as a table to \
+                             paste there."
+                        );
+                        self.say_briefly(said, window, cx);
+                    }
+                    return refused;
                 };
                 if self.is_web() && self.why_not_pasted(tab).is_none() {
                     return false;
@@ -83,6 +91,21 @@ impl AppView {
             return false;
         }
         true
+    }
+
+    /// Whether the focus is in a panel that is a table.
+    fn is_panel_table_focused(&self, window: &Window, cx: &App) -> bool {
+        let table = || {
+            let (tab, _) = self.front.firestore_tab()?;
+            let way = self.current_way(tab)?;
+            matches!(way, Way::Panel(_)).then_some(())?;
+            self.table_place(tab, way)?;
+            match self.pane(tab)?.surface(way)? {
+                Surface::Grid(table) => Some(table.focus_handle(cx)),
+                Surface::Cards(_) => None,
+            }
+        };
+        !is_typing(window) && table().is_some_and(|focus| focus.is_focused(window))
     }
 
     /// Whether a block of cells is taken in the table in front, which names no document to delete.

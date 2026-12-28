@@ -574,13 +574,32 @@ impl<V: Render + 'static> Stage<V> {
 
     /// Releases the button at `at`.
     pub fn release(&mut self, at: (f32, f32), button: MouseButton, modifiers: Modifiers) {
+        self.release_after(at, button, modifiers, 1);
+    }
+
+    /// The same as the end of the `count`th press in a row.
+    fn release_after(
+        &mut self,
+        at: (f32, f32),
+        button: MouseButton,
+        modifiers: Modifiers,
+        count: usize,
+    ) {
         self.send(PlatformInput::MouseUp(MouseUpEvent {
             button,
             position: place(at),
             modifiers,
-            click_count: 1,
+            click_count: count,
         }));
         self.settle();
+    }
+
+    /// Clicks twice at `at` in a row, as a system reports it.
+    pub fn double_click_at(&mut self, at: (f32, f32)) {
+        for count in [1, 2] {
+            self.push(at, MouseButton::Left, Modifiers::default(), count);
+            self.release_after(at, MouseButton::Left, Modifiers::default(), count);
+        }
     }
 
     /// Clicks at `at`, in points.

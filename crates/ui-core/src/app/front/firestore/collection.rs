@@ -87,11 +87,7 @@ pub enum DataView {
 }
 
 impl DataView {
-    /// Those that the interface offers.
-    pub const ALL: [Self; 3] = [Self::Table, Self::Tree, Self::Json];
-
-    /// Those that a tab can be kept with.
-    pub(super) const KEPT: [Self; 4] = [Self::Table, Self::Tree, Self::Json, Self::Panels];
+    pub const ALL: [Self; 4] = [Self::Table, Self::Tree, Self::Json, Self::Panels];
 
     #[must_use]
     pub fn name(self) -> String {

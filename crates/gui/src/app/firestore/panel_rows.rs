@@ -149,6 +149,14 @@ impl Items {
         }
     }
 
+    /// What the panel after this one shows, with its row; none while there is no such panel or the
+    /// filter hides it.
+    pub(super) fn leading(&self) -> Option<(usize, Item)> {
+        let item = self.panel.chosen.clone()?;
+        let row = self.place(&item).filter(|row| self.leads(*row))?;
+        Some((row, item))
+    }
+
     /// The name of `row`, uncut.
     pub(super) fn raw_name(&self, row: usize) -> String {
         self.item(row).map(|item| item.name()).unwrap_or_default()

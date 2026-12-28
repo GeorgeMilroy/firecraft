@@ -1347,7 +1347,7 @@ impl AppView {
         }
     }
 
-    fn say_not_shown(&self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn say_not_shown(&self, window: &Window, cx: &mut Context<Self>) {
         let said = tr!("It is not shown any more, so nothing was done.");
         self.say_briefly(said, window, cx);
     }

@@ -332,20 +332,17 @@ impl AppView {
         cx.notify();
     }
 
-    /// Shows the tab in front in panels, which nothing offers yet. For tests alone.
+    /// Shows the tab in front in panels, whatever lies over it. For tests alone: no press reaches
+    /// the views while a menu is open.
     #[cfg(feature = "probe")]
     pub fn show_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tab_in_front()
-            && let Some(collection) = self.front.firestore.collection_mut(tab)
-        {
-            collection.looks.view =
-                firecraft_ui_core::app::front::firestore::collection::DataView::Panels;
+        if let Some(tab) = self.tab_in_front() {
+            let view = firecraft_ui_core::app::front::firestore::collection::DataView::Panels;
+            self.view_as(tab, view, window, cx);
         }
-        self.settle(window, cx);
     }
 
-    /// Shows what the panel at `level` holds in another way, which nothing offers yet. For tests
-    /// alone.
+    /// Shows what the panel at `level` holds as `view`, whatever lies over it. For tests alone.
     #[cfg(feature = "probe")]
     pub fn view_panel(
         &mut self,
@@ -354,15 +351,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.tab_in_front()
-            && let Some(collection) = self.front.firestore.collection_mut(tab)
-        {
-            collection.view_panel(level, view);
+        if let Some(tab) = self.tab_in_front() {
+            self.view_panel_as(tab, level, view, window, cx);
         }
-        self.settle(window, cx);
     }
 
-    /// Chooses the line at `row` of the panel at `level`, whatever lies over it. For tests alone.
+    /// Chooses the line at `row` of the panel at `level` in the same way. For tests alone.
     #[cfg(feature = "probe")]
     pub fn choose_in_panel(
         &mut self,

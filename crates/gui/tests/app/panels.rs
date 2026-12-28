@@ -1,4 +1,4 @@
-//! The panels of a collection, which nothing offers yet: a path is followed from one to the next,
+//! The panels of a collection (UX-214): a path is followed from one to the next,
 //! with the pointer and with the keys, and each says what it holds and what it does not.
 
 use std::time::Duration;
@@ -22,10 +22,21 @@ pub fn panels(rig: &Rig, setup: Setup) -> Stage<AppView> {
     let mut stage = rig.mount(first());
     collection(rig, &mut stage, "users");
     rig.adapt(&mut stage, setup);
-    stage.change(|view, window, cx| view.show_panels(window, cx));
-    rig.settle(&mut stage);
+    rig.click(&mut stage, "RadioButton", "Panels");
     rig.network.forget_sent();
     stage
+}
+
+/// Shows what the panel at `at` among those that are drawn holds in the way that is called `view`,
+/// with its button.
+pub fn view_as(rig: &Rig, stage: &mut Stage<AppView>, at: usize, view: &str) {
+    let tree = stage.tree();
+    let mut buttons = tree
+        .all("Button")
+        .filter(|it| it.name.starts_with("View the panel "));
+    stage.click(buttons.nth(at).unwrap());
+    rig.settle(stage);
+    rig.click(stage, "MenuItemRadio", view);
 }
 
 /// The names of the panels, from the first on.
@@ -60,7 +71,7 @@ pub fn in_use(stage: &mut Stage<AppView>) -> String {
 
 #[test]
 fn a_path_is_followed_and_each_panel_is_read_when_it_is_asked_for() {
-    covers!(UI: "FS-005", "FS-140");
+    covers!(UI: "FS-005", "FS-140", "UX-214");
     let rig = deep();
     let mut stage = panels(&rig, window(1_600.0, 900.0));
     assert_eq!(heads(&mut stage), ["users"]);
@@ -145,7 +156,7 @@ fn the_keys_move_in_a_panel_and_from_panel_to_panel() {
 
 #[test]
 fn a_menu_and_a_key_mean_the_line_of_the_panel_in_use() {
-    covers!(UI: "UX-105", "UX-120");
+    covers!(UI: "UX-105", "UX-120", "UX-214");
     let rig = deep();
     let mut stage = panels(&rig, window(1_600.0, 900.0));
     for name in ["ada", "orders", "o-01"] {
@@ -201,7 +212,7 @@ fn a_second_press_opens_the_line_that_was_pressed_first() {
 
 #[test]
 fn one_panel_is_shown_where_there_is_no_room_for_two() {
-    covers!(UI: "UX-040", "UX-041");
+    covers!(UI: "UX-040", "UX-041", "UX-214");
     let rig = deep();
     let mut stage = panels(&rig, window(360.0, 700.0));
     assert!(!has(&mut stage, "Button", "Back to users"));
@@ -226,7 +237,7 @@ fn one_panel_is_shown_where_there_is_no_room_for_two() {
 
 #[test]
 fn a_filter_leaves_what_it_lets_through_of_what_is_loaded() {
-    covers!(UI: "UX-127");
+    covers!(UI: "UX-127", "UX-214");
     let rig = deep();
     let mut stage = panels(&rig, window(1_600.0, 900.0));
     choose(&rig, &mut stage, "ada");
@@ -246,7 +257,7 @@ fn a_filter_leaves_what_it_lets_through_of_what_is_loaded() {
 
 #[test]
 fn a_panel_is_made_wider_and_they_scroll_sideways() {
-    covers!(UI: "UX-042", "UX-085", "UX-120", "UX-121");
+    covers!(UI: "UX-042", "UX-085", "UX-120", "UX-121", "UX-214");
     let rig = deep();
     let mut stage = panels(&rig, window(1_280.0, 800.0));
     let width = |stage: &mut Stage<AppView>, panel: &str| {
@@ -584,17 +595,17 @@ fn a_press_on_the_button_of_another_collection_is_not_lost() {
 
 #[test]
 fn no_other_view_is_said_to_be_shown() {
-    covers!(UI: "UX-160");
+    covers!(UI: "UX-160", "UX-214");
     let rig = deep();
     let mut stage = panels(&rig, first());
-    let ways = ["Table", "Tree", "JSON"];
+    let ways = ["Table", "Tree", "JSON", "Panels"];
     let on = |stage: &mut Stage<AppView>| {
         let tree = stage.tree();
         ways.map(|name| tree.get("RadioButton", name).toggled.as_deref() == Some("True"))
     };
-    assert_eq!(on(&mut stage), [false; 3]);
+    assert_eq!(on(&mut stage), [false, false, false, true]);
     rig.click(&mut stage, "RadioButton", "Table");
-    assert_eq!(on(&mut stage), [true, false, false]);
+    assert_eq!(on(&mut stage), [true, false, false, false]);
 }
 
 #[test]

@@ -517,6 +517,8 @@ pub enum Event {
     Selected,
     /// Another block of cells was taken, or none any more.
     Block,
+    /// A key asked for a block of cells where none can be taken. The row is selected.
+    NoBlock,
     /// Enter, F2 or a double click on this cell: open or edit it.
     Opened { row: usize, column: SharedString },
     /// A press on this row of a [list](Table::list).
@@ -862,6 +864,8 @@ pub struct Table {
     ruled: bool,
     /// Another table is in use beside it.
     muted: bool,
+    /// The row that leads to what is shown beside the table, with what says so.
+    leads: Option<(usize, SharedString)>,
     /// Across and down.
     offset: (f64, f64),
     active: Place,
@@ -928,6 +932,7 @@ impl Table {
             data: false,
             ruled: true,
             muted: false,
+            leads: None,
             offset: (0.0, 0.0),
             active: Place {
                 row: Some(0),
@@ -1052,6 +1057,14 @@ impl Table {
     pub fn set_muted(&mut self, muted: bool, cx: &mut Context<Self>) {
         if self.muted != muted {
             self.muted = muted;
+            cx.notify();
+        }
+    }
+
+    /// Which row leads to what is shown beside the table, with what says so of it.
+    pub fn set_leads(&mut self, leads: Option<(usize, SharedString)>, cx: &mut Context<Self>) {
+        if self.leads != leads {
+            self.leads = leads;
             cx.notify();
         }
     }
@@ -1877,6 +1890,9 @@ impl Table {
                 self.take_block(from, (row, to.column), cx);
             } else {
                 self.select_range(row, cx);
+                if across {
+                    cx.emit(Event::NoBlock);
+                }
             }
         } else if let Some(row) = to.row {
             // A range begins where the active row was last moved to without Shift.
@@ -2454,6 +2470,9 @@ impl Draw<'_> {
             self.text(&cell)
         };
         let text = cell.edged(text, theme);
+        let leads = self.table.leads.as_ref();
+        let leads = leads.filter(|(of, _)| *of == row && at == 0);
+        let leads = leads.map(|(_, said)| said.clone());
         let drawn = self
             .slot(at)
             .id(column.id.clone())
@@ -2482,13 +2501,24 @@ impl Draw<'_> {
             }))
             .child(div().relative().min_w_0().truncate().child(text))
             .children(cell.mark.map(|mark| glyph(mark, theme.icon_xs, c.warning)))
-            .map(|el| match (cell.tip.clone(), is_current) {
-                (Some(tip), true) => {
-                    el.described(tr!("Current match. {about}", about = tip.as_ref()))
+            // At the end of the cell, whatever is in it.
+            .children(leads.is_some().then(|| {
+                let mark = Icon::ChevronRight.draw(theme.icon_s, c.accent);
+                div().flex_none().ml_auto().child(mark)
+            }))
+            .map(|el| {
+                let about = match (leads, cell.tip.clone()) {
+                    (Some(leads), Some(tip)) => Some(SharedString::from(format!("{leads}. {tip}"))),
+                    (leads, tip) => leads.or(tip),
+                };
+                match (about, is_current) {
+                    (Some(about), true) => {
+                        el.described(tr!("Current match. {about}", about = about.as_ref()))
+                    }
+                    (None, true) => el.described(tr!("Current match")),
+                    (Some(about), false) => el.described(about),
+                    (None, false) => el,
                 }
-                (None, true) => el.described(tr!("Current match")),
-                (Some(tip), false) => el.described(tip),
-                (None, false) => el,
             });
         let active = self.is_active(Some(row), at);
         let shown = active && self.ringed && cell.tip.is_some();

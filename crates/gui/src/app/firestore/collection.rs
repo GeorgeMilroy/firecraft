@@ -178,20 +178,24 @@ impl AppView {
         let compact = self.class_in(tab) == LayoutClass::Compact;
         let views = DataView::ALL
             .iter()
-            .map(|view| Item::new(id_of(*view), view.name()).icon(icon_of(*view)))
+            .map(|view| {
+                let item = Item::new(id_of(*view), view.name());
+                // Their names take the room there is in a narrow window.
+                if compact {
+                    item
+                } else {
+                    item.icon(icon_of(*view))
+                }
+            })
             .collect();
         let chosen = DataView::ALL
             .iter()
             .position(|view| *view == collection.looks.view);
         let ways = Choice::segments("view-as", tr!("View as"), views, chosen).on_choose(
             cx.processor(move |this: &mut Self, at: usize, window, cx| {
-                if let (Some(view), Some(collection)) = (
-                    DataView::ALL.get(at),
-                    this.front.firestore.collection_mut(tab),
-                ) {
-                    collection.looks.view = *view;
+                if let Some(view) = DataView::ALL.get(at) {
+                    this.view_as(tab, *view, window, cx);
                 }
-                this.settle(window, cx);
             }),
         );
         let query = self.query_button(tab, collection, cx);
@@ -251,6 +255,31 @@ impl AppView {
                 .into_any_element()
         });
         controls
+    }
+
+    pub(in crate::app) fn view_as(
+        &mut self,
+        tab: TabId,
+        view: DataView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.looks.view = view;
+        }
+        self.settle(window, cx);
+    }
+
+    /// The views of `tab`, of which it shows one.
+    fn view_as_offer(tab: TabId, now: DataView) -> Offer {
+        let views = DataView::ALL.map(|view| {
+            let deed = Deed::does(view.name(), Some(icon_of(view)), move |this, window, cx| {
+                this.view_as(tab, view, window, cx)
+            });
+            deed.one_of(view == now).into()
+        });
+        let deed = Deed::new(tr!("View as"), Some(icon_of(now)), Vec::new());
+        deed.inner(views.into()).into()
     }
 
     fn no_documents(
@@ -648,6 +677,9 @@ impl AppView {
         }
         let mut offers = Vec::new();
         if let Some(collection) = self.front.firestore.collection(tab) {
+            offers.push(Self::view_as_offer(tab, collection.looks.view));
+            offers.extend(self.panel_views_offer(tab));
+            offers.push(Offer::Line);
             let shows = collection.shows_missing();
             offers.push(
                 Deed::new(
@@ -676,7 +708,7 @@ impl AppView {
                     .into(),
                 );
             }
-            if collection.looks.view == DataView::Table {
+            if self.arranged_in(tab).is_some() {
                 offers.push(Self::chooser_offer(false));
             }
             offers.extend(self.preview_offer(tab));

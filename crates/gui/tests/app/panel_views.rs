@@ -14,7 +14,7 @@ use crate::changing::{act, select_to};
 use crate::editing::held;
 use crate::firestore::{DEFAULT, collection, menu_of, tabs};
 use crate::menus::{closes, palette_offers, usable};
-use crate::panels::{choose, drawn, heads, in_use, panels};
+use crate::panels::{choose, drawn, heads, in_use, panels, view_as};
 use crate::rig::{PROJECT, Rig, window};
 use crate::say::{assert_says, fill, has, says};
 use crate::shell::{is_sound, is_walked, windows};
@@ -29,8 +29,7 @@ fn sent(rig: &Rig) -> usize {
 
 /// Shows what the panel at `level` holds as `view`.
 pub fn shows(rig: &Rig, stage: &mut Stage<AppView>, level: usize, view: PanelView) {
-    stage.change(|app, window, cx| app.view_panel(level, view, window, cx));
-    rig.settle(stage);
+    view_as(rig, stage, level, &view.name());
 }
 
 /// The panels along `names`, the last of them as `view`, with nothing sent since.
@@ -291,7 +290,8 @@ fn the_json_of_a_panel_is_read_folded_and_copied_there() {
     // A menu that is open does nothing with a text that is not shown any more.
     let line = cells_in(&mut stage, "JSON of address").remove(0);
     menu_of_line(&rig, &mut stage, &line);
-    shows(&rig, &mut stage, 2, PanelView::List);
+    stage.change(|view, window, cx| view.view_panel(2, PanelView::List, window, cx));
+    rig.settle(&mut stage);
     rig.click(&mut stage, "MenuItem", "Copy all");
     assert_says(&mut stage, "It is not shown any more, so nothing was done.");
 }
@@ -439,6 +439,27 @@ fn pictures_of_trees_and_texts_in_panels() {
     drawn(&rig, &mut stage, "panels-json");
 }
 
+/// The menu of a line of a text goes on with the text that it was opened over, and no other.
+#[test]
+fn copy_all_of_a_text_takes_no_text_that_came_in_its_place() {
+    covers!(UI: "UX-111");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada"], PanelView::Json);
+    stage.set_clipboard("before");
+    let line = cells_in(&mut stage, "JSON of ada").remove(1);
+    menu_of_line(&rig, &mut stage, &line);
+    // The second of the users is berto.
+    stage.change(|view, window, cx| {
+        view.choose_in_panel(0, 1, window, cx);
+        view.view_panel(1, PanelView::Json, window, cx);
+    });
+    rig.settle(&mut stage);
+    assert!(!cells_in(&mut stage, "JSON of berto").is_empty());
+    rig.click(&mut stage, "MenuItem", "Copy all");
+    assert_says(&mut stage, "It is not shown any more, so nothing was done.");
+    assert_eq!(stage.clipboard().unwrap(), "before");
+}
+
 #[test]
 fn the_key_that_deletes_takes_no_more_than_the_panel_shows() {
     covers!(UI: "UX-105", "SEC-061");
@@ -486,25 +507,4 @@ fn several_fields_are_not_removed_as_if_one_were_selected() {
         assert_eq!(asked, 1);
     }
     assert_eq!(rig.network.commits(), 0);
-}
-
-/// The menu of a line of a text goes on with the text that it was opened over, and no other.
-#[test]
-fn copy_all_of_a_text_takes_no_text_that_came_in_its_place() {
-    covers!(UI: "UX-111");
-    let rig = deep();
-    let mut stage = along(&rig, &["ada"], PanelView::Json);
-    stage.set_clipboard("before");
-    let line = cells_in(&mut stage, "JSON of ada").remove(1);
-    menu_of_line(&rig, &mut stage, &line);
-    // The second of the users is berto.
-    stage.change(|view, window, cx| {
-        view.choose_in_panel(0, 1, window, cx);
-        view.view_panel(1, PanelView::Json, window, cx);
-    });
-    rig.settle(&mut stage);
-    assert!(!cells_in(&mut stage, "JSON of berto").is_empty());
-    rig.click(&mut stage, "MenuItem", "Copy all");
-    assert_says(&mut stage, "It is not shown any more, so nothing was done.");
-    assert_eq!(stage.clipboard().unwrap(), "before");
 }

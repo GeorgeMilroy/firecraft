@@ -792,10 +792,12 @@ impl AppView {
         if matches!(way, Way::Table | Way::Cards | Way::Panel(_)) {
             seen.arrangement = collection.laid().arrangement();
         }
-        if matches!(way, Way::Tree | Way::Panel(_)) {
-            seen.preview = Some(self.preview_in(tab));
+        if matches!(way, Way::Panel(_)) {
+            // Each has the choice of its own collection path in its arrangement.
+            seen.preview = Some(self.front.preferences().record_preview.clone());
         }
         if way == Way::Tree {
+            seen.preview = Some(self.preview_in(tab, None));
             seen.below = collection.tree_revision();
             seen.names = collection.laid().name_width();
             seen.across = pane.across;
@@ -829,7 +831,7 @@ impl AppView {
                     // An ID is no wider than Settings lets it be, and the sign that it is cut.
                     let most = show.settings.id_length();
                     let most = most.map_or(usize::MAX, |most| most.saturating_add(1));
-                    let nodes = Nodes::of(collection, self.preview_in(tab), show);
+                    let nodes = Nodes::of(collection, self.preview_in(tab, None), show);
                     let nodes = Rc::new(nodes.across(seen.across));
                     let ids = collection.widest_id().min(most);
                     let widest = ids.max(nodes.widest(indent(&theme)));
@@ -1431,7 +1433,7 @@ impl AppView {
             }
             Event::Block => cx.notify(),
             // Only the lists of the panels have it, which took it above.
-            Event::Chosen(_) | Event::Turned(_) => {}
+            Event::Chosen(_) | Event::Turned(_) | Event::NoBlock => {}
             Event::Opened { row, column } => {
                 let cell = (*row, column.as_ref());
                 // On the name of a reference, what it refers to is opened.

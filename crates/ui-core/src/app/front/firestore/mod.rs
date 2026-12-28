@@ -989,7 +989,8 @@ impl Firestore {
 
     /// The columns of the table of the collection at `spot` in `tab`; without one of the table of
     /// the tab.
-    fn laid_at(&self, tab: TabId, spot: Option<&Spot>) -> Option<Laid<'_>> {
+    #[must_use]
+    pub fn laid_at(&self, tab: TabId, spot: Option<&Spot>) -> Option<Laid<'_>> {
         match spot {
             Some(spot) => Some(self.collection(tab)?.table_of(spot)?.laid()),
             None => self.laid(tab),

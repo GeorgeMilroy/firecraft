@@ -41,6 +41,7 @@ pub struct Item {
     icon: Option<Icon>,
     shortcut: Option<SharedString>,
     checked: Option<bool>,
+    one_of: bool,
     danger: bool,
     usable: Use,
     note: Option<SharedString>,
@@ -58,6 +59,7 @@ impl Item {
             icon: None,
             shortcut: None,
             checked: None,
+            one_of: false,
             danger: false,
             usable: Use::default(),
             note: None,
@@ -94,6 +96,15 @@ impl Item {
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = Some(checked);
         self
+    }
+
+    /// Makes the item one of several, of which one is chosen.
+    #[must_use]
+    pub fn one_of(self, chosen: bool) -> Self {
+        Self {
+            one_of: true,
+            ..self.checked(chosen)
+        }
     }
 
     /// Deletes something.
@@ -407,7 +418,9 @@ impl Menu {
         } else {
             c.text_secondary
         };
-        let role = if item.checked.is_some() {
+        let role = if item.one_of {
+            Role::MenuItemRadio
+        } else if item.checked.is_some() {
             Role::MenuItemCheckBox
         } else {
             Role::MenuItem

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
+use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Stage};
 use gpui::{Modifiers, MouseButton};
 use serde_json::json;
@@ -975,4 +976,42 @@ fn a_row_takes_a_press_after_a_moment() {
         let done = [press(600), press(0), press(599), press(1)];
         assert_eq!(done, [true, false, false, true], "by key: {by_key}");
     }
+}
+
+/// A refresh that was refused is asked for again at once, and one of something else that the tab
+/// shows by now is no second one. What was opened a moment ago is not read again.
+#[test]
+fn a_refresh_is_held_back_only_after_one_that_read() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let mood = |mood: Mood| rig.network.firestore(|firestore| firestore.mood = mood);
+    let refresh = |stage: &mut Stage<AppView>| {
+        rig.network.forget_sent();
+        stage.press("secondary-r");
+        rig.settle(stage);
+        !rig.network.sent().is_empty()
+    };
+    stage.advance(Duration::from_millis(600));
+    mood(Mood::Refuses);
+    assert!(refresh(&mut stage));
+    assert!(refresh(&mut stage), "the first was refused");
+    mood(Mood::Answers);
+    assert!(refresh(&mut stage), "the second was refused");
+    assert!(!refresh(&mut stage), "the third read");
+    // Another place in the same tab.
+    let orders = stage.node("TreeItem", "orders");
+    stage.click(&orders);
+    rig.settle(&mut stage);
+    assert!(refresh(&mut stage), "another place");
+    assert!(!refresh(&mut stage));
+    // "Load" reads what the tab goes back to.
+    rig.click(&mut stage, "Button", "Back");
+    let load = stage.node("Button", "Load");
+    stage.click(&load);
+    rig.settle(&mut stage);
+    assert!(!refresh(&mut stage), "it was loaded just now");
+    stage.advance(Duration::from_millis(600));
+    assert!(refresh(&mut stage));
 }

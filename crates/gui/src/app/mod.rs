@@ -433,7 +433,8 @@ impl AppView {
     }
 
     /// Whether `action` reads again what a tab has just read, because a button or a shortcut was
-    /// pressed twice. Where it is something else that the tab shows by now, it is not.
+    /// pressed twice. Where it is something else that the tab shows by now, it is not, nor where the
+    /// first read brought nothing.
     fn is_second_refresh(&mut self, action: &Action, cx: &App) -> bool {
         let Action::Firestore(Reading::Load(tab) | Reading::Refresh(tab)) = action else {
             return false;
@@ -443,12 +444,30 @@ impl AppView {
         let settles = Theme::of(cx).dialog_settles;
         let mut last = self.refreshed.iter();
         if matches!(action, Action::Firestore(Reading::Refresh(_)))
+            && !self.brought_nothing(*tab, spot.as_ref())
             && last.any(|(of, at, ago)| of == tab && *at == spot && ago(cx) < settles)
         {
             return true;
         }
         self.refreshed = Some((*tab, spot, from_now(cx)));
         false
+    }
+
+    /// Whether the last read of what `tab` shows was refused or stopped.
+    fn brought_nothing(&self, tab: TabId, spot: Option<&Spot>) -> bool {
+        let firestore = &self.front.firestore;
+        if let Some(shown) = firestore.collection(tab) {
+            let halted = shown.halted().or(shown.not_refreshed());
+            return !shown.is_loading() && halted.is_some();
+        }
+        if let Some(shown) = firestore.document(tab) {
+            return !shown.is_loading() && shown.halted().is_some();
+        }
+        let listed = spot.and_then(|spot| firestore.listed(spot));
+        listed.is_some_and(|shown| {
+            let halted = shown.halted().or(shown.not_refreshed());
+            !shown.is_loading() && halted.is_some()
+        })
     }
 
     /// Brings what the view keeps itself, the theme, the tables of the tab in front and the open

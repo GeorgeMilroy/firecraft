@@ -43,13 +43,15 @@
 //! still prove it. The contract tests (C) are bound tighter, by the binary each is in
 //! ([`profile_of`]): most run in the `ci` profile everywhere, those against the emulators in
 //! `e2e` and those that change the machine (the real keychain, and on Windows the drive letters)
-//! in `keychain`. A C kind is not judged only when
-//! every C test of it without a result belongs to an `e2e` or `keychain` report that is absent,
-//! so that a test missing from a report that was read is never excused by another one's
-//! absence; and a C test whose binary another profile runs counts for nothing and is a problem. A requirement whose every unproven kind is not judged has the status "not
-//! judged"; when it is due, the check reports "not run" (exit code 3) instead of failing, naming
-//! the absent reports. Any other gap of a due requirement, including a kind with no test at all,
-//! stays a failure, and a failure outranks "not run". `cargo xtask ci` fails a "not run".
+//! in `keychain`. A C kind is not judged only when every C test of it without a result belongs to
+//! an `e2e` or `keychain` report that is absent, so that a test missing from a report that was
+//! read is never excused by another one's absence; and a C test whose binary another profile runs
+//! counts for nothing and is a problem. A requirement whose every unproven kind is not judged has
+//! the status "not judged", and so has one with a passing test of every kind while another of its
+//! tests waits for an absent report: how much of it is proven is not known then. When it is due,
+//! the check reports "not run" (exit code 3) instead of failing, naming the absent reports. Any
+//! other gap of a due requirement, including a kind with no test at all, stays a failure, and a
+//! failure outranks "not run". `cargo xtask ci` fails a "not run".
 //!
 //! In that gate a report can be absent because its row ended "not proven here" (QA-024). A
 //! requirement that waits only for such reports is **unverified**, and a due one is named: the
@@ -306,8 +308,8 @@ pub struct KindResult {
     /// When the kind is not judged: the absent reports that could still prove it. Empty
     /// otherwise.
     pub absent: Vec<String>,
-    /// The reports of rows that are not proven here for which further tests of the kind wait,
-    /// though one of its tests passed: the kind is satisfied, and not all of its proof was made.
+    /// The absent reports for which further tests of the kind wait, though one of its tests
+    /// passed: the kind is satisfied, and not all of its proof was made.
     pub waiting: Vec<String>,
     /// When the kind is unproven and cannot be proven on this platform: why
     /// ([`PlatformBound::describe`]).
@@ -353,7 +355,7 @@ pub enum Status {
     /// not proven here ([`Matrix::not_proven_here`]).
     Unverified,
     /// Every Verify code not satisfied is not judged, because a report that could prove it is
-    /// absent.
+    /// absent; or every one is satisfied, and further tests wait for an absent report.
     NotJudged,
     /// Every Verify code not satisfied cannot be proven on this platform ([`PLATFORM_BOUND`]).
     /// Never counted as verified.
@@ -659,9 +661,7 @@ pub fn build(input: &Input<'_>) -> Matrix {
                     if result.satisfied(*verify) {
                         result.waiting = waiting
                             .iter()
-                            .filter(|profile| {
-                                could_prove(profile) && input.unproven.contains(profile)
-                            })
+                            .filter(|profile| could_prove(profile))
                             .map(|profile| junit_path(profile))
                             .collect();
                     } else if waiting.iter().all(|profile| could_prove(profile)) {
@@ -705,10 +705,10 @@ pub fn build(input: &Input<'_>) -> Matrix {
         let unproven_here = waits
             && kinds
                 .iter()
-                .flat_map(|(_, result)| &result.absent)
+                .flat_map(|(_, result)| result.absent.iter().chain(&result.waiting))
                 .all(|report| unproven.contains(report));
         // A kind is satisfied by one passing test. That does not make the requirement verified
-        // while another test of it waits for a row that is not proven here.
+        // while another test of it waits for an absent report.
         let complete = kinds.iter().all(|(_, result)| result.waiting.is_empty());
         let status = if requirement.withdrawn {
             Status::Withdrawn
@@ -738,7 +738,7 @@ pub fn build(input: &Input<'_>) -> Matrix {
             matrix.absent_reports.extend(
                 kinds
                     .iter()
-                    .flat_map(|(_, result)| result.absent.iter().cloned()),
+                    .flat_map(|(_, result)| result.absent.iter().chain(&result.waiting).cloned()),
             );
         } else if due && status == Status::Unverified && unproven_here {
             matrix.not_proven_here.push(requirement.id.clone());
@@ -2302,6 +2302,12 @@ mod tests {
             to_json(&plain, &M0, true)["requirements"][0]["verify"]["C"]["waits_for"][0],
             KEYCHAIN
         );
+        // Without the word of the gate, as in the command by itself, it is not judged, and what it
+        // waits for is named.
+        let alone = due(spec, &markers, &ran(&[]), &["keychain"], &[]);
+        assert_eq!(statuses(&alone), ["not judged"]);
+        assert_eq!(alone.not_judged, ["QA-001"]);
+        assert_eq!(alone.absent_reports.iter().collect::<Vec<_>>(), [KEYCHAIN]);
         // Once the row ran, it is verified.
         let all = ran(&[(drives, Outcome::Passed)]);
         assert_eq!(statuses(&due(spec, &markers, &all, &[], &[])), ["verified"]);
@@ -2743,11 +2749,16 @@ mod tests {
         let matrix = contract(&none, &PROFILES, &[]);
         assert_eq!(statuses(&matrix)[0], "unverified");
         assert!(problems(&matrix).contains(&lacks(1, "QA-001")));
-        // Once the ci test passes, QA-004 is proven whatever the keychain report says.
+        // Once the ci test passes, QA-001 is proven. QA-004 has a test that waits for the keychain
+        // report as well, and is not until that one passed too.
         let ci = results(&[(IN_CI, Outcome::Passed)]);
         let matrix = contract(&ci, &["keychain", "e2e"], &[]);
         assert_eq!(statuses(&matrix)[0], "verified");
-        assert_eq!(statuses(&matrix)[3], "verified");
+        assert_eq!(statuses(&matrix)[3], "not judged");
+        assert_eq!(matrix.not_judged, ["QA-002", "QA-003", "QA-004"]);
+        assert_eq!(matrix.rows[3].kinds[0].1.waiting, [KEYCHAIN]);
+        let both = results(&[(IN_CI, Outcome::Passed), (KEYCHAIN_TEST, Outcome::Passed)]);
+        assert_eq!(statuses(&contract(&both, &["e2e"], &[]))[3], "verified");
     }
 
     #[test]

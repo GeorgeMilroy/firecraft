@@ -11,7 +11,7 @@ use gpui::{
 use super::dialog;
 use super::spinner::spinner;
 use super::tooltip::{self, Tip, attach};
-use super::{Look, Use, focus_of, is_ringed, ring};
+use super::{Look, Use, focus_of, from_now, is_ringed, ring};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::Describe as _;
 use crate::text::{Type, Typeset as _, inert, spoken};
@@ -67,7 +67,7 @@ pub struct Button {
     focus: Option<FocusHandle>,
     clicked: Option<Clicked>,
     destroys: bool,
-    stops: bool,
+    stops: Option<bool>,
 }
 
 impl Button {
@@ -96,7 +96,7 @@ impl Button {
             focus: None,
             clicked: None,
             destroys: false,
-            stops: false,
+            stops: None,
         }
     }
 
@@ -149,7 +149,18 @@ impl Button {
     #[must_use]
     pub fn stops(self) -> Self {
         Self {
-            stops: true,
+            stops: Some(true),
+            ..self
+        }
+    }
+
+    /// It begins what a button with the same ID stops, which gives the place back. It takes no
+    /// press in the first moment after that either: the second of two on the other would begin it
+    /// anew, which may cost reads. One that was there first takes a press at once.
+    #[must_use]
+    pub fn begins(self) -> Self {
+        Self {
+            stops: Some(false),
             ..self
         }
     }
@@ -408,12 +419,15 @@ impl RenderOnce for Button {
                 .text_color(paint.ink)
         });
         let label = inert(self.shown.as_ref().unwrap_or(&self.name));
-        // It is forgotten once the button is not drawn as one that stops, so that the next time
-        // begins anew.
-        let came = self.stops.then(|| {
+        // When it came, unless it was there from the first. It is forgotten once neither is drawn.
+        let came = self.stops.and_then(|stops| {
             let id = ElementId::from((self.id.clone(), "came"));
-            let came = window.use_keyed_state(id, cx, |_, cx| cx.background_executor().now());
-            *came.read(cx)
+            let turn = window.use_keyed_state(id, cx, |_, cx| (stops, stops.then(|| from_now(cx))));
+            if turn.read(cx).0 != stops {
+                let came = from_now(cx);
+                turn.update(cx, |turn, _| *turn = (stops, Some(came)));
+            }
+            turn.read(cx).1.clone()
         });
         let mut control = div()
             .id(self.id)
@@ -496,10 +510,8 @@ impl RenderOnce for Button {
                         }
                     })
                     .on_click(move |event, window, cx| {
-                        let now = cx.background_executor().now();
-                        let is_new = came.is_some_and(|came| {
-                            now.saturating_duration_since(came) < Theme::of(cx).dialog_settles
-                        });
+                        let settles = Theme::of(cx).dialog_settles;
+                        let is_new = came.as_ref().is_some_and(|came| came(cx) < settles);
                         if !is_new {
                             clicked(event, window, cx);
                         }

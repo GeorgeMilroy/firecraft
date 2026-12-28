@@ -194,10 +194,10 @@ fn a_key_that_was_down_before_does_not_cancel_the_press() {
     }
 }
 
-/// What stops something comes in the place of what began it. It takes no press at first, then the
-/// first one, and waits again when it comes the next time.
+/// What stops something comes in the place of what began it, and gives it back. Neither takes a
+/// press at first when it comes, and then the first one.
 #[test]
-fn a_button_that_stops_takes_no_press_at_first() {
+fn a_button_that_comes_in_the_place_of_another_takes_no_press_at_first() {
     covers!(UI: "UX-121");
     for by_key in [true, false] {
         let log = Log::default();
@@ -208,7 +208,7 @@ fn a_button_that_stops_takes_no_press_at_first() {
             let button = if state.get() {
                 Button::new("run", "Stop").stops()
             } else {
-                Button::new("run", "Run")
+                Button::new("run", "Run").begins()
             };
             button
                 .on_click(move |_, window, _| {
@@ -227,15 +227,15 @@ fn a_button_that_stops_takes_no_press_at_first() {
                 stage.click(&at);
             }
         };
-        for _ in 0..2 {
+        // The first is there from the beginning.
+        for does in ["run", "stop", "run"] {
             press(&mut stage);
+            assert_eq!(log.take(), [does]);
             press(&mut stage);
             stage.advance(Duration::from_millis(599));
             press(&mut stage);
-            assert_eq!(log.take(), ["run"]);
+            assert!(log.take().is_empty(), "after {does}");
             stage.advance(Duration::from_millis(1));
-            press(&mut stage);
-            assert_eq!(log.take(), ["stop"]);
         }
     }
 }

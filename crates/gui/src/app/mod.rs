@@ -55,6 +55,7 @@ use gpui::{
 pub use self::firestore::copying::blocks_collected;
 use self::rows::Rows;
 pub use self::wake::Wake;
+use crate::components::Elapsed;
 use crate::components::field::{Breaks, TextField};
 use crate::components::menu::{self, Menu};
 use crate::keys;
@@ -108,6 +109,8 @@ pub struct AppView {
     ids: Option<ids::Open>,
     /// A document or a saved query over the tab, to be read only.
     peek: Option<firestore::peek::Open>,
+    /// The tab whose query the shortcut ran last, and how long ago.
+    ran: Option<(TabId, Elapsed)>,
     /// The find bar.
     finding: Option<firestore::finding::Open>,
     /// What the sidebar's tree shows.
@@ -254,6 +257,7 @@ impl AppView {
             expanded: None,
             ids: None,
             peek: None,
+            ran: None,
             finding: None,
             side: side::Side::default(),
             panes: HashMap::new(),

@@ -43,6 +43,9 @@ pub mod tooltip;
 pub mod tree;
 pub mod value;
 
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui::prelude::*;
 use gpui::{App, Div, ElementId, FocusHandle, KeyDownEvent, Pixels, SharedString, Window, div};
 
@@ -111,6 +114,18 @@ pub(crate) fn kept_focus(
         .read(cx)
         .clone()
         .tab_stop(stop)
+}
+
+/// How long ago something was, by the clock that a test can move.
+pub(crate) type Elapsed = Rc<dyn Fn(&App) -> Duration>;
+
+/// Counts from now.
+pub(crate) fn from_now(cx: &App) -> Elapsed {
+    let then = cx.background_executor().now();
+    Rc::new(move |cx| {
+        let now = cx.background_executor().now();
+        now.saturating_duration_since(then)
+    })
 }
 
 /// Whether the focus is on `handle` and came by keyboard, so that its ring is drawn (UX-121).

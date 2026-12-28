@@ -795,9 +795,18 @@ impl Rig {
         }
     }
 
-    /// Lets the time pass in which a button takes no press that stops something, when `name` is one.
+    /// Lets the time pass in which a button takes no press that stops something, or that begins it
+    /// again, when `name` is one.
     pub fn comes(stage: &mut Stage<AppView>, name: &str) {
-        if name.starts_with("Stop") || name.starts_with("Cancel the ") {
+        let swaps = [
+            "Stop",
+            "Cancel the ",
+            "Run",
+            "Test again",
+            "Find emulators",
+            "Load more",
+        ];
+        if swaps.iter().any(|begins| name.starts_with(begins)) {
             stage.advance(std::time::Duration::from_millis(600));
         }
     }

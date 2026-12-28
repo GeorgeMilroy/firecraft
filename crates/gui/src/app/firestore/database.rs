@@ -136,6 +136,7 @@ impl AppView {
                 content = content.child(
                     div().flex().child(
                         Button::new("more-collections", tr!("Load more"))
+                            .begins()
                             .on_click(self.on(read(Reading::More(spot.clone(), Some(tab))), cx)),
                     ),
                 );
@@ -145,6 +146,7 @@ impl AppView {
             content = content.child(
                 div().flex().child(
                     Button::new("more-collections", tr!("List the collections"))
+                        .begins()
                         .icon(Icon::RefreshCw)
                         .on_click(self.on(read(Reading::List(spot.clone(), Some(tab))), cx)),
                 ),

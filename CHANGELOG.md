@@ -1090,7 +1090,8 @@ All notable changes to FireCraft are recorded here. The format follows
   which it is.
 - Two quick presses of Enter or a double click on **Run** no longer start a query and stop it at once.
   A button that stops something takes no press in its first 600 milliseconds: the same goes for a
-  connection test, the search for emulators and loading more.
+  connection test, the search for emulators and loading more. **Run** waits as long after **Stop** gave
+  way to it, so that a double press on either does not read again, and so does **Test again**.
 - A table brings its current cell into view when the keyboard comes to it. Where the details had
   opened over that cell, or the table was scrolled, the focus was on a cell that was not seen.
 - Escape in Find gives the focus to the documents when the field it was opened from is not shown any

@@ -15,7 +15,9 @@ use super::super::offers::{Does, Offer, meaning};
 use super::meant::Meant;
 use super::panes::{Held, Surface, Way};
 use super::tab::read;
+use crate::components::from_now;
 use crate::keys::{self, is_typing};
+use crate::theme::Theme;
 
 impl AppView {
     /// Does what `event` asks of what has the focus. Whether it was one of these keys.
@@ -130,10 +132,20 @@ impl AppView {
             return;
         };
         let checked = collection.builder.checked(edition);
-        match checked.refusal() {
-            Some(problem) => self.say_briefly(problem.message.clone(), window, cx),
-            None => self.perform(read(Reading::Run(tab)), window, cx),
+        if let Some(problem) = checked.refusal() {
+            self.say_briefly(problem.message.clone(), window, cx);
+            return;
         }
+        // The second of two quick presses reads nothing again, also where the first was answered
+        // in between. One that was changed is another query.
+        let settles = Theme::of(cx).dialog_settles;
+        let mut ran = self.ran.iter();
+        let ran_now = ran.any(|(of, ago)| *of == tab && ago(cx) < settles);
+        if ran_now && !collection.is_unrun(edition) {
+            return;
+        }
+        self.ran = Some((tab, from_now(cx)));
+        self.perform(read(Reading::Run(tab)), window, cx);
     }
 
     /// What is offered for the item of the navigator that has the focus, or else for what the tab

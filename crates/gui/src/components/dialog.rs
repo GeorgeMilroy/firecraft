@@ -19,7 +19,6 @@
 //! In the Compact class it is a sheet that covers the window (UX-041), its actions at the foot.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
@@ -32,7 +31,7 @@ use gpui::{
 use super::popup::{self, Opener};
 use super::scroll::ScrollArea;
 use super::tag::Tone;
-use super::{inner_ring, is_ringed, ring};
+use super::{Elapsed, from_now, inner_ring, is_ringed, ring};
 use crate::icons::Draw as _;
 use crate::keys::{FocusNext, FocusPrevious};
 use crate::semantics::{Describe as _, States};
@@ -45,19 +44,14 @@ use firecraft_ui_core::app::layout::LayoutClass;
 #[derive(Clone)]
 struct Since {
     /// How long ago it opened.
-    time: Rc<dyn Fn(&App) -> Duration>,
+    time: Elapsed,
     pointer: Point<Pixels>,
 }
 
 impl Since {
     fn now(window: &Window, cx: &App) -> Self {
-        let opened = cx.background_executor().now();
-        let time = move |cx: &App| {
-            let now = cx.background_executor().now();
-            now.saturating_duration_since(opened)
-        };
         Self {
-            time: Rc::new(time),
+            time: from_now(cx),
             pointer: window.mouse_position(),
         }
     }

@@ -361,6 +361,7 @@ impl AppView {
                 .on_click(self.on(read(Reading::Stop(tab)), cx))
         } else {
             let run = Button::new("run", tr!("Run"))
+                .begins()
                 .kind(Kind::Primary)
                 .height(Height::Compact);
             match checked.refusal() {

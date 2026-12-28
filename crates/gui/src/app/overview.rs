@@ -297,6 +297,7 @@ impl AppView {
         let running = self.front.overview.running(&view.id);
         let usable = connections::usable(view);
         let test = Button::new("test", tr!("Test again"))
+            .begins()
             .icon(Icon::RefreshCw)
             .height(Height::Compact)
             .on_click(self.on(Action::TestConnection(view.id.clone()), cx));

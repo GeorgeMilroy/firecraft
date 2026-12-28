@@ -8,7 +8,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use serde_json::json;
 
-use crate::firestore::{DEFAULT, browse, collection, stocked};
+use crate::firestore::{DEFAULT, browse, collection, menu_of, stocked};
 use crate::pictures::{first, furnished};
 use crate::querying::{building, queries};
 use crate::rig::Rig;
@@ -24,6 +24,7 @@ fn focused(stage: &mut Stage<AppView>) -> String {
 fn presses(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     for _ in 0..200 {
         if focused(stage) == name {
+            Rig::comes(stage, name);
             rig.press(stage, "enter");
             return;
         }
@@ -124,6 +125,7 @@ fn the_focus_goes_from_more_collections_to_their_end() {
     while focused(&mut stage) != "Load more" {
         stage.press("shift-tab");
     }
+    Rig::comes(&mut stage, "Load more");
     rig.press(&mut stage, "enter");
     assert_eq!(focused(&mut stage), "Stop");
 }
@@ -170,6 +172,7 @@ fn two_quick_presses_do_not_stop_what_the_first_began() {
                 presses(&rig, &mut stage, starts);
                 rig.press(&mut stage, "enter");
             } else {
+                Rig::comes(&mut stage, starts);
                 let at = stage.node("Button", starts);
                 stage.click(&at);
                 stage.click(&at);
@@ -217,4 +220,95 @@ fn a_double_click_on_load_more_loads_more() {
     rig.settle(&mut stage);
     assert_eq!(queries(&rig).checked_sub(before), Some(1));
     assert!(!says(&mut stage, "Stopped"));
+}
+
+/// The second press on Stop does not run the query again, nor does the second on Run when the query
+/// was answered in between. Each would be read again.
+#[test]
+fn two_quick_presses_read_once() {
+    covers!(UI: "UX-121");
+    for by_key in [true, false] {
+        for stops in [true, false] {
+            let rig = stocked();
+            let mut stage = building(&rig);
+            let at = stage.node("Button", "Run");
+            let press = |stage: &mut Stage<AppView>| {
+                if by_key {
+                    rig.press(stage, "enter");
+                } else {
+                    stage.click(&at);
+                    rig.settle(stage);
+                }
+            };
+            while by_key && focused(&mut stage) != "Run" {
+                stage.press("tab");
+            }
+            rig.network.forget_sent();
+            if stops {
+                rig.network.gate.hold();
+                press(&mut stage);
+                stage.advance(Duration::from_millis(600));
+                press(&mut stage);
+                assert!(!has(&mut stage, "Button", "Stop"));
+                rig.network.gate.release();
+            } else {
+                press(&mut stage);
+            }
+            let sent = queries(&rig);
+            stage.advance(Duration::from_millis(400));
+            press(&mut stage);
+            let which = format!("by key: {by_key}, stops: {stops}");
+            assert_eq!(queries(&rig), sent, "{which}");
+            stage.advance(Duration::from_millis(200));
+            press(&mut stage);
+            assert_eq!(queries(&rig), sent.saturating_add(1), "{which}, on purpose");
+        }
+    }
+}
+
+/// The same with the shortcut, which runs a query that was changed at once.
+#[test]
+fn the_shortcut_runs_the_same_query_once() {
+    covers!(UI: "UX-121", "UX-349");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    let limit = stage.node("TextInput", "Limit");
+    stage.click(&limit);
+    rig.network.forget_sent();
+    rig.press(&mut stage, "secondary-enter");
+    rig.press(&mut stage, "secondary-enter");
+    assert_eq!(queries(&rig), 1);
+    stage.press("secondary-a");
+    stage.enter("2");
+    rig.press(&mut stage, "secondary-enter");
+    assert_eq!(queries(&rig), 2);
+    stage.advance(Duration::from_millis(600));
+    rig.press(&mut stage, "secondary-enter");
+    assert_eq!(queries(&rig), 3);
+}
+
+/// Run of another tab is not the one that Stop gave way to.
+#[test]
+fn run_works_at_once_in_another_tab() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    menu_of(&rig, &mut stage, "TreeItem", "orders");
+    rig.click(&mut stage, "MenuItem", "Open in a new tab");
+    rig.click(&mut stage, "Tab", "orders");
+    if !has(&mut stage, "Button", "Run") {
+        rig.click(&mut stage, "Button", "Query");
+    }
+    rig.click(&mut stage, "Tab", "users");
+    rig.network.forget_sent();
+    rig.network.gate.hold();
+    let run = stage.node("Button", "Run");
+    stage.click(&run);
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Button", "Stop"));
+    rig.click(&mut stage, "Tab", "orders");
+    let run = stage.node("Button", "Run");
+    stage.click(&run);
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Button", "Stop"), "it runs as well");
 }

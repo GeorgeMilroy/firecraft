@@ -193,11 +193,6 @@ impl Rows for Items {
         cell_of(&shown, true).led_by(&name)
     }
 
-    /// Pointing at a line for its menu does not choose it.
-    fn gathers(&self) -> bool {
-        true
-    }
-
     fn refers(&self, row: usize, _: &str) -> bool {
         matches!(self.value(row), Some(Value::Reference(_)))
     }

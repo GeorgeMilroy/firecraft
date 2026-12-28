@@ -450,4 +450,31 @@ mod the_table_of_a_panel {
         assert!(of(&mut rig, tab).why_not_all_in(&group).is_some());
         assert!(of(&mut rig, tab).why_not_all_in(&other).is_none());
     }
+
+    #[test]
+    fn has_no_document_selected_any_more_that_was_deleted() {
+        covers!("FS-205", "FS-216");
+        let (mut rig, tab, spot) = orders();
+        select(&mut rig, tab, &spot, &[0, 1, 2], false);
+        let gone = vec![spot.below("o00"), spot.below("o01")];
+        let of_it = Some(spot.clone());
+        rig.write(WriteDeed::Delete(tab, gone, Among::Picked, 0, of_it));
+        rig.answer_sheet(Answer::Yes);
+        assert_eq!(table(&rig, tab, &spot).missing().len(), 2);
+        let selected: Vec<_> = table(&rig, tab, &spot).selected().iter().copied().collect();
+        assert_eq!(selected, [2]);
+        // Pointed at since, it is selected as it stands.
+        select(&mut rig, tab, &spot, &[0, 2], false);
+        let gone = vec![spot.below("o02")];
+        rig.write(WriteDeed::Delete(
+            tab,
+            gone,
+            Among::Picked,
+            0,
+            Some(spot.clone()),
+        ));
+        rig.answer_sheet(Answer::Yes);
+        let selected: Vec<_> = table(&rig, tab, &spot).selected().iter().copied().collect();
+        assert_eq!(selected, [0]);
+    }
 }

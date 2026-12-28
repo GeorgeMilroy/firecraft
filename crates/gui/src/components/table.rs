@@ -24,7 +24,7 @@ use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle,
     Focusable, HighlightStyle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, Size, Stateful,
-    StyledText, Window, canvas, container_query, div, point, px,
+    StyledText, Window, canvas, container_query, div, point, px, relative,
 };
 
 use super::choice::asks_for_menu;
@@ -37,6 +37,7 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::data_views::search::Found;
 use firecraft_ui_core::dates::number;
 use firecraft_ui_core::tokens::data::FIND_FRAMES;
+use firecraft_ui_core::tokens::shape::HALF;
 
 use crate::icons::{DataIcon, Draw as _, Icon, draw_glyph as glyph};
 use crate::keys;
@@ -69,6 +70,8 @@ pub enum Ink {
 #[derive(Clone, Debug, Default)]
 pub struct Cell {
     text: SharedString,
+    /// What stands before the text, in ink of its own.
+    lead: Option<SharedString>,
     spoken: Option<SharedString>,
     icon: Option<char>,
     manner: Manner,
@@ -140,22 +143,14 @@ impl Cell {
         }
     }
 
-    /// It with `name` before its text, in one line: the text keeps its ink, and both are read.
+    /// It with `name` before its text, in one line: the text keeps its ink and its edge, and both
+    /// are read. A name that is long leaves half of the line to the text.
     #[must_use]
     pub fn led_by(self, name: &str) -> Self {
-        let ink = match self.manner {
-            Manner::Data(value) => Some(Ink::Data(value)),
-            Manner::Quiet => Some(Ink::Quiet),
-            Manner::Plain | Manner::Strong => None,
-        };
-        let text = format!("{name}  {}", self.text);
-        let from = text.len().saturating_sub(self.text.len());
         let spoken = tr!("{name}: {value}", name = name, value = self.said().as_ref());
         Self {
-            inks: ink.map(|ink| (from..text.len(), ink)).into_iter().collect(),
-            text: text.into(),
+            lead: Some(inert(name)),
             spoken: Some(spoken.into()),
-            manner: Manner::Plain,
             is_number: false,
             ..self
         }
@@ -2481,6 +2476,10 @@ impl Draw<'_> {
                 cell.icon
                     .map(|icon| glyph(icon, theme.icon_xs, c.text_muted)),
             )
+            .children(cell.lead.clone().map(|lead| {
+                let lead = div().text_color(c.text).not_italic().truncate().child(lead);
+                lead.flex_none().max_w(relative(HALF)).pr(theme.space.xs)
+            }))
             .child(div().relative().min_w_0().truncate().child(text))
             .children(cell.mark.map(|mark| glyph(mark, theme.icon_xs, c.warning)))
             .map(|el| match (cell.tip.clone(), is_current) {
@@ -2907,7 +2906,7 @@ impl Render for Table {
                 },
                 spoken(&self.name),
                 States {
-                    multiselectable: true,
+                    multiselectable: !self.list,
                     ..self.usable.states()
                 },
             )

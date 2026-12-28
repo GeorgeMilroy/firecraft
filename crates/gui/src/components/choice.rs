@@ -213,15 +213,16 @@ impl Choice {
         Self::new(id, name, Shape::Radios, items, chosen)
     }
 
-    /// A segmented control, for two to five short alternatives.
+    /// A segmented control, for two to five short alternatives. None is chosen while something is
+    /// shown that is not among them.
     #[must_use]
     pub fn segments(
         id: impl Into<ElementId>,
         name: impl Into<SharedString>,
         items: Vec<Item>,
-        chosen: usize,
+        chosen: impl Into<Option<usize>>,
     ) -> Self {
-        Self::new(id, name, Shape::Segments, items, Some(chosen))
+        Self::new(id, name, Shape::Segments, items, chosen.into())
     }
 
     /// Draws segments as high as a compact field, for the rows of a dense form.

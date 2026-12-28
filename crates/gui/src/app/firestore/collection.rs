@@ -181,8 +181,7 @@ impl AppView {
             .collect();
         let chosen = DataView::ALL
             .iter()
-            .position(|view| *view == collection.looks.view)
-            .unwrap_or(0);
+            .position(|view| *view == collection.looks.view);
         let ways = Choice::segments("view-as", tr!("View as"), views, chosen).on_choose(
             cx.processor(move |this: &mut Self, at: usize, window, cx| {
                 if let (Some(view), Some(collection)) = (

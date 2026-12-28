@@ -129,7 +129,20 @@ impl Sheet {
             spot: &self.spot,
             this: &self.this,
         };
+        let is_there =
+            |shown: &Loaded, at: &usize| shown.rows.get(*at).is_some_and(|row| !row.is_deleted());
+        let mut there: Vec<usize> = Vec::new();
+        if changed {
+            let selected = self.selected.rows.iter().copied();
+            there = selected.filter(|at| is_there(&self.shown, at)).collect();
+        }
         self.shown.take_all(rows, changed, lens);
+        // One that was deleted since is not selected any more, as in the table of the tab.
+        there.retain(|at| !is_there(&self.shown, at));
+        if !there.is_empty() {
+            let selected = Arc::make_mut(&mut self.selected.rows);
+            selected.retain(|at| !there.contains(at));
+        }
         self.name_columns();
         self.moved(changed);
     }

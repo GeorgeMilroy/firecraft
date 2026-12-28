@@ -333,7 +333,19 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.can_find() {
-            return false;
+            let tab = self.front.firestore_tab().map(|(tab, _)| tab);
+            let way = tab.and_then(|tab| self.current_way(tab));
+            if !matches!(way, Some(Way::Panel(_))) || !keys::is(shortcuts::FIND, event) {
+                return false;
+            }
+            if !event.is_held {
+                self.front.firestore.tell(tr!(
+                    "Find is not there in the panels. Each has a filter for the names in it, and \
+                     the other views have Find."
+                ));
+                self.settle(window, cx);
+            }
+            return true;
         }
         if keys::is(shortcuts::FIND, event) {
             if !event.is_held {

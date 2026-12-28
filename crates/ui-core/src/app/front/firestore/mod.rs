@@ -1956,6 +1956,11 @@ impl Firestore {
         self.writing = writing;
     }
 
+    /// Tells the user why what was asked for is not done.
+    pub fn tell(&mut self, text: String) {
+        self.writing.say(Status::Warning, text);
+    }
+
     /// Says why nothing is done with everything that `tab` shows, when not everything could be read
     /// (SEC-061). Whether that is so.
     pub fn refuses_all(&mut self, tab: TabId) -> bool {

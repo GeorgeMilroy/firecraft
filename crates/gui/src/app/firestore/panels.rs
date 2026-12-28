@@ -38,6 +38,7 @@ use super::panel_rows::{Items, name_of};
 use super::panes::{Held, Pane, Seen, Surface, Way, table_columns};
 use super::show::{Documents, NAME, VALUE, capital, documents_words, unread_words};
 use super::tab::read;
+use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::field::{self, Breaks, TextField};
 use crate::components::scroll::ScrollArea;
@@ -63,6 +64,7 @@ struct Level {
     filter: Entity<TextField>,
     /// The whole of it, which has the focus while it has no lines.
     area: FocusHandle,
+    load: FocusHandle,
     edge: FocusHandle,
     _events: [Subscription; 2],
 }
@@ -110,7 +112,8 @@ impl Panels {
 
 /// How many lines a panel has, with how many of them its filter lets through (FS-053).
 fn counted(panel: &Panel) -> String {
-    let more = panel.ending == Some(Tail::More);
+    // Also while a page is read, waited for or refused: until the last came, more may exist.
+    let more = panel.ending.is_some();
     if !panel.filter.is_empty() {
         return tr!(
             "{passing} of {loaded} loaded",
@@ -163,11 +166,42 @@ const fn icon(of: &PanelOf) -> Icon {
     }
 }
 
+/// Whether a panel has a field that filters it.
+const fn is_filtered(panel: &Panel) -> bool {
+    !matches!(panel.of, PanelOf::Absent) && (panel.loaded > 0 || !panel.filter.is_empty())
+}
+
+/// What the button that reads more of a panel says, if it has one. It stays while it cannot be
+/// pressed: whoever pressed it keeps the focus.
+fn load_words(panel: &Panel) -> Option<String> {
+    match &panel.ending {
+        _ if matches!(panel.of, PanelOf::Absent) => None,
+        Some(Tail::More) => Some(tr!("Load more")),
+        Some(Tail::Failed(_)) => Some(tr!("Try again")),
+        Some(Tail::Loading) if panel.loaded > 0 && matches!(panel.of, PanelOf::Documents(_)) => {
+            Some(tr!("Load more"))
+        }
+        Some(Tail::Loading) => Some(tr!("Load")),
+        None => (!panel.read).then(|| tr!("Load")),
+    }
+}
+
+/// What of a panel has the focus, of what is not always drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The panel itself, for want of anything in it.
+    Area,
+    Lines,
+    Filter,
+    Load,
+}
+
 impl AppView {
     // ----- what is kept -------------------------------------------------------------------------
 
     /// Brings the panels in line with the state. A panel of another place than before begins anew,
-    /// and when it had the focus, that goes to the panel in use.
+    /// and when it had the focus, that goes to the panel in use. Where the part that had it is not
+    /// drawn any more, the focus stays in the panel.
     pub(super) fn sync_panels(
         &mut self,
         tab: TabId,
@@ -185,6 +219,7 @@ impl AppView {
         let ShownPanels { panels, focused } = collection.shown_panels();
         let had = |it: &Level| it.area.contains_focused(window, cx);
         let had = pane.panels.levels.iter().position(had);
+        let part = had.and_then(|had| Self::focused_part(pane, had, window, cx));
         let count = panels.len();
         let mut kept = pane.panels.levels.len();
         let mut name = pane.spot.id().to_owned();
@@ -237,12 +272,46 @@ impl AppView {
         if moved {
             pane.panels.reveal(focused, Theme::of(cx).scale);
         }
-        if had.is_some_and(|had| had >= kept)
-            && let Some(focus) = Self::panel_focus(pane, focused, cx)
-        {
+        let to = had.and_then(|had| {
+            if had >= kept {
+                return Some(focused);
+            }
+            let panel = &pane.panels.levels.get(had)?.items.panel;
+            let is_there = match part? {
+                Part::Area => panel.items.is_empty(),
+                // It may be another table than before.
+                Part::Lines => !panel.items.is_empty() && Self::is_in_lines(pane, had, window, cx),
+                Part::Filter => is_filtered(panel),
+                Part::Load => load_words(panel).is_some(),
+            };
+            (!is_there).then_some(had)
+        });
+        if let Some(focus) = to.and_then(|to| Self::panel_focus(pane, to, cx)) {
             window.focus(&focus, cx);
         }
         Some(())
+    }
+
+    /// What of the panel at `level` has the focus.
+    fn focused_part(pane: &Pane, level: usize, window: &Window, cx: &App) -> Option<Part> {
+        let there = pane.panels.levels.get(level)?;
+        let has = |focus: &FocusHandle| focus.contains_focused(window, cx);
+        if there.area.is_focused(window) {
+            Some(Part::Area)
+        } else if has(&there.filter.focus_handle(cx)) {
+            Some(Part::Filter)
+        } else if there.load.is_focused(window) {
+            Some(Part::Load)
+        } else {
+            Self::is_in_lines(pane, level, window, cx).then_some(Part::Lines)
+        }
+    }
+
+    fn is_in_lines(pane: &Pane, level: usize, window: &Window, cx: &App) -> bool {
+        let Some(Surface::Grid(table)) = pane.surface(Way::Panel(level)) else {
+            return false;
+        };
+        table.focus_handle(cx).contains_focused(window, cx)
     }
 
     /// Lets go of the panels from `level` on.
@@ -287,6 +356,7 @@ impl AppView {
             items,
             filter,
             area,
+            load: cx.focus_handle().tab_stop(true),
             edge: cx.focus_handle().tab_stop(true),
             _events: [changed, entered],
         }
@@ -624,7 +694,12 @@ impl AppView {
                         this.choose_line(tab, (level, row), false, window, cx);
                     }
                 }
-                _ => {}
+                Some(_) => {}
+                None => {
+                    let gone = tr!("It is not among what is loaded any more.");
+                    this.front.firestore.tell(gone);
+                    this.settle(window, cx);
+                }
             }
         });
         Some(deed.into())
@@ -770,7 +845,6 @@ impl AppView {
             all = number(all),
             name = name.as_str()
         );
-        let is_absent = matches!(panel.of, PanelOf::Absent);
         let surface = pane.surface(Way::Panel(level));
         let lines = match surface {
             Some(Surface::Grid(table)) if !panel.items.is_empty() => {
@@ -778,7 +852,7 @@ impl AppView {
             }
             _ => None,
         };
-        let filter = (!is_absent && (panel.loaded > 0 || !panel.filter.is_empty())).then(|| {
+        let filter = is_filtered(panel).then(|| {
             div()
                 .flex_none()
                 .w_full()
@@ -815,7 +889,7 @@ impl AppView {
             .children(self.panel_head(tab, pane, level, (in_use, alone), theme, cx))
             .children(filter)
             .child(div().flex_1().min_h_0().w_full().child(body))
-            .child(self.panel_foot(tab, level, panel, &name, theme, cx));
+            .child(self.panel_foot(tab, level, (panel, &there.load), &name, theme, cx));
         Some(drawn)
     }
 
@@ -879,7 +953,7 @@ impl AppView {
         &self,
         tab: TabId,
         level: usize,
-        panel: &Panel,
+        (panel, focus): (&Panel, &FocusHandle),
         name: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -907,26 +981,26 @@ impl AppView {
             .then(|| tr!(one: "{count} selected", other: "{count} selected", count = selected));
         let unread = (panel.unread > 0).then(|| unread_words(panel.unread));
         let has_groups = matches!(panel.of, PanelOf::Document { .. });
-        let (said, load) = match &panel.ending {
-            Some(Tail::Loading) if panel.waits => (Some(tr!("Waits for your answer")), None),
-            Some(Tail::Loading) => (None, None),
-            Some(Tail::More) => (None, Some(tr!("Load more"))),
-            Some(Tail::Failed(why)) => (Some(capital(why)), Some(tr!("Try again"))),
-            None if panel.read => (None, None),
-            None if has_groups => (
-                Some(tr!("Its collections are not loaded.")),
-                Some(tr!("Load")),
-            ),
-            None => (None, Some(tr!("Load"))),
+        let waits = panel.waits.then(|| tr!("Waits for your answer"));
+        let said = match &panel.ending {
+            Some(Tail::Loading) => waits.clone(),
+            Some(Tail::Failed(why)) => Some(tr!("{why}.", why = capital(why))),
+            None if !panel.read && has_groups => Some(tr!("Its collections are not loaded.")),
+            Some(Tail::More) | None => None,
         };
-        let load = load.map(|label| {
+        let busy = is_busy(panel);
+        let load = load_words(panel).map(|label| {
             let about = tr!("{action}: {name}", action = label.as_str(), name = name);
-            Button::new(("panel-load", level), about)
+            let button = Button::new(("panel-load", level), about)
                 .shown(label)
                 .height(Height::Compact)
-                .on_click(self.on(read(Reading::Panel(tab, level)), cx))
+                .focus(focus.clone());
+            match waits {
+                Some(waits) => button.disabled(waits),
+                None if busy => button.usable(Use::Busy),
+                None => button.on_click(self.on(read(Reading::Panel(tab, level)), cx)),
+            }
         });
-        let busy = is_busy(panel);
         foot.children(count.map(|said| {
             told(
                 ("panel-count", level),

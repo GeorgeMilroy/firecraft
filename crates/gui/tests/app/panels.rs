@@ -402,3 +402,148 @@ fn a_panel_counts_the_documents_that_cannot_be_read() {
         assert!(!says(&mut stage, held), "{held}");
     }
 }
+
+/// The role and the name of what has the focus.
+fn focused(stage: &mut Stage<AppView>) -> (String, String) {
+    let tree = stage.tree();
+    let owner = tree.focus_owner().expect("something has the focus");
+    (owner.role.to_string(), owner.name.clone())
+}
+
+fn button(name: &str) -> (String, String) {
+    ("Button".to_owned(), name.to_owned())
+}
+
+#[test]
+fn what_asks_for_more_keeps_the_focus_until_all_is_there() {
+    covers!(UI: "UX-120", "UX-160");
+    let rig = deep();
+    let mut stage = panels(&rig, first());
+    choose(&rig, &mut stage, "ada");
+    choose(&rig, &mut stage, "orders");
+    assert_says(&mut stage, "10 documents loaded, more may exist");
+    // Refused, it is the same button that tries again.
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Refuses);
+    rig.click(&mut stage, "Button", "Load more: orders");
+    assert_eq!(focused(&mut stage), button("Try again: orders"));
+    assert_says(&mut stage, "10 documents loaded, more may exist");
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Answers);
+    rig.network.gate.hold();
+    rig.press(&mut stage, "enter");
+    assert_eq!(focused(&mut stage), button("Load more: orders"));
+    assert_says(&mut stage, "Loading…");
+    assert_says(&mut stage, "10 documents loaded, more may exist");
+    // It is pressed once.
+    let before = sent(&rig);
+    rig.press(&mut stage, "enter");
+    assert_eq!(sent(&rig), before);
+    drawn(&rig, &mut stage, "panels-more");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    // Then there is nothing to press, and the keys go on in the lines.
+    assert!(!has(&mut stage, "Button", "Load more: orders"));
+    assert_eq!(in_use(&mut stage), "orders");
+    assert_says(&mut stage, "12 documents");
+    assert!(!says(&mut stage, "more may exist"));
+    rig.press(&mut stage, "secondary-end");
+    let active = stage.tree().focused().unwrap().name.clone();
+    assert_eq!(active, "o-12");
+}
+
+#[test]
+fn a_panel_keeps_the_focus_when_its_lines_go() {
+    covers!(UI: "UX-120");
+    let rig = deep();
+    for from in ["o-02", "Filter orders"] {
+        let mut stage = panels(&rig, first());
+        choose(&rig, &mut stage, "ada");
+        choose(&rig, &mut stage, "orders");
+        let role = if from == "o-02" {
+            "GridCell"
+        } else {
+            "SearchInput"
+        };
+        let part = stage.tree().starting(role, from).clone();
+        stage.click(&part);
+        rig.settle(&mut stage);
+        assert_eq!(in_use(&mut stage), "orders");
+        rig.press(&mut stage, "secondary-r");
+        assert_eq!(heads(&mut stage)[2], "orders");
+        assert!(!has(&mut stage, "GridCell", "o-02"));
+        assert_eq!(in_use(&mut stage), "orders", "{from}");
+        // The lines have it as soon as they are there.
+        rig.click(&mut stage, "Button", "Load: orders");
+        assert_eq!(focused(&mut stage), button("Load more: orders"));
+        rig.press(&mut stage, "enter");
+        assert_eq!(focused(&mut stage).1, "Items of orders");
+    }
+}
+
+#[test]
+fn no_other_view_is_said_to_be_shown() {
+    covers!(UI: "UX-160");
+    let rig = deep();
+    let mut stage = panels(&rig, first());
+    let ways = ["Table", "Tree", "JSON"];
+    let on = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        ways.map(|name| tree.get("RadioButton", name).toggled.as_deref() == Some("True"))
+    };
+    assert_eq!(on(&mut stage), [false; 3]);
+    rig.click(&mut stage, "RadioButton", "Table");
+    assert_eq!(on(&mut stage), [true, false, false]);
+}
+
+#[test]
+fn a_list_is_one_to_choose_from_and_says_that_it_has_no_find() {
+    covers!(UI: "UX-120", "UX-160");
+    let rig = deep();
+    let mut stage = panels(&rig, first());
+    let list = stage.node("Grid", "Items of users");
+    assert!(!list.multiselectable);
+    choose(&rig, &mut stage, "ada");
+    rig.press(&mut stage, "secondary-f");
+    assert_says(&mut stage, "Find is not there in the panels.");
+    assert!(!has(&mut stage, "SearchInput", "Find in what is loaded"));
+}
+
+#[test]
+fn a_line_that_went_while_its_menu_was_open_is_said_to_be_gone() {
+    covers!(UI: "UX-160");
+    let rig = deep();
+    let mut stage = panels(&rig, first());
+    rig.network.gate.hold();
+    rig.press(&mut stage, "secondary-r");
+    menu_of(&rig, &mut stage, "GridCell", "dana");
+    rig.network
+        .firestore(|firestore| firestore.remove(DEFAULT, "users/dana"));
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Show in the next panel");
+    assert_says(&mut stage, "It is not among what is loaded any more.");
+    assert_eq!(heads(&mut stage), ["users"]);
+}
+
+#[test]
+fn a_long_name_leaves_room_for_the_value() {
+    covers!(UI: "UX-102", "UX-180");
+    let rig = deep();
+    let name = "the_name_of_a_field_that_is_longer_than_the_panel_is_wide";
+    rig.network.firestore(|firestore| {
+        let fields = json!({
+            name: {"stringValue": "there"}, "null": {"nullValue": null},
+            "empty": {"stringValue": ""}, "n": {"integerValue": "7"},
+        });
+        firestore.put(DEFAULT, "users/ada", fields);
+    });
+    let mut stage = panels(&rig, first());
+    choose(&rig, &mut stage, "ada");
+    assert!(has(
+        &mut stage,
+        "GridCell",
+        &format!("{name}: there, String")
+    ));
+    drawn(&rig, &mut stage, "panels-names");
+}

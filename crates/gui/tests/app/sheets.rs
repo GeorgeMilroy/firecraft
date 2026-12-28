@@ -357,3 +357,24 @@ fn what_is_loaded_in_a_panel_is_what_a_field_is_changed_in() {
     rig.settle(&mut stage);
     assert!(says(&mut stage, loaded));
 }
+
+#[test]
+fn a_table_in_place_of_a_list_keeps_the_focus_in_the_rows() {
+    covers!(UI: "UX-120");
+    let rig = deep();
+    let mut stage = panels(&rig, wide());
+    choose(&rig, &mut stage, "ada");
+    choose(&rig, &mut stage, "orders");
+    choose(&rig, &mut stage, "o-02");
+    stage.change(|view, window, cx| view.show_as_table(2, window, cx));
+    rig.settle(&mut stage);
+    let tree = stage.tree();
+    let table = tree.get("Grid", "Documents of users/ada/orders");
+    let owner = tree.focus_owner().expect("something has the focus");
+    assert!(
+        owner.id == table.id || tree.is_inside(owner, table),
+        "{owner:?}"
+    );
+    rig.press(&mut stage, "secondary-a");
+    assert_says(&mut stage, "10 selected");
+}

@@ -8,6 +8,7 @@ use gpui::{
     Context, Entity, EntityInputHandler as _, Modifiers, MouseButton, Subscription, Window, div,
 };
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 pub struct Form {
     field: Entity<TextField>,
@@ -48,6 +49,43 @@ fn form_of(breaks: Breaks, setup: Setup, make: impl FnOnce(TextField) -> TextFie
     });
     stage.press("tab");
     stage
+}
+
+/// Where the caret goes is found, and the rows in view are drawn, without a look at the whole
+/// text. Nobody listens to the window, since the whole text is handed over with each frame then.
+#[test]
+fn frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one() {
+    covers!(UI: "UX-112", "UX-216");
+    let [mut short, mut long] = [1_000, 200_000].map(|lines| {
+        let setup = Setup::new(320.0, 400.0).unheard();
+        let mut stage = form_of(Breaks::Kept, setup, |field| {
+            field
+                .code(None, 100_000_000)
+                .text("    true,\n".repeat(lines))
+        });
+        stage.press("ctrl-end");
+        let heard = stage.change(|_, window, _| window.is_a11y_active());
+        assert!(!heard, "the text is told to nobody");
+        stage
+    });
+    for key in ["left", "up"] {
+        // The quickest of many, by turns: what else the machine does only adds to them.
+        let mut least = [Duration::MAX; 2];
+        for _ in 0..27 {
+            for (stage, least) in [&mut short, &mut long].into_iter().zip(&mut least) {
+                let before = caret(stage);
+                let start = Instant::now();
+                stage.hold(key);
+                *least = start.elapsed().min(*least);
+                assert!(caret(stage) < before, "{key} moves the caret");
+            }
+        }
+        let [short, long] = least;
+        assert!(
+            long < short.saturating_mul(2),
+            "{key} takes {long:?} in 200,000 lines, {short:?} in 1,000"
+        );
+    }
 }
 
 /// Three emoji that are joined to one letter.

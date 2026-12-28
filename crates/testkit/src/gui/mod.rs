@@ -63,6 +63,8 @@ pub struct Setup {
     /// Whether the keyboard is a Mac's, with Cmd for Ctrl. Off on every machine unless a test is
     /// about it, so that a picture names the same keys everywhere.
     pub mac: bool,
+    /// Whether assistive technology listens to the window. See [`Setup::unheard`].
+    pub heard: bool,
 }
 
 impl Setup {
@@ -79,6 +81,7 @@ impl Setup {
             still: true,
             scale: 1.0,
             mac: false,
+            heard: true,
         }
     }
 
@@ -111,6 +114,18 @@ impl Setup {
             scale: self.zoom,
             pointer: self.pointer,
             ..Appearance::default()
+        }
+    }
+
+    /// Without assistive technology. It is there to measure what a view costs by itself, since a
+    /// view that is heard hands all it says over with each frame. There is no
+    /// accessibility tree then, and [`Stage::tree`] fails: a test of what a view says or does is
+    /// never mounted like this.
+    #[must_use]
+    pub fn unheard(self) -> Self {
+        Self {
+            heard: false,
+            ..self
         }
     }
 
@@ -193,7 +208,9 @@ impl Setup {
         // The window that a user works in. In another one the toolkit tells nobody that the focus
         // came or went.
         stage.cx.update(|window, _| window.activate_window());
-        stage.cx.simulate_accessibility_activation();
+        if self.heard {
+            stage.cx.simulate_accessibility_activation();
+        }
         stage.settle();
         stage
     }

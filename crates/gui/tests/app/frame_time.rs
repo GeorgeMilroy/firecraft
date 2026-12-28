@@ -355,12 +355,14 @@ fn frame_time_of_json_in_one_long_line_grows_no_faster_than_the_line() {
     );
 }
 
-/// Where the caret goes is found without a look at the whole text.
+/// Assistive technology listens here, as in every test of the app, and is handed the whole text
+/// with each frame: four times the text may take four times the time, and no more. That the caret
+/// by itself takes the same time in both is held by the test of the field alone.
 #[test]
-fn frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one() {
-    covers!(UI: "UX-216");
+fn frame_time_of_a_caret_in_a_text_that_is_told_grows_no_faster_than_the_text() {
+    covers!(UI: "UX-112", "UX-216");
     let rigs = [stocked(), stocked()];
-    let [short, long] = [(&rigs[0], 1_000), (&rigs[1], 200_000)].map(|(rig, count)| {
+    let [short, long] = [(&rigs[0], 50_000), (&rigs[1], 200_000)].map(|(rig, count)| {
         let mut stage = with_flags(rig, count);
         stage.press("ctrl-end");
         stage
@@ -370,9 +372,9 @@ fn frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one() {
         60,
         [&|stage| stage.hold("left"), &|stage| stage.hold("up")],
     );
-    println!("a move of the caret: {long:?} in 200,000 lines, {short:?} in 1,000");
+    println!("a move of the caret: {long:?} in 200,000 lines, {short:?} in 50,000");
     assert!(
-        long < short * 2,
-        "a move takes {long:?} in 200,000 lines, {short:?} in 1,000"
+        long < short * 4,
+        "a move takes {long:?} in 200,000 lines, {short:?} in 50,000"
     );
 }

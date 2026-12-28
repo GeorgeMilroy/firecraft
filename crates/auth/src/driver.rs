@@ -195,7 +195,8 @@ impl<C> std::fmt::Debug for TokenDriver<C> {
 }
 
 impl<C: Clone + Eq + Hash> State<C> {
-    /// Whether what last spoke of `connection`'s credential began after `began` and found it good.
+    /// Whether what last spoke of `connection`'s credential found it good and is later than
+    /// `began`: it began after that ticket was given, whichever of the two ended first.
     fn good_since(&self, connection: &C, began: Ticket) -> bool {
         let heard = self.heard.get(connection);
         heard.is_some_and(|heard| heard.began > began && heard.refused.is_none())

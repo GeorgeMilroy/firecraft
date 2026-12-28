@@ -411,8 +411,9 @@ impl TokenSlot {
     /// (CON-051). It enters the state machine as a rejection does: the pause after a failed
     /// renewal ends, "needs attention" holds no request back, and a renewal starts unless one is
     /// running. The connection still needs attention until a renewal succeeds: only that shows that
-    /// the refusal has ended, and a renewal that got no answer says nothing of it (CON-053). The token held is kept and used meanwhile. `gcloud` still runs at most once a
-    /// minute (CON-050): within that minute the answer is to ask again at the time given.
+    /// the refusal has ended, and a renewal that got no answer says nothing of it (CON-053). The
+    /// token held is kept and used meanwhile. `gcloud` still runs at most once a minute (CON-050):
+    /// within that minute the answer is to ask again at the time given.
     pub fn renewal_requested(&mut self, now: MonotonicTime) -> Decision {
         self.last_failure = None;
         self.last_failed_at = None;

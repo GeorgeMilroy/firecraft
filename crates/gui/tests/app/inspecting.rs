@@ -7,6 +7,7 @@ use firecraft_ports::fakes::FakeFileSink;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use firecraft_testkit::gui::tree::Node;
+use firecraft_ui_core::data_views::list::touched;
 use serde_json::json;
 
 use crate::editing::{beside, part, select, types};
@@ -275,6 +276,44 @@ fn a_document_close_to_its_limit_says_so_beside_the_table_and_where_it_is_edited
     rig.adapt(&mut stage, window(1_280.0, 900.0));
     rig.click(&mut stage, "Button", "Edit");
     assert_says(&mut stage, close);
+}
+
+/// The size of a document takes a look at every value. It is worked out once for each version, and
+/// neither the fields nor the metadata do so with every frame.
+#[test]
+fn the_size_of_a_document_is_worked_out_once_for_each_version() {
+    covers!(UI: "FS-028", "FS-029");
+    let put = |rig: &Rig, size: usize| {
+        rig.network.firestore(|firestore| {
+            let text = "x".repeat(size);
+            firestore.put(DEFAULT, "users/ada", json!({"text": {"stringValue": text}}));
+        });
+    };
+    let close = "close to the 1,048,576 that a document of this database may have";
+    let reads = |size: usize| {
+        let rig = stocked();
+        put(&rig, size);
+        let mut stage = rig.mount(window(1_280.0, 900.0));
+        collection(&rig, &mut stage, "users");
+        select(&rig, &mut stage, "ada");
+        rig.press(&mut stage, "enter");
+        let in_a_frame = |stage: &mut Stage<AppView>| {
+            stage.settle();
+            let before = touched();
+            stage.settle();
+            touched().saturating_sub(before)
+        };
+        let fields = in_a_frame(&mut stage);
+        rig.click(&mut stage, "RadioButton", "Metadata");
+        let metadata = in_a_frame(&mut stage);
+        assert!(!says(&mut stage, close));
+        // Another version has another size.
+        put(&rig, 950_000);
+        rig.click(&mut stage, "Button", "Refresh");
+        assert_says(&mut stage, close);
+        [fields, metadata]
+    };
+    assert_eq!(reads(40_000), reads(1_000));
 }
 
 #[test]

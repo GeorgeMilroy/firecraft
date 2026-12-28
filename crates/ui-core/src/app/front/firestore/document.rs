@@ -1,6 +1,7 @@
 //! The tab of one document: its fields, when it was created and changed, and whether it is there
 //! (FS-007, FS-027, FS-028).
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use firecraft_engine::commands::firestore::{GetDocument, GetOutput, GetParams};
@@ -16,6 +17,7 @@ use super::spot::Spot;
 use super::versions::Version;
 use super::words::Sought;
 use crate::data_views::json_state::JsonViewState;
+use crate::data_views::list::touch;
 use crate::data_views::rows::DataRow;
 use crate::data_views::tree_nodes::NodePath;
 use crate::tokens::data::NEAR_LIMIT;
@@ -75,6 +77,8 @@ pub struct Document {
     revision: u64,
     /// Counts how often it was read.
     loads: u64,
+    /// Its size, with the revision and the edition that this is of.
+    size: Cell<Option<(u64, Edition, Option<Size>)>>,
 }
 
 /// Whether it is there, never what it holds (SEC-091).
@@ -103,12 +107,15 @@ impl Size {
     }
 }
 
-/// The size of the document of `row` at `spot` in a database of `edition`.
+/// The size of the document of `row` at `spot` in a database of `edition`. It takes a look at every
+/// value: [`Document::size`] is there for what is drawn.
 #[must_use]
 pub fn size_of(spot: &Spot, row: &DataRow, edition: Edition) -> Option<Size> {
     let path = DocumentPath::from_text(spot.path()?)?;
+    let bytes = document_size(&path, &row.fields);
+    touch(usize::try_from(bytes).unwrap_or(usize::MAX));
     Some(Size {
-        bytes: document_size(&path, &row.fields),
+        bytes,
         limit: edition.max_document_bytes(),
     })
 }
@@ -140,6 +147,7 @@ impl Document {
             refreshed: false,
             revision: 0,
             loads: 0,
+            size: Cell::new(None),
         }
     }
 
@@ -329,6 +337,21 @@ impl Document {
             Some(Found::Document(row)) => Some(row),
             _ => None,
         }
+    }
+
+    /// The size of the document as it is shown, in a database of `edition`: worked out once for
+    /// each revision, and not with every frame.
+    #[must_use]
+    pub fn size(&self, edition: Edition) -> Option<Size> {
+        let of = (self.revision, edition);
+        if let Some((revision, edition, size)) = self.size.get()
+            && (revision, edition) == of
+        {
+            return size;
+        }
+        let size = self.row().and_then(|row| size_of(&self.spot, row, edition));
+        self.size.set(Some((of.0, of.1, size)));
+        size
     }
 
     #[must_use]

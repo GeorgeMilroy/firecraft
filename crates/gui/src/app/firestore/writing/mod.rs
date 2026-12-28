@@ -726,7 +726,14 @@ impl AppView {
             }
         });
         let size = verdict.size.filter(|size| size.warn);
-        let size = size.map(|size| near_words(size.size, size.limit));
+        let size = size.map(|size| {
+            let said = near_words(size.size, size.limit);
+            if edit.is_stale() {
+                tr!("Before what was typed last: {said}", said = said)
+            } else {
+                said
+            }
+        });
         let bar = strip("edit-bar", theme)
             .semantics(Role::Toolbar, title.clone(), States::default())
             .border_b(theme.hairline)

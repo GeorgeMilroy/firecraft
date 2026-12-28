@@ -3,7 +3,7 @@
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::document::{Document, Found, Section, Size, size_of};
+use firecraft_ui_core::app::front::firestore::document::{Document, Found, Section, Size};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
@@ -225,7 +225,7 @@ impl AppView {
 
     /// The warning of a document close to the size its edition allows (FS-029).
     fn near_limit(&self, spot: &Spot, document: &Document, theme: &Theme) -> Option<AnyElement> {
-        let size = size_of(spot, document.row()?, self.front.firestore.edition(spot))?;
+        let size = document.size(self.front.firestore.edition(spot))?;
         near_said(&size).map(|said| {
             div()
                 .flex_none()
@@ -288,7 +288,7 @@ impl AppView {
             return div().into_any_element();
         };
         let show = self.showing(document.this());
-        let size = size_of(spot, row, self.front.firestore.edition(spot));
+        let size = document.size(self.front.firestore.edition(spot));
         let rows = facts_of(spot, row, size.as_ref(), false, &show);
         let stacked = self.drawn_class() == LayoutClass::Compact;
         middle(

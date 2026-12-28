@@ -348,7 +348,11 @@ fn is_invalid(stage: &mut Stage<AppView>) -> bool {
 /// The document of `count` booleans in its editor, with the caret behind the first brace.
 pub fn with_flags(rig: &Rig, count: usize) -> Stage<AppView> {
     let flags = vec![json!({"booleanValue": true}); count];
-    let fields = json!({"flags": {"arrayValue": {"values": flags}}});
+    with_fields(rig, json!({"flags": {"arrayValue": {"values": flags}}}))
+}
+
+/// The same of a document of these `fields`.
+fn with_fields(rig: &Rig, fields: serde_json::Value) -> Stage<AppView> {
     rig.network
         .firestore(|firestore| firestore.put(DEFAULT, "users/ada", fields));
     let mut stage = typing(rig);
@@ -499,6 +503,26 @@ fn a_large_text_is_judged_after_a_pause_and_a_small_one_with_every_key() {
         stage.enter("#");
         assert_eq!(is_invalid(&mut stage), at_once, "{size}");
     }
+}
+
+/// The size that a warning names is that of the text that was judged last. While another one waits
+/// to be judged, it says so.
+#[test]
+fn the_size_of_a_text_that_was_typed_since_is_said_to_be_from_before() {
+    covers!(UI: "FS-029", "UX-112");
+    let rig = stocked();
+    let text = "x".repeat(950_000);
+    let mut stage = with_fields(&rig, json!({"text": {"stringValue": text}}));
+    let before = "Before what was typed last: The document has about";
+    let close = "close to the 1,048,576 that a document of this database may have";
+    assert_says(&mut stage, close);
+    assert!(!says(&mut stage, before));
+    stage.enter("\"a\": 1,");
+    assert_says(&mut stage, before);
+    assert_says(&mut stage, close);
+    stage.advance(CHECK_PAUSE);
+    assert_says(&mut stage, close);
+    assert!(!says(&mut stage, before));
 }
 
 /// The caret stays in view wherever a key takes it, in a window that is 1,600 points high.

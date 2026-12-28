@@ -46,7 +46,7 @@ use super::words;
 use crate::app::connections::{self, Connections, Lock};
 use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Workspace};
-use crate::data_views::diff::{ChangeKind, RecordDiff, diff_fields};
+use crate::data_views::diff::{Counts, RecordDiff, diff_fields};
 use crate::status::{Environment, Status};
 use crate::tokens::data::{COMPARED_DOCUMENTS, KEPT_CHANGES, READ_AGAIN_AT_A_TIME};
 use crate::wire;
@@ -4247,20 +4247,15 @@ fn why(change: &Change, error: &Error, fields: &[String]) -> ErrorReport {
 /// How many values `diff` adds, changes and removes, in words.
 #[must_use]
 pub fn in_numbers(diff: &RecordDiff) -> String {
-    let count = |kind: ChangeKind| diff.changes.iter().filter(|it| it.kind == kind).count();
+    let Counts {
+        added,
+        changed,
+        removed,
+    } = diff.changes.counts();
     let parts = [
-        (
-            count(ChangeKind::Added),
-            tr!("{number} added", number = count(ChangeKind::Added)),
-        ),
-        (
-            count(ChangeKind::Changed),
-            tr!("{number} changed", number = count(ChangeKind::Changed)),
-        ),
-        (
-            count(ChangeKind::Removed),
-            tr!("{number} removed", number = count(ChangeKind::Removed)),
-        ),
+        (added, tr!("{number} added", number = added)),
+        (changed, tr!("{number} changed", number = changed)),
+        (removed, tr!("{number} removed", number = removed)),
     ];
     let parts: Vec<String> = parts
         .into_iter()

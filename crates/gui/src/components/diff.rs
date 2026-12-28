@@ -135,9 +135,9 @@ impl Differences {
 
     /// Compares the values of the differences that are drawn.
     fn compare(&mut self) {
-        let changes = self.state.record().map(|diff| diff.changes.as_slice());
-        let drawn = changes.unwrap_or_default().iter().take(self.drawn);
-        let new = drawn.skip(self.compared.len()).map(|change| {
+        let changes = self.state.record().map(|diff| &diff.changes);
+        let new = changes.map(|changes| changes.between(self.compared.len(), self.drawn));
+        let new = new.into_iter().flatten().map(|change| {
             Compared::new(&[change.before.as_ref(), change.after.as_ref()], &self.this)
         });
         let new: Vec<Compared> = new.collect();
@@ -409,11 +409,11 @@ impl Render for Differences {
         };
         let by_line = self.by_line && self.lines.is_some();
         let range = if by_line { 0..0 } else { self.range() };
-        let changes = self.state.record().map(|diff| diff.changes.as_slice());
+        let changes = self.state.record().map(|diff| &diff.changes);
         let rows: Vec<AnyElement> = changes
-            .and_then(|changes| changes.get(range))
-            .unwrap_or_default()
-            .iter()
+            .map(|changes| changes.between(range.start, range.end))
+            .into_iter()
+            .flatten()
             .enumerate()
             .map(|(at, change)| self.row(at, change, layout, &theme, cx))
             .collect();

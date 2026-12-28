@@ -4,6 +4,7 @@
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
+use firecraft_ui_core::data_views::list::touched;
 use firecraft_ui_core::tokens::data::CHECK_PAUSE;
 use serde_json::json;
 
@@ -355,6 +356,36 @@ pub fn with_flags(rig: &Rig, count: usize) -> Stage<AppView> {
     stage.press("ctrl-home");
     stage.press("right");
     stage
+}
+
+/// How many values a short text would remove from a document is counted once, when the text is
+/// judged, and not again for the bar of the editor or for the question with every frame.
+#[test]
+fn what_a_text_changes_is_not_counted_again_with_every_frame() {
+    covers!(UI: "UX-112", "FS-086");
+    let reads = |count: usize| {
+        let rig = stocked();
+        let mut stage = with_flags(&rig, count);
+        stage.press("ctrl-a");
+        paste(&mut stage, r#"{"flags": [true]}"#);
+        let removed = format!("{} removed", count.saturating_sub(1));
+        assert_says(&mut stage, &removed);
+        let in_a_frame = |stage: &mut Stage<AppView>| {
+            let before = touched();
+            stage.settle();
+            touched().saturating_sub(before)
+        };
+        let typing = in_a_frame(&mut stage);
+        rig.press(&mut stage, "ctrl-s");
+        assert!(has(&mut stage, "Dialog", "Save ada?"));
+        assert_says(&mut stage, &format!("This is what is sent: {removed}."));
+        [typing, in_a_frame(&mut stage)]
+    };
+    assert_eq!(
+        reads(4_000),
+        reads(1_000),
+        "in a frame of the bar, of the question"
+    );
 }
 
 /// A large text waits for a pause to be judged, and what is saved is what is typed by then. The

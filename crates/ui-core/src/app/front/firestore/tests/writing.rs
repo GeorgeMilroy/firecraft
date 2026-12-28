@@ -286,7 +286,10 @@ mod a_change {
         assert_eq!(review.target.project, "demo-project");
         assert_eq!(review.target.name, "Here");
         assert_eq!(review.diff.changes.len(), 1);
-        assert_eq!(review.diff.changes[0].kind, ChangeKind::Removed);
+        assert_eq!(
+            review.diff.changes.get(0).unwrap().kind,
+            ChangeKind::Removed
+        );
         assert_eq!(rig.sent(), 0);
         rig.answer_sheet(Answer::No);
         assert_eq!(rig.sent(), 0);

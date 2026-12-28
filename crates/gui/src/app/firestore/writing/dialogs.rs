@@ -20,7 +20,7 @@ use firecraft_ui_core::app::front::firestore::writing::{
 };
 use firecraft_ui_core::app::front::leaving::Leave;
 use firecraft_ui_core::data_views::compared::Compared;
-use firecraft_ui_core::data_views::diff::{ChangeKind, RecordDiff, apply, diff_fields};
+use firecraft_ui_core::data_views::diff::{RecordDiff, apply, diff_fields};
 use firecraft_ui_core::data_views::value;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
@@ -106,8 +106,7 @@ pub(super) fn listed(paths: &[String], cx: &mut App) -> Option<Entity<Paths>> {
 
 /// Whether something of the document is gone after `diff`.
 fn removes(diff: &RecordDiff) -> bool {
-    let mut changes = diff.changes.iter();
-    changes.any(|change| change.kind == ChangeKind::Removed)
+    diff.changes.counts().removed > 0
 }
 
 /// How two versions of a document differ.

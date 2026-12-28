@@ -20,6 +20,7 @@ use std::hash::Hash;
 
 use firecraft_model::firestore::{FieldPath, Map, Value};
 
+use super::list::touch;
 use crate::tokens::data::TEXT_DIFF_CELLS;
 
 /// One step of the path to a change: a field of a map, or an item of an array, from 0.
@@ -128,7 +129,68 @@ pub struct RecordDiff {
     pub after_exists: bool,
     /// The changes, in the order of the fields (their names' UTF-8 order) and, inside an array,
     /// of its items.
-    pub changes: Vec<Change>,
+    pub changes: Changes,
+}
+
+/// The changes between two versions, which may be as many as a document has values. Whoever
+/// reads them is counted in debug builds (see [`touched`](super::list::touched)); how many there
+/// are of each kind is counted once, as they are found, so that a frame can say it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes {
+    all: Vec<Change>,
+    counts: Counts,
+}
+
+/// How many values a comparison found to be added, changed and removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub added: usize,
+    pub changed: usize,
+    pub removed: usize,
+}
+
+impl Changes {
+    fn push(&mut self, change: Change) {
+        let count = match change.kind {
+            ChangeKind::Added => &mut self.counts.added,
+            ChangeKind::Changed => &mut self.counts.changed,
+            ChangeKind::Removed => &mut self.counts.removed,
+        };
+        *count = count.saturating_add(1);
+        self.all.push(change);
+    }
+
+    /// How many there are of each kind, without a look at them.
+    #[must_use]
+    pub const fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.all.len()
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&Change> {
+        touch(1);
+        self.all.get(index)
+    }
+
+    /// Those from `from` up to `to`, as far as there are any.
+    pub fn between(&self, from: usize, to: usize) -> impl Iterator<Item = &Change> {
+        let all = self.all.iter().take(to).skip(from);
+        all.inspect(|_| touch(1))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Change> {
+        self.between(0, self.len())
+    }
 }
 
 impl RecordDiff {
@@ -173,7 +235,7 @@ pub(super) struct ChangeRef<'a, 'p> {
 #[must_use]
 pub fn diff_fields(before: Option<&Map>, after: Option<&Map>) -> RecordDiff {
     let empty = Map::new();
-    let mut changes = Vec::new();
+    let mut changes = Changes::default();
     each_change(
         before.unwrap_or(&empty),
         after.unwrap_or(&empty),
@@ -300,7 +362,7 @@ pub fn apply(before: Option<&Map>, diff: &RecordDiff) -> Option<Map> {
         return None;
     }
     let mut fields = before.cloned().unwrap_or_default();
-    for change in &diff.changes {
+    for change in diff.changes.iter() {
         apply_change(&mut fields, &change.path.0, change.after.as_ref());
     }
     Some(fields)
@@ -357,7 +419,7 @@ fn apply_in_value(value: &mut Value, path: &[Step], after: Option<&Value>) {
 /// the changes: a changed field inside a map by its full path, any change inside an array by
 /// the array's field, a removed field by its path.
 #[must_use]
-pub fn update_mask(changes: &[Change]) -> Vec<FieldPath> {
+pub fn update_mask(changes: &Changes) -> Vec<FieldPath> {
     distinct(changes.iter().filter_map(|change| change.path.mask_path()))
 }
 

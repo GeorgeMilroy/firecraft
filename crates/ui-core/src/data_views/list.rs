@@ -13,14 +13,15 @@ thread_local! {
 }
 
 /// Notes that `items` were read or copied.
-fn touch(items: usize) {
+pub(super) fn touch(items: usize) {
     if cfg!(debug_assertions) {
         let items = u64::try_from(items).unwrap_or(u64::MAX);
         TOUCHED.with(|touched| touched.set(touched.get().saturating_add(items)));
     }
 }
 
-/// How many items of lists were read or copied on this thread. Tests hold the work for what
+/// How many items of lists, and how many differences between two versions of a record, were read
+/// or copied on this thread. Tests hold the work for what
 /// arrives to it; a build without debug assertions does not count.
 #[must_use]
 pub fn touched() -> u64 {

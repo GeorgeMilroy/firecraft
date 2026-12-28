@@ -1067,6 +1067,8 @@ All notable changes to FireCraft are recorded here. The format follows
   it.
 - A text in which very many characters are joined to one letter no longer makes the editor wait for
   seconds with each key.
+- Editing a large document after most of its values were removed no longer slows with the size of the
+  document: how many values are added, changed and removed is counted once, not with every frame.
 - A text of several lines stays where it is scrolled to, wherever the caret stands, at every scale of
   the screen and when the window gets another size. It went back to the caret at once. Any key that
   moves the caret or changes the text brings the caret back into view. A caret that is in view stays

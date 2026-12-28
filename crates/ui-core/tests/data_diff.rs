@@ -94,7 +94,7 @@ fn two_records_are_compared_field_by_field_at_every_depth() {
         ]
     );
     // The integer that became a double is a change: an integer never equals a double.
-    let count = &diff.changes[1];
+    let count = diff.changes.get(1).unwrap();
     assert_eq!(count.before, Some(Value::Integer(2)));
     assert_eq!(count.after, Some(Value::Double(2.0)));
     assert!(!diff.is_same());
@@ -122,7 +122,7 @@ fn sameness_is_that_of_job_040() {
         Some(&map(&[("x", Value::Integer(1))])),
         Some(&map(&[("x", Value::Double(1.0))])),
     );
-    assert_eq!(numbers.changes[0].kind, ChangeKind::Changed);
+    assert_eq!(numbers.changes.get(0).unwrap().kind, ChangeKind::Changed);
 }
 
 #[test]
@@ -139,8 +139,11 @@ fn a_value_firecraft_does_not_edit_is_compared_whole() {
         Some(&map(&[("embedding", reserved(2))])),
     );
     assert_eq!(diff.changes.len(), 1);
-    assert_eq!(diff.changes[0].path, path(&[field("embedding")]));
-    assert_eq!(diff.changes[0].kind, ChangeKind::Changed);
+    assert_eq!(
+        diff.changes.get(0).unwrap().path,
+        path(&[field("embedding")])
+    );
+    assert_eq!(diff.changes.get(0).unwrap().kind, ChangeKind::Changed);
 }
 
 #[test]

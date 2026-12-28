@@ -480,7 +480,7 @@ impl AppView {
                 *inputs = fresh;
             }
             if let Some(shown) = &self.dialog {
-                shown.dialog.read(cx).to_top();
+                shown.dialog.update(cx, |dialog, cx| dialog.next_step(cx));
             }
             // The question about the replacement keeps the focus on its own way back.
             let asks =

@@ -13,8 +13,12 @@
 //! can be is a setting of the system, a few points on each side, and a hand moves in between; so
 //! near is a good deal more than that. A button that destroys something takes no press at all in
 //! the first moment, wherever it is: nobody can have read what it says by then ([`is_new`]).
-//! Only presses of the pointer wait. The keyboard and assistive technology begin on the safe
-//! button, and get to the other one on purpose.
+//!
+//! Enter waits as long, and so does Space where it types nothing: the first focus is often in a
+//! field or on a button that answers, and the second of two quick presses would send what nobody
+//! has read. It is over as soon as the user types, presses another key or presses something in the
+//! dialog, and begins again with the next step of one that has several. Assistive technology does
+//! not wait: it presses one button by its name.
 //!
 //! In the Compact class it is a sheet that covers the window (UX-041), its actions at the foot.
 
@@ -33,7 +37,7 @@ use super::scroll::ScrollArea;
 use super::tag::Tone;
 use super::{Elapsed, from_now, inner_ring, is_ringed, ring};
 use crate::icons::Draw as _;
-use crate::keys::{FocusNext, FocusPrevious};
+use crate::keys::{FocusNext, FocusPrevious, is_typing};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert_lines, spoken};
 use crate::theme::Theme;
@@ -167,6 +171,8 @@ pub struct Dialog {
     opener: Opener,
     scroll: ScrollHandle,
     since: Option<Since>,
+    /// How long ago it opened or its step began, until something was typed or pressed in it.
+    untouched: Option<Elapsed>,
     /// What had the focus when it was hidden.
     left: Option<FocusHandle>,
     _lost: Option<Subscription>,
@@ -194,6 +200,7 @@ impl Dialog {
             opener,
             scroll: ScrollHandle::new(),
             since: None,
+            untouched: None,
             left: None,
             _lost: None,
         };
@@ -213,7 +220,29 @@ impl Dialog {
         self._lost = Some(cx.on_focus_lost(window, |this, window, cx| {
             window.focus(&this.focus, cx);
         }));
+        self.untouched = Some(since.time.clone());
         self.since = Some(since);
+    }
+
+    /// Whether `event` is one of two quick presses of which the first opened this dialog. Any other
+    /// press ends the wait; a key that repeats is none.
+    fn is_too_soon(&mut self, event: &KeyDownEvent, window: &Window, cx: &App) -> bool {
+        let Some(opened) = &self.untouched else {
+            return false;
+        };
+        if opened(cx) >= Theme::of(cx).dialog_settles {
+            self.untouched = None;
+            return false;
+        }
+        let answers = match event.keystroke.key.as_str() {
+            "enter" => true,
+            "space" => !is_typing(window),
+            _ => false,
+        };
+        if !answers && !event.is_held {
+            self.untouched = None;
+        }
+        answers
     }
 
     /// Another dialog takes the place of this one until [`Dialog::show`]. The view does not draw
@@ -246,6 +275,7 @@ impl Dialog {
             opener: Opener::default(),
             scroll: ScrollHandle::new(),
             since: None,
+            untouched: None,
             left: None,
             _lost: None,
         }
@@ -258,9 +288,10 @@ impl Dialog {
         self
     }
 
-    /// Shows the content from its start, when another step begins.
-    pub fn to_top(&self) {
+    /// Another step of it begins: its content is shown from the start, and Enter waits again.
+    pub fn next_step(&mut self, cx: &App) {
         self.scroll.set_offset(gpui::Point::default());
+        self.untouched = Some(from_now(cx));
     }
 
     /// Gives the focus back to what had it before the dialog opened. The view drops the dialog.
@@ -356,6 +387,7 @@ impl RenderOnce for Layer {
         let next = self.dialog.clone();
         let previous = self.dialog.clone();
         let escape = self.dialog.clone();
+        let (pressed, typed) = (self.dialog.clone(), self.dialog.clone());
         let id = ElementId::from(("dialog", self.dialog.entity_id()));
         let since = state.since.clone();
         let (on_card, beside) = (self.dropped.clone(), self.dropped);
@@ -388,18 +420,27 @@ impl RenderOnce for Layer {
                     if !since.takes(press, cx) {
                         window.prevent_default();
                         cx.stop_propagation();
+                    } else {
+                        pressed.update(cx, |dialog, _| dialog.untouched = None);
+                    }
+                })
+                .capture_key_down(move |event, window, cx| {
+                    if typed.update(cx, |dialog, cx| dialog.is_too_soon(event, window, cx)) {
+                        cx.stop_propagation();
                     }
                 })
             })
             .when(!self.in_place, |el| {
                 el.on_action(move |_: &FocusNext, window, cx| {
                     next.update(cx, |dialog, cx| {
-                        popup::walk(&dialog.focus, true, window, cx)
+                        dialog.untouched = None;
+                        popup::walk(&dialog.focus, true, window, cx);
                     });
                 })
                 .on_action(move |_: &FocusPrevious, window, cx| {
                     previous.update(cx, |dialog, cx| {
-                        popup::walk(&dialog.focus, false, window, cx)
+                        dialog.untouched = None;
+                        popup::walk(&dialog.focus, false, window, cx);
                     });
                 })
                 .on_key_down(move |event: &KeyDownEvent, _, cx| {

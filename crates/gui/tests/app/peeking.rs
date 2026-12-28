@@ -223,6 +223,10 @@ fn the_keys_of_a_peek_do_not_read_when_they_are_held() {
     stage.let_go("space");
     rig.settle(&mut stage);
     assert_eq!(asked(&rig), Vec::<String>::new());
+    // Nor does another press before there was time to read it.
+    rig.press(&mut stage, "space");
+    assert_eq!(asked(&rig), Vec::<String>::new());
+    rig.read(&mut stage);
     rig.press(&mut stage, "space");
     assert_eq!(asked(&rig).len(), 1);
 }

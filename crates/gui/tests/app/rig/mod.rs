@@ -840,7 +840,18 @@ impl Rig {
     }
 
     /// Presses `keys` and lets the engine do what they ask for.
+    ///
+    /// An answer to a dialog comes after the moment in which it takes none; a test of that moment
+    /// uses [`Self::press_at_once`].
     pub fn press(&self, stage: &mut Stage<AppView>, keys: &str) {
+        if keys.split(' ').any(|key| key.ends_with("enter")) {
+            self.read(stage);
+        }
+        self.press_at_once(stage, keys);
+    }
+
+    /// Presses `keys` with no time in between, and lets the engine do what they ask for.
+    pub fn press_at_once(&self, stage: &mut Stage<AppView>, keys: &str) {
         stage.press(keys);
         self.settle(stage);
     }

@@ -238,7 +238,7 @@ fn a_question_is_asked_anew_when_its_connection_is_renamed_or_becomes_production
                     assert!(in_dialog(&mut stage, new), "{what}: {new}");
                     // Neither a key nor a press answers it in the first moment.
                     walk_to(&mut stage, answer);
-                    rig.press(&mut stage, "enter");
+                    rig.press_at_once(&mut stage, "enter");
                     assert_eq!(saved(&rig), before, "{what}: {new}, by key");
                     assert!(in_dialog(&mut stage, new), "{what}: {new}, by key");
                 }
@@ -282,7 +282,7 @@ fn a_mark_stays_when_its_connection_became_writable_while_it_was_asked_about() {
                     rig.settle(&mut stage);
                     // Neither a key nor a press answers it in the first moment.
                     walk_to(&mut stage, answer);
-                    rig.press(&mut stage, "enter");
+                    rig.press_at_once(&mut stage, "enter");
                     assert_eq!(saved(&rig), before, "{when}, by key");
                 }
                 stage.click(&button);

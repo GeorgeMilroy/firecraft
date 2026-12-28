@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::{Node, Stage};
 use gpui::{Modifiers, MouseButton};
 use serde_json::json;
 
@@ -642,5 +642,113 @@ fn a_double_click_on_load_more_in_the_navigator_opens_nothing() {
         stage.advance(Duration::from_millis(600));
         press(&mut stage, 1);
         assert_ne!(tabs(&mut stage), before, "by key: {by_key}");
+    }
+}
+
+/// Goes down the open menu to the entry that begins with `name`.
+fn down_to(stage: &mut Stage<AppView>, name: &str) {
+    for _ in 0..60 {
+        let tree = stage.tree();
+        let at = tree.active.clone().or_else(|| tree.focus.clone());
+        let mut nodes = tree.nodes.iter();
+        if nodes.any(|node| Some(&node.id) == at.as_ref() && node.name.starts_with(name)) {
+            return;
+        }
+        stage.press("down");
+    }
+    panic!("Down does not reach {name}");
+}
+
+/// The second of two quick presses of Enter opens nothing, sends nothing and answers nothing in
+/// the dialog that the first one opened, whatever has the focus there.
+#[test]
+fn two_quick_presses_do_not_answer_the_dialog_that_the_first_opened() {
+    covers!(UI: "UX-121");
+    let mut wrong = Vec::new();
+    for name in [
+        "Create a document",
+        "Duplicate the document…",
+        "Page size…",
+        "Rename tab…",
+        "Save",
+    ] {
+        for wait in [0, 150, 400] {
+            let rig = stocked();
+            let mut stage = if name == "Save" {
+                building(&rig)
+            } else {
+                rig.mount(window(1_280.0, 1_000.0))
+            };
+            if name != "Save" {
+                collection(&rig, &mut stage, "users");
+            }
+            match name {
+                "Duplicate the document…" => {
+                    menu_of(&rig, &mut stage, "GridCell", "ada");
+                    down_to(&mut stage, name);
+                }
+                "Page size…" => {
+                    rig.click(&mut stage, "Button", "Actions for users");
+                    down_to(&mut stage, name);
+                }
+                "Rename tab…" => {
+                    menu_of(&rig, &mut stage, "Tab", "users");
+                    down_to(&mut stage, name);
+                }
+                _ => {
+                    let far = (0..200).find(|_| {
+                        stage.press("tab");
+                        focused(&mut stage) == name
+                    });
+                    assert!(far.is_some(), "Tab does not reach {name}");
+                }
+            }
+            rig.press_at_once(&mut stage, "enter");
+            let open = |stage: &mut Stage<AppView>| {
+                let tree = stage.tree();
+                let dialog = tree.nodes.iter().find(|node| node.role == "Dialog");
+                let shown = |of: &Node| {
+                    let inside = tree.nodes.iter().filter(|node| tree.is_inside(node, of));
+                    let said = |node: &Node| (node.name.clone(), node.value.clone(), node.invalid);
+                    inside.map(said).collect::<Vec<_>>()
+                };
+                dialog.map(shown)
+            };
+            let before = open(&mut stage);
+            assert!(before.is_some(), "{name} opens no dialog");
+            rig.network.forget_sent();
+            stage.advance(Duration::from_millis(wait));
+            rig.press_at_once(&mut stage, "enter");
+            let sent = rig.network.sent().len();
+            if sent > 0 || open(&mut stage) != before {
+                wrong.push(format!("{name} after {wait} ms: {sent} sent"));
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// Enter that is meant for the dialog acts: once it was there for a moment, or at once after
+/// something was typed or pressed in it.
+#[test]
+fn enter_answers_a_dialog_on_purpose() {
+    covers!(UI: "UX-121");
+    for how in ["after a moment", "typed", "tab", "pressed"] {
+        let rig = stocked();
+        let mut stage = rig.mount(window(1_280.0, 3_000.0));
+        collection(&rig, &mut stage, "users");
+        presses(&rig, &mut stage, "Create a document");
+        assert_eq!(focused(&mut stage), "Document ID");
+        match how {
+            "after a moment" => stage.advance(Duration::from_millis(600)),
+            "typed" => stage.enter("x"),
+            "tab" => stage.press("tab shift-tab"),
+            _ => {
+                let field = stage.node("TextInput", "Document ID");
+                stage.click(&field);
+            }
+        }
+        rig.press_at_once(&mut stage, "enter");
+        assert_eq!(rig.network.commits(), 1, "{how}");
     }
 }

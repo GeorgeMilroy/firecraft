@@ -185,7 +185,7 @@ fn a_key_that_is_chosen_is_checked_added_tested_and_opened() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].environment, Tag::Production);
     // The second Enter on Add does not close the dialog before it is read.
-    rig.press(&mut stage, "enter");
+    rig.press_at_once(&mut stage, "enter");
     assert_says(&mut stage, "Connection saved: demo-project.");
     stage.advance(std::time::Duration::from_millis(600));
     rig.press(&mut stage, "enter");

@@ -5,14 +5,16 @@ use std::time::Duration;
 use firecraft_engine::settings::ToastPosition;
 use firecraft_gui::components::button::Button;
 use firecraft_gui::components::dialog::{self, Dialog, Dismissed};
-use firecraft_gui::components::field::{Breaks, TextField};
+use firecraft_gui::components::field::{self, Breaks, TextField};
 use firecraft_gui::components::tag::Tone;
 use firecraft_gui::components::toast::{Acted, Manner, Toast, Toasts};
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Setup, Stage};
 use gpui::prelude::*;
-use gpui::{Context, Entity, FocusHandle, Modifiers, MouseButton, Subscription, Window, div};
+use gpui::{
+    Context, Entity, FocusHandle, Focusable, Modifiers, MouseButton, Subscription, Window, div,
+};
 
 pub struct Page {
     dialog: Option<(Entity<Dialog>, Subscription)>,
@@ -24,7 +26,13 @@ pub struct Page {
     elsewhere: FocusHandle,
     /// Whether the dialog has a button that goes away when it is used.
     extra: bool,
+    /// What has the focus when the dialog opens, in place of the dialog itself.
+    first: Option<FocusHandle>,
+    /// How often it was answered, by a button or by Enter in its field.
+    answered: usize,
+    answer: FocusHandle,
     _acted: Subscription,
+    _submitted: Subscription,
 }
 
 impl Page {
@@ -35,6 +43,9 @@ impl Page {
             page.close(window, cx);
         });
         self.dialog = Some((dialog, events));
+        if let Some(first) = &self.first {
+            window.focus(first, cx);
+        }
         cx.notify();
     }
 
@@ -43,6 +54,12 @@ impl Page {
             dialog.update(cx, |dialog, cx| dialog.close(window, cx));
             cx.notify();
         }
+    }
+}
+
+impl Page {
+    fn answer(&mut self) {
+        self.answered = self.answered.saturating_add(1);
     }
 }
 
@@ -60,7 +77,14 @@ impl Render for Page {
             let close = Button::new("cancel", "Cancel")
                 .on_click(cx.listener(|page, _, window, cx| page.close(window, cx)));
             let mut actions = vec![close.into_any_element()];
+            let answer = self.first.is_some().then(|| {
+                Button::new("answer", "Answer")
+                    .focus(self.answer.clone())
+                    .on_click(cx.listener(|page, _, _, _| page.answer()))
+                    .into_any_element()
+            });
             actions.extend(extra);
+            actions.extend(answer);
             dialog::layer(dialog, Some(self.field.clone().into_any_element()), actions)
         });
         keys::root(
@@ -90,15 +114,25 @@ fn stage(setup: Setup) -> Stage<Page> {
         let acted = cx.subscribe(&toasts, |page: &mut Page, _, _: &Acted, _| {
             page.acted = page.acted.saturating_add(1);
         });
+        let field = cx.new(|cx| TextField::new("Name", Breaks::of_name(), window, cx));
+        let submitted = cx.subscribe(&field, |page: &mut Page, _, event: &field::Event, _| {
+            if *event == field::Event::Submitted {
+                page.answer();
+            }
+        });
         Page {
             dialog: None,
-            field: cx.new(|cx| TextField::new("Name", Breaks::of_name(), window, cx)),
+            field,
             toasts,
             behind: 0,
             acted: 0,
             elsewhere: cx.focus_handle(),
             extra: true,
+            first: None,
+            answered: 0,
+            answer: cx.focus_handle().tab_stop(true),
             _acted: acted,
+            _submitted: submitted,
         }
     })
 }
@@ -149,6 +183,61 @@ fn a_dialog_keeps_the_focus_and_gives_it_back() {
     stage.press("escape");
     assert!(stage.tree().find("Dialog", "Rename the view").is_none());
     assert_eq!(now(&mut stage), "Rename");
+}
+
+/// The second of two quick presses is not meant for the dialog that the first one opened, whether
+/// its field or a button has the focus. What was typed or pressed in it shows that it is.
+#[test]
+fn a_dialog_takes_enter_after_a_moment_or_once_it_was_used() {
+    covers!(UI: "UX-121");
+    let mut stage = stage(Setup::new(640.0, 480.0));
+    for on_field in [true, false] {
+        stage.change(|page, _, cx| {
+            page.first = Some(if on_field {
+                page.field.focus_handle(cx)
+            } else {
+                page.answer.clone()
+            });
+        });
+        let answered =
+            |stage: &mut Stage<Page>| stage.change(|page, _, _| std::mem::take(&mut page.answered));
+        let open = |stage: &mut Stage<Page>| {
+            stage.press("escape");
+            stage.change(|page, window, cx| page.open(window, cx));
+            assert_eq!(now(stage), if on_field { "Name" } else { "Answer" });
+        };
+        open(&mut stage);
+        for wait in [0, 150, 250, 199] {
+            stage.advance(Duration::from_millis(wait));
+            stage.press("enter shift-enter");
+            if !on_field {
+                stage.press("space");
+            }
+            assert_eq!(answered(&mut stage), 0, "{on_field}, {wait}");
+        }
+        stage.advance(Duration::from_millis(1));
+        stage.press("enter");
+        assert_eq!(answered(&mut stage), 1, "{on_field}, after a moment");
+        for used in ["a", "tab shift-tab"] {
+            open(&mut stage);
+            stage.press(used);
+            stage.press("enter");
+            assert_eq!(answered(&mut stage), 1, "{on_field}, {used}");
+        }
+        // The time of the next step runs anew.
+        open(&mut stage);
+        stage.advance(Duration::from_millis(600));
+        stage.change(|page, _, cx| {
+            if let Some((dialog, _)) = &page.dialog {
+                dialog.update(cx, |dialog, cx| dialog.next_step(cx));
+            }
+        });
+        stage.press("enter");
+        assert_eq!(answered(&mut stage), 0, "{on_field}, the next step");
+        stage.advance(Duration::from_millis(600));
+        stage.press("enter");
+        assert_eq!(answered(&mut stage), 1, "{on_field}, the next step");
+    }
 }
 
 #[test]

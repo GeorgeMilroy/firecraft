@@ -1104,6 +1104,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - A second press on **Refresh**, or on its shortcut, within 600 milliseconds does not read the tab once
   more.
 - A double click on **Load more** in the navigator does not open the first document that it loaded.
+- Two quick presses of Enter on **Create a document** no longer write an empty document, nor do they on
+  **Duplicate the document…**: the second one answered the dialog that the first had opened. No dialog
+  takes Enter in its first 600 milliseconds unless you typed or pressed something in it.
 - Turning the wheel over something that does not scroll no longer draws the whole window each time.
 - A table brings its current cell into view when Tab comes to it. Where the details had
   opened over that cell, or the table was scrolled, the focus was on a cell that was not seen.

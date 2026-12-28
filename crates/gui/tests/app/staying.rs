@@ -6,14 +6,14 @@ use std::time::Duration;
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
-use gpui::Modifiers;
+use gpui::{Modifiers, MouseButton};
 use serde_json::json;
 
 use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, select, stocked};
 use crate::pictures::{first, furnished};
 use crate::querying::{building, queries};
-use crate::rig::Rig;
 use crate::rig::network::Answer;
+use crate::rig::{Rig, window};
 use crate::say::{has, says};
 use crate::several::{peopled, result};
 
@@ -596,4 +596,51 @@ fn two_quick_refreshes_read_once() {
         0,
         "the same after a look at another"
     );
+}
+
+/// What "Load more" loaded stands in its place in the navigator, where the second press of two
+/// opened it.
+#[test]
+fn a_double_click_on_load_more_in_the_navigator_opens_nothing() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    for by_key in [false, true] {
+        let mut stage = rig.mount(window(1_280.0, 4_000.0));
+        browse(&rig, &mut stage, "Shop, live");
+        rig.click(&mut stage, "TreeItem", DEFAULT);
+        let orders = stage.node("TreeItem", "orders");
+        stage.click(&orders);
+        rig.settle(&mut stage);
+        stage.press("right");
+        rig.settle(&mut stage);
+        let tabs = |stage: &mut Stage<AppView>| {
+            let tree = stage.tree();
+            tree.all("Tab")
+                .map(|it| it.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let items = |stage: &mut Stage<AppView>| stage.tree().all("TreeItem").count();
+        let (before, few) = (tabs(&mut stage), items(&mut stage));
+        let more = stage.node("TreeItem", "Load more");
+        stage.click(&more);
+        rig.settle(&mut stage);
+        assert!(items(&mut stage) > few);
+        rig.network.forget_sent();
+        let press = |stage: &mut Stage<AppView>, count: usize| {
+            if by_key {
+                stage.press("enter");
+            } else {
+                stage.push(more.middle(), MouseButton::Left, Modifiers::none(), count);
+                stage.release(more.middle(), MouseButton::Left, Modifiers::none());
+            }
+            rig.settle(stage);
+        };
+        press(&mut stage, 2);
+        assert_eq!(rig.network.sent(), Vec::<String>::new(), "by key: {by_key}");
+        assert_eq!(tabs(&mut stage), before, "by key: {by_key}");
+        // It is opened by a press of its own.
+        stage.advance(Duration::from_millis(600));
+        press(&mut stage, 1);
+        assert_ne!(tabs(&mut stage), before, "by key: {by_key}");
+    }
 }

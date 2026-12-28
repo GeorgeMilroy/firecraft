@@ -10,7 +10,7 @@
 //! wherever it is. When that one goes, as "Load more" does, the focus goes to what took its place,
 //! and never past what the same item holds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::prelude::*;
@@ -24,7 +24,7 @@ use super::choice::asks_for_menu;
 use super::inview::{self, Column, Piece};
 use super::spinner::spinner;
 use super::tag::Tone;
-use super::{Look, inner_ring, is_plain, is_ringed, step};
+use super::{Elapsed, Look, from_now, inner_ring, is_plain, is_ringed, step};
 use crate::icons::{Draw as _, Icon};
 use crate::keys;
 use crate::semantics::{Describe as _, States};
@@ -332,6 +332,21 @@ struct Kept {
     /// The focus of each item built last, and of the one it is to go to.
     handles: HashMap<SharedString, FocusHandle>,
     held: Option<Held>,
+    taken: Option<Taken>,
+}
+
+/// The last press.
+struct Taken {
+    at: usize,
+    /// The items that were there and did not go since.
+    there: HashSet<SharedString>,
+    ago: Elapsed,
+}
+
+impl Taken {
+    fn is_recent(&self, cx: &App) -> bool {
+        (self.ago)(cx) < Theme::of(cx).dialog_settles
+    }
 }
 
 /// The item that had the focus last.
@@ -368,6 +383,19 @@ impl Held {
 }
 
 impl Kept {
+    /// Whether the press of `id` is the second of two, and the first was of what stood in this place
+    /// before: "Load more" gives way to the first of what it loaded.
+    fn is_second(&self, id: &SharedString, at: usize, event: &ClickEvent, cx: &App) -> bool {
+        let Some(taken) = &self.taken else {
+            return false;
+        };
+        let follows = match event {
+            ClickEvent::Mouse(event) => event.down.click_count > 1,
+            _ => taken.at == at && taken.is_recent(cx),
+        };
+        follows && !taken.there.contains(id)
+    }
+
     fn handle(&mut self, id: &SharedString, cx: &mut App) -> FocusHandle {
         let handle = self.handles.entry(id.clone());
         handle.or_insert_with(|| cx.focus_handle()).clone()
@@ -566,19 +594,29 @@ impl Rows {
                 .on_key_down(self.keys(at, node))
                 .when_some(pressed, |el, pressed| {
                     let id = node.id.clone();
+                    let (kept, sections) = (self.kept.clone(), self.sections.clone());
                     el.cursor_pointer()
                         .when(!node.here, |el| el.hover(move |style| style.bg(c.hover)))
                         .active(move |style| style.bg(c.pressed))
-                        .on_click(move |event: &ClickEvent, window, cx| match &beside {
-                            _ if event.modifiers().alt && peek.is_some() => {
-                                if let Some(peek) = &peek {
-                                    peek(&id, window, cx);
+                        .on_click(move |event: &ClickEvent, window, cx| {
+                            if kept.read(cx).is_second(&id, at, event, cx) {
+                                return;
+                            }
+                            let ago = from_now(cx);
+                            let nodes = sections.iter().flat_map(|section| &section.nodes);
+                            let there = nodes.map(|node| node.id.clone()).collect();
+                            kept.update(cx, |kept, _| kept.taken = Some(Taken { at, there, ago }));
+                            match &beside {
+                                _ if event.modifiers().alt && peek.is_some() => {
+                                    if let Some(peek) = &peek {
+                                        peek(&id, window, cx);
+                                    }
                                 }
+                                Some(beside) if keys::command(event.modifiers()) => {
+                                    beside(&id, window, cx);
+                                }
+                                _ => pressed(&id, window, cx),
                             }
-                            Some(beside) if keys::command(event.modifiers()) => {
-                                beside(&id, window, cx);
-                            }
-                            _ => pressed(&id, window, cx),
                         })
                 })
                 .when_some(
@@ -721,6 +759,13 @@ impl RenderOnce for Tree {
             .map(|section| section.nodes.len())
             .sum();
         let held = kept.update(cx, |kept, cx| kept.hold(&self.sections, window, cx));
+        kept.update(cx, |kept, cx| {
+            if let Some(taken) = kept.taken.as_mut().filter(|taken| taken.is_recent(cx)) {
+                let nodes = self.sections.iter().flat_map(|section| &section.nodes);
+                let now: HashSet<&SharedString> = nodes.map(|node| &node.id).collect();
+                taken.there.retain(|id| now.contains(id));
+            }
+        });
         if let Some(tells) = &self.tells {
             let node = held.and_then(|at| item(&self.sections, at));
             tells.replace(node.map(|node| node.id.clone()));

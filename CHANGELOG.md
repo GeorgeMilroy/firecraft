@@ -828,7 +828,8 @@ All notable changes to FireCraft are recorded here. The format follows
     the palette, and what is of the tab alone, as its count, its query and its filter, names the
     collection it is of.
   - Taking a block of cells and pasting are done in the table of the collection itself, which a
-    panel says when it is asked for one of them.
+    panel says when it is asked for one of them, whatever it is shown as. So do the tree and JSON of
+    a collection and the tab of a document when something is pasted there.
 
 ### Changed
 

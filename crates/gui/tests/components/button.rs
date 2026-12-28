@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use firecraft_gui::components::Use;
-use firecraft_gui::components::button::{Button, Kind};
+use firecraft_gui::components::button::{self, Button, Kind};
 use firecraft_gui::icons::Icon;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
@@ -317,5 +317,42 @@ fn a_button_that_returns_after_another_press_takes_one_at_once() {
             let expected = usize::from(between == "late key" || between == "pointer");
             assert_eq!(log.take().len(), expected, "{meanwhile}, {between}");
         }
+    }
+}
+
+/// The answer may come before the next frame, so that the button is never drawn while it waits. One
+/// that begins nothing takes each press.
+#[test]
+fn a_press_that_began_a_read_is_not_followed_by_a_second() {
+    covers!(UI: "UX-121");
+    for reads in [true, false] {
+        let log = Log::default();
+        let begun = Rc::new(Cell::new(0_u64));
+        let (count, told) = (begun.clone(), log.clone());
+        let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+            let (count, told) = (count.clone(), told.clone());
+            let button = Button::new("read", "Read").on_click(move |_, _, _| {
+                count.set(count.get().wrapping_add(u64::from(reads)));
+                told.add("read");
+            });
+            div().size_full().child(button).into_any_element()
+        });
+        stage.change(|_, _, cx| button::counts(move || begun.get(), cx));
+        let at = stage.node("Button", "Read");
+        let mut press = |ms: u64| {
+            stage.advance(Duration::from_millis(ms));
+            stage.click(&at);
+            log.take().len()
+        };
+        let expected = if reads { [1, 0, 0, 1] } else { [1; 4] };
+        assert_eq!([press(0), press(0), press(599), press(1)], expected);
+        // A key in between does not make it another press.
+        stage.press("x");
+        stage.click(&at);
+        assert_eq!(log.take().len(), usize::from(!reads));
+        // A press after one of something else is no second one.
+        stage.click_at((300.0, 150.0));
+        stage.click(&at);
+        assert_eq!(log.take(), ["read"]);
     }
 }

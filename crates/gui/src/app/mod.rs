@@ -55,9 +55,9 @@ use gpui::{
 pub use self::firestore::copying::blocks_collected;
 use self::rows::Rows;
 pub use self::wake::Wake;
-use crate::components::Elapsed;
 use crate::components::field::{Breaks, TextField};
 use crate::components::menu::{self, Menu};
+use crate::components::{Elapsed, button};
 use crate::keys;
 use crate::theme::{Mode, Theme};
 
@@ -287,6 +287,8 @@ impl AppView {
             _woken: woken,
             _watched: [appearance, searched, filtered, unfocused, resized],
         };
+        let engine = this.front.engine.engine().clone();
+        button::counts(move || engine.reached_out(), cx);
         window.focus(&this.handles.workspace, cx);
         this.follow(window, cx);
         this

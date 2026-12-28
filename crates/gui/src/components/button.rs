@@ -55,6 +55,8 @@ enum Turn {
 #[derive(Default)]
 struct LastPressed {
     now: Option<GlobalElementId>,
+    /// What `now` was as the key or the button of the pointer went down.
+    before: Option<GlobalElementId>,
     /// The last press that a button took, and how long ago. A key in between does not end it: two
     /// quick presses are two of the same with a key between them as well.
     took: Option<(GlobalElementId, Elapsed)>,
@@ -73,11 +75,32 @@ impl LastPressed {
 
 /// The user presses a key or a button of the pointer: what comes from now on is an answer to that.
 pub(crate) fn begins_anew(by_pointer: bool, cx: &mut App) {
+    let settles = Theme::of(cx).dialog_settles;
+    let took = cx.default_global::<LastPressed>().took.take();
+    let took = took.filter(|(_, ago)| ago(cx) < settles);
     let last = cx.default_global::<LastPressed>();
-    last.now = None;
+    last.before = last.now.take();
     if by_pointer {
-        last.took = None;
+        last.before = last.before.take().or(took.map(|(of, _)| of));
+    } else {
+        last.took = took;
     }
+}
+
+/// Tells how many reads and writes were begun so far.
+#[derive(Clone)]
+struct Begun(Rc<dyn Fn() -> u64>);
+
+impl Global for Begun {}
+
+/// Asks `begun` before and after a press how many reads and writes were begun so far. The answer to
+/// one may come before the next frame, which then draws the button as it was.
+pub fn counts(begun: impl Fn() -> u64 + 'static, cx: &mut App) {
+    cx.set_global(Begun(Rc::new(begun)));
+}
+
+fn begun(cx: &App) -> Option<u64> {
+    cx.try_global::<Begun>().map(|begun| (begun.0)())
 }
 
 fn press_on(place: &GlobalElementId, cx: &mut App) {
@@ -90,6 +113,8 @@ struct Drawn {
     ready: bool,
     /// When its turn came. None for one that takes a press at once.
     came: Option<Elapsed>,
+    /// When a press of it began a read or a write.
+    began: Option<Elapsed>,
 }
 
 type Clicked = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -473,6 +498,7 @@ impl RenderOnce for Button {
             turn,
             ready,
             came: (is_last || turn == Turn::Stops).then(|| from_now(cx)),
+            began: None,
         });
         drawn.update(cx, |drawn, cx| {
             // One that waited did so for what its press began, when nothing else was pressed since.
@@ -572,13 +598,26 @@ impl RenderOnce for Button {
                     })
                     .on_click(move |event, window, cx| {
                         let settles = Theme::of(cx).dialog_settles;
-                        let came = drawn.read(cx).came.as_ref();
-                        let is_new = came.is_some_and(|came| came(cx) < settles);
+                        let recent = |since: &Option<Elapsed>| {
+                            since.as_ref().is_some_and(|since| since(cx) < settles)
+                        };
+                        let last = cx.try_global::<LastPressed>();
+                        let is_second = last.is_some_and(|last| {
+                            last.before.as_ref() == Some(&place) || last.is_of(&place, cx)
+                        });
+                        let drawn_last = drawn.read(cx);
+                        let is_new = recent(&drawn_last.came);
+                        let is_held = is_new || (is_second && recent(&drawn_last.began));
                         press_on(&place, cx);
-                        if !is_new {
+                        if !is_held {
+                            let before = begun(cx);
                             let took = Some((place.clone(), from_now(cx)));
                             cx.default_global::<LastPressed>().took = took;
                             clicked(event, window, cx);
+                            if begun(cx) != before {
+                                let now = from_now(cx);
+                                drawn.update(cx, |drawn, _| drawn.began = Some(now));
+                            }
                         }
                     })
                 });

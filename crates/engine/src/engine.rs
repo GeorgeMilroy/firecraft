@@ -2,6 +2,7 @@
 //! [`Invocation`] at once (ARC-036, ARC-040).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use firecraft_model::{Category, Effect, Error, Level, Record, error_code, text};
 use firecraft_ports::{BoxFuture, MaybeSend, shared};
@@ -33,6 +34,8 @@ struct Inner {
     ports: Ports,
     notify: Option<Arc<dyn Notify>>,
     local: Arc<Local>,
+    /// See [`Engine::reached_out`].
+    reached_out: AtomicU64,
 }
 
 impl Engine {
@@ -118,8 +121,16 @@ impl Engine {
                 ports,
                 notify,
                 local,
+                reached_out: AtomicU64::new(0),
             }),
         }
+    }
+
+    /// How many invocations that may read or change remote data were started so far. The interface
+    /// compares it before and after a press, to know whether that began something.
+    #[must_use]
+    pub fn reached_out(&self) -> u64 {
+        self.inner.reached_out.load(Ordering::Relaxed)
     }
 
     /// The state of the local store, as the interface shows it.
@@ -293,6 +304,9 @@ impl Engine {
         meta: &CommandMeta,
     ) {
         let ports = &self.inner.ports;
+        if meta.effect >= Effect::Read {
+            self.inner.reached_out.fetch_add(1, Ordering::Relaxed);
+        }
         if meta.effect >= Effect::Write {
             let running: Arc<dyn Stop> = channel.clone();
             self.inner.local.changes_remote_data(&running);

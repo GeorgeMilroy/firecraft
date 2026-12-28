@@ -26,8 +26,8 @@ impl Firestore {
         self.results.get(&tab)
     }
 
+    /// To change its local filter, which the saved tabs do not keep.
     pub fn several_mut(&mut self, tab: TabId) -> Option<&mut Several> {
-        self.handed_out = true;
         self.results.get_mut(&tab)
     }
 

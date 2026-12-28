@@ -669,8 +669,7 @@ impl Firestore {
                     return None;
                 }
                 // What is loaded below a document is whole.
-                let is_below = held.is_some_and(|(at, _)| at.is_none())
-                    || (is_collection && collection.spot() != spot);
+                let is_below = held.is_some_and(|(at, _)| at.is_none());
                 (
                     held.and_then(|(_, row)| Version::of_row(row)),
                     collection.is_partial() && !is_below,

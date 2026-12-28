@@ -210,17 +210,21 @@ impl JsonViewState {
     }
 
     pub fn prepare(&mut self, input: &JsonViewInput<'_>) {
-        let key = Some((input.revision, self.form));
-        if self.prepared.key == key {
+        self.prepare_source(input.source, input.revision, input.this);
+    }
+
+    /// Takes the JSON of `source`, which is shown at `revision`.
+    pub fn prepare_source(&mut self, source: JsonSource<'_>, revision: u64, this: &DatabaseName) {
+        if self.prepared.key == Some((revision, self.form)) {
             return;
         }
-        let text = match (input.source, self.form) {
-            (JsonSource::Fields(fields), JsonForm::Typed) => fields_text(fields, input.this),
-            (JsonSource::Fields(fields), JsonForm::Plain) => plain_fields_text(fields, input.this),
-            (JsonSource::Value(value), JsonForm::Typed) => value_text(value, input.this),
-            (JsonSource::Value(value), JsonForm::Plain) => plain_value_text(value, input.this),
+        let text = match (source, self.form) {
+            (JsonSource::Fields(fields), JsonForm::Typed) => fields_text(fields, this),
+            (JsonSource::Fields(fields), JsonForm::Plain) => plain_fields_text(fields, this),
+            (JsonSource::Value(value), JsonForm::Typed) => value_text(value, this),
+            (JsonSource::Value(value), JsonForm::Plain) => plain_value_text(value, this),
         };
-        self.prepare_text(input.revision, text, input.this);
+        self.prepare_text(revision, text, this);
     }
 
     /// Takes `text`, the JSON that is shown at `revision`.

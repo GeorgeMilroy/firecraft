@@ -4,6 +4,7 @@
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Setup, Stage};
+use firecraft_ui_core::app::front::firestore::collection::PanelView;
 use gpui::Modifiers;
 use serde_json::{Value, json};
 
@@ -34,7 +35,7 @@ fn orders(rig: &Rig, setup: Setup) -> Stage<AppView> {
     let mut stage = panels(rig, setup);
     choose(rig, &mut stage, "ada");
     choose(rig, &mut stage, "orders");
-    stage.change(|view, window, cx| view.show_as_table(2, window, cx));
+    stage.change(|view, window, cx| view.view_panel(2, PanelView::Table, window, cx));
     rig.settle(&mut stage);
     rig.network.forget_sent();
     stage
@@ -147,7 +148,7 @@ fn what_is_done_with_the_selection_is_of_the_panel_in_use_and_names_it() {
     covers!(UI: "UX-105", "FS-216");
     let rig = deep();
     let mut stage = orders(&rig, first());
-    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    stage.change(|view, window, cx| view.view_panel(0, PanelView::Table, window, cx));
     rig.settle(&mut stage);
     select(&rig, &mut stage, "berto", Modifiers::none());
     select(&rig, &mut stage, "chidi", control());
@@ -231,7 +232,7 @@ fn everything_in_a_panel_is_refused_while_documents_of_it_are_unread() {
     rig.click(&mut stage, "MenuItem", "Tab-separated text");
     assert_eq!(stage.clipboard().unwrap().lines().count(), 11);
     // The other panels are whole.
-    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    stage.change(|view, window, cx| view.view_panel(0, PanelView::Table, window, cx));
     rig.settle(&mut stage);
     select(&rig, &mut stage, "berto", Modifiers::none());
     rig.press(&mut stage, "secondary-a");
@@ -293,7 +294,7 @@ fn group_in_panels(rig: &Rig) -> Stage<AppView> {
     rig.click(&mut stage, "MenuItem", group);
     stage.change(|view, window, cx| {
         view.show_panels(window, cx);
-        view.show_as_table(0, window, cx);
+        view.view_panel(0, PanelView::Table, window, cx);
     });
     rig.settle(&mut stage);
     stage
@@ -312,7 +313,7 @@ fn what_is_chosen_in_a_collection_group_is_said_to_be_of_the_group() {
             stage.click(&line);
             rig.settle(&mut stage);
             assert_eq!(heads(&mut stage), ["c", "c/a0", "c"]);
-            stage.change(|view, window, cx| view.show_as_table(2, window, cx));
+            stage.change(|view, window, cx| view.view_panel(2, PanelView::Table, window, cx));
             rig.settle(&mut stage);
         }
         select(&rig, &mut stage, "c/a0/c/a0b0", Modifiers::none());
@@ -366,7 +367,7 @@ fn a_table_in_place_of_a_list_keeps_the_focus_in_the_rows() {
     choose(&rig, &mut stage, "ada");
     choose(&rig, &mut stage, "orders");
     choose(&rig, &mut stage, "o-02");
-    stage.change(|view, window, cx| view.show_as_table(2, window, cx));
+    stage.change(|view, window, cx| view.view_panel(2, PanelView::Table, window, cx));
     rig.settle(&mut stage);
     let tree = stage.tree();
     let table = tree.get("Grid", "Documents of users/ada/orders");
@@ -388,7 +389,7 @@ fn the_query_is_offered_for_the_documents_of_the_tab_alone() {
         firestore.put(DEFAULT, "users/ada/orders/o-01", fields);
     });
     let mut stage = orders(&rig, wide());
-    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    stage.change(|view, window, cx| view.view_panel(0, PanelView::Table, window, cx));
     rig.settle(&mut stage);
     // Both have the field, the users first.
     let headers = |stage: &mut Stage<AppView>| {
@@ -431,7 +432,7 @@ fn a_panel_says_which_of_its_own_columns_a_copy_is_without() {
     covers!(UI: "UX-101", "UX-105");
     let rig = deep();
     let mut stage = orders(&rig, wide());
-    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    stage.change(|view, window, cx| view.view_panel(0, PanelView::Table, window, cx));
     rig.settle(&mut stage);
     of_header(&rig, &mut stage, "total", "Hide the column");
     select_to(&rig, &mut stage, "o-02", "o-03");
@@ -462,7 +463,7 @@ fn the_column_chooser_goes_with_the_panel_it_is_of() {
     covers!(UI: "UX-101");
     let rig = deep();
     let mut stage = orders(&rig, wide());
-    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    stage.change(|view, window, cx| view.view_panel(0, PanelView::Table, window, cx));
     rig.settle(&mut stage);
     // An assistive technology puts the focus into the first panel while it is open.
     of_header(&rig, &mut stage, "total", "Columns…");
@@ -544,7 +545,7 @@ fn the_panel_that_the_focus_comes_into_is_the_one_in_use() {
     covers!(UI: "UX-105", "UX-120");
     let rig = deep();
     let mut stage = orders(&rig, wide());
-    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    stage.change(|view, window, cx| view.view_panel(0, PanelView::Table, window, cx));
     rig.settle(&mut stage);
     let filter = stage.node("SearchInput", "Filter orders");
     stage.click(&filter);

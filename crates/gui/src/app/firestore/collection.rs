@@ -24,6 +24,7 @@ use super::super::parts::{banner, empty, say, short, told};
 use super::copying::cells_words;
 use super::panes::{Surface, Way, server_counted};
 use super::path::is_roomy;
+use super::show::read_only_words;
 use super::tab::{foot_strip, middle, read, strip};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
@@ -377,13 +378,7 @@ impl AppView {
     ) -> AnyElement {
         let c = theme.colors;
         let large = json.is_large();
-        let said = if large {
-            tr!("Read-only. The text is above 1 MiB, so it is drawn without colors and folding.")
-        } else if json.form == JsonForm::Plain {
-            tr!("Read-only. Plain JSON loses the types of values.")
-        } else {
-            tr!("Read-only. Typed JSON keeps the type of every value.")
-        };
+        let said = read_only_words(json);
         let forms = Choice::segments(
             "json-form",
             tr!("JSON as"),
@@ -394,7 +389,7 @@ impl AppView {
             usize::from(json.form == JsonForm::Plain),
         )
         .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
-            if let Some(json) = this.json_mut(tab) {
+            if let Some(json) = this.json_mut(tab, Way::Json) {
                 json.form = if at == 0 {
                     JsonForm::Typed
                 } else {
@@ -411,7 +406,7 @@ impl AppView {
                 return button.disabled(tr!("The text is too large to fold."));
             }
             button.on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(json) = this.json_mut(tab) {
+                if let Some(json) = this.json_mut(tab, Way::Json) {
                     if all {
                         json.fold_all();
                     } else {
@@ -428,7 +423,7 @@ impl AppView {
         let copy_all = match not_all {
             Some(reason) => copy_all.disabled(reason),
             None => copy_all.on_click(cx.listener(move |this, _, window, cx| {
-                this.copy_json(tab, window, cx);
+                this.copy_json(tab, Way::Json, window, cx);
             })),
         };
         strip("json-bar", theme)

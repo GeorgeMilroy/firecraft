@@ -16,7 +16,7 @@ use firecraft_model::json::{Limits, Style, Value as Json, read, write};
 
 use super::super::query::index::{member, text};
 use super::super::running::Reader;
-use super::super::spot::Spot;
+use super::super::spot::{Spot, SpotKind};
 use super::Collection;
 use super::below::said;
 use crate::data_views::find::matches;
@@ -611,6 +611,12 @@ impl Collection {
     /// The collection whose documents the panel at `level` lists; none for a panel of something
     /// else. What was chosen says it, whether or not it is loaded.
     pub(super) fn panel_place(&self, level: usize) -> Option<Spot> {
+        let place = self.place_at(level)?;
+        (place == self.spot || place.kind() == SpotKind::Collection).then_some(place)
+    }
+
+    /// The collection or the document that the panel at `level` is of; none for a panel of a value.
+    pub(super) fn place_at(&self, level: usize) -> Option<Spot> {
         let chosen = self.panels.path.chosen.get(..level)?;
         let mut place = self.spot.clone();
         for item in chosen {
@@ -621,8 +627,7 @@ impl Collection {
                 Item::Field(_) | Item::Index(_) => return None,
             };
         }
-        let lists = |last: &Item| matches!(last, Item::Collection(_));
-        chosen.last().is_none_or(lists).then_some(place)
+        Some(place)
     }
 
     /// The panel that lists the documents of the collection at `spot`.

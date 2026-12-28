@@ -11,13 +11,13 @@ use std::sync::Arc;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, Kind, Reference, Value};
 use firecraft_ui_core::app::front::firestore::collection::{
-    Collection, Ordered, Rows as Loaded, TableView,
+    Collection, Ordered, PanelTree, Rows as Loaded, TableView,
 };
 use firecraft_ui_core::app::front::firestore::rows::{meta_of, metadata};
 use firecraft_ui_core::data_views::copy::cell_text;
 use firecraft_ui_core::data_views::glyphs::type_name;
 use firecraft_ui_core::data_views::json::{Markers, Piece, inert_json, lex_line, value_text};
-use firecraft_ui_core::data_views::json_state::{JsonViewState, Prepared};
+use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState, Prepared};
 use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
 use firecraft_ui_core::data_views::line_marks::LineMarks;
 use firecraft_ui_core::data_views::list::List;
@@ -241,7 +241,7 @@ pub(super) struct Documents {
     pub columns: HashMap<String, Written>,
     pub show: Showing,
     /// What stays the same while rows are only added after these.
-    base: (u64, u64),
+    base: (u64, u64, u64),
 }
 
 impl Documents {
@@ -389,7 +389,8 @@ type Visit<'a> = dyn FnMut(&[Step], &str, Option<&str>) + 'a;
 struct Unfolded {
     /// Its place among the documents that are shown.
     nth: usize,
-    /// The row of the tree that it is, or that the first of its fields is when it is alone.
+    /// The row of the tree that it is, or that the first of it is where only what is below a node
+    /// is shown.
     first: usize,
     flats: Vec<Flat>,
 }
@@ -419,8 +420,12 @@ pub(super) struct Nodes {
     unfolded: Vec<Unfolded>,
     /// The nodes that are open.
     open: HashSet<NodePath>,
-    /// The tree shows one document, whose fields are at the top.
-    alone: bool,
+    /// The tree shows only what is below this node of one document; none for all documents.
+    root: Option<NodePath>,
+    /// Of what is directly below that, only these are shown; none for all of it.
+    only: Option<HashSet<Step>>,
+    /// Collections can be loaded below the documents.
+    lazy: bool,
     show: Showing,
     /// What is loaded below the documents, and the state of it.
     children: LoadedChildren,
@@ -429,8 +434,8 @@ pub(super) struct Nodes {
     across: bool,
     /// What writes the lines of closed documents.
     writes: Writes,
-    /// The revision since which rows were only added after these; none for one document.
-    base: Option<u64>,
+    /// What stays the same while rows were only added after these; none for one document.
+    base: Option<((u64, u64), String)>,
 }
 
 impl Nodes {
@@ -443,7 +448,9 @@ impl Nodes {
             passes: collection.passes().cloned(),
             unfolded: Vec::new(),
             open: collection.looks.open.clone(),
-            alone: false,
+            root: None,
+            only: None,
+            lazy: true,
             show,
             children: collection.children(),
             below: collection.tree_revision(),
@@ -452,7 +459,49 @@ impl Nodes {
                 previewing: Rc::new(Previewing::new(preview)),
                 origin: Origin::of(collection),
             },
-            base: Some(collection.grows_since()),
+            base: Some((
+                (collection.loads(), collection.grows_since()),
+                String::new(),
+            )),
+        };
+        nodes.unfold();
+        nodes
+    }
+
+    /// The tree of a panel (UX-214). Of what is in a document or a value only the nodes `only` are
+    /// shown at the top, where they are given.
+    pub(super) fn of_panel(
+        tree: PanelTree,
+        only: Option<HashSet<Step>>,
+        collection: &Collection,
+        preview: Arc<RecordPreview>,
+        show: Showing,
+    ) -> Self {
+        let mut open = tree.open;
+        // What it is of is open, or nothing would be seen of it.
+        let mut above = tree.root.clone();
+        while let Some(node) = above.filter(|node| !node.steps().is_empty()) {
+            above = Some(NodePath(node.parent().to_vec()));
+            open.insert(node);
+        }
+        let mut nodes = Self {
+            rows: tree.rows,
+            missing: tree.missing,
+            passes: tree.passes,
+            unfolded: Vec::new(),
+            open,
+            root: tree.root,
+            only,
+            lazy: true,
+            show,
+            children: tree.children,
+            below: collection.tree_revision(),
+            across: false,
+            writes: Writes {
+                previewing: Rc::new(Previewing::new(preview)),
+                origin: Origin::of_place(collection, &tree.place),
+            },
+            base: tree.since,
         };
         nodes.unfold();
         nodes
@@ -497,7 +546,9 @@ impl Nodes {
             passes: None,
             unfolded: Vec::new(),
             open,
-            alone: true,
+            root: Some(NodePath::row(0)),
+            only: None,
+            lazy: false,
             show,
             children: LoadedChildren::default(),
             below: 0,
@@ -520,9 +571,7 @@ impl Nodes {
         let mut unfolded: Vec<Unfolded> = Vec::with_capacity(documents.len());
         for (nth, at) in documents {
             let mut flats = self.flats_of(at, Some(&self.open));
-            if self.alone && !flats.is_empty() {
-                flats.remove(0);
-            }
+            flats.retain(|flat| self.is_seen(flat.path.steps()));
             let first = unfolded.last().map_or(nth, |before| {
                 let closed = nth.saturating_sub(before.nth).saturating_sub(1);
                 before.end().saturating_add(closed)
@@ -530,6 +579,39 @@ impl Nodes {
             unfolded.push(Unfolded { nth, first, flats });
         }
         self.unfolded = unfolded;
+    }
+
+    /// Whether the node at `steps` is one of those the tree is of, open or not.
+    pub(super) fn is_seen(&self, steps: &[Step]) -> bool {
+        let Some(root) = &self.root else {
+            return true;
+        };
+        let first = steps.strip_prefix(root.steps()).and_then(<[Step]>::first);
+        first.is_some_and(|first| {
+            let only = self.only.as_ref();
+            // What says that something is not loaded has no name to be found by.
+            matches!(first, Step::Status) || only.is_none_or(|only| only.contains(first))
+        })
+    }
+
+    /// How deep the nodes at the top are in their document.
+    fn top(&self) -> usize {
+        self.root.as_ref().map_or(0, |root| root.steps().len())
+    }
+
+    /// The first step of `row` below what the tree is of, where it is at the top.
+    pub(super) fn at_top(&self, row: usize) -> Option<Step> {
+        let path = self.path(row)?;
+        let mut steps = path.steps().iter().skip(self.top());
+        steps.next().filter(|_| steps.next().is_none()).cloned()
+    }
+
+    /// The document at the top whose node `row` is.
+    pub(super) fn id(&self, row: usize) -> Option<&str> {
+        match self.path(row)?.steps() {
+            [Step::Row(at)] => self.rows.get(*at).map(|row| row.id.as_str()),
+            _ => None,
+        }
     }
 
     /// The nodes of the document at `at`, itself first, of which those in `open` are open.
@@ -583,7 +665,7 @@ impl Nodes {
                 before.nth.saturating_add(below).saturating_add(1)
             }
         };
-        if self.alone {
+        if self.root.is_some() {
             return None;
         }
         match &self.passes {
@@ -613,7 +695,7 @@ impl Nodes {
             let steps = flat.path.steps();
             let below = steps.get(1..).unwrap_or_default();
             // A line that says what is not loaded is no part of the document.
-            if (below.is_empty() && self.alone) || matches!(flat.kind, NodeKind::Status(_)) {
+            if !self.is_seen(steps) || matches!(flat.kind, NodeKind::Status(_)) {
                 continue;
             }
             let node = self.resolve(&input, steps);
@@ -791,8 +873,7 @@ impl Nodes {
             more: More::None,
             count: None,
             editable: false,
-            // The tab of a document shows its fields alone.
-            lazy: !self.alone,
+            lazy: self.lazy,
             children: &self.children,
             record_kind: "",
             group_kind: "",
@@ -885,7 +966,7 @@ impl Nodes {
                     .chars()
                     .count(),
             };
-            let depth = flat.depth.saturating_sub(usize::from(self.alone));
+            let depth = flat.depth.saturating_sub(self.top());
             name.saturating_add(depth.saturating_mul(indent))
         };
         let flats = flats.take(TREE_MEASURED_NODES);
@@ -984,6 +1065,17 @@ pub(super) fn capital(text: &str) -> String {
     first.chain(characters).collect()
 }
 
+/// What stands over a text of JSON: that it is for reading only (UX-111), and which JSON it is.
+pub(super) fn read_only_words(json: &JsonViewState) -> String {
+    if json.is_large() {
+        tr!("Read-only. The text is above 1 MiB, so it is drawn without colors and folding.")
+    } else if json.form == JsonForm::Plain {
+        tr!("Read-only. Plain JSON loses the types of values.")
+    } else {
+        tr!("Read-only. Typed JSON keeps the type of every value.")
+    }
+}
+
 pub(super) fn unread_words(count: u64) -> String {
     tr!(
         one: "{count} document cannot be read here",
@@ -1027,7 +1119,7 @@ impl Rows for Nodes {
     fn count(&self) -> usize {
         let below = |sum: usize, it: &Unfolded| sum.saturating_add(it.flats.len());
         let unfolded = self.unfolded.iter().fold(0, below);
-        if self.alone {
+        if self.root.is_some() {
             return unfolded;
         }
         let closed = self.shown().saturating_sub(self.unfolded.len());
@@ -1118,7 +1210,7 @@ impl Rows for Nodes {
 
     fn level(&self, row: usize) -> usize {
         match self.at(row) {
-            Some(At::Open(flat)) => flat.depth.saturating_sub(usize::from(self.alone)),
+            Some(At::Open(flat)) => flat.depth.saturating_sub(self.top()),
             _ => 0,
         }
     }
@@ -1141,6 +1233,8 @@ pub(super) struct Whole {
     marks: RefCell<LineMarks>,
     /// The documents whose text it is, by their lines; none for a value or one document.
     documents: Option<ListedJson>,
+    /// The one document that all of it is of, or is a part of.
+    single: Option<Arc<DataRow>>,
 }
 
 /// JSON as its lines, folded as the user folded them (UX-111). A large one is written a document
@@ -1159,6 +1253,7 @@ impl Lines {
             markers: state.markers.clone(),
             marks: RefCell::default(),
             documents: None,
+            single: None,
         })
     }
 
@@ -1168,6 +1263,23 @@ impl Lines {
             whole.documents = documents;
         }
         self
+    }
+
+    /// The text of `row`, or of a value in it.
+    pub(super) fn of_one(mut self, row: Option<Arc<DataRow>>) -> Self {
+        if let Self::Whole(whole) = &mut self {
+            whole.single = row;
+        }
+        self
+    }
+
+    /// The document that the line at `row` is of; none for those around all documents.
+    pub(super) fn shown_at(&self, row: usize) -> Option<&DataRow> {
+        let of_all = match self {
+            Self::Whole(whole) => whole.single.as_deref(),
+            Self::Listed(_) => None,
+        };
+        of_all.or_else(|| Some(self.document(row)?.0))
     }
 
     /// The document that `row` shows a line of, and all lines it is on.
@@ -1576,13 +1688,15 @@ mod tests {
                     passes: passes.clone().map(|it| it.into_iter().collect()),
                     unfolded: Vec::new(),
                     open: open.iter().cloned().collect(),
-                    alone: false,
+                    root: None,
+                    only: None,
+                    lazy: true,
                     show,
                     children: LoadedChildren::default(),
                     below: 0,
                     across: false,
                     writes: Writes::default(),
-                    base: Some(0),
+                    base: Some(((0, 0), String::new())),
                 };
                 nodes.unfold();
                 let input = TreeInput {
@@ -1628,7 +1742,9 @@ mod tests {
                 passes: None,
                 unfolded: Vec::new(),
                 open: open.into_iter().collect(),
-                alone: false,
+                root: None,
+                only: None,
+                lazy: true,
                 show: Showing {
                     settings: DisplaySettings::default(),
                     this: DatabaseName::new("demo-project", "(default)").unwrap(),
@@ -1638,7 +1754,7 @@ mod tests {
                 below: 0,
                 across: false,
                 writes: Writes::default(),
-                base: Some(0),
+                base: Some(((0, 0), String::new())),
             };
             nodes.unfold();
             nodes

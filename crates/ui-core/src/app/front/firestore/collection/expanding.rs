@@ -9,19 +9,20 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::Value;
 
 use super::super::running::{LargeRead, Reader};
-use super::super::spot::Spot;
+use super::super::spot::{Spot, SpotKind};
 use super::Collection;
 use super::below::Arrived;
 use crate::data_views::rows::DataRow;
 use crate::data_views::tree_nodes::{NodePath, Step, holders, holders_in};
 
-/// What the tree of a collection is asked for. A [`NodePath`] prints no name.
+/// What a tree is asked for: that of the documents of the tab, or where a place is given that of
+/// the collection or the document there, which a panel shows. A [`NodePath`] prints no name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TreeDeed {
     /// Loads what comes next below a document or a collection: the first page, or one more.
-    Load(NodePath),
+    Load(Option<Spot>, NodePath),
     /// Expands everything below a node, with this many requests before it asks.
-    ExpandAll(NodePath, u32),
+    ExpandAll(Option<Spot>, NodePath, u32),
     /// Sends the requests that [`Expansion::Asks`] names, or does not.
     GoOn(bool),
     /// Stops what is being loaded in the tree. What was loaded stays.
@@ -52,6 +53,8 @@ pub enum Expansion {
 
 /// Everything below a node is being expanded.
 pub(super) struct Expanding {
+    /// Of which tree, as in [`TreeDeed`].
+    place: Option<Spot>,
     root: NodePath,
     due: VecDeque<Due>,
     sent: usize,
@@ -71,6 +74,10 @@ pub(super) struct Expanding {
 impl Expanding {
     pub(super) const fn root(&self) -> &NodePath {
         &self.root
+    }
+
+    pub(super) const fn place(&self) -> Option<&Spot> {
+        self.place.as_ref()
     }
 
     /// How many requests are known to be needed.
@@ -95,6 +102,10 @@ impl Expanding {
     }
 
     pub(super) fn renumber(&mut self, to: impl Fn(usize) -> usize) {
+        // The nodes of the other trees do not begin at these rows.
+        if self.place.is_some() {
+            return;
+        }
         let mut nodes = vec![&mut self.root];
         nodes.extend(self.due.iter_mut().map(|due| &mut due.node));
         nodes.extend(self.awaits.iter_mut().map(|due| &mut due.node));
@@ -121,13 +132,31 @@ enum At<'a> {
 }
 
 impl Collection {
-    fn at_node(&self, node: &NodePath) -> Option<At<'_>> {
+    /// The place of a tree that is not that of the tab.
+    fn other(&self, place: Option<Spot>) -> Option<Spot> {
+        place.filter(|place| *place != self.spot)
+    }
+
+    fn at_node(&self, place: Option<&Spot>, node: &NodePath) -> Option<At<'_>> {
         let mut steps = node.steps().iter();
         let Some(Step::Row(at)) = steps.next() else {
             return None;
         };
-        let row = self.rows().get(*at)?;
-        let mut here = At::Document(self.spot_of(*at)?.path()?.to_owned(), row);
+        let mut here = match place.filter(|place| **place != self.spot) {
+            None => {
+                let row = self.rows().get(*at)?;
+                At::Document(self.spot_of(*at)?.path()?.to_owned(), row)
+            }
+            Some(place) if place.kind() == SpotKind::Document => {
+                let (row, _) = self.document_here(place).filter(|_| *at == 0)?;
+                At::Document(place.path()?.to_owned(), row)
+            }
+            Some(place) => {
+                let path = self.path_here(place)?;
+                let (_, row) = self.below.documents(path, *at).next()?;
+                At::Document(format!("{path}/{}", row.id), row)
+            }
+        };
         for step in steps {
             here = match (step, here) {
                 (Step::Group(name), At::Document(path, _)) => {
@@ -146,10 +175,10 @@ impl Collection {
         Some(here)
     }
 
-    /// The document or the collection that `node` of the tree is; none for a value.
+    /// The document or the collection that `node` of the tree of `place` is; none for a value.
     #[must_use]
-    pub fn spot_of_node(&self, node: &NodePath) -> Option<Spot> {
-        match self.at_node(node)? {
+    pub fn spot_of_node(&self, place: Option<&Spot>, node: &NodePath) -> Option<Spot> {
+        match self.at_node(place, node)? {
             At::Document(path, _) | At::Collection(path) => Some(self.spot.at(path)),
             At::Value(_) => None,
         }
@@ -192,9 +221,9 @@ impl Collection {
         }
     }
 
-    fn survey(&self, node: &NodePath) -> Option<Survey> {
+    fn survey(&self, place: Option<&Spot>, node: &NodePath) -> Option<Survey> {
         let mut survey = Survey::default();
-        match self.at_node(node)? {
+        match self.at_node(place, node)? {
             At::Document(path, row) => self.survey_document(node, &path, row, &mut survey),
             At::Collection(path) => self.survey_collection(node, &path, &mut survey),
             At::Value(value) => holders_in(value, node, &mut survey.open),
@@ -205,8 +234,8 @@ impl Collection {
     /// How many requests expanding everything below `node` sends at least; none where there is
     /// nothing to expand.
     #[must_use]
-    pub fn expanding_needs(&self, node: &NodePath) -> Option<usize> {
-        let survey = self.survey(node)?;
+    pub fn expanding_needs(&self, place: Option<&Spot>, node: &NodePath) -> Option<usize> {
+        let survey = self.survey(place, node)?;
         (!survey.open.is_empty()).then_some(survey.due.len())
     }
 
@@ -214,9 +243,10 @@ impl Collection {
     pub(in crate::app::front::firestore) fn load_below(
         &mut self,
         engine: &Reader,
+        place: Option<&Spot>,
         node: &NodePath,
     ) {
-        if let Some(spot) = self.spot_of_node(node)
+        if let Some(spot) = self.spot_of_node(place, node)
             && self.below.load(engine, &spot, 0, None)
         {
             self.redraw_tree();
@@ -228,15 +258,18 @@ impl Collection {
     pub(in crate::app::front::firestore) fn expand_all(
         &mut self,
         engine: &Reader,
+        place: Option<Spot>,
         node: NodePath,
         limit: u32,
     ) -> Option<String> {
         self.stop_expanding();
-        let survey = self.survey(&node)?;
+        let place = self.other(place);
+        let survey = self.survey(place.as_ref(), &node)?;
         let limit = usize::try_from(limit).unwrap_or(usize::MAX).max(1);
-        self.looks.open.extend(survey.open);
+        self.open_in_mut(place.as_ref())?.extend(survey.open);
         self.redraw_tree();
         self.expanding = Some(Expanding {
+            place,
             root: node,
             due: survey.due.into(),
             sent: 0,
@@ -285,7 +318,10 @@ impl Collection {
         self.survey_groups(&due.node, &due.path, due.seen, &mut survey);
         self.survey_documents(&due.node, &due.path, due.seen, &mut survey);
         due.seen = self.below.len(&due.path);
-        self.looks.open.extend(survey.open);
+        let place = self.expanding.as_ref().and_then(|it| it.place.clone());
+        if let Some(open) = self.open_in_mut(place.as_ref()) {
+            open.extend(survey.open);
+        }
         let is_whole = self.below.is_whole(&due.path);
         if let Some(expanding) = &mut self.expanding {
             expanding.due.extend(survey.due);
@@ -334,12 +370,15 @@ impl Collection {
     }
 
     /// Closes `node` and everything below it, and ends what expands something of that.
-    pub fn collapse_all(&mut self, node: &NodePath) {
-        let expanding = self.expanding.as_ref();
+    pub fn collapse_all(&mut self, place: Option<&Spot>, node: &NodePath) {
+        let place = self.other(place.cloned());
+        let expanding = self.expanding.as_ref().filter(|it| it.place == place);
         if expanding.is_some_and(|it| it.root.is_in(node) || node.is_in(&it.root)) {
             self.stop_expanding();
         }
-        self.looks.open.retain(|open| !open.is_in(node));
+        if let Some(open) = self.open_in_mut(place.as_ref()) {
+            open.retain(|open| !open.is_in(node));
+        }
         self.redraw_tree();
     }
 

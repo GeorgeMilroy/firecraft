@@ -13,12 +13,13 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::Value;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{
-    DataView, Panel, PanelOf, PanelView, ShownPanels,
+    DataView, Item, Panel, PanelOf, PanelView, ShownPanels,
 };
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::workspace::model::TabId;
-use firecraft_ui_core::data_views::tree_nodes::Tail;
+use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState, Prepared};
+use firecraft_ui_core::data_views::tree_nodes::{Step, Tail};
 use firecraft_ui_core::dates::number;
 use firecraft_ui_core::tokens::shape::HALF;
 use firecraft_ui_core::tokens::shell::{PANEL, PANEL_MAX, SIDE_MIN};
@@ -35,8 +36,12 @@ use super::inspector::{edge, width_with};
 use super::meant::Meant;
 use super::navigator::icon_of;
 use super::panel_rows::{Items, name_of};
-use super::panes::{Held, Pane, Seen, Surface, Way, table_columns};
-use super::show::{Documents, NAME, VALUE, capital, documents_words, unread_words};
+use super::panes::{
+    CloneView as _, Held, Pane, Seen, Surface, Way, indent, table_columns, tree_columns,
+};
+use super::show::{
+    Documents, Lines, NAME, Nodes, VALUE, capital, documents_words, read_only_words, unread_words,
+};
 use super::tab::read;
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
@@ -58,6 +63,9 @@ impl Render for Edge {
     }
 }
 
+/// What a panel is of: a collection or a document, and the steps to a value in that.
+pub(super) type PlaceOf = (Spot, Vec<Item>);
+
 /// What is kept for one panel.
 struct Level {
     items: Rc<Items>,
@@ -66,6 +74,10 @@ struct Level {
     area: FocusHandle,
     load: FocusHandle,
     edge: FocusHandle,
+    /// How wide the user made the names in its tree, in points, where nothing else keeps it.
+    names: Option<f32>,
+    /// Its text, which is written once for all its folds.
+    prepared: Option<Rc<Prepared>>,
     _events: [Subscription; 2],
 }
 
@@ -110,11 +122,43 @@ impl Panels {
     }
 }
 
+/// Whether the text of a panel is of one document or a value in it, which the filter of its names
+/// leaves as it is.
+fn is_whole_text(panel: &Panel) -> bool {
+    let of_one = matches!(panel.of, PanelOf::Document { .. } | PanelOf::Value { .. });
+    of_one && panel.view == PanelView::Json
+}
+
+/// How what a panel holds is drawn; none while it has nothing to draw.
+fn drawn_as(panel: &Panel) -> Option<PanelView> {
+    if is_whole_text(panel) {
+        // At a path without a document there is no text.
+        let there = !matches!(panel.of, PanelOf::Document { there: false, .. });
+        return (there && panel.loaded > 0).then_some(PanelView::Json);
+    }
+    let view = match panel.view {
+        // Only documents have columns.
+        PanelView::Table if !matches!(panel.of, PanelOf::Documents(_)) => PanelView::List,
+        view => view,
+    };
+    (!panel.items.is_empty()).then_some(view)
+}
+
+/// As what `held` is drawn.
+pub(super) const fn view_of(held: &Held) -> PanelView {
+    match held {
+        Held::Documents(_) => PanelView::Table,
+        Held::Nodes(_) => PanelView::Tree,
+        Held::Lines(_) => PanelView::Json,
+        Held::Items(_) => PanelView::List,
+    }
+}
+
 /// How many lines a panel has, with how many of them its filter lets through (FS-053).
 fn counted(panel: &Panel) -> String {
     // Also while a page is read, waited for or refused: until the last came, more may exist.
     let more = panel.ending.is_some();
-    if !panel.filter.is_empty() {
+    if !panel.filter.is_empty() && !is_whole_text(panel) {
         return tr!(
             "{passing} of {loaded} loaded",
             passing = number(panel.passing),
@@ -134,10 +178,13 @@ fn is_busy(panel: &Panel) -> bool {
 
 /// What a panel without lines says in their place.
 fn nothing(panel: &Panel) -> String {
+    if is_whole_text(panel) && matches!(panel.of, PanelOf::Document { there: false, .. }) {
+        return tr!("There is no document at this path.");
+    }
     if panel.waits {
         return tr!("Nothing more is read before you answer.");
     }
-    if panel.loaded > 0 {
+    if panel.loaded > 0 && !is_whole_text(panel) {
         return tr!("None of what is loaded passes the filter.");
     }
     match &panel.of {
@@ -167,8 +214,9 @@ const fn icon(of: &PanelOf) -> Icon {
 }
 
 /// Whether a panel has a field that filters it.
-const fn is_filtered(panel: &Panel) -> bool {
-    !matches!(panel.of, PanelOf::Absent) && (panel.loaded > 0 || !panel.filter.is_empty())
+fn is_filtered(panel: &Panel) -> bool {
+    let has_names = !matches!(panel.of, PanelOf::Absent) && !is_whole_text(panel);
+    has_names && (panel.loaded > 0 || !panel.filter.is_empty())
 }
 
 /// What the button that reads more of a panel says, if it has one. It stays while it cannot be
@@ -183,6 +231,15 @@ fn load_words(panel: &Panel) -> Option<String> {
         }
         Some(Tail::Loading) => Some(tr!("Load")),
         None => (!panel.read).then(|| tr!("Load")),
+    }
+}
+
+/// The step of a tree to `item` from what holds it.
+fn step_of(item: Item) -> Step {
+    match item {
+        Item::Index(at) => Step::Index(at),
+        Item::Collection(name) => Step::Group(name),
+        Item::Document(name) | Item::Field(name) => Step::Field(name),
     }
 }
 
@@ -217,6 +274,8 @@ impl AppView {
         }
         let show = self.showing_in(tab, collection.this());
         let ShownPanels { panels, focused } = collection.shown_panels();
+        let collection = self.front.firestore.collection_mut(tab)?;
+        collection.write_panels(&panels);
         let had = |it: &Level| it.area.contains_focused(window, cx);
         let had = pane.panels.levels.iter().position(had);
         let part = had.and_then(|had| Self::focused_part(pane, had, window, cx));
@@ -224,7 +283,6 @@ impl AppView {
         let mut kept = pane.panels.levels.len();
         let mut name = pane.spot.id().to_owned();
         for (level, panel) in panels.into_iter().enumerate() {
-            let is_table = panel.view == PanelView::Table && !panel.items.is_empty();
             let next = panel.chosen.as_ref().map(name_of).unwrap_or_default();
             let items = Items::new(panel, std::mem::replace(&mut name, next), show.clone());
             let items = Rc::new(items);
@@ -237,18 +295,23 @@ impl AppView {
             } else if let Some(there) = pane.panels.levels.get_mut(level) {
                 there.items = Rc::clone(&items);
             }
-            let documents = match &items.panel.of {
-                PanelOf::Documents(spot) if is_table => Some(spot.clone()),
-                _ => None,
-            };
+            let view = drawn_as(&items.panel).unwrap_or_default();
             let was = pane.held(Way::Panel(level));
-            if was.is_some_and(|was| matches!(was, Held::Documents(_)) != documents.is_some()) {
+            if was.is_some_and(|was| view_of(was) != view) {
                 pane.let_go(Way::Panel(level));
             }
-            if let Some(spot) = documents {
-                self.sync_table(tab, level, pane, &items, &spot, &seen, window, cx);
-            } else {
-                self.sync_lines(tab, level, pane, items, &seen, window, cx);
+            let place = items.panel.of.place().map(|(spot, _)| spot);
+            match (view, place) {
+                (PanelView::Table, Some(spot)) => {
+                    self.sync_table(tab, level, pane, &items, &spot, &seen, window, cx);
+                }
+                (PanelView::Tree, Some(_)) => {
+                    self.sync_tree(tab, level, pane, &items, &seen, window, cx);
+                }
+                (PanelView::Json, Some(_)) => {
+                    self.sync_panel_text(tab, level, pane, &items, &seen, window, cx);
+                }
+                _ => self.sync_lines(tab, level, pane, items, &seen, window, cx),
             }
         }
         kept = kept.min(count);
@@ -260,9 +323,9 @@ impl AppView {
         }
         for level in 0..count {
             let way = Way::Panel(level);
-            if let (Some(Surface::Grid(table)), Some(Held::Documents(_))) =
-                (pane.surface(way), pane.held(way))
-            {
+            // A list shows what was chosen in it, in use or not.
+            let selects = pane.held(way).map(view_of) != Some(PanelView::List);
+            if let Some(Surface::Grid(table)) = pane.surface(way).filter(|_| selects) {
                 table.update(cx, |table, cx| table.set_muted(level != focused, cx));
             }
         }
@@ -278,9 +341,11 @@ impl AppView {
             }
             let panel = &pane.panels.levels.get(had)?.items.panel;
             let is_there = match part? {
-                Part::Area => panel.items.is_empty(),
+                Part::Area => drawn_as(panel).is_none(),
                 // It may be another table than before.
-                Part::Lines => !panel.items.is_empty() && Self::is_in_lines(pane, had, window, cx),
+                Part::Lines => {
+                    drawn_as(panel).is_some() && Self::is_in_lines(pane, had, window, cx)
+                }
                 Part::Filter => is_filtered(panel),
                 Part::Load => load_words(panel).is_some(),
             };
@@ -358,6 +423,8 @@ impl AppView {
             area,
             load: cx.focus_handle().tab_stop(true),
             edge: cx.focus_handle().tab_stop(true),
+            names: None,
+            prepared: None,
             _events: [changed, entered],
         }
     }
@@ -459,6 +526,138 @@ impl AppView {
         });
     }
 
+    /// What a panel holds as a tree, whose open nodes the state has.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one view, made in one place"
+    )]
+    fn sync_tree(
+        &self,
+        tab: TabId,
+        level: usize,
+        pane: &mut Pane,
+        items: &Items,
+        seen: &Seen,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = &items.panel;
+        let collection = self.front.firestore.collection(tab);
+        let Some((collection, tree)) = collection.and_then(|it| Some((it, it.panel_tree(panel)?)))
+        else {
+            return;
+        };
+        let theme = Theme::of(cx);
+        let is_of_documents = matches!(panel.of, PanelOf::Documents(_));
+        // The filter of a document or a value is on the names in it.
+        let only = (!is_of_documents && !panel.filter.is_empty()).then(|| {
+            panel
+                .items
+                .iter()
+                .map(|item| step_of(item.item()))
+                .collect()
+        });
+        let show = self.showing_in(tab, collection.this());
+        let most = show.settings.id_length();
+        let most = most.map_or(usize::MAX, |most| most.saturating_add(1));
+        let table = collection.table_of(&tree.place).filter(|_| is_of_documents);
+        let ids = table.map_or(0, |table| table.widest_id());
+        let given = match table {
+            Some(table) => table.laid().name_width(),
+            None => pane.panels.levels.get(level).and_then(|it| it.names),
+        };
+        let nodes = Nodes::of_panel(tree, only, collection, self.preview_in(tab), show);
+        let nodes = Rc::new(nodes);
+        let widest = ids.min(most).max(nodes.widest(indent(&theme)));
+        // A panel has no more room than a narrow window.
+        let columns = tree_columns(widest, given, true, &theme);
+        let name = tr!("Tree of {name}", name = short_name(&items.name));
+        let held = Held::Nodes(nodes.clone());
+        let (way, seen) = (Way::Panel(level), seen.clone());
+        let table = self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);
+        let (busy, said) = (is_busy(panel), counted(panel));
+        table.update(cx, |table, cx| {
+            table.set_busy(busy, cx);
+            table.set_description(said, cx);
+        });
+    }
+
+    /// What a panel holds as JSON, which the state has written.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one view, made in one place"
+    )]
+    fn sync_panel_text(
+        &self,
+        tab: TabId,
+        level: usize,
+        pane: &mut Pane,
+        items: &Items,
+        seen: &Seen,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = &items.panel;
+        let collection = self.front.firestore.collection(tab);
+        let text = collection.and_then(|it| it.panel_text(level));
+        let (Some(text), Some(there)) = (text, pane.panels.levels.get_mut(level)) else {
+            return;
+        };
+        let lines = if let Some(listed) = text.listed() {
+            there.prepared = None;
+            Lines::listed(listed.clone())
+        } else {
+            let one = match &panel.of {
+                PanelOf::Document { row, .. } | PanelOf::Value { row, .. } => Some(row.clone()),
+                PanelOf::Documents(_) | PanelOf::Absent => None,
+            };
+            let lines = text.view.clone_view(&mut there.prepared);
+            lines.of(text.documents().cloned()).of_one(one)
+        };
+        let lines = (lines, text.view.prepared.widest);
+        let name = tr!("JSON of {document}", document = short_name(&items.name));
+        let way = Way::Panel(level);
+        let table = self.text(tab, way, pane, name, lines, seen.clone(), window, cx);
+        let (busy, said) = (is_busy(panel), counted(panel));
+        table.update(cx, |table, cx| {
+            table.set_busy(busy, cx);
+            table.set_description(said, cx);
+        });
+    }
+
+    /// What the panel `way` is of; none for another view, and for what is not among what is
+    /// loaded.
+    pub(super) fn panel_of(&self, tab: TabId, way: Way) -> Option<PlaceOf> {
+        match way {
+            Way::Panel(level) => self.items_at(tab, level)?.panel.of.place(),
+            _ => None,
+        }
+    }
+
+    /// The collection or the document that the panel `way` is of or is in.
+    pub(super) fn place_in_panel(&self, tab: TabId, way: Way) -> Option<Spot> {
+        self.panel_of(tab, way).map(|(spot, _)| spot)
+    }
+
+    /// The line of the panel at `level` that `row` of what it shows stands for, by its place among
+    /// all that it lists; none for what is deeper than those, and for the lines of a text.
+    fn line_of(&self, tab: TabId, level: usize, row: usize) -> Option<usize> {
+        match self.pane(tab)?.held(Way::Panel(level))? {
+            Held::Documents(_) | Held::Items(_) => Some(row),
+            Held::Lines(_) => None,
+            Held::Nodes(nodes) => {
+                let item = match nodes.at_top(row)? {
+                    Step::Row(_) => Item::Document(nodes.id(row)?.to_owned()),
+                    Step::Field(name) => Item::Field(name),
+                    Step::Group(name) => Item::Collection(name),
+                    Step::Index(at) => Item::Index(at),
+                    Step::Status => return None,
+                };
+                self.items_at(tab, level)?.place(&item)
+            }
+        }
+    }
+
     /// The collection whose documents the panel at `level` lists.
     pub(super) fn listed_in(&self, tab: TabId, level: usize) -> Option<Spot> {
         match &self.items_at(tab, level)?.panel.of {
@@ -471,7 +670,7 @@ impl AppView {
     fn panel_focus(pane: &Pane, level: usize, cx: &App) -> Option<FocusHandle> {
         let there = pane.panels.levels.get(level)?;
         match pane.surface(Way::Panel(level)) {
-            Some(Surface::Grid(table)) if !there.items.panel.items.is_empty() => {
+            Some(Surface::Grid(table)) if drawn_as(&there.items.panel).is_some() => {
                 Some(table.focus_handle(cx))
             }
             _ => Some(there.area.clone()),
@@ -525,7 +724,7 @@ impl AppView {
     }
 
     /// What has the focus while `tab` shows panels: something in the panel in use.
-    fn focus_in_panels(&self, tab: TabId, cx: &App) -> Option<FocusHandle> {
+    pub(super) fn focus_in_panels(&self, tab: TabId, cx: &App) -> Option<FocusHandle> {
         let Way::Panel(level) = self.current_way(tab)? else {
             return None;
         };
@@ -667,13 +866,16 @@ impl AppView {
         }
         // What follows asks which panel is in use, and the focus tells it only with the next frame.
         self.use_panel(tab, level, window, cx);
+        // The lines of the other views are opened as those of the tab are.
+        let held = self.pane(tab).and_then(|it| it.held(Way::Panel(level)));
+        let is_list = matches!(held, Some(Held::Items(_)));
         match event {
             Event::Chosen(row) => self.choose_line(tab, (level, *row), false, window, cx),
             Event::Turned(row) if self.is_chosen(tab, level, *row) => {
                 self.choose_none(tab, level, window, cx);
             }
             Event::Turned(row) => self.choose_line(tab, (level, *row), false, window, cx),
-            Event::Opened { row, .. } => self.open_line(tab, (level, *row), window, cx),
+            Event::Opened { row, .. } if is_list => self.open_line(tab, (level, *row), window, cx),
             _ => return false,
         }
         true
@@ -700,6 +902,7 @@ impl AppView {
             "right" => {
                 let table = self.table_of(tab, Way::Panel(level));
                 if let Some(row) = table.and_then(|table| table.read(cx).active().row)
+                    && let Some(row) = self.line_of(tab, level, row)
                     && self.items_at(tab, level).is_some_and(|it| it.leads(row))
                 {
                     self.choose_line(tab, (level, row), true, window, cx);
@@ -710,24 +913,9 @@ impl AppView {
         cx.stop_propagation();
     }
 
-    /// What the menu of the line at `row` offers.
-    pub(super) fn line_offers_in(
-        &self,
-        tab: TabId,
-        level: usize,
-        (row, column): (usize, &str),
-        meant: Option<Meant>,
-        cx: &App,
-    ) -> Vec<Offer> {
-        let mut offers = self.offers_of_line(tab, level, (row, column), meant, cx);
-        if let Some(turn) = self.choosing_offer(tab, level, row) {
-            offers.extend([Offer::Line, turn]);
-        }
-        offers
-    }
-
     /// Showing what the line at `row` leads to in the panel after it, or not any more.
-    fn choosing_offer(&self, tab: TabId, level: usize, row: usize) -> Option<Offer> {
+    pub(super) fn choosing_offer(&self, tab: TabId, level: usize, row: usize) -> Option<Offer> {
+        let row = self.line_of(tab, level, row)?;
         let items = self.items_at(tab, level).filter(|it| it.leads(row))?;
         let item = items.item(row)?;
         let chosen = self.is_chosen(tab, level, row);
@@ -759,18 +947,15 @@ impl AppView {
         Some(deed.into())
     }
 
-    fn offers_of_line(
+    /// What the menu of the line at `row` of the list `items` offers.
+    pub(super) fn list_offers(
         &self,
         tab: TabId,
-        level: usize,
-        (row, column): (usize, &str),
+        way: Way,
+        row: usize,
+        items: &Rc<Items>,
         meant: Option<Meant>,
-        cx: &App,
     ) -> Vec<Offer> {
-        let way = Way::Panel(level);
-        let Some(items) = self.items_at(tab, level) else {
-            return Vec::new();
-        };
         if let Some(spot) = items.collection(row) {
             let path = short_name(spot.path().unwrap_or_default());
             return about(&path, self.spot_offers(&spot));
@@ -788,7 +973,7 @@ impl AppView {
         let missing = items.document(row).is_some_and(|(_, there)| !there);
         if missing {
             offers.push(self.create_offer(tab, &spot).into());
-        } else if level == 0 {
+        } else if way.is_of_the_tab() {
             // The query is of the documents in the first panel.
             offers.extend(self.start_offer(tab, way, row, meant.as_ref()));
         }
@@ -801,12 +986,85 @@ impl AppView {
         if let Some(pointed) = pointed {
             offers.extend(Self::copy_document_offers(&pointed, &name));
         }
-        if self.table_place(tab, way).is_some()
-            && let Some(pointed) = self.pointed(tab, way, row)
-        {
-            offers.extend(self.row_copies(tab, way, (row, column), &pointed, cx));
+        offers
+    }
+
+    /// What is done with the text of the panel at `level`: which JSON it is, its folds, and what
+    /// leads from it to editing the document that the line at `row` is of (UX-111).
+    pub(super) fn text_offers(&self, tab: TabId, level: usize, row: usize) -> Vec<Offer> {
+        let way = Way::Panel(level);
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return Vec::new();
+        };
+        let Some(text) = collection.panel_text(level) else {
+            return Vec::new();
+        };
+        let of = self.panel_of(tab, way);
+        let does = |label: String, icon: Icon, change: fn(&mut JsonViewState)| {
+            let of = of.clone();
+            Deed::does(label, Some(icon), move |this, window, cx| {
+                // It may be another text by now.
+                let same = this.panel_of(tab, way) == of;
+                if let Some(json) = this.json_mut(tab, way).filter(|_| same) {
+                    change(json);
+                }
+                this.folded(tab, window, cx);
+            })
+        };
+        let form = match text.view.form {
+            JsonForm::Typed => does(tr!("Show as plain JSON"), Icon::Braces, |json| {
+                json.form = JsonForm::Plain;
+            }),
+            JsonForm::Plain => does(tr!("Show as Typed JSON"), Icon::Braces, |json| {
+                json.form = JsonForm::Typed;
+            }),
+        };
+        let large = text.view.is_large();
+        let large = large.then(|| tr!("The text is too large to fold."));
+        let fold = does(tr!("Fold all"), Icon::ChevronRight, JsonViewState::fold_all);
+        let unfold = does(
+            tr!("Unfold all"),
+            Icon::ChevronDown,
+            JsonViewState::unfold_all,
+        );
+        let mut offers: Vec<Offer> = vec![
+            form.into(),
+            fold.unless(large.clone()).into(),
+            unfold.unless(large).into(),
+        ];
+        if let Some(spot) = self.document_at(tab, way, row) {
+            let writing = &self.front.firestore.writing;
+            let busy = writing.is_opening(&spot) || writing.is_changing(&spot);
+            let locked = self.why_not_written(&spot);
+            let name = self.name_away(tab, &spot);
+            let edit = Deed::does(
+                tr!("Edit as Typed JSON"),
+                Some(Icon::Pencil),
+                move |this, window, cx| this.edit_as_json(tab, spot.clone(), window, cx),
+            );
+            let edit = edit.away(tr!("Edit {document} as Typed JSON", document = name));
+            let busy = busy.then(|| tr!("A change of it is under way."));
+            offers.extend([Offer::Line, edit.unless(locked).unless(busy).into()]);
         }
         offers
+    }
+
+    /// The user made the names of the fields in the panel `way` this wide, in points: they have no
+    /// layout that is kept.
+    pub(super) fn set_panel_names(
+        &mut self,
+        tab: TabId,
+        way: Way,
+        width: Option<f32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Way::Panel(level), Some(pane)) = (way, self.pane_mut(tab))
+            && let Some(there) = pane.panels.levels.get_mut(level)
+        {
+            there.names = width;
+        }
+        self.folded(tab, window, cx);
     }
 
     fn set_panel_width(
@@ -901,7 +1159,7 @@ impl AppView {
         );
         let surface = pane.surface(Way::Panel(level));
         let lines = match surface {
-            Some(Surface::Grid(table)) if !panel.items.is_empty() => {
+            Some(Surface::Grid(table)) if drawn_as(panel).is_some() => {
                 Some(table.clone().into_any_element())
             }
             _ => None,
@@ -942,6 +1200,7 @@ impl AppView {
             }))
             .children(self.panel_head(tab, pane, level, (in_use, alone), theme, cx))
             .children(filter)
+            .children(self.text_line(tab, level, theme))
             .child(div().flex_1().min_h_0().w_full().child(body))
             .child(self.panel_foot(tab, level, (panel, &there.load), &name, theme, cx));
         Some(drawn)
@@ -992,6 +1251,17 @@ impl AppView {
             .child(icon(&there.items.panel.of).draw(theme.icon_s, c.text_muted))
             .child(words(&name, step, ink, theme).truncate());
         Some(head)
+    }
+
+    /// The line over the text of a panel: that it is for reading only (UX-111), and which JSON it
+    /// is.
+    fn text_line(&self, tab: TabId, level: usize, theme: &Theme) -> Option<Div> {
+        self.lines_in(tab, Way::Panel(level))?;
+        let collection = self.front.firestore.collection(tab)?;
+        let said = read_only_words(&collection.panel_text(level)?.view);
+        let said = say(&said, Type::Caption, theme.colors.text_secondary, theme);
+        let line = div().flex_none().w_full().px(theme.space.s);
+        Some(line.pb(theme.space.xs).child(said))
     }
 
     /// How many rows are selected in the panel at `level`, where it is a table.

@@ -344,15 +344,20 @@ impl AppView {
         self.settle(window, cx);
     }
 
-    /// Shows the documents of the panel at `level` as a table, which nothing offers yet. For tests
+    /// Shows what the panel at `level` holds in another way, which nothing offers yet. For tests
     /// alone.
     #[cfg(feature = "probe")]
-    pub fn show_as_table(&mut self, level: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn view_panel(
+        &mut self,
+        level: usize,
+        view: firecraft_ui_core::app::front::firestore::collection::PanelView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tab) = self.tab_in_front()
             && let Some(collection) = self.front.firestore.collection_mut(tab)
         {
-            let table = firecraft_ui_core::app::front::firestore::collection::PanelView::Table;
-            collection.view_panel(level, table);
+            collection.view_panel(level, view);
         }
         self.settle(window, cx);
     }

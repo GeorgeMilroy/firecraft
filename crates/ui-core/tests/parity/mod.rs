@@ -344,7 +344,7 @@ tables! {
     }
 
     of_tree: TreeDeed {
-        TreeDeed::Load(_) | TreeDeed::ExpandAll(..) | TreeDeed::GoOn(true) => {
+        TreeDeed::Load(..) | TreeDeed::ExpandAll(..) | TreeDeed::GoOn(true) => {
             Commands(&["firestore.collections.list", "firestore.documents.list"])
         },
         TreeDeed::GoOn(false) | TreeDeed::Stop => InterfaceOnly(CANCELS),

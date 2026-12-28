@@ -29,11 +29,14 @@ mod what_is_below_a_document {
 
     impl Rig {
         fn load(&mut self, tab: TabId, steps: &str) {
-            self.read(Reading::Tree(tab, TreeDeed::Load(node(steps))));
+            self.read(Reading::Tree(tab, TreeDeed::Load(None, node(steps))));
         }
 
         fn expand(&mut self, tab: TabId, steps: &str, limit: u32) {
-            self.read(Reading::Tree(tab, TreeDeed::ExpandAll(node(steps), limit)));
+            self.read(Reading::Tree(
+                tab,
+                TreeDeed::ExpandAll(None, node(steps), limit),
+            ));
         }
 
         fn shows(&self, tab: TabId) -> &Collection {
@@ -178,12 +181,12 @@ mod what_is_below_a_document {
         rig.load(tab, "0/orders");
         rig.load(tab, "0");
         assert_eq!(rig.sent(), 3);
-        rig.ask(Reading::Tree(tab, TreeDeed::Load(node("1"))));
+        rig.ask(Reading::Tree(tab, TreeDeed::Load(None, node("1"))));
         rig.load(tab, "1");
         assert_eq!((rig.sent(), rig.listed_at(tab, "1")), (4, String::new()));
         // A document knows its own place, however deep it is, and a node that is not there none.
         let of = |steps: &str| {
-            let spot = rig.shows(tab).spot_of_node(&node(steps));
+            let spot = rig.shows(tab).spot_of_node(None, &node(steps));
             spot.map(|spot| spot.path().unwrap().to_owned())
         };
         assert_eq!(of("0/orders/11").unwrap(), "users/ada/orders/o11");
@@ -191,7 +194,7 @@ mod what_is_below_a_document {
         assert!(of("0/orders/12").is_none() && of("7").is_none());
         assert!(
             rig.shows(tab)
-                .spot_of_node(&node("0").with(Step::Field("m".into())))
+                .spot_of_node(None, &node("0").with(Step::Field("m".into())))
                 .is_none()
         );
     }
@@ -225,7 +228,7 @@ mod what_is_below_a_document {
             "users/ada/orders/o11/lines/one",
             json!({"m": {"mapValue": {}}}),
         );
-        assert_eq!(rig.shows(tab).expanding_needs(&node("0")), Some(1));
+        assert_eq!(rig.shows(tab).expanding_needs(None, &node("0")), Some(1));
         rig.expand(tab, "0", 100);
         assert!(rig.shows(tab).expansion().is_none());
         assert_eq!(rig.listed_at(tab, "0/orders/11/lines"), "one");
@@ -248,9 +251,9 @@ mod what_is_below_a_document {
         assert!(rig.told().contains("is loaded and expanded"));
         // All of it is there: once more asks for nothing.
         rig.forget();
-        assert_eq!(rig.shows(tab).expanding_needs(&node("0")), Some(0));
+        assert_eq!(rig.shows(tab).expanding_needs(None, &node("0")), Some(0));
         let collection = rig.front.firestore.collection_mut(tab).unwrap();
-        collection.collapse_all(&node("0/orders"));
+        collection.collapse_all(None, &node("0/orders"));
         assert!(rig.is_open(tab, "0") && rig.is_open(tab, "0/notes"));
         assert!(!rig.is_open(tab, "0/orders") && !rig.is_open(tab, "0/orders/11/lines"));
         rig.expand(tab, "0", 1);
@@ -296,7 +299,10 @@ mod what_is_below_a_document {
         covers!("FS-005");
         for limit in 1..=6 {
             let (mut rig, tab) = ada(8);
-            rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), limit)));
+            rig.ask(Reading::Tree(
+                tab,
+                TreeDeed::ExpandAll(None, node("0"), limit),
+            ));
             let mut before = rig.shows(tab).tree_revision();
             for _ in 0..40 {
                 rig.spawner.run_until_stalled();
@@ -319,7 +325,10 @@ mod what_is_below_a_document {
         let (mut rig, tab) = ada(12);
         rig.load(tab, "0");
         rig.forget();
-        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        rig.ask(Reading::Tree(
+            tab,
+            TreeDeed::ExpandAll(None, node("0"), 100),
+        ));
         for _ in 0..3 {
             rig.spawner.run_until_stalled();
             rig.front.follow();
@@ -335,9 +344,12 @@ mod what_is_below_a_document {
         assert!(rig.told().contains("was stopped"));
         assert_eq!(rig.listed_at(tab, "0/notes"), "first");
         // It goes on from there, and closing the node ends it too.
-        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        rig.ask(Reading::Tree(
+            tab,
+            TreeDeed::ExpandAll(None, node("0"), 100),
+        ));
         let collection = rig.front.firestore.collection_mut(tab).unwrap();
-        collection.collapse_all(&node("0"));
+        collection.collapse_all(None, &node("0"));
         assert!(!rig.shows(tab).is_loading_below());
         rig.settle();
         assert_eq!(rig.sent(), 3);
@@ -445,7 +457,10 @@ mod what_is_below_a_document {
         rig.put("users/bo/bills/b0", json!({}));
         rig.expand(tab, "1", 100);
         assert_eq!(rig.listed_at(tab, "1/bills"), "b0");
-        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        rig.ask(Reading::Tree(
+            tab,
+            TreeDeed::ExpandAll(None, node("0"), 100),
+        ));
         rig.makes(tab, "users", "aa");
         assert_eq!(rig.ids(tab), ["aa", "ada", "bo"]);
         assert_eq!(rig.listed_at(tab, "2/bills"), "b0");
@@ -455,7 +470,10 @@ mod what_is_below_a_document {
             "o00 o01",
             "it went on below its document"
         );
-        let spot = rig.shows(tab).spot_of_node(&node("2/bills/0")).unwrap();
+        let spot = rig
+            .shows(tab)
+            .spot_of_node(None, &node("2/bills/0"))
+            .unwrap();
         assert_eq!(spot.path(), Some("users/bo/bills/b0"));
     }
 
@@ -468,7 +486,7 @@ mod what_is_below_a_document {
         rig.read(Reading::OpenInNewTab(spot.clone()));
         let edit = rig.front.workspace.focused_tab().unwrap().id();
         // The page is answered as the documents were, and taken in after the changes.
-        rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+        rig.ask(Reading::Tree(tab, TreeDeed::Load(None, node("0/orders"))));
         rig.spawner.run_until_stalled();
         let gone = rig.root().at("users/ada/orders/o02");
         let path = DocumentPath::from_text(gone.path().unwrap());
@@ -533,7 +551,7 @@ mod what_is_below_a_document {
             // All of it is there: expanding either opens it and sends nothing for it.
             rig.forget();
             for steps in [loads, other] {
-                assert_eq!(rig.shows(tab).expanding_needs(&node(steps)), Some(12));
+                assert_eq!(rig.shows(tab).expanding_needs(None, &node(steps)), Some(12));
                 assert!(!rig.is_open(tab, &lines(steps)));
             }
             rig.expand(tab, loads, 100);
@@ -605,7 +623,7 @@ mod what_is_below_a_document {
         rig.ask(if rows {
             Reading::MoreInTab(tab)
         } else {
-            Reading::Tree(tab, TreeDeed::Load(node("9/c")))
+            Reading::Tree(tab, TreeDeed::Load(None, node("9/c")))
         });
     }
 
@@ -804,7 +822,7 @@ mod what_is_below_a_document {
             let documents = std::sync::Arc::clone(&rig.network.documents);
             let fields = json!({"n": {"integerValue": "4"}});
             documents.lock().unwrap().change("(default)", path, fields);
-            rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+            rig.ask(Reading::Tree(tab, TreeDeed::Load(None, node("0/orders"))));
             rig.spawner.run_until_stalled();
             rig.lands("(default)", path, Now::Gone(at.map(time)));
             rig.settle();
@@ -833,7 +851,7 @@ mod what_is_below_a_document {
                 ]
             };
             if asked {
-                rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+                rig.ask(Reading::Tree(tab, TreeDeed::Load(None, node("0/orders"))));
                 rig.ask(Reading::Refresh(alone));
                 rig.spawner.run_until_stalled();
             }
@@ -899,7 +917,7 @@ mod what_is_below_a_document {
         rig.load(tab, "0/orders");
         // While pages are on their way, which may bring them.
         rig.ask(Reading::Refresh(tab));
-        rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+        rig.ask(Reading::Tree(tab, TreeDeed::Load(None, node("0/orders"))));
         rig.spawner.run_until_stalled();
         let there = |rig: &Rig| {
             let ids: Vec<String> = rig
@@ -1387,8 +1405,11 @@ mod what_is_below_a_document {
             rig.put("users/ada/orders/o00/lines/one", json!({}));
             rig.load(tab, "0");
             // It begins with the notes, and the orders wait for their turn.
-            rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
-            rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+            rig.ask(Reading::Tree(
+                tab,
+                TreeDeed::ExpandAll(None, node("0"), 100),
+            ));
+            rig.ask(Reading::Tree(tab, TreeDeed::Load(None, node("0/orders"))));
             while rig.shows(tab).is_loading_below() {
                 rig.settle();
             }
@@ -1468,7 +1489,10 @@ mod what_is_below_a_document {
     fn is_not_loaded_on_for_a_page_that_was_taken_out() {
         covers!("FS-044", "FS-140");
         let (mut rig, tab) = two_pages();
-        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("11"), 100)));
+        rig.ask(Reading::Tree(
+            tab,
+            TreeDeed::ExpandAll(None, node("11"), 100),
+        ));
         rig.spawner.run_until_stalled();
         rig.front.follow();
         assert!(rig.shows(tab).expansion().is_some());
@@ -1479,7 +1503,10 @@ mod what_is_below_a_document {
         assert_eq!(rig.sent(), sent);
         // One of a page that stays goes on.
         rig.read(Reading::MoreInTab(tab));
-        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        rig.ask(Reading::Tree(
+            tab,
+            TreeDeed::ExpandAll(None, node("0"), 100),
+        ));
         rig.read(Reading::PreviousInTab(tab));
         assert!(rig.told().contains("is loaded and expanded"));
         assert_eq!(rig.listed_at(tab, "0/orders"), "o00 o01 o02");
@@ -1493,7 +1520,7 @@ mod what_is_below_a_document {
         for (database, is_this) in [("other", false), ("(default)", true)] {
             let (mut rig, tab) = ada(3);
             rig.load(tab, "0");
-            rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+            rig.ask(Reading::Tree(tab, TreeDeed::Load(None, node("0/orders"))));
             rig.spawner.run_until_stalled();
             rig.forget();
             rig.lands(database, path, Now::Read);
@@ -1514,7 +1541,7 @@ mod what_is_below_a_document {
         for (database, says) in [("other", false), ("(default)", true)] {
             let (mut rig, tab) = ada(3);
             rig.load(tab, "0");
-            rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+            rig.ask(Reading::Tree(tab, TreeDeed::Load(None, node("0/orders"))));
             rig.spawner.run_until_stalled();
             rig.lands(database, "users/ada/orders/o01", Now::Unread);
             assert_eq!(rig.listed_at(tab, "0/orders"), "loading");
@@ -1536,9 +1563,9 @@ mod what_is_below_a_document {
             let (mut rig, tab) = ada(3);
             rig.load(tab, "0");
             let deed = if expands {
-                TreeDeed::ExpandAll(node("0/orders"), 100)
+                TreeDeed::ExpandAll(None, node("0/orders"), 100)
             } else {
-                TreeDeed::Load(node("0/orders"))
+                TreeDeed::Load(None, node("0/orders"))
             };
             rig.ask(Reading::Tree(tab, deed));
             rig.spawner.run_until_stalled();
@@ -1547,7 +1574,7 @@ mod what_is_below_a_document {
             assert_eq!(rig.listed_at(tab, "0/orders"), "loading");
             let collection = rig.front.firestore.collection_mut(tab).unwrap();
             if expands {
-                collection.collapse_all(&node("0/orders"));
+                collection.collapse_all(None, &node("0/orders"));
             } else {
                 assert!(collection.stop_below());
             }
@@ -1590,7 +1617,10 @@ mod what_is_below_a_document {
         assert_eq!(rig.listed_at(tab, "0"), "not loaded");
         assert!(!rig.is_open(tab, "0"));
         // One that is under way goes with them.
-        rig.ask(Reading::Tree(tab, TreeDeed::ExpandAll(node("0"), 100)));
+        rig.ask(Reading::Tree(
+            tab,
+            TreeDeed::ExpandAll(None, node("0"), 100),
+        ));
         rig.read(Reading::Refresh(tab));
         assert!(!rig.shows(tab).is_loading_below());
     }
@@ -1656,9 +1686,9 @@ mod what_is_below_a_document {
             format!("{:?}", rig.shows(tab).children()),
             format!(
                 "{:?}",
-                Reading::Tree(tab, TreeDeed::ExpandAll(of.clone(), 1))
+                Reading::Tree(tab, TreeDeed::ExpandAll(None, of.clone(), 1))
             ),
-            format!("{:?}", TreeDeed::Load(of)),
+            format!("{:?}", TreeDeed::Load(None, of)),
         ] {
             assert!(!form.contains(SECRET), "{form}");
         }

@@ -12,6 +12,7 @@ use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::data_views::rows::DataRow;
+use firecraft_ui_core::data_views::tree_nodes::NodePath;
 use firecraft_ui_core::tokens::data::PASTE_CELLS;
 use gpui::App;
 
@@ -149,21 +150,25 @@ impl AppView {
                 },
             });
         }
-        let (all, all_at_once, left_out) = if !selected.is_empty() && (is_in || several) {
+        let takes = !selected.is_empty() && (is_in || several);
+        let of = self.table_place(tab, way);
+        let of = of.or_else(|| self.chosen_from_panel(tab, way, cx).filter(|_| takes));
+        let (all, all_at_once, left_out) = if takes {
             (selected, all_at_once, left_out)
         } else {
-            (vec![pointed.clone()?], all_at_once && is_in, 0)
+            // In a panel what is selected all at once can be the fields of one document.
+            let of_panel = matches!(way, Way::Panel(_));
+            (vec![pointed.clone()?], all_at_once && is_in && !of_panel, 0)
         };
-        let of = self.table_place(tab, way);
         // Those that were selected all at once stand for everything (SEC-061). Cards show the rows
         // of the table without what is selected there.
         let among = match way {
             Way::Table | Way::Cards => collection.among(&all),
-            Way::Panel(_) => of
+            Way::Panel(_) if self.table_place(tab, way).is_some() => of
                 .as_ref()
                 .map_or(Among::Picked, |place| collection.among_in(place, &all)),
-            Way::Tree | Way::Json if all_at_once => Among::AllSelected,
-            Way::Tree | Way::Json => Among::Picked,
+            Way::Tree | Way::Json | Way::Panel(_) if all_at_once => Among::AllSelected,
+            Way::Tree | Way::Json | Way::Panel(_) => Among::Picked,
         };
         let one = match all.as_slice() {
             [one] => Some(one.clone()),
@@ -181,6 +186,22 @@ impl AppView {
             across: None,
             of,
         })
+    }
+
+    /// The collection of the documents that are selected in the panel `way`, where it is no table:
+    /// that of the panel, or in a tree also one below its documents.
+    fn chosen_from_panel(&self, tab: TabId, way: Way, cx: &App) -> Option<Spot> {
+        let place = self.place_in_panel(tab, way)?;
+        let Some(nodes) = self.nodes_in(tab, way) else {
+            return self.lines_in(tab, way).is_some().then_some(place);
+        };
+        let first = *self.table_of(tab, way)?.read(cx).selected().first()?;
+        let above = nodes.path(first)?.parent().to_vec();
+        if above.is_empty() {
+            return Some(place);
+        }
+        let collection = self.front.firestore.collection(tab)?;
+        collection.spot_of_node(Some(&place), &NodePath(above))
     }
 
     /// What is selected in the tree that `tab` shows, when it is of items under different parents.

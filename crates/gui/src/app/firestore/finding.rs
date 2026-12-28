@@ -775,7 +775,7 @@ impl AppView {
                     .drawn(hit.unit)
                     .get(..hit.range.start)
                     .map_or(0, |text| text.chars().count());
-                let Some(json) = self.json_mut(tab) else {
+                let Some(json) = self.json_mut(tab, Way::Json) else {
                     return;
                 };
                 let folded = json.folded.len();

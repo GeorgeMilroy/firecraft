@@ -253,7 +253,7 @@ ways! {
     }
 
     of_tree: TreeDeed {
-        TreeDeed::Load(_) => In("below"),
+        TreeDeed::Load(..) => In("below"),
         TreeDeed::ExpandAll(..) => In("below"),
         TreeDeed::GoOn(_) => In("below"),
         TreeDeed::Stop => In("below"),

@@ -1597,11 +1597,13 @@ impl Firestore {
                     return false;
                 };
                 let said = match deed {
-                    TreeDeed::Load(node) => {
-                        collection.load_below(&engine, &node);
+                    TreeDeed::Load(place, node) => {
+                        collection.load_below(&engine, place.as_ref(), &node);
                         None
                     }
-                    TreeDeed::ExpandAll(node, limit) => collection.expand_all(&engine, node, limit),
+                    TreeDeed::ExpandAll(place, node, limit) => {
+                        collection.expand_all(&engine, place, node, limit)
+                    }
                     TreeDeed::GoOn(go_on) => collection.go_on_expanding(&engine, go_on),
                     TreeDeed::Stop => collection
                         .stop_below()
@@ -1921,7 +1923,7 @@ impl Firestore {
     fn loaded(&self, tab: TabId, of: Option<&Spot>) -> Option<Everything> {
         let collection = self.collection(tab)?;
         let at = of.unwrap_or_else(|| collection.spot()).clone();
-        collection.table_of(&at)?;
+        collection.has_documents_of(&at).then_some(())?;
         Some(Everything {
             tab,
             why: collection.why_not_all_in(&at),
@@ -2504,6 +2506,7 @@ mod tests {
     mod placed;
     mod queries;
     mod returned;
+    mod seen_in;
     mod session;
     mod several;
     mod several_columns;

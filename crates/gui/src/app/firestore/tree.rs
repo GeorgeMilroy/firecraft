@@ -14,7 +14,7 @@ use gpui::{Context, Window};
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
-use super::panes::{Held, Way};
+use super::panes::Way;
 use super::show::NAME;
 use super::tab::read;
 use crate::components::button::{Button, Height, Kind};
@@ -31,33 +31,37 @@ pub(in crate::app) struct Asked {
 }
 
 impl AppView {
-    fn node_at(&self, tab: TabId, row: usize) -> Option<NodePath> {
-        match self.pane(tab)?.held(Way::Tree)? {
-            Held::Nodes(nodes) => nodes.path(row),
-            _ => None,
-        }
+    fn node_at(&self, tab: TabId, way: Way, row: usize) -> Option<NodePath> {
+        self.nodes_in(tab, way)?.path(row)
     }
 
-    /// Loads what comes next below `node`.
+    /// Loads what comes next below `node` of the tree `way`.
     pub(super) fn load_below(
         &mut self,
         tab: TabId,
+        way: Way,
         node: NodePath,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let deed = TreeDeed::Load(node);
+        let deed = TreeDeed::Load(self.place_in_panel(tab, way), node);
         self.perform(read(Reading::Tree(tab, deed)), window, cx);
     }
 
     /// Expands everything below the node at `row`. In the tab of a document that reads nothing.
-    fn expand_all(&mut self, tab: TabId, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(node) = self.node_at(tab, row) else {
+    fn expand_all(
+        &mut self,
+        tab: TabId,
+        (way, row): (Way, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.node_at(tab, way, row) else {
             return;
         };
         if self.front.firestore.collection(tab).is_some() {
             let limit = self.front.preferences().expand_requests;
-            let deed = TreeDeed::ExpandAll(node, limit);
+            let deed = TreeDeed::ExpandAll(self.place_in_panel(tab, way), node, limit);
             self.perform(read(Reading::Tree(tab, deed)), window, cx);
             return;
         }
@@ -71,7 +75,7 @@ impl AppView {
     /// The nodes in and below the one at `row` of the tab of a document that hold others.
     fn held_below(&self, tab: TabId, row: usize, node: &NodePath) -> Vec<NodePath> {
         let mut below = Vec::new();
-        if let Some(Held::Nodes(nodes)) = self.pane(tab).and_then(|pane| pane.held(Way::Tree)) {
+        if let Some(nodes) = self.nodes_in(tab, Way::Tree) {
             if let Some(value) = nodes.value(row) {
                 holders_in(value, node, &mut below);
             } else if let Some(document) = nodes.document(row) {
@@ -84,16 +88,17 @@ impl AppView {
     fn collapse_all(
         &mut self,
         tab: TabId,
-        row: usize,
+        (way, row): (Way, usize),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(node) = self.node_at(tab, row) else {
+        let Some(node) = self.node_at(tab, way, row) else {
             return;
         };
+        let place = self.place_in_panel(tab, way);
         let state = &mut self.front.firestore;
         if let Some(collection) = state.collection_mut(tab) {
-            collection.collapse_all(&node);
+            collection.collapse_all(place.as_ref(), &node);
         } else if let Some(document) = state.document_mut(tab) {
             document.open.retain(|open| !open.is_in(&node));
         }
@@ -101,9 +106,9 @@ impl AppView {
     }
 
     /// What the menu of the node at `row` offers for what is below it.
-    pub(super) fn below_offers(&self, tab: TabId, row: usize) -> Vec<Offer> {
+    pub(super) fn below_offers(&self, tab: TabId, way: Way, row: usize) -> Vec<Offer> {
         let (Some(node), Some(pointed)) =
-            (self.node_at(tab, row), self.pointed(tab, Way::Tree, row))
+            (self.node_at(tab, way, row), self.pointed(tab, way, row))
         else {
             return Vec::new();
         };
@@ -112,8 +117,10 @@ impl AppView {
         }
         let state = &self.front.firestore;
         let (needs, is_open) = if let Some(collection) = state.collection(tab) {
-            let is_open = collection.looks.open.iter().any(|open| open.is_in(&node));
-            (collection.expanding_needs(&node), is_open)
+            let place = self.place_in_panel(tab, way);
+            let open = collection.open_in(place.as_ref());
+            let is_open = open.is_some_and(|open| open.iter().any(|open| open.is_in(&node)));
+            (collection.expanding_needs(place.as_ref(), &node), is_open)
         } else if let Some(document) = state.document(tab) {
             let holds = !self.held_below(tab, row, &node).is_empty();
             let is_open = document.open.iter().any(|open| open.is_in(&node));
@@ -127,7 +134,7 @@ impl AppView {
             Some(Icon::ListTree),
             move |this, window, cx| {
                 if let Some(row) = this.found_again(&pointed, window, cx) {
-                    this.expand_all(tab, row, window, cx);
+                    this.expand_all(tab, (way, row), window, cx);
                 }
             },
         )
@@ -149,7 +156,7 @@ impl AppView {
             Some(Icon::ChevronUp),
             move |this, window, cx| {
                 if let Some(row) = this.found_again(&to_collapse, window, cx) {
-                    this.collapse_all(tab, row, window, cx);
+                    this.collapse_all(tab, (way, row), window, cx);
                 }
             },
         )
@@ -158,12 +165,10 @@ impl AppView {
     }
 
     /// Loading what the line at `row` says is not loaded.
-    pub(super) fn load_offer(&self, tab: TabId, row: usize) -> Option<Offer> {
-        let Held::Nodes(nodes) = self.pane(tab)?.held(Way::Tree)? else {
-            return None;
-        };
+    pub(super) fn load_offer(&self, tab: TabId, way: Way, row: usize) -> Option<Offer> {
+        let nodes = self.nodes_in(tab, way)?;
         nodes.to_load(row)?;
-        let pointed = self.pointed(tab, Way::Tree, row)?;
+        let pointed = self.pointed(tab, way, row)?;
         let label = if nodes.is_group(row) {
             tr!("Load its documents")
         } else {
@@ -173,12 +178,9 @@ impl AppView {
             let Some(row) = this.found_again(&pointed, window, cx) else {
                 return;
             };
-            let node = match this.pane(tab).and_then(|pane| pane.held(Way::Tree)) {
-                Some(Held::Nodes(nodes)) => nodes.to_load(row),
-                _ => None,
-            };
-            if let Some(node) = node {
-                this.load_below(tab, node, window, cx);
+            let nodes = this.nodes_in(tab, way);
+            if let Some(node) = nodes.and_then(|nodes| nodes.to_load(row)) {
+                this.load_below(tab, way, node, window, cx);
             }
         });
         Some(load.into())
@@ -225,21 +227,30 @@ impl AppView {
         Some((said, stop))
     }
 
-    /// The user made the column `name` of the tree in `tab` this wide, in points, or gave it back
-    /// to what it shows.
+    /// The user made the column `name` of the tree `way` this wide, in points, or gave it back to
+    /// what it shows.
     pub(super) fn set_name_width(
         &mut self,
         tab: TabId,
-        name: &str,
-        width: Option<f32>,
+        way: Way,
+        (name, width): (&str, Option<f32>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if name != NAME {
             return;
         }
+        // Only the documents of a collection have a layout that is kept.
+        let place = match way {
+            Way::Panel(level) => self.listed_in(tab, level),
+            _ => None,
+        };
+        if matches!(way, Way::Panel(_)) && place.is_none() {
+            self.set_panel_names(tab, way, width, window, cx);
+            return;
+        }
         if self.front.firestore.collection(tab).is_some() {
-            let arrange = Reading::Arrange(tab, None, Arrange::NameWidth(width));
+            let arrange = Reading::Arrange(tab, place, Arrange::NameWidth(width));
             self.perform(Action::Firestore(arrange), window, cx);
             return;
         }

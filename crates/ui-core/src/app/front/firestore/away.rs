@@ -60,9 +60,11 @@ impl Firestore {
                 let mut chosen = self.choosing.as_ref()?.databases.chosen();
                 return chosen.find_map(|pick| connections.view(&pick.connection).err());
             }
-            Reading::Tree(tab, TreeDeed::ExpandAll(node, _)) => {
+            Reading::Tree(tab, TreeDeed::ExpandAll(place, node, _)) => {
                 // What is loaded is expanded all the same.
-                let needs = self.collection(*tab)?.expanding_needs(node)?;
+                let needs = self
+                    .collection(*tab)?
+                    .expanding_needs(place.as_ref(), node)?;
                 if needs == 0 {
                     return None;
                 }
@@ -90,7 +92,7 @@ impl Firestore {
             Reading::Load(tab)
             | Reading::Refresh(tab)
             | Reading::MoreInTab(tab)
-            | Reading::Tree(tab, TreeDeed::Load(_) | TreeDeed::GoOn(true))
+            | Reading::Tree(tab, TreeDeed::Load(..) | TreeDeed::GoOn(true))
             | Reading::Panel(tab, _)
             | Reading::ShowMissing(tab, _)
             | Reading::Run(tab)

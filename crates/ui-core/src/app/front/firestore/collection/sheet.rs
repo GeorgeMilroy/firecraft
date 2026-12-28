@@ -60,7 +60,7 @@ pub struct TableView<'a> {
     all: bool,
     /// What the IDs of the rows hold that are shown.
     named: &'a str,
-    since: (u64, u64),
+    since: (u64, u64, u64),
 }
 
 /// How a user orders the loaded rows, by the name of a column.
@@ -181,7 +181,7 @@ impl Sheet {
         self.moved(true);
     }
 
-    fn table<'a>(&'a self, named: &'a str, filtered: u64) -> TableView<'a> {
+    fn table<'a>(&'a self, named: &'a str, (loads, filtered): (u64, u64)) -> TableView<'a> {
         TableView {
             spot: &self.spot,
             shown: &self.shown,
@@ -189,7 +189,7 @@ impl Sheet {
             selected: &self.selected.rows,
             all: self.selected.all,
             named,
-            since: (self.base, filtered),
+            since: (loads, self.base, filtered),
         }
     }
 
@@ -262,6 +262,12 @@ impl<'a> TableView<'a> {
         self.shown.ordered.named(self.named)
     }
 
+    /// The most characters an ID has.
+    #[must_use]
+    pub const fn widest_id(self) -> usize {
+        self.shown.tally.widest_id()
+    }
+
     /// The rows that are paths without a document.
     #[must_use]
     pub const fn missing(self) -> &'a List<usize> {
@@ -269,9 +275,9 @@ impl<'a> TableView<'a> {
     }
 
     /// What stays the same while nothing happens to the rows, their order and what is filtered but
-    /// that rows come after those there are.
+    /// that rows come after those there are: the load, the state of the rows, and the filters.
     #[must_use]
-    pub const fn since(self) -> (u64, u64) {
+    pub const fn since(self) -> (u64, u64, u64) {
         self.since
     }
 
@@ -389,7 +395,7 @@ impl Collection {
             selected: &self.selected,
             all: self.selected_all,
             named: if of_panels { self.panels.filter(0) } else { "" },
-            since: (self.base, self.panels.filtered()),
+            since: (self.loads, self.base, self.panels.filtered()),
         }
     }
 
@@ -401,7 +407,7 @@ impl Collection {
         }
         let sheet = self.below.sheet(self.path_here(spot)?)?;
         let named = self.level_of(spot).map_or("", |at| self.panels.filter(at));
-        Some(sheet.table(named, self.panels.filtered()))
+        Some(sheet.table(named, (self.loads, self.panels.filtered())))
     }
 
     /// The table that is in use: that of the panel in use, and in another view that of the tab.
@@ -480,7 +486,7 @@ impl Collection {
     }
 
     /// How many documents of the collection at `spot` arrived that cannot be read (SEC-061).
-    fn unread_in(&self, spot: &Spot) -> u64 {
+    pub(super) fn unread_in(&self, spot: &Spot) -> u64 {
         if *spot == self.spot {
             // The tree shows what is below the documents as well.
             let deeper = match self.looks.view {

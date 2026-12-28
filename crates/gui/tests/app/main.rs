@@ -57,6 +57,7 @@ mod metadata;
 mod moving;
 mod overview;
 mod palette;
+mod panel_views;
 mod panels;
 mod pasting;
 mod peeking;

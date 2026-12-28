@@ -8,6 +8,7 @@ mod expanding;
 mod landing;
 mod loaded;
 mod panels;
+mod seen_in;
 mod sheet;
 mod viewed;
 
@@ -43,6 +44,8 @@ use self::panels::Panels;
 pub use self::panels::{
     Item, Panel, PanelItem, PanelOf, PanelPath, PanelView, PanelsSeen, ShownPanels,
 };
+pub use self::seen_in::{PanelText, PanelTree};
+use self::seen_in::{Sights, is_near};
 pub use self::sheet::{Sort, TableView};
 use super::counting::counted;
 use super::document::Section;
@@ -495,6 +498,8 @@ pub struct Collection {
     /// Counts the changes of what is below the documents.
     tree_revision: u64,
     panels: Panels,
+    /// What they have of trees and texts, which goes with the rows.
+    sights: Sights,
     /// More of a page is there than was taken in.
     behind: bool,
     /// Rows that others took the place of, which are let go a part at a time.
@@ -1041,6 +1046,7 @@ impl Collection {
             expanding: None,
             tree_revision: 0,
             panels: Panels::default(),
+            sights: Sights::default(),
             behind: false,
             leaving: Rows::default(),
         }
@@ -1496,9 +1502,19 @@ impl Collection {
         self.looks.open.retain(|path| !is_gone(path));
         // What the tree loaded below them goes too: they come again at other places, and what was
         // changed there meanwhile is read then.
-        self.expanding = self.expanding.take().filter(|it| !is_gone(it.root()));
+        let mut homeless = Vec::new();
         if self.below.paths().next().is_some() {
-            let homeless = self.below.homeless(&self.tops(self.below.paths()));
+            homeless = self.below.homeless(&self.tops(self.below.paths()));
+        }
+        self.expanding = self.expanding.take().filter(|it| match it.place() {
+            None => !is_gone(it.root()),
+            Some(place) => {
+                let path = place.path().unwrap_or_default();
+                !homeless.iter().any(|gone| is_near(path, gone))
+            }
+        });
+        if !homeless.is_empty() {
+            self.sights.forget(&homeless);
             self.below.forget(&homeless);
             self.redraw_tree();
         }
@@ -1570,6 +1586,7 @@ impl Collection {
         self.looks.open.clear();
         self.below = Below::default();
         self.expanding = None;
+        self.sights.clear();
         // The text of documents that are gone goes with them; the view writes it again.
         self.looks.json.prepared = Prepared::default();
         self.looks.json.matches.clear();
@@ -2312,9 +2329,10 @@ impl Collection {
     /// that the user picked goes on.
     #[must_use]
     pub fn why_not_all(&self) -> Option<String> {
-        let place = self.place_in_use();
-        // What is in a document leaves out no document.
-        self.why_not_all_in(place.as_ref()?)
+        match self.looks.view {
+            DataView::Panels => not_all(self.unread_in_use()),
+            _ => self.why_not_all_in(&self.spot),
+        }
     }
 
     /// How the documents at `spots`, for which something is offered now, were chosen. The rows that

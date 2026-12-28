@@ -107,7 +107,9 @@ impl AppView {
     /// tree. None for what is in an array, which has no cell, and for what a deleted document still
     /// shows.
     fn in_cell(&self, tab: TabId, way: Way, row: usize, column: &str) -> Option<InCell> {
-        let held = self.pane(tab)?.held(way)?;
+        // The panels have no editor in their cells.
+        let held = self.pane(tab)?.held(way);
+        let held = held.filter(|_| !matches!(way, Way::Panel(_)))?;
         let (value, path) = match held {
             Held::Documents(documents) => {
                 let ColumnKey::Field(path) = documents.key(column)? else {
@@ -650,13 +652,12 @@ impl AppView {
     pub(in crate::app::firestore) fn why_not_in_tree(
         &self,
         tab: TabId,
+        way: Way,
         row: usize,
     ) -> Option<String> {
-        let Held::Nodes(nodes) = self.pane(tab)?.held(Way::Tree)? else {
-            return None;
-        };
+        let nodes = self.nodes_in(tab, way).filter(|_| way == Way::Tree)?;
         nodes.value(row).filter(|_| nodes.open(row).is_none())?;
-        let Some(cell) = self.in_cell(tab, Way::Tree, row, VALUE) else {
+        let Some(cell) = self.in_cell(tab, way, row, VALUE) else {
             return Some(if nodes.document(row).is_some_and(|it| it.there) {
                 tr!("It is in an array. Edit the document to change it, or the array as a whole.")
             } else {

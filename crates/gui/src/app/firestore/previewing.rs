@@ -12,6 +12,7 @@ use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{Collection, DataView};
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::front::firestore::rows::path_of;
+use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::previews::{
     PreviewMode, PreviewRecord, Previewing, RecordPreview, SystemField,
@@ -53,6 +54,19 @@ impl Origin {
         Self {
             collection: path.map(str::to_owned),
             read,
+        }
+    }
+
+    /// The same of the documents at `place`, a collection of `collection` or a document of it.
+    pub(super) fn of_place(collection: &Collection, place: &Spot) -> Self {
+        let own = Self::of(collection);
+        if place == collection.spot() {
+            return own;
+        }
+        // When what is below the documents was read is not kept.
+        Self {
+            collection: place.path().map(str::to_owned),
+            read: None,
         }
     }
 

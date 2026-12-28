@@ -43,7 +43,7 @@ use gpui::{
 use super::super::AppView;
 use super::inspector::Rest;
 use super::panel_rows::Items;
-use super::panels::Panels;
+use super::panels::{Panels, PlaceOf};
 use super::query::Inputs;
 use super::show::{Documents, KIND, LINE, Lead, Lines, NAME, Nodes, Showing, VALUE, fields_of};
 use crate::components::Use;
@@ -62,6 +62,13 @@ pub(super) enum Way {
     Json,
     /// The lines of the panel at this level (UX-214).
     Panel(usize),
+}
+
+impl Way {
+    /// Whether it shows the documents that the tab is of, on which its query was run.
+    pub(super) const fn is_of_the_tab(self) -> bool {
+        !matches!(self, Self::Panel(1..))
+    }
 }
 
 /// The view of one way.
@@ -152,7 +159,7 @@ impl Held {
                 let document = nodes.document(row)?;
                 Some((document.row, document.there))
             }
-            Self::Lines(lines) => Some((lines.document(row)?.0, true)),
+            Self::Lines(lines) => Some((lines.shown_at(row)?, true)),
             Self::Items(items) => items.document(row),
         }
     }
@@ -236,6 +243,8 @@ struct Folded {
 pub(super) struct Pointed {
     pub tab: TabId,
     pub way: Way,
+    /// Of a panel: what it was of, which may be something else by then.
+    of: Option<PlaceOf>,
     held: Held,
     row: usize,
 }
@@ -288,6 +297,7 @@ impl Seen {
             arrangement: self.arrangement,
             preview: self.preview.clone(),
             below: self.below,
+            panels: self.panels,
             ..before.clone()
         };
         self.of_text() == before.of_text()
@@ -543,13 +553,18 @@ pub(super) fn table_columns(shown: TableView<'_>, show: &Showing, theme: &Theme)
 }
 
 /// How many characters wide one level of a tree is.
-fn indent(theme: &Theme) -> usize {
+pub(super) fn indent(theme: &Theme) -> usize {
     whole(f64::from((theme.shell.indent / wide(1, theme)).ceil()))
 }
 
 /// The columns of a tree whose names are `names` characters wide, or as wide as the user made them,
 /// `given`, in points (UX-208).
-fn tree_columns(names: usize, given: Option<f32>, compact: bool, theme: &Theme) -> Vec<Column> {
+pub(super) fn tree_columns(
+    names: usize,
+    given: Option<f32>,
+    compact: bool,
+    theme: &Theme,
+) -> Vec<Column> {
     let [narrow, widest] = theme.widths.column;
     let name = (wide(names, theme) + theme.shell.indent * 4.0).clamp(narrow * 2.0, widest / 1.5);
     let name = if compact {
@@ -777,8 +792,10 @@ impl AppView {
         if matches!(way, Way::Table | Way::Cards | Way::Panel(_)) {
             seen.arrangement = collection.laid().arrangement();
         }
-        if way == Way::Tree {
+        if matches!(way, Way::Tree | Way::Panel(_)) {
             seen.preview = Some(self.preview_in(tab));
+        }
+        if way == Way::Tree {
             seen.below = collection.tree_revision();
             seen.names = collection.laid().name_width();
             seen.across = pane.across;
@@ -828,10 +845,12 @@ impl AppView {
                         pane.prepared = Some(Rc::new(json.prepared.clone()));
                         Lines::listed(listed.clone())
                     } else {
-                        let lines = json.clone_view(pane);
+                        let lines = json.clone_view(&mut pane.prepared);
                         lines.of(collection.documents_in_json().cloned())
                     };
-                    self.text(tab, pane, name, lines, seen, window, cx);
+                    let widest = json.prepared.widest;
+                    let lines = (lines, widest);
+                    self.text(tab, way, pane, name, lines, seen, window, cx);
                 }
                 // Above.
                 Way::Panel(_) => {}
@@ -931,8 +950,8 @@ impl AppView {
             let name = tr!("JSON of {document}", document = pane.spot.id());
             let json = &mut self.front.firestore.document_mut(tab)?.json;
             json.prepare(&input(JsonSource::Fields(&fields), revision, &show));
-            let json = json.clone_view(pane);
-            self.text(tab, pane, name, json, seen, window, cx);
+            let lines = (json.clone_view(&mut pane.prepared), json.prepared.widest);
+            self.text(tab, way, pane, name, lines, seen, window, cx);
         }
         Some(())
     }
@@ -965,7 +984,7 @@ impl AppView {
                 let resized = kept.seen.scale != seen.scale
                     || kept.seen.compact != seen.compact
                     || kept.seen.settings != seen.settings;
-                let columns = if way == Way::Tree && !resized {
+                let columns = if matches!(held, Held::Nodes(_)) && !resized {
                     let as_it_was = |column: Column| match column.is(NAME) {
                         true => column,
                         false => column.as_wide_as(table.columns()),
@@ -999,17 +1018,17 @@ impl AppView {
             let bars = [tr!("Rows").into(), tr!("Columns").into()];
             let mut table = Table::new(name, bars, columns, rows, cx).data();
             table.set_ruled(ruled, cx);
-            match way {
-                Way::Table | Way::Cards => {
-                    let table = table.numbered().movable();
-                    table.expands().peeks().blocks()
+            match held {
+                Held::Documents(_) => {
+                    let table = table.numbered().movable().expands().peeks();
+                    match way {
+                        Way::Panel(_) => table,
+                        _ => table.blocks(),
+                    }
                 }
-                Way::Tree => table.tree().peeks(),
-                Way::Json => table.lines().numbered(),
-                Way::Panel(_) if matches!(held, Held::Documents(_)) => {
-                    table.numbered().movable().expands().peeks()
-                }
-                Way::Panel(_) => table.list().peeks(),
+                Held::Nodes(_) => table.tree().peeks(),
+                Held::Lines(_) => table.lines().numbered(),
+                Held::Items(_) => table.list().peeks(),
             }
         });
         let events = cx.subscribe_in(&table, window, move |this, _, event, window, cx| {
@@ -1086,34 +1105,23 @@ impl AppView {
         clippy::too_many_arguments,
         reason = "the parts of one view, made in one place"
     )]
-    fn text(
+    pub(super) fn text(
         &self,
         tab: TabId,
+        way: Way,
         pane: &mut Pane,
         name: String,
-        lines: Lines,
+        (lines, widest): (Lines, usize),
         seen: Seen,
         window: &Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Entity<Table> {
         let theme = Theme::of(cx);
-        let widest = pane.prepared.as_ref().map_or(0, |prepared| prepared.widest);
         let width = wide(widest.saturating_add(4), &theme) + theme.shell.indent;
         let columns = vec![Column::new(LINE, tr!("JSON"), width).fills()];
         let lines = Rc::new(lines);
         let held = Held::Lines(lines.clone());
-        self.grid(
-            tab,
-            Way::Json,
-            pane,
-            name,
-            columns,
-            lines,
-            held,
-            seen,
-            window,
-            cx,
-        );
+        self.grid(tab, way, pane, name, columns, lines, held, seen, window, cx)
     }
 
     /// The details of the current document, while they are asked for and there is room.
@@ -1374,6 +1382,7 @@ impl AppView {
         {
             return;
         }
+        let in_tree = self.nodes_in(tab, way).is_some();
         match event {
             Event::Sort(column) => self.sort_by(tab, way, (column, false), window, cx),
             Event::SortToo(column) => self.sort_by(tab, way, (column, true), window, cx),
@@ -1387,15 +1396,15 @@ impl AppView {
                         window,
                         cx,
                     );
-                } else if way == Way::Tree {
-                    self.set_name_width(tab, column, Some(width), window, cx);
+                } else if in_tree {
+                    self.set_name_width(tab, way, (column, Some(width)), window, cx);
                 }
             }
             Event::Fits(column) => {
                 if self.table_place(tab, way).is_some() {
                     self.arrange(tab, column, |key| Arrange::Width(key, None), window, cx);
-                } else if way == Way::Tree {
-                    self.set_name_width(tab, column, None, window, cx);
+                } else if in_tree {
+                    self.set_name_width(tab, way, (column, None), window, cx);
                 }
             }
             Event::Moved {
@@ -1426,15 +1435,15 @@ impl AppView {
             Event::Opened { row, column } => {
                 let cell = (*row, column.as_ref());
                 // On the name of a reference, what it refers to is opened.
-                let follows = way == Way::Tree
+                let follows = in_tree
                     && column != VALUE
                     && matches!(
                         self.value_there(tab, way, *row, VALUE),
                         Some(Value::Reference(_))
                     );
                 if follows || !self.edit_cell(tab, way, cell, window, cx) {
-                    let why = (way == Way::Tree && !follows)
-                        .then(|| self.why_not_in_tree(tab, *row))
+                    let why = (in_tree && !follows)
+                        .then(|| self.why_not_in_tree(tab, way, *row))
                         .flatten();
                     match why {
                         Some(why) => self.say_briefly(why, window, cx),
@@ -1455,6 +1464,22 @@ impl AppView {
             Event::Menu { row, column, at } => {
                 self.data_menu(tab, way, *row, column, *at, window, cx);
             }
+        }
+    }
+
+    /// The rows of `way` where it is a tree.
+    pub(super) fn nodes_in(&self, tab: TabId, way: Way) -> Option<&Rc<Nodes>> {
+        match self.pane(tab)?.held(way)? {
+            Held::Nodes(nodes) => Some(nodes),
+            _ => None,
+        }
+    }
+
+    /// The same where it is a text.
+    pub(super) fn lines_in(&self, tab: TabId, way: Way) -> Option<&Rc<Lines>> {
+        match self.pane(tab)?.held(way)? {
+            Held::Lines(lines) => Some(lines),
+            _ => None,
         }
     }
 
@@ -1511,6 +1536,7 @@ impl AppView {
         Some(Pointed {
             tab,
             way,
+            of: self.panel_of(tab, way),
             held,
             row,
         })
@@ -1522,7 +1548,9 @@ impl AppView {
         pointed: &Pointed,
         rows: &BTreeSet<usize>,
     ) -> Option<Vec<usize>> {
-        let shown = self.current_way(pointed.tab) == Some(pointed.way);
+        let (tab, way) = (pointed.tab, pointed.way);
+        // A panel may be of something else by now that has rows of the same names.
+        let shown = self.current_way(tab) == Some(way) && self.panel_of(tab, way) == pointed.of;
         let now = self
             .pane(pointed.tab)
             .filter(|_| shown)?
@@ -1588,7 +1616,7 @@ impl AppView {
             Some(Held::Documents(_)) => self.document_at(tab, way, row),
             Some(Held::Nodes(nodes)) => {
                 if let Some(node) = nodes.to_load(row).filter(|_| !nodes.is_group(row)) {
-                    self.load_below(tab, node, window, cx);
+                    self.load_below(tab, way, node, window, cx);
                     return;
                 }
                 if let Some(firecraft_model::firestore::Value::Reference(reference)) =
@@ -1632,6 +1660,7 @@ impl AppView {
         let Some(held) = self.pane(tab).and_then(|pane| pane.held(way)).cloned() else {
             return;
         };
+        let place = self.place_in_panel(tab, way);
         let state = &mut self.front.firestore;
         let mut loads = None;
         match held {
@@ -1643,7 +1672,10 @@ impl AppView {
                     return;
                 };
                 let open = match state.collection_mut(tab) {
-                    Some(collection) => &mut collection.looks.open,
+                    Some(collection) => match collection.open_in_mut(place.as_ref()) {
+                        Some(open) => open,
+                        None => return,
+                    },
                     None => match state.document_mut(tab) {
                         Some(document) => &mut document.open,
                         None => return,
@@ -1656,7 +1688,7 @@ impl AppView {
                 }
             }
             Held::Lines(lines) => {
-                if let (Some(line), Some(json)) = (lines.line(row), self.json_mut(tab)) {
+                if let (Some(line), Some(json)) = (lines.line(row), self.json_mut(tab, way)) {
                     json.toggle_fold(line);
                 }
             }
@@ -1664,13 +1696,16 @@ impl AppView {
         }
         self.folded(tab, window, cx);
         if let Some(node) = loads {
-            self.load_below(tab, node, window, cx);
+            self.load_below(tab, way, node, window, cx);
         }
     }
 
-    /// The JSON view of `tab`.
-    pub(super) fn json_mut(&mut self, tab: TabId) -> Option<&mut JsonViewState> {
+    /// The JSON view of `tab`, or of the panel that `way` is.
+    pub(super) fn json_mut(&mut self, tab: TabId, way: Way) -> Option<&mut JsonViewState> {
         let state = &mut self.front.firestore;
+        if let Way::Panel(level) = way {
+            return Some(&mut state.collection_mut(tab)?.panel_text_mut(level)?.view);
+        }
         if state.collection(tab).is_some() {
             return Some(&mut state.collection_mut(tab)?.looks.json);
         }
@@ -1762,17 +1797,18 @@ pub(super) fn input<'a>(
 }
 
 /// The lines a view shows of a JSON text, which is written once for all its folds.
-trait CloneView {
-    fn clone_view(&self, pane: &mut Pane) -> Lines;
+pub(super) trait CloneView {
+    /// `there` is the text as it was written last.
+    fn clone_view(&self, there: &mut Option<Rc<Prepared>>) -> Lines;
 }
 
 impl CloneView for JsonViewState {
-    fn clone_view(&self, pane: &mut Pane) -> Lines {
-        let prepared = match &pane.prepared {
+    fn clone_view(&self, there: &mut Option<Rc<Prepared>>) -> Lines {
+        let prepared = match there {
             Some(prepared) if prepared.key == self.prepared.key => prepared.clone(),
             _ => Rc::new(self.prepared.clone()),
         };
-        pane.prepared = Some(prepared.clone());
+        *there = Some(prepared.clone());
         Lines::new(self, prepared)
     }
 }

@@ -8,7 +8,9 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::{FieldPath, Value};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
-use firecraft_ui_core::app::front::firestore::collection::{Collection, Sort, TableView};
+use firecraft_ui_core::app::front::firestore::collection::{
+    Collection, PanelText, Sort, TableView,
+};
 use firecraft_ui_core::app::front::firestore::many::{Among, Doing, Wish};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::writing::WriteDeed;
@@ -330,17 +332,12 @@ impl AppView {
     ) {
         let meant = row.and_then(|row| self.meant(tab, Some(row), cx));
         let deletes = row.map(|row| self.deletes(tab, way, row, meant.as_ref()));
-        let offers = match (way, row) {
-            (Way::Table | Way::Cards, Some(row)) => {
-                self.document_offers(tab, way, (row, column), meant, cx)
+        let offers = match row {
+            Some(row) => self.row_offers(tab, way, (row, column), meant, cx),
+            None if matches!(way, Way::Table | Way::Panel(_)) => {
+                self.header_offers(tab, column, cx)
             }
-            (Way::Tree, Some(row)) => self.node_offers(tab, row, meant, cx),
-            (Way::Json, Some(row)) => self.line_offers(tab, row),
-            (Way::Panel(level), Some(row)) => {
-                self.line_offers_in(tab, level, (row, column), meant, cx)
-            }
-            (Way::Table | Way::Panel(_), None) => self.header_offers(tab, column, cx),
-            _ => Vec::new(),
+            None => Vec::new(),
         };
         if offers.is_empty() {
             return;
@@ -354,6 +351,30 @@ impl AppView {
             tr!("Actions for the column")
         };
         self.open_menu(name, offers, Place::At(at), window, cx);
+    }
+
+    /// What the menu of `row` offers, by what the view `way` shows.
+    fn row_offers(
+        &self,
+        tab: TabId,
+        way: Way,
+        (row, column): (usize, &str),
+        meant: Option<Meant>,
+        cx: &App,
+    ) -> Vec<Offer> {
+        let mut offers = match self.pane(tab).and_then(|pane| pane.held(way)) {
+            Some(Held::Documents(_)) => self.document_offers(tab, way, (row, column), meant, cx),
+            Some(Held::Nodes(_)) => self.node_offers(tab, way, row, meant, cx),
+            Some(Held::Lines(_)) => self.line_offers(tab, way, row),
+            Some(Held::Items(items)) => self.list_offers(tab, way, row, items, meant),
+            None => Vec::new(),
+        };
+        if let Way::Panel(level) = way
+            && let Some(turn) = self.choosing_offer(tab, level, row)
+        {
+            offers.extend([Offer::Line, turn]);
+        }
+        offers
     }
 
     /// What the menus offer for what is pointed at in the view that `tab` shows, for the palette:
@@ -379,14 +400,7 @@ impl AppView {
             _ => Does::Delete,
         };
         let mut offers = match (way, row) {
-            (Some(way @ (Way::Table | Way::Cards)), Some(row)) => {
-                self.document_offers(tab, way, (row, &column), meant.clone(), cx)
-            }
-            (Some(Way::Tree), Some(row)) => self.node_offers(tab, row, meant.clone(), cx),
-            (Some(Way::Json), Some(row)) => self.line_offers(tab, row),
-            (Some(Way::Panel(level)), Some(row)) => {
-                self.line_offers_in(tab, level, (row, &column), meant.clone(), cx)
-            }
+            (Some(way), Some(row)) => self.row_offers(tab, way, (row, &column), meant.clone(), cx),
             _ => Vec::new(),
         };
         // A part of a document, and what is selected without being pointed at, lead to it too.
@@ -398,7 +412,8 @@ impl AppView {
                     document = self.name_away(tab, spot)
                 );
                 // The text has no cell of its own, so the keys mean the document there.
-                let whole = row.is_none() || way == Some(Way::Json);
+                let in_text = way.is_some_and(|way| self.lines_in(tab, way).is_some());
+                let whole = row.is_none() || in_text;
                 let keys = Self::peek_keys().filter(|_| whole);
                 offers.push(
                     self.peek_offer(spot, label)
@@ -863,16 +878,17 @@ impl AppView {
             Some(Held::Documents(documents)) => Some(documents),
             _ => None,
         };
-        let missing = self
-            .front
-            .firestore
-            .collection(tab)
-            .zip(documents.and_then(|documents| documents.row(row)))
-            .is_some_and(|(collection, (at, _))| collection.missing().contains(&at));
+        let is_table = way != Way::Cards;
+        let missing = documents
+            .and_then(|documents| Some(documents.is_missing(documents.row(row)?.0)))
+            .unwrap_or_default();
         if missing {
             offers.push(self.create_offer(tab, &spot).into());
-        } else {
+        } else if way.is_of_the_tab() {
             offers.extend(self.start_offer(tab, way, row, meant.as_ref()));
+        }
+        // In a panel what is selected can still be deleted beside a path without a document.
+        if !missing || matches!(way, Way::Panel(_)) {
             offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it)));
         }
         let collection = tr!("Add a collection to {document}…", document = name.as_str());
@@ -885,13 +901,13 @@ impl AppView {
         let mut cell: Vec<Offer> = Vec::new();
         if let Some(path) = field
             .as_ref()
-            .filter(|_| value.is_some() && way == Way::Table && !missing)
+            .filter(|_| value.is_some() && is_table && !missing)
         {
             let edit = self.cell_offer(tab, way, (row, column));
             cell.push(edit.unwrap_or_else(|| self.value_offer(tab, &spot, Some(path))));
             cell.extend(self.field_changes(tab, &spot, Some(path)));
         }
-        if way == Way::Table {
+        if is_table {
             let copies = |form: Form| {
                 let (pointed, column) = (pointed.clone(), column.to_owned());
                 move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -924,7 +940,9 @@ impl AppView {
                 .unless(absent)
                 .into(),
             );
+            // A panel takes no cells in.
             let begins = self.begins_over(tab, (row, column), cx);
+            let begins = begins.filter(|_| way == Way::Table);
             let paste = begins.map(|begins| self.paste_offer(tab, Some(begins)));
             cell.extend(paste.map(Offer::from));
         }
@@ -1095,12 +1113,23 @@ impl AppView {
         }
     }
 
-    fn node_offers(&self, tab: TabId, row: usize, meant: Option<Meant>, cx: &App) -> Vec<Offer> {
-        let Some(Held::Nodes(nodes)) = self.pane(tab).and_then(|pane| pane.held(Way::Tree)) else {
+    fn node_offers(
+        &self,
+        tab: TabId,
+        way: Way,
+        row: usize,
+        meant: Option<Meant>,
+        cx: &App,
+    ) -> Vec<Offer> {
+        let Some(nodes) = self.nodes_in(tab, way) else {
             return Vec::new();
         };
         if nodes.is_status(row) {
-            return self.load_offer(tab, row).into_iter().collect();
+            return self.load_offer(tab, way, row).into_iter().collect();
+        }
+        // Items under different parents are selected together in the tree of the tab alone.
+        if way != Way::Tree {
+            return self.offers_of_node(tab, way, row, nodes, meant);
         }
         let selected = self.is_selected_in(tab, Way::Tree, row, cx);
         if let Some(meant) = meant.as_ref().filter(|it| it.across.is_some() && selected) {
@@ -1110,7 +1139,7 @@ impl AppView {
             offers.extend(self.gathering_offers(tab, row, cx));
             return offers;
         }
-        let mut offers = self.offers_of_node(tab, row, nodes, meant);
+        let mut offers = self.offers_of_node(tab, way, row, nodes, meant);
         let gathering = self.gathering_offers(tab, row, cx);
         if !offers.is_empty() && !gathering.is_empty() {
             offers.push(Offer::Line);
@@ -1122,23 +1151,24 @@ impl AppView {
     fn offers_of_node(
         &self,
         tab: TabId,
+        way: Way,
         row: usize,
         nodes: &Rc<Nodes>,
         meant: Option<Meant>,
     ) -> Vec<Offer> {
         if nodes.is_group(row) {
-            return self.below_group_offers(tab, row);
+            return self.below_group_offers(tab, way, row);
         }
         // The tab of a document shows its fields alone.
         let alone = || Some(self.front.firestore.document(tab)?.spot().clone());
-        let spot = self.document_at(tab, Way::Tree, row).or_else(alone);
+        let spot = self.document_at(tab, way, row).or_else(alone);
         if nodes.value(row).is_some() {
             let held = Held::Nodes(nodes.clone());
-            let mut offers = self.value_offers(tab, (Way::Tree, row), &held, spot.as_ref());
+            let mut offers = self.value_offers(tab, (way, row), &held, spot.as_ref());
             // A value that holds no others has nothing to expand.
             if nodes.open(row).is_some() {
                 offers.push(Offer::Line);
-                offers.extend(self.below_offers(tab, row));
+                offers.extend(self.below_offers(tab, way, row));
             }
             return offers;
         }
@@ -1151,43 +1181,43 @@ impl AppView {
         let missing = nodes.document(row).is_some_and(|it| !it.there);
         if missing {
             offers.push(self.create_offer(tab, &spot).into());
-        } else if nodes.level(row) == 0 {
+        } else if nodes.level(row) == 0 && way.is_of_the_tab() {
             // The query is of the documents at the top.
-            offers.extend(self.start_offer(tab, Way::Tree, row, meant.as_ref()));
+            offers.extend(self.start_offer(tab, way, row, meant.as_ref()));
         }
         offers.extend(meant.map_or_else(Vec::new, |it| self.change_offers(tab, it)));
         let collection = tr!("Add a collection to {document}…", document = name.as_str());
         offers.push(self.collection_offer(&spot).away(collection).into());
         offers.push(Offer::Line);
         offers.extend(Self::name_copies(&spot));
-        let pointed = self.pointed(tab, Way::Tree, row).filter(|_| !missing);
+        let pointed = self.pointed(tab, way, row).filter(|_| !missing);
         let copies = pointed.map(|pointed| Self::copy_document_offers(&pointed, &name));
         offers.extend(copies.into_iter().flatten());
         offers.push(Offer::Line);
-        offers.extend(self.below_offers(tab, row));
-        if let Some(preview) = self.preview_offer(tab) {
+        offers.extend(self.below_offers(tab, way, row));
+        if let Some(preview) = self.preview_offer(tab).filter(|_| way == Way::Tree) {
             offers.extend([Offer::Line, preview]);
         }
         offers
     }
 
     /// What the menu of a collection below a document offers.
-    fn below_group_offers(&self, tab: TabId, row: usize) -> Vec<Offer> {
-        let nodes = self.pane(tab).and_then(|pane| pane.held(Way::Tree));
-        let spot = match (nodes, self.front.firestore.collection(tab)) {
-            (Some(Held::Nodes(nodes)), Some(collection)) => nodes
-                .path(row)
-                .and_then(|path| collection.spot_of_node(&path)),
-            _ => None,
-        };
+    fn below_group_offers(&self, tab: TabId, way: Way, row: usize) -> Vec<Offer> {
+        let nodes = self.nodes_in(tab, way);
+        let place = self.place_in_panel(tab, way);
+        let collection = self.front.firestore.collection(tab);
+        let path = nodes.and_then(|nodes| nodes.path(row));
+        let spot = collection
+            .zip(path)
+            .and_then(|(it, path)| it.spot_of_node(place.as_ref(), &path));
         let Some(spot) = spot else {
             return Vec::new();
         };
         let path = short_name(spot.path().unwrap_or_default());
         let mut offers = about(&path, self.spot_offers(&spot));
         offers.push(Offer::Line);
-        offers.extend(self.load_offer(tab, row));
-        offers.extend(self.below_offers(tab, row));
+        offers.extend(self.load_offer(tab, way, row));
+        offers.extend(self.below_offers(tab, way, row));
         offers
     }
 
@@ -1246,8 +1276,8 @@ impl AppView {
         offers
     }
 
-    fn line_offers(&self, tab: TabId, row: usize) -> Vec<Offer> {
-        let Some(Held::Lines(lines)) = self.pane(tab).and_then(|pane| pane.held(Way::Json)) else {
+    fn line_offers(&self, tab: TabId, way: Way, row: usize) -> Vec<Offer> {
+        let Some(lines) = self.lines_in(tab, way) else {
             return Vec::new();
         };
         let state = self.front.firestore.collection(tab);
@@ -1257,12 +1287,18 @@ impl AppView {
         } else {
             tr!("Copy the line")
         };
+        let of = self.panel_of(tab, way);
         let copies_all = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            this.copy_json(tab, window, cx);
+            // A panel may be of something else by now.
+            if this.panel_of(tab, way) == of {
+                this.copy_json(tab, way, window, cx);
+            } else {
+                this.say_not_shown(window, cx);
+            }
         };
         // The part that the first line opens is the whole text.
         let part: Offer = if lines.opens_all(row) {
-            Deed::does(part, Some(Icon::Copy), copies_all)
+            Deed::does(part, Some(Icon::Copy), copies_all.clone())
                 .unless(not_all.clone())
                 .into()
         } else {
@@ -1270,26 +1306,50 @@ impl AppView {
             copy_made(part, Icon::Copy, move |_| Some(lines.part(row))).into()
         };
         let all = Deed::does(tr!("Copy all"), Some(Icon::Copy), copies_all).unless(not_all);
-        vec![part, all.into()]
+        let mut offers = vec![part, all.into()];
+        if let Way::Panel(level) = way {
+            // The tab has a bar for these, for which a panel has no room.
+            offers.push(Offer::Line);
+            offers.extend(self.text_offers(tab, level, row));
+        }
+        offers
     }
 
-    /// Copies the whole text of the JSON view, as it is written, unless documents of the result
-    /// cannot be read (SEC-061).
-    pub(super) fn copy_json(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.front.firestore.refuses_all(tab) {
+    /// Copies the whole text of the JSON view, or of the panel that `way` is, as it is written,
+    /// unless documents of the result cannot be read (SEC-061).
+    pub(super) fn copy_json(
+        &mut self,
+        tab: TabId,
+        way: Way,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_way(tab) != Some(way) {
+            self.say_not_shown(window, cx);
+        } else if self.front.firestore.refuses_all(tab) {
             self.settle(window, cx);
         } else {
             let state = &self.front.firestore;
             let text = match state.collection(tab) {
-                Some(collection) => Some(collection.json_text()),
+                Some(collection) => match way {
+                    Way::Panel(level) => collection.panel_text(level).map(PanelText::text),
+                    _ => Some(collection.json_text()),
+                },
                 None => state
                     .document(tab)
                     .map(|document| document.json.text().to_owned()),
             };
-            if let Some(text) = text {
-                clipboard::write(text, cx).detach();
+            match text {
+                Some(text) => clipboard::write(text, cx).detach(),
+                // The panel shows it in another way by now.
+                None => self.say_not_shown(window, cx),
             }
         }
+    }
+
+    fn say_not_shown(&self, window: &Window, cx: &mut Context<Self>) {
+        let said = tr!("It is not shown any more, so nothing was done.");
+        self.say_briefly(said, window, cx);
     }
 
     /// What can be done with the document in `tab`.

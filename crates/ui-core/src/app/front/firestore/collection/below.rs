@@ -587,6 +587,38 @@ impl Below {
         }
     }
 
+    /// The place of the document `id` among those of the collection at `above`.
+    pub(super) fn row_of(&self, above: &str, id: &str) -> Option<usize> {
+        match &self.branches.get(above)?.listing {
+            Listing::Documents(documents) => documents.places.get(id).copied(),
+            Listing::Groups(_) => None,
+        }
+    }
+
+    /// The node that the document or the collection at `path` is in the tree of `place`, which
+    /// begins with the documents of that collection, or with that document.
+    pub(super) fn node_in(&self, place: &Spot, path: &str) -> Option<NodePath> {
+        let above = place.path()?;
+        let mut is_document = place.kind() == SpotKind::Document;
+        let mut steps = Vec::from_iter(is_document.then_some(Step::Row(0)));
+        let rest = path.strip_prefix(above)?;
+        if rest.is_empty() {
+            return is_document.then_some(NodePath(steps));
+        }
+        let mut here = above.to_owned();
+        for id in rest.strip_prefix('/')?.split('/') {
+            is_document = !is_document;
+            steps.push(if is_document {
+                Step::Row(self.row_of(&here, id)?)
+            } else {
+                Step::Group(id.to_owned())
+            });
+            here.push('/');
+            here.push_str(id);
+        }
+        Some(NodePath(steps))
+    }
+
     /// The nodes of the tree that the document or the collection at `path` is, those nearest to
     /// the top first. `tops` has the documents that it goes through.
     pub(super) fn nodes_of(&self, path: &str, tops: &Tops<'_>) -> Vec<NodePath> {
@@ -855,6 +887,27 @@ impl Below {
     pub(super) fn unread(&self) -> u64 {
         let unread = self.branches.values().map(Branch::unread);
         unread.fold(0, u64::saturating_add)
+    }
+
+    /// The same of what is below the documents of the collection, or the document, at `place`.
+    pub(super) fn unread_in(&self, place: &Spot) -> u64 {
+        let below = self.branches.iter().filter(|(path, _)| {
+            let rest = place.path().and_then(|above| path.strip_prefix(above));
+            rest.is_some_and(|rest| rest.starts_with('/'))
+        });
+        let unread = below.map(|(_, branch)| branch.unread());
+        unread.fold(0, u64::saturating_add)
+    }
+
+    /// What is loaded as the tree of `place` takes it.
+    pub(super) fn shown_in(&self, place: &Spot) -> LoadedChildren {
+        let mut children = LoadedChildren::default();
+        for (path, branch) in &self.branches {
+            if let Some(node) = self.node_in(place, path) {
+                branch.show(&node, &mut children);
+            }
+        }
+        children
     }
 
     /// The same as the tree takes it: at every node that it is below.

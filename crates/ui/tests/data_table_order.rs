@@ -39,6 +39,7 @@ fn rows() -> Vec<DataRow> {
         .into_iter()
         .map(|(id, value)| DataRow {
             mark: None,
+            gone: None,
             id: id.to_owned(),
             fields: value
                 .map(|value| (String::from("city"), value))

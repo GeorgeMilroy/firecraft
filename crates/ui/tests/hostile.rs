@@ -254,6 +254,7 @@ fn hostile_strings_are_drawn_inert_in_cells() {
         .enumerate()
         .map(|(index, text)| DataRow {
             mark: None,
+            gone: None,
             id: format!("row{index}"),
             fields: [(String::from("value"), Value::String(text))]
                 .into_iter()
@@ -309,6 +310,7 @@ fn hostile_field_names_and_identifiers_are_drawn_inert() {
         .collect();
     let rows = vec![DataRow {
         mark: None,
+        gone: None,
         id: String::from("id\u{202E}gnp.exe"),
         fields,
         metadata: Vec::new(),
@@ -433,6 +435,7 @@ fn hostile_data_is_drawn_inert_in_the_tree() {
                 .collect();
             DataRow {
                 mark: None,
+                gone: None,
                 id: format!("row{index}{text}"),
                 fields: [
                     (String::from("value"), Value::String(text.clone())),

@@ -30,6 +30,8 @@ pub struct DataRow {
     pub metadata: Vec<Option<MetaValue>>,
     /// What became of it since it was read.
     pub mark: Option<Mark>,
+    /// When it was known not to be there any more, for one that is marked as deleted.
+    pub gone: Option<Timestamp>,
 }
 
 /// What a change made of a document that is still shown (FS-205).

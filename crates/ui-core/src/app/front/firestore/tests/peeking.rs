@@ -69,7 +69,7 @@ mod a_peek {
         assert_eq!((rig.sent(), rig.status()), (2, paid()));
         rig.peeks("users/nobody", true);
         let found = rig.peek().shown_document().unwrap().found();
-        assert!(matches!(found, Some(Found::Missing { gone: false })));
+        assert!(matches!(found, Some(Found::Missing { gone: false, .. })));
 
         // The tab is as it was.
         rig.read(Reading::ClosePeek);

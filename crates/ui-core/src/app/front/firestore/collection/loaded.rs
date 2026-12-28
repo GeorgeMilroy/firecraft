@@ -927,6 +927,7 @@ mod tests {
             }
             let row = DataRow {
                 mark: None,
+                gone: None,
                 id: format!(
                     "{}{at}",
                     if at.is_multiple_of(5) {
@@ -948,6 +949,7 @@ mod tests {
         covers!("FS-022");
         let row = |id: &str, names: &[&str]| DataRow {
             mark: None,
+            gone: None,
             id: id.to_owned(),
             fields: names
                 .iter()

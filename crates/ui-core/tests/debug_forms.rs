@@ -65,6 +65,7 @@ fn no_debug_form_prints_an_identifier_a_name_or_a_value() {
     let template = format!("{SECRET} {{{quoted}}}");
     let rows = [DataRow {
         mark: None,
+        gone: None,
         id: SECRET.to_owned(),
         fields: fields.clone(),
         metadata: Vec::new(),

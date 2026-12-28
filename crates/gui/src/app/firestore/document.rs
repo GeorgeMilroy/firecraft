@@ -154,7 +154,7 @@ impl AppView {
         }
         match document.found() {
             None => parts.push(self.reading(tab, &tr!("Reading the document"), theme, cx)),
-            Some(Found::Missing { gone }) => {
+            Some(Found::Missing { gone, .. }) => {
                 parts.push(self.missing(tab, spot, *gone, theme, cx));
                 parts.push(self.below(tab, spot, theme, cx));
             }

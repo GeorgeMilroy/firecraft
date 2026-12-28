@@ -502,6 +502,7 @@ mod tests {
         let fields = fields.iter().cloned();
         Arc::new(DataRow {
             mark: None,
+            gone: None,
             id: id.to_owned(),
             fields: fields
                 .map(|(name, value)| (name.to_owned(), value))

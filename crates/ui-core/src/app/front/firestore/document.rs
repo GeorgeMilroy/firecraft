@@ -8,7 +8,7 @@ use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Timestamp, document_size};
 
-use super::changes::is_late;
+use super::changes::{Known, is_late};
 use super::halted::{Halted, Why};
 use super::rows;
 use super::running::{Reader, Running};
@@ -51,6 +51,8 @@ pub enum Found {
     Missing {
         /// It was there before this read.
         gone: bool,
+        /// When it was not there last, as far as that is known.
+        at: Option<Timestamp>,
     },
 }
 
@@ -118,6 +120,10 @@ impl Document {
 
     /// The document as it was `found` before; nothing is read.
     pub(super) fn known(spot: Spot, this: DatabaseName, found: Option<Found>) -> Self {
+        let gone = match &found {
+            Some(Found::Missing { at, .. }) => *at,
+            _ => None,
+        };
         Self {
             spot,
             this,
@@ -127,7 +133,7 @@ impl Document {
             found,
             halted: None,
             running: None,
-            gone: None,
+            gone,
             refreshed: false,
             revision: 0,
             loads: 0,
@@ -207,6 +213,8 @@ impl Document {
         };
         self.revision = self.revision.wrapping_add(1);
         self.loads = self.loads.wrapping_add(1);
+        let missed = output.gone_at.as_deref().map(Timestamp::parse_rfc3339);
+        self.gone = missed.and_then(Result::ok).max(self.gone);
         let read = output
             .document
             .map(|json| rows::document(&json.to_string(), &self.this));
@@ -218,9 +226,10 @@ impl Document {
             None => {
                 let gone = matches!(
                     self.found,
-                    Some(Found::Document(_) | Found::Missing { gone: true })
+                    Some(Found::Document(_) | Found::Missing { gone: true, .. })
                 );
-                self.found = Some(Found::Missing { gone });
+                let at = self.gone;
+                self.found = Some(Found::Missing { gone, at });
                 // Nothing of what it held stays.
                 self.json = JsonViewState {
                     form: self.json.form,
@@ -254,7 +263,11 @@ impl Document {
         now: Option<&Version>,
         gone: Option<Timestamp>,
     ) {
-        if is_late(self.row().and_then(rows::changed_at), now, gone) {
+        let known = Known {
+            gone: self.gone,
+            ..Known::of(self.row())
+        };
+        if is_late(known, now, gone) {
             return;
         }
         if now.is_some() {
@@ -266,7 +279,10 @@ impl Document {
         match now {
             Some(now) => self.found = Some(Found::Document(now.row(path, false, None, None))),
             None => {
-                self.found = Some(Found::Missing { gone: true });
+                self.found = Some(Found::Missing {
+                    gone: true,
+                    at: self.gone,
+                });
                 self.json = JsonViewState {
                     form: self.json.form,
                     ..JsonViewState::default()

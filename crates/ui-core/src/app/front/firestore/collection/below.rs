@@ -19,7 +19,7 @@ use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Timestamp};
 
-use super::super::changes::is_late;
+use super::super::changes::{Known, deleted, is_late};
 use super::super::halted::Halted;
 use super::super::rows;
 use super::super::running::{LargeRead, Reader, Running};
@@ -29,7 +29,7 @@ use super::super::words::Sought;
 use super::sheet::Sheet;
 use crate::app::view::ErrorReport;
 use crate::data_views::list::List;
-use crate::data_views::rows::{DataRow, Mark, More};
+use crate::data_views::rows::{DataRow, More};
 use crate::data_views::tree_nodes::{Lazy, LoadedChildren, NodePath, Step, Tail};
 
 /// What is listed at one place.
@@ -47,8 +47,6 @@ struct Documents {
     places: HashMap<String, usize>,
     /// How many of them were deleted since.
     deleted: usize,
-    /// When those were not there, by their IDs.
-    gone: HashMap<String, Timestamp>,
     /// How many arrived that cannot be read here (SEC-061).
     unread: u64,
     /// Their table, once a panel shows them, and what it was not told yet.
@@ -80,6 +78,15 @@ struct Patch {
     now: Option<Version>,
     /// As that of a [`Change`](super::super::changes::Change).
     gone: Option<Timestamp>,
+}
+
+impl Patch {
+    fn known(&self) -> Known {
+        Known {
+            written: self.now.as_ref().map(|now| now.updated),
+            gone: self.gone,
+        }
+    }
 }
 
 /// What is known below one document or collection.
@@ -129,9 +136,10 @@ impl Documents {
             self.push(row);
             return;
         };
-        let newer = self.rows.get(at).is_none_or(|held| {
-            rows::changed_at(&row) > rows::changed_at(held).max(self.gone.get(&row.id).copied())
-        });
+        let newer = self
+            .rows
+            .get(at)
+            .is_none_or(|held| rows::changed_at(&row) > rows::changed_at(held).max(held.gone));
         if newer {
             self.replace(at, row);
         }
@@ -141,9 +149,6 @@ impl Documents {
         let was = self.rows.get(at).is_some_and(|row| row.is_deleted());
         let deleted = self.deleted.saturating_sub(usize::from(was));
         self.deleted = deleted.saturating_add(usize::from(row.is_deleted()));
-        if !row.is_deleted() {
-            self.gone.remove(&row.id);
-        }
         self.rows.replace(at, Arc::new(row));
         self.news = News::Changed;
     }
@@ -342,8 +347,10 @@ impl Branch {
         let Listing::Documents(documents) = &self.listing else {
             return false;
         };
-        let held = documents.find(id).and_then(|row| rows::changed_at(row));
-        if is_late(held, now, gone) {
+        let held = documents.find(id).map(|row| &**row);
+        let patches = self.patches.iter().filter(|patch| patch.id == id);
+        let known = patches.fold(Known::of(held), |known, patch| known.and(patch.known()));
+        if is_late(known, now, gone) {
             return false;
         }
         if self.running.is_some() {
@@ -377,15 +384,8 @@ impl Branch {
                 let Some(row) = documents.rows.get(at) else {
                     return false;
                 };
-                let row = DataRow {
-                    mark: Some(Mark::Deleted),
-                    ..DataRow::clone(row)
-                };
+                let row = deleted(row, gone);
                 documents.replace(at, row);
-                let gone = gone.max(documents.gone.get(id).copied());
-                documents
-                    .gone
-                    .extend(gone.map(|gone| (id.to_owned(), gone)));
                 true
             }
             // It may come with the next page.
@@ -402,11 +402,9 @@ impl Branch {
         let Listing::Documents(documents) = &self.listing else {
             return;
         };
-        let held = documents
-            .find(&patch.id)
-            .and_then(|row| rows::changed_at(row));
-        let old = match (&patch.now, held) {
-            (Some(now), Some(held)) => held < now.updated,
+        let known = Known::of(documents.find(&patch.id).map(|row| &**row));
+        let old = match (&patch.now, known.written) {
+            (Some(now), Some(held)) => Some(held).max(known.gone) < Some(now.updated),
             // Deleted: what was written since is another document.
             (None, Some(held)) => patch.gone.is_some_and(|gone| held <= gone),
             // It was read before it was created.
@@ -874,6 +872,7 @@ mod a_document_that_a_later_page_brings_again {
             fields,
             metadata: vec![None, Some(MetaValue::Value(Value::Timestamp(time)))],
             mark: None,
+            gone: None,
         }
     }
 
@@ -902,20 +901,17 @@ mod a_document_that_a_later_page_brings_again {
         assert_eq!(held(&documents), (1, 2, false, 0));
         let gone = DataRow {
             mark: Some(Mark::Deleted),
+            // What is of before is gone, whichever version it is.
+            gone: Timestamp::new(25, 0),
             ..ada(2, 20)
         };
         documents.replace(0, gone);
-        // It was not there at 25: what is of before is gone, whichever version it is.
-        documents
-            .gone
-            .insert("ada".into(), Timestamp::new(25, 0).unwrap());
         documents.take(ada(2, 20));
         documents.take(ada(3, 25));
         assert_eq!(held(&documents), (1, 2, true, 1));
         // One that was written later is there.
         documents.take(ada(3, 30));
         assert_eq!(held(&documents), (1, 3, false, 0));
-        assert!(documents.gone.is_empty());
         documents.replace(0, ada(4, 40));
         assert_eq!(held(&documents), (1, 4, false, 0));
     }

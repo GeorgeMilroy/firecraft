@@ -430,25 +430,46 @@ mod a_later_page_of_a_target {
     #[test]
     fn keeps_a_document_that_was_written_anew_when_an_older_deletion_is_told_late() {
         covers!("FS-205");
-        let (mut rig, _, result) = results(25);
-        let time = |at: &str| Timestamp::parse_rfc3339(at).unwrap();
-        let version = Version {
-            fields: Default::default(),
-            created: None,
-            updated: time("2026-12-23T00:00:00Z"),
-        };
-        let mut lands = |now| {
-            let news = landed(&rig, "a0001", now);
-            rig.front.firestore.land(news);
-            rig.settle();
-            row_in(&rig, result, 0, "a0001").unwrap().2
-        };
-        let is = Now::Is(version.clone());
-        assert_eq!(lands(is), None);
-        let older = Now::Gone(Some(time("2026-12-22T00:00:00Z")));
-        assert_eq!(lands(older), None);
-        let of_it = Now::Gone(Some(version.updated));
-        assert_eq!(lands(of_it), Some(Mark::Deleted));
+        // Whether the changes are remembered for the page that may follow, or were too many.
+        for too_many in [false, true] {
+            let (mut rig, _, result) = results(25);
+            let time = |at: &str| Timestamp::parse_rfc3339(at).unwrap();
+            let version = Version {
+                fields: Default::default(),
+                created: None,
+                updated: time("2026-12-23T00:00:00Z"),
+            };
+            let mut lands = |id: &str, now| {
+                let news = landed(&rig, id, now);
+                rig.front.firestore.land(news);
+                rig.settle();
+                row_in(&rig, result, 0, id).map(|row| row.2)
+            };
+            let is = || Now::Is(version.clone());
+            assert_eq!(lands("a0001", is()), Some(None));
+            let older = Now::Gone(Some(time("2026-12-22T00:00:00Z")));
+            assert_eq!(lands("a0001", older), Some(None));
+            let of_it = || Now::Gone(Some(version.updated));
+            assert_eq!(lands("a0001", of_it()), Some(Some(Mark::Deleted)));
+            for at in 0..if too_many { REMEMBERED_CHANGES } else { 0 } {
+                lands(&format!("z{at}"), of_it());
+            }
+            // Nor does what it was before come back when that is told late.
+            assert_eq!(lands("a0001", is()), Some(Some(Mark::Deleted)));
+            if !too_many {
+                // Not even one that was never shown.
+                assert_eq!(lands("a0001-new", of_it()), None);
+                assert_eq!(lands("a0001-new", is()), None);
+            }
+            let updated = time("2026-12-24T00:00:00Z");
+            let later = Now::Is(Version {
+                updated,
+                ..version.clone()
+            });
+            assert_eq!(lands("a0001", later), Some(None));
+            let several = rig.front.firestore.several(result).unwrap();
+            assert_eq!(several.changes_kept(0) == 0, too_many);
+        }
     }
 
     #[test]

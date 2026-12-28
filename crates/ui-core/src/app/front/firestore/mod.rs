@@ -718,7 +718,8 @@ impl Firestore {
                 let (at, row) = newest_in(collection, spot)?;
                 let Some(at) = at else {
                     return Some(if row.is_deleted() {
-                        document::Found::Missing { gone: true }
+                        let at = row.gone;
+                        document::Found::Missing { gone: true, at }
                     } else {
                         document::Found::Document(row.clone())
                     });
@@ -727,7 +728,8 @@ impl Firestore {
                     return None;
                 }
                 Some(if collection.missing().contains(&at) {
-                    document::Found::Missing { gone: false }
+                    let gone = row.is_deleted();
+                    document::Found::Missing { gone, at: row.gone }
                 } else {
                     document::Found::Document(row.clone())
                 })
@@ -3228,7 +3230,7 @@ mod tests {
         documents.lock().unwrap().remove("(default)", "users/u0000");
         rig.read(Reading::Refresh(tab));
         let found = |rig: &Rig, tab| match rig.front.firestore.document(tab).unwrap().found() {
-            Some(Found::Missing { gone }) => *gone,
+            Some(Found::Missing { gone, .. }) => *gone,
             _ => panic!("the document is not there"),
         };
         assert!(found(&rig, tab));
@@ -3692,7 +3694,7 @@ mod tests {
         let document = rig.front.firestore.document(tab).unwrap();
         assert!(matches!(
             document.found(),
-            Some(Found::Missing { gone: true })
+            Some(Found::Missing { gone: true, .. })
         ));
         assert_eq!(document.json.text(), "");
         assert_eq!(document.json.form, JsonForm::Plain);

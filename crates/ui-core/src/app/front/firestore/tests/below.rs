@@ -812,6 +812,139 @@ mod what_is_below_a_document {
         }
     }
 
+    const AFTER: &str = "2026-12-24T00:00:00Z";
+
+    #[test]
+    fn that_was_missed_stays_gone_when_an_older_version_is_told_late() {
+        covers!("FS-205", "FS-012");
+        // Whether a page is on its way, which is told of it as well.
+        for asked in [false, true] {
+            let (mut rig, tab) = ada(12);
+            rig.load(tab, "0");
+            rig.load(tab, "0/orders");
+            let (row, deep) = ("users/bo", "users/ada/orders/o01");
+            rig.read(Reading::OpenInNewTab(rig.root().at(row)));
+            let alone = rig.front.firestore_tab().unwrap().0;
+            let there = |rig: &Rig| {
+                [
+                    !rig.shows(tab).rows().get(1).unwrap().is_deleted(),
+                    rig.listed_at(tab, "0/orders").contains(" o01 "),
+                    rig.front.firestore.document(alone).unwrap().row().is_some(),
+                ]
+            };
+            if asked {
+                rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+                rig.ask(Reading::Refresh(alone));
+                rig.spawner.run_until_stalled();
+            }
+            for path in [row, deep] {
+                rig.lands("(default)", path, Now::Gone(Some(time(LATER))));
+                for at in [THEN, LATER] {
+                    rig.lands("(default)", path, Now::Is(version(5, at)));
+                }
+            }
+            assert_eq!(there(&rig), [false; 3], "{asked}");
+            rig.settle();
+            assert_eq!(there(&rig), [false; 3], "{asked}");
+            // What is peeked at in the row knows the same.
+            rig.front.workspace.focus(tab);
+            let spot = rig.root().at(row);
+            rig.read(Reading::Peek {
+                spot,
+                line: None,
+                told: false,
+            });
+            rig.lands("(default)", row, Now::Is(version(5, THEN)));
+            let peek = rig.front.firestore.peek().unwrap();
+            assert!(peek.shown_document().unwrap().row().is_none(), "{asked}");
+            for path in [row, deep] {
+                rig.lands("(default)", path, Now::Is(version(6, AFTER)));
+            }
+            assert_eq!(there(&rig), [true; 3], "{asked}");
+            assert_eq!(rig.n_at(tab, "0/orders", 1), 6);
+        }
+    }
+
+    #[test]
+    fn that_its_own_tab_missed_stays_gone_when_an_older_version_is_told_late() {
+        covers!("FS-205", "FS-007");
+        let (mut rig, _) = ada(1);
+        rig.read(Reading::OpenInNewTab(rig.root().at("users/nobody")));
+        let tab = rig.front.firestore_tab().unwrap().0;
+        let there = |rig: &Rig| rig.front.firestore.document(tab).unwrap().row().is_some();
+        assert!(!there(&rig));
+        // What is peeked at in the tab knows the same.
+        rig.read(Reading::Peek {
+            spot: rig.root().at("users/nobody"),
+            line: None,
+            told: false,
+        });
+        rig.lands(
+            "(default)",
+            "users/nobody",
+            Now::Is(version(5, "2026-12-18T00:00:00Z")),
+        );
+        assert!(!there(&rig), "it was read after that was written");
+        let peek = rig.front.firestore.peek().unwrap();
+        assert!(peek.shown_document().unwrap().row().is_none());
+        rig.lands("(default)", "users/nobody", Now::Is(version(5, LATER)));
+        assert!(there(&rig));
+    }
+
+    #[test]
+    fn that_was_missed_and_never_shown_does_not_appear_when_an_older_version_is_told_late() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, tab) = ada(12);
+        rig.load(tab, "0");
+        rig.load(tab, "0/orders");
+        // While pages are on their way, which may bring them.
+        rig.ask(Reading::Refresh(tab));
+        rig.ask(Reading::Tree(tab, TreeDeed::Load(node("0/orders"))));
+        rig.spawner.run_until_stalled();
+        let there = |rig: &Rig| {
+            let ids: Vec<String> = rig
+                .shows(tab)
+                .rows()
+                .iter()
+                .map(|it| it.id.clone())
+                .collect();
+            let deep = rig.listed_at(tab, "0/orders");
+            [ids.contains(&"az".to_owned()), deep.contains(" o011 ")]
+        };
+        let both = ["users/az", "users/ada/orders/o011"];
+        for path in both {
+            rig.lands("(default)", path, Now::Gone(Some(time(LATER))));
+            rig.lands("(default)", path, Now::Is(version(5, THEN)));
+        }
+        assert_eq!(there(&rig), [false; 2]);
+        for path in both {
+            rig.lands("(default)", path, Now::Is(version(5, AFTER)));
+        }
+        assert_eq!(there(&rig), [true; 2]);
+    }
+
+    #[test]
+    fn that_is_missed_is_gone_in_the_version_that_a_page_on_its_way_has_whatever_was_noted() {
+        covers!("FS-205", "FS-012");
+        for noted in [false, true] {
+            let (mut rig, tab) = ada(1);
+            let of_bo = rig.shows(tab).rows().get(1).unwrap();
+            let shown = Version::of_row(of_bo).unwrap();
+            rig.other_writes("users/bo", json!({"n": {"integerValue": "4"}}));
+            rig.ask(Reading::Refresh(tab));
+            rig.spawner.run_until_stalled();
+            if noted {
+                // The page is known to come after this one.
+                rig.lands("(default)", "users/bo", Now::Is(shown));
+            }
+            rig.lands("(default)", "users/bo", Now::Gone(Some(time(LATER))));
+            rig.settle();
+            let row = rig.shows(tab).rows().get(1).unwrap();
+            assert_eq!(row.fields.get("n"), Some(&Value::Integer(4)));
+            assert!(row.is_deleted(), "{noted}");
+        }
+    }
+
     #[test]
     fn is_deleted_at_both_nodes_when_one_of_them_knows_that() {
         covers!("FS-205");

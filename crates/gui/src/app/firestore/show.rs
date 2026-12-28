@@ -1543,6 +1543,7 @@ mod tests {
             let fields = [("a".to_owned(), Value::Null), ("map".to_owned(), inner)];
             DataRow {
                 mark: None,
+                gone: None,
                 id: format!("d{at}"),
                 // One that has nothing to open.
                 fields: fields.into_iter().filter(|_| at != 4).collect(),
@@ -1614,6 +1615,7 @@ mod tests {
             let items = Value::Array(items.map(Value::Integer).collect());
             Arc::new(DataRow {
                 mark: None,
+                gone: None,
                 id: id.to_owned(),
                 fields: [("items".to_owned(), items)].into_iter().collect(),
                 metadata: Vec::new(),

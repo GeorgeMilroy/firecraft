@@ -12,11 +12,11 @@ use firecraft_model::firestore::{DatabaseName, DocumentPath, Timestamp};
 use super::loaded::{Lens, Loaded};
 use super::{Collection, Source};
 use crate::app::front::firestore::changes::{
-    Change, deleted, is_late, place_among, was_read_after,
+    Change, Known, deleted, is_late, place_among, was_read_after,
 };
 use crate::app::front::firestore::halted::Halted;
 use crate::app::front::firestore::query::check::collection_at;
-use crate::app::front::firestore::rows::{changed_at as written, path_of, stand};
+use crate::app::front::firestore::rows::{path_of, stand};
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::versions::{Asks, Version};
 use crate::data_views::rows::DataRow;
@@ -125,7 +125,7 @@ impl Collection {
         }
         let at = self.row_with(spot);
         let held = at.and_then(|at| self.shown.rows.get(at));
-        let held = held.and_then(|row| written(row));
+        let held = Known::of(held.map(|row| &**row)).and(self.shown.changes.known(spot));
         if is_late(held, now.map(|now| &**now), gone) {
             return;
         }
@@ -146,7 +146,7 @@ impl Collection {
                 }
             }
         }
-        if self.read && self.put_in_place(at, spot, path, now.map(|now| &**now)) {
+        if self.read && self.put_in_place(at, spot, path, (now.map(|now| &**now), gone)) {
             self.show();
         }
     }
@@ -211,7 +211,7 @@ impl Collection {
         at: Option<usize>,
         spot: &Spot,
         path: &DocumentPath,
-        now: Option<&Version>,
+        (now, gone): (Option<&Version>, Option<Timestamp>),
     ) -> bool {
         match (at, now) {
             (Some(at), Some(now)) => {
@@ -222,7 +222,7 @@ impl Collection {
                 true
             }
             (Some(at), None) => {
-                self.mark_deleted(at);
+                self.mark_deleted(at, gone);
                 true
             }
             (None, Some(now)) => {
@@ -261,14 +261,14 @@ impl Collection {
             };
             if !of_rows {
                 let spot = self.spot.at(path_of(later).unwrap_or_default());
-                above |= self.put_in_place(Some(at), &spot, &path, Some(&now));
+                above |= self.put_in_place(Some(at), &spot, &path, (Some(&now), None));
                 if later.is_deleted() {
-                    self.mark_deleted(at);
+                    self.mark_deleted(at, later.gone);
                 }
             } else if whole {
                 let mut now = now.row(&path, false, None, None);
                 if later.is_deleted() {
-                    now = deleted(&now);
+                    now = deleted(&now, later.gone);
                 }
                 self.below.replace(path_of(&row).unwrap_or_default(), now);
                 deeper = true;
@@ -314,12 +314,12 @@ impl Collection {
         place_among(rows, path.id(), self.shown.next.is_some())
     }
 
-    /// The document at `at` was deleted.
-    fn mark_deleted(&mut self, at: usize) {
+    /// The document at `at` was deleted, and was not there at `gone`, as far as that is known.
+    fn mark_deleted(&mut self, at: usize, gone: Option<Timestamp>) {
         let Some(row) = self.shown.rows.get(at) else {
             return;
         };
-        let row = deleted(row);
+        let row = deleted(row, gone);
         self.shown.rows.replace(at, Arc::new(row));
         self.shown.set_missing(at, true);
         self.retain_selected(|it| it != at);
@@ -382,7 +382,7 @@ impl Collection {
             if let Some(change) = changes.get(spot)
                 && row.is_some_and(|row| change.is_after(row))
             {
-                let now = change.now.as_deref();
+                let now = (change.now.as_deref(), change.gone);
                 patched |= self.put_in_place(Some(*at), spot, &change.path, now);
             }
         }
@@ -390,7 +390,7 @@ impl Collection {
         for (spot, path, now) in changes.created(&there) {
             let at = self.place_for(spot, path);
             if at.is_some_and(|at| !self.shown.was_read_after(at, now.updated)) {
-                patched |= self.put_in_place(None, spot, path, Some(now));
+                patched |= self.put_in_place(None, spot, path, (Some(now), None));
             }
         }
         self.shown.changes = changes;

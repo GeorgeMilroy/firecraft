@@ -15,9 +15,8 @@ use firecraft_model::firestore::{DocumentPath, Timestamp};
 
 use super::{Body, Line, Plan, Several};
 use crate::app::front::firestore::changes::{
-    Change, are_too_many, deleted, is_late, place_among, was_read_after,
+    Change, Known, are_too_many, deleted, is_late, place_among, was_read_after,
 };
-use crate::app::front::firestore::rows::changed_at;
 use crate::app::front::firestore::spot::Spot;
 use crate::app::front::firestore::versions::{Asks, Version};
 use crate::data_views::rows::DataRow;
@@ -156,8 +155,13 @@ impl Body {
             let row = self.place_in(at, news.spot);
             let row = row.map(|place| self.start(at).saturating_add(place));
             let held = row.and_then(|row| self.rows.get(row));
-            let read = held.and_then(|held| changed_at(held));
-            if is_late(read, news.now.map(|now| &**now), news.gone) {
+            let known = Known::of(held.map(|held| &**held));
+            let noted = self.lines.get(at).map(|line| line.changes.known(news.spot));
+            if is_late(
+                known.and(noted.unwrap_or_default()),
+                news.now.map(|now| &**now),
+                news.gone,
+            ) {
                 continue;
             }
             let place = match (row, news.now) {
@@ -177,7 +181,7 @@ impl Body {
             );
             let new = match (news.now, held) {
                 (Some(now), _) => judge.row_of(now, news.path, line),
-                (None, Some(held)) => deleted(held),
+                (None, Some(held)) => deleted(held, news.gone),
                 (None, None) => continue,
             };
             if let Some(row) = row {

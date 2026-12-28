@@ -38,6 +38,7 @@ pub(super) fn row(document: Document, whole_path: bool, read: Option<&ReadAt>) -
     ];
     DataRow {
         mark: None,
+        gone: None,
         id: if whole_path {
             document.path.format()
         } else {
@@ -95,10 +96,11 @@ pub(super) fn changed_at(row: &DataRow) -> Option<Timestamp> {
     }
 }
 
-/// Which of two rows of one document is the later: the one that was changed last, and of the same
-/// version the one that says that it was deleted. An answer that comes late is not later by that.
+/// Which of two rows of one document is the later: the one that was changed last, or was known to be
+/// deleted after that, and of the same time the one that says that it was. An answer that comes
+/// late is not later by that.
 pub(super) fn stand(row: &DataRow) -> (Option<Timestamp>, bool) {
-    (changed_at(row), row.is_deleted())
+    (changed_at(row).max(row.gone), row.is_deleted())
 }
 
 /// The keys of the metadata of [`row`], in its order.
@@ -138,6 +140,7 @@ pub(super) fn listed(entry: &ListedEntry, this: &DatabaseName) -> Option<(DataRo
         ListedEntry::Missing(path) => Some((
             DataRow {
                 mark: None,
+                gone: None,
                 id: path.rsplit('/').next().unwrap_or(path).to_owned(),
                 fields: Map::new(),
                 metadata: vec![None, None, Some(path_value(path.clone())), None, None],
@@ -168,6 +171,7 @@ mod of_two_rows_of_one_document {
                 ))),
             ],
             mark,
+            gone: None,
         };
         let deleted = row(20, Some(Mark::Deleted));
         assert!(stand(&row(20, None)) > stand(&row(10, None)));

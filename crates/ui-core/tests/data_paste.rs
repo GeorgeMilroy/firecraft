@@ -55,6 +55,7 @@ fn reserved_map() -> Value {
 fn row(fields: Map) -> DataRow {
     DataRow {
         mark: None,
+        gone: None,
         id: String::from("r"),
         fields,
         metadata: Vec::new(),

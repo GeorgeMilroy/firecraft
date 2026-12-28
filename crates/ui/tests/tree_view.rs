@@ -161,6 +161,7 @@ fn map(entries: &[(&str, Value)]) -> Value {
 fn row(id: &str, fields: &[(&str, Value)]) -> DataRow {
     DataRow {
         mark: None,
+        gone: None,
         id: id.to_owned(),
         fields: fields
             .iter()

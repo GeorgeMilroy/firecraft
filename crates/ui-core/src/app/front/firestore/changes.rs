@@ -27,19 +27,47 @@ pub(super) struct Change {
     pub gone: Option<Timestamp>,
 }
 
-/// Whether a change says less than the row that was `held`: one that was read before what changed
-/// the document last, or a document that was not there at `gone`, before the row's was written.
+/// What is known of a document where it is shown or remembered.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Known {
+    /// When the version that is held was written.
+    pub written: Option<Timestamp>,
+    /// When there was none last.
+    pub gone: Option<Timestamp>,
+}
+
+impl Known {
+    pub(super) fn of(row: Option<&DataRow>) -> Self {
+        Self {
+            written: row.and_then(written),
+            gone: row.and_then(|row| row.gone),
+        }
+    }
+
+    /// What is known with `other` of the same document.
+    pub(super) fn and(self, other: Self) -> Self {
+        Self {
+            written: self.written.max(other.written),
+            gone: self.gone.max(other.gone),
+        }
+    }
+}
+
+/// Whether a change says less than what is `known`: one that was read before what changed the
+/// document last or before it was missed, or a document that was not there at `gone`, before the
+/// version that is held was written.
 ///
 /// The later read decides, and the time that a version was written at tells which that is: it was
 /// there from then until it was read. So one that was missing after that was read before it was
 /// missed, and one that was missing before that was read after it, whatever came first.
-pub(super) fn is_late(
-    held: Option<Timestamp>,
-    now: Option<&Version>,
-    gone: Option<Timestamp>,
-) -> bool {
-    let of = now.map_or(gone, |now| Some(now.updated));
-    held.zip(of).is_some_and(|(held, of)| held > of)
+pub(super) fn is_late(known: Known, now: Option<&Version>, gone: Option<Timestamp>) -> bool {
+    match now {
+        Some(now) => {
+            let written = Some(now.updated);
+            known.written > written || known.gone >= written
+        }
+        None => gone.is_some() && known.written.max(known.gone) > gone,
+    }
 }
 
 impl Change {
@@ -49,10 +77,17 @@ impl Change {
         usize::try_from(size).unwrap_or(usize::MAX)
     }
 
+    fn known(&self) -> Known {
+        Known {
+            written: self.now.as_ref().map(|now| now.updated),
+            gone: self.gone,
+        }
+    }
+
     /// Whether `row` holds the document as it was before.
     pub(super) fn is_after(&self, row: &DataRow) -> bool {
         match (&self.now, written(row)) {
-            (Some(now), Some(held)) => held < now.updated,
+            (Some(now), Some(held)) => Some(held).max(row.gone) < Some(now.updated),
             // What was written since is another document.
             (None, Some(held)) => !row.is_deleted() && self.gone.is_some_and(|gone| held <= gone),
             (_, None) => false,
@@ -83,11 +118,15 @@ impl Changes {
         self.all.get(spot)
     }
 
+    /// What is remembered of the document at `spot`.
+    pub(super) fn known(&self, spot: &Spot) -> Known {
+        self.all.get(spot).map(Change::known).unwrap_or_default()
+    }
+
     pub(super) fn note(&mut self, spot: &Spot, change: Change) {
         if let Some(before) = self.all.get(spot) {
-            let known = before.now.as_ref().map(|now| now.updated).max(before.gone);
             // It is said late: a later one is known.
-            if is_late(known, change.now.as_deref(), change.gone) {
+            if is_late(before.known(), change.now.as_deref(), change.gone) {
                 return;
             }
         }
@@ -160,7 +199,7 @@ impl Changes {
         let change = self.all.get(spot).filter(|change| change.is_after(row))?;
         Some(match &change.now {
             Some(now) => row_of(now, &change.path),
-            None => deleted(row),
+            None => deleted(row, change.gone),
         })
     }
 
@@ -181,10 +220,11 @@ pub(super) const fn are_too_many((count, bytes): (usize, usize)) -> bool {
 }
 
 /// `row` of a document that was deleted: it shows what it was, and is a path without a document to
-/// everything that would act on it.
-pub(super) fn deleted(row: &DataRow) -> DataRow {
+/// everything that would act on it. It was not there at `gone`, as far as that is known.
+pub(super) fn deleted(row: &DataRow, gone: Option<Timestamp>) -> DataRow {
     DataRow {
         mark: Some(Mark::Deleted),
+        gone: gone.max(row.gone),
         ..DataRow::clone(row)
     }
 }

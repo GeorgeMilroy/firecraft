@@ -418,7 +418,7 @@ impl RenderOnce for ScrollArea {
             .child(hidden(Box::new(move |window, cx| {
                 let before = kept.update(cx, |kept, _| std::mem::take(&mut kept.before));
                 let seen = reveal::end(before, cx);
-                let by = kept.update(cx, |kept, _| kept.settle(seen, &measured, margin, window));
+                let by = kept.update(cx, |kept, _| kept.settle(&seen, &measured, margin, window));
                 if seen.ring.is_some() {
                     reveal::moved(by, cx);
                 }
@@ -437,7 +437,8 @@ struct Kept {
     /// See [`reveal::begin`].
     before: reveal::Seen,
     /// Where the focus ring was in the content, so that the area scrolls to it when it moves
-    /// and not again when the user scrolls away from it.
+    /// and not again when the user scrolls away from it. That of a caret is kept while the focus
+    /// is elsewhere, so that the text is where it was when the focus comes back.
     ring: Option<reveal::Ring>,
     /// The offset at which the last frame left the ring or the caret in view. When it is out of view
     /// at the same offset, the layout has moved it and not the user.
@@ -450,7 +451,7 @@ impl Kept {
     /// offset are not right in this one. Says how far it scrolls.
     fn settle(
         &mut self,
-        seen: reveal::Seen,
+        seen: &reveal::Seen,
         handle: &ScrollHandle,
         margin: f32,
         window: &Window,
@@ -474,19 +475,27 @@ impl Kept {
         let moved = has_moved(self.ring, in_content, scale);
         // GPUI itself scrolls back when there is less to scroll through than before.
         let most = handle.max_offset();
+        // While nothing in the area has the focus, the caret that was the last one there.
+        let own = match seen.ring {
+            Some(ring) => (!ring.inner).then_some(ring.bounds),
+            None => self.ring.and_then(|ring| ring.asked).and_then(|last| {
+                let mut resting = seen.resting.iter();
+                resting.find(|it| it.0 == last.0).map(|it| it.1)
+            }),
+        };
         let kept = self.shown_at.is_some_and(|at| {
             let within = |axis: Axis| axis.of(at).clamp(-axis.of(most).abs(), 0.0);
             [Axis::Across, Axis::Down]
                 .into_iter()
                 .all(|axis| (within(axis) - axis.of(now)).abs() < 0.01)
         });
-        let own = seen.ring.filter(|ring| !ring.inner).map(|ring| ring.bounds);
         let lost = kept && own.is_some_and(|ring| is_lost(&ring, &view, margin, scale));
         if moved {
             self.ring = in_content;
         }
         if moved || lost {
-            wanted = wanted.or(seen.ring.map(|ring| ring.bounds));
+            let ring = seen.ring.map(|ring| ring.bounds);
+            wanted = wanted.or(ring).or(own);
         }
         let shown =
             seen.once.is_none() && own.is_some_and(|ring| moved || kept || is_within(&ring, &view));
@@ -542,10 +551,13 @@ fn is_lost(ring: &Bounds<Pixels>, view: &Bounds<Pixels>, margin: f32, scale: f32
 /// is placed at whole ones, in the area and in each area around it, and the offsets are not whole.
 const PIXELS: f32 = 2.1;
 
-/// Whether another ring is to be seen than before, or the same caret was asked for again.
+/// Whether another ring is to be seen than before, or the same caret was asked for again. The
+/// caret of a text in this area is still the one before when the focus has been elsewhere.
 fn has_moved(before: Option<reveal::Ring>, now: Option<reveal::Ring>, scale: f32) -> bool {
-    let (Some(before), Some(now)) = (before, now) else {
-        return before.is_some() || now.is_some();
+    let (before, now) = match (before, now) {
+        (Some(before), Some(now)) => (before, now),
+        (Some(before), None) => return before.asked.is_none() || before.inner,
+        (None, now) => return now.is_some(),
     };
     if before.asked.is_some() || now.asked.is_some() {
         return before.asked != now.asked;

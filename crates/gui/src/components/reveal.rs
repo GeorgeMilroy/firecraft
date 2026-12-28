@@ -20,12 +20,16 @@ pub(crate) struct Ring {
 }
 
 /// What is to be seen of the content of an area.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 pub(crate) struct Seen {
     /// Where the focus ring is in this frame, as far as the frame is laid out.
     pub ring: Option<Ring>,
     /// What the area shows once. It has not the focus, so that no area around this one follows it.
     pub once: Option<Bounds<Pixels>>,
+    /// The rows of the carets of the texts in it that have not the focus.
+    pub resting: Vec<(EntityId, Bounds<Pixels>)>,
+    /// An area is being laid out, which takes what is gathered here.
+    in_area: bool,
 }
 
 #[derive(Default)]
@@ -62,6 +66,15 @@ pub(crate) fn at(bounds: Bounds<Pixels>, field: EntityId, asked: usize, cx: &mut
     });
 }
 
+/// Says that `bounds` is the row of the caret of `field`, which has not the focus. The area that
+/// the field is drawn in keeps it in view when the layout changes, if it was the last one there.
+pub(crate) fn rests(bounds: Bounds<Pixels>, field: EntityId, cx: &mut App) {
+    let seen = seen(cx);
+    if seen.in_area {
+        seen.resting.push((field, bounds));
+    }
+}
+
 /// Has the area that this is drawn in show `bounds` in this frame.
 pub(crate) fn once(bounds: Bounds<Pixels>, cx: &mut App) {
     seen(cx).once = Some(bounds);
@@ -69,7 +82,11 @@ pub(crate) fn once(bounds: Bounds<Pixels>, cx: &mut App) {
 
 /// What an area keeps while its content is laid out: what was seen before it.
 pub(crate) fn begin(cx: &mut App) -> Seen {
-    std::mem::take(seen(cx))
+    let inside = Seen {
+        in_area: true,
+        ..Seen::default()
+    };
+    std::mem::replace(seen(cx), inside)
 }
 
 /// What is to be seen of the area's content. `before` is what [`begin`] gave.
@@ -82,6 +99,8 @@ pub(crate) fn end(before: Seen, cx: &mut App) -> Seen {
     *seen(cx) = Seen {
         ring: passed_on.or(before.ring),
         once: before.once,
+        resting: before.resting,
+        in_area: before.in_area,
     };
     inside
 }

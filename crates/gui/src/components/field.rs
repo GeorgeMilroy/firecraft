@@ -297,10 +297,8 @@ pub struct TextField {
     /// How often the caret was to be brought into view.
     asked: usize,
     /// The row of the caret is to be seen in the next frame, whatever has the focus: another text
-    /// was put here, or its rows are other ones.
+    /// was put here.
     shows_caret: bool,
-    /// All of the row of the caret was in view in the last frame.
-    caret_seen: bool,
     dragging: bool,
     /// It had the focus before, and nobody asked for it anew.
     was_in: Cell<bool>,
@@ -325,6 +323,10 @@ impl TextField {
                 // leave the caret where the user had it: what is typed on replaces nothing.
                 let is_new = !this.was_in.replace(true);
                 let goes_there = keys::was_reached(&this.focus, cx) || is_new;
+                if goes_there && this.code.is_some() {
+                    this.ask_for_caret();
+                    cx.notify();
+                }
                 if goes_there
                     && window.last_input_was_keyboard()
                     && !this.dragging
@@ -373,7 +375,6 @@ impl TextField {
             scrolled: 0.0,
             asked: 0,
             shows_caret: false,
-            caret_seen: false,
             dragging: false,
             was_in: Cell::new(false),
             _focus: subscriptions,

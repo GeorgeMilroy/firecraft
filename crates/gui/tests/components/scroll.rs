@@ -380,7 +380,8 @@ impl Render for Filling {
                 .flex()
                 .flex_col()
                 .child(div().flex_none().h(px(self.notice)))
-                .child(area),
+                .child(area)
+                .child(div().flex_none().child(Button::new("beside", "Beside"))),
         )
     }
 }
@@ -447,6 +448,13 @@ fn wrap(stage: &mut Stage<Filling>, wrap: bool) {
 #[test]
 fn a_caret_in_view_stays_in_view_when_the_layout_changes() {
     covers!(UI: "UX-085", "UX-216");
+    // It does so while another control has the focus, too.
+    for beside in [false, true] {
+        caret_stays_in_view(beside);
+    }
+}
+
+fn caret_stays_in_view(beside: bool) {
     let mut stage = filling(1.0);
     let height = stage.node("MultilineTextInput", "Text").height();
     let row = height / (LONG + SHORT) as f32;
@@ -462,7 +470,7 @@ fn a_caret_in_view_stays_in_view_when_the_layout_changes() {
     // How far the row of the caret is from the upper and the lower edge of the area.
     let room = |stage: &mut Stage<Filling>| {
         let node = stage.node("MultilineTextInput", "Text");
-        let [.., bottom] = node.bounds.expect("it is drawn");
+        let [.., bottom] = node.bounds.unwrap_or_default();
         let to = bottom - below * row;
         let area = stage.read(|page| page.area.bounds());
         let (top, bottom) = (f32::from(area.top()), f32::from(area.bottom()));
@@ -473,13 +481,20 @@ fn a_caret_in_view_stays_in_view_when_the_layout_changes() {
     // The user scrolls a little, and still sees it.
     stage.scroll((350.0, 100.0), (0.0, -30.0));
     stage.settle();
+    if beside {
+        stage.press("tab");
+        assert!(stage.tree().focused().is_some_and(|it| it.name == "Beside"));
+    }
     for (what, change) in CHANGES {
         let was = stage.node("MultilineTextInput", "Text").height();
         change(&mut stage);
         stage.settle();
         stage.settle();
         let (over, under) = room(&mut stage);
-        assert!(over > -1.0 && under > -1.0, "{what}: {over} {under}");
+        assert!(
+            over > -1.0 && under > -1.0,
+            "{what} {beside}: {over} {under}"
+        );
         let higher = stage.node("MultilineTextInput", "Text").height() - was;
         let rows = ["a narrow window", "hints"].contains(&what);
         assert!(!rows || higher > 1_000.0, "{what}: {higher}");
@@ -600,4 +615,62 @@ fn an_area_that_is_too_low_for_the_caret_comes_to_rest() {
             assert!(drawn <= blinking, "{drawn} {blinking} at {height}, {zoom}");
         }
     }
+}
+
+/// What gives the focus back to a text leaves it where it was scrolled to. The keyboard goes to
+/// its caret.
+#[test]
+fn a_text_is_where_it_was_when_the_focus_comes_back() {
+    covers!(UI: "UX-085", "UX-121", "UX-216");
+    let mut stage = filling(1.0);
+    stage.press("tab ctrl-end");
+    stage.settle();
+    let at = |stage: &mut Stage<Filling>| f32::from(stage.read(|page| page.area.offset().y));
+    let caret = at(&mut stage);
+    stage.wheel((350.0, 100.0), (0.0, 5_000.3));
+    stage.settle();
+    let away = at(&mut stage);
+    assert!((away - caret - 5_000.3).abs() < 0.1, "{caret} {away}");
+    let text = stage.change(|_, window, cx| window.focused(cx).expect("the text has it"));
+    for (what, change) in CHANGES {
+        stage.change(|_, window, cx| window.blur(cx));
+        stage.settle();
+        change(&mut stage);
+        stage.settle();
+        stage.change(|_, window, cx| window.focus(&text, cx));
+        stage.settle();
+        stage.settle();
+        let now = at(&mut stage);
+        assert!((now - away).abs() < 0.1, "{what}: {away} {now}");
+    }
+    stage.press("tab");
+    stage.settle();
+    assert!((at(&mut stage) - away).abs() < 0.1);
+    stage.press("shift-tab");
+    stage.settle();
+    stage.settle();
+    let now = at(&mut stage);
+    assert!(now < caret + 400.0, "the caret is not seen: {caret} {now}");
+}
+
+/// An area around the one that a text is in goes to the text when the focus comes back to it.
+#[test]
+fn a_text_that_gets_the_focus_back_is_found_in_the_area_around_its_own() {
+    covers!(UI: "UX-085", "UX-121");
+    let mut stage = far(1.0, 2_800.0, 5);
+    stage.press("tab tab tab");
+    stage.settle();
+    let outer = |stage: &mut Stage<Far>| at(stage, |far| far.outer.clone());
+    let there = outer(&mut stage);
+    assert!(there < -2_000.0, "{there}");
+    let text = stage.change(|_, window, cx| window.focused(cx).expect("the text has it"));
+    stage.change(|_, window, cx| window.blur(cx));
+    stage.settle();
+    go(&mut stage, |far| far.outer.clone(), -there);
+    assert!(outer(&mut stage).abs() < 1.0);
+    stage.change(|_, window, cx| window.focus(&text, cx));
+    stage.settle();
+    stage.settle();
+    let back = outer(&mut stage);
+    assert!(back < -2_000.0, "{back}");
 }

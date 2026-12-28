@@ -273,8 +273,7 @@ impl TextField {
         }
     }
 
-    /// Whether long lines go on in the next row. A caret that is in view stays in view, also when
-    /// a button that was pressed for it has the focus.
+    /// Whether long lines go on in the next row.
     pub fn set_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
         if let Some(code) = &mut self.code
             && code.wrap != wrap
@@ -283,7 +282,6 @@ impl TextField {
             code.columns = None;
             code.drawn = (0, Vec::new());
             self.scrolled = 0.0;
-            self.shows_caret |= self.caret_seen;
             cx.notify();
         }
     }
@@ -773,8 +771,6 @@ pub(super) struct Prepared {
     lines: Vec<ShapedLine>,
     selection: Vec<PaintQuad>,
     caret: Option<PaintQuad>,
-    /// All of the row of the caret is in view.
-    caret_seen: bool,
     scrolled: f32,
     columns: Option<usize>,
     /// What stands behind the lines, and where.
@@ -1112,12 +1108,12 @@ impl Element for Lines {
             point(bounds.left(), down(head_row.number)),
             size(px(caret_width), px(high)),
         );
-        let caret_seen = row.top() >= view.top() && row.bottom() <= view.bottom();
-        if focused || field.shows_caret {
-            if focused {
-                let asked = field.asked;
-                reveal::at(row, self.0.entity_id(), asked, cx);
-            } else {
+        let (shows, asked) = (field.shows_caret, field.asked);
+        if focused {
+            reveal::at(row, self.0.entity_id(), asked, cx);
+        } else {
+            reveal::rests(row, self.0.entity_id(), cx);
+            if shows {
                 reveal::once(row, cx);
             }
         }
@@ -1126,7 +1122,6 @@ impl Element for Lines {
             lines,
             selection,
             caret,
-            caret_seen,
             scrolled,
             columns,
             hints,
@@ -1194,7 +1189,6 @@ impl Element for Lines {
             field.bounds = Some(bounds);
             field.scrolled = prepared.scrolled;
             field.shows_caret = false;
-            field.caret_seen = prepared.caret_seen;
         });
     }
 }

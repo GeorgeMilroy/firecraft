@@ -775,6 +775,32 @@ fn scrolled(stage: &mut Stage<AppView>) -> f32 {
     top("ScrollBar", "Fields") - top("MultilineTextInput", TEXT)
 }
 
+/// The palette takes the focus and gives it back. The caret is seen after it if it was before,
+/// whatever changed meanwhile, and a text that is scrolled away stays there.
+#[test]
+fn the_palette_leaves_a_long_text_where_it_is() {
+    covers!(UI: "UX-216", "UX-085", "UX-121");
+    let rig = stocked();
+    let (mut stage, row, larger) = long_text(&rig, false);
+    for (percent, row) in [(125, larger), (100, row)] {
+        rig.press(&mut stage, "secondary-k");
+        rig.set("appearance.scale_percent", percent);
+        rig.settle(&mut stage);
+        sees(&mut stage, "under the palette", row);
+        rig.press(&mut stage, "escape");
+        assert!(stage.tree().focused().is_some_and(|node| node.name == TEXT));
+        sees(&mut stage, "after the palette", row);
+    }
+    stage.wheel((700.0, 500.0), (0.0, 5_000.0));
+    rig.settle(&mut stage);
+    let before = scrolled(&mut stage);
+    rig.press(&mut stage, "secondary-k");
+    rig.press(&mut stage, "escape");
+    assert!(stage.tree().focused().is_some_and(|node| node.name == TEXT));
+    let after = scrolled(&mut stage);
+    assert!((after - before).abs() < 2.0, "{before} {after}");
+}
+
 /// A window that is narrower than the narrowest layout scrolls as a whole, and what is in it stays
 /// as it was.
 #[test]

@@ -1,6 +1,8 @@
 //! The panels of a collection, which nothing offers yet: a path is followed from one to the next,
 //! with the pointer and with the keys, and each says what it holds and what it does not.
 
+use std::time::Duration;
+
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
@@ -379,6 +381,7 @@ fn a_large_read_in_a_panel_waits_for_the_answer() {
     rig.settle(&mut stage);
     assert_eq!(sent(&rig), before);
     assert!(has(&mut stage, "GridCell", "o-10") && !has(&mut stage, "GridCell", "o-11"));
+    stage.advance(Duration::from_millis(600));
     rig.click(&mut stage, "Button", "Try again: orders");
     rig.click(&mut stage, "Button", "Read on");
     assert!(has(&mut stage, "GridCell", "o-12"));
@@ -430,6 +433,12 @@ fn what_asks_for_more_keeps_the_focus_until_all_is_there() {
     assert_says(&mut stage, "10 documents loaded, more may exist");
     rig.network
         .firestore(|firestore| firestore.mood = Mood::Answers);
+    // The second of two quick presses is not a new wish.
+    let refused = sent(&rig);
+    rig.press(&mut stage, "enter");
+    assert_eq!(sent(&rig), refused);
+    assert_eq!(focused(&mut stage), button("Try again: orders"));
+    stage.advance(Duration::from_millis(600));
     rig.network.gate.hold();
     rig.press(&mut stage, "enter");
     assert_eq!(focused(&mut stage), button("Load more: orders"));
@@ -474,8 +483,10 @@ fn a_panel_keeps_the_focus_when_its_lines_go() {
         assert!(!has(&mut stage, "GridCell", "o-02"));
         assert_eq!(in_use(&mut stage), "orders", "{from}");
         // The lines have it as soon as they are there.
+        stage.advance(Duration::from_millis(600));
         rig.click(&mut stage, "Button", "Load: orders");
         assert_eq!(focused(&mut stage), button("Load more: orders"));
+        stage.advance(Duration::from_millis(600));
         rig.press(&mut stage, "enter");
         assert_eq!(focused(&mut stage).1, "Items of orders");
     }

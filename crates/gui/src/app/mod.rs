@@ -37,6 +37,7 @@ use firecraft_engine::settings::display::DigitGrouping;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::System;
 use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::listed::Listed;
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::{Action, Front, Host};
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -453,21 +454,17 @@ impl AppView {
         false
     }
 
-    /// Whether the last read of what `tab` shows was refused or stopped.
+    /// Whether the last read of what `tab` shows was refused or stopped before anything arrived.
     fn brought_nothing(&self, tab: TabId, spot: Option<&Spot>) -> bool {
         let firestore = &self.front.firestore;
         if let Some(shown) = firestore.collection(tab) {
-            let halted = shown.halted().or(shown.not_refreshed());
-            return !shown.is_loading() && halted.is_some();
+            return shown.brought_nothing();
         }
         if let Some(shown) = firestore.document(tab) {
-            return !shown.is_loading() && shown.halted().is_some();
+            return shown.brought_nothing();
         }
         let listed = spot.and_then(|spot| firestore.listed(spot));
-        listed.is_some_and(|shown| {
-            let halted = shown.halted().or(shown.not_refreshed());
-            !shown.is_loading() && halted.is_some()
-        })
+        listed.is_some_and(Listed::brought_nothing)
     }
 
     /// Brings what the view keeps itself, the theme, the tables of the tab in front and the open

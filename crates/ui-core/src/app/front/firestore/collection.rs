@@ -479,6 +479,8 @@ pub struct Collection {
     arriving: Vec<DataRow>,
     arriving_unread: u64,
     refusal: Refusal,
+    /// Whether anything arrived since the last read from a first page began.
+    brought: bool,
     halted: Option<Halted>,
     /// The last refresh that brought nothing, until one succeeds.
     not_refreshed: Option<Halted>,
@@ -1033,6 +1035,7 @@ impl Collection {
             arriving: Vec::new(),
             arriving_unread: 0,
             refusal: Refusal::default(),
+            brought: false,
             halted: None,
             not_refreshed: None,
             asks: None,
@@ -1426,6 +1429,9 @@ impl Collection {
         self.asks = None;
         self.arriving.clear();
         self.arriving_unread = 0;
+        if matches!(self.aim, Aim::Anew { .. }) && self.reading().pages == 0 {
+            self.brought = false;
+        }
         if self.coming.is_none() {
             self.drop_partial_page();
         }
@@ -1656,6 +1662,7 @@ impl Collection {
     /// or what the server said to a refusal.
     pub(super) fn take_part(&mut self, part: &str) {
         let Some(json) = part_of(part) else {
+            self.brought = true;
             self.arriving_unread = self.arriving_unread.saturating_add(1);
             return;
         };
@@ -1663,6 +1670,7 @@ impl Collection {
             self.refusal = refusal;
             return;
         }
+        self.brought = true;
         // One that is no document counts as one that cannot be read, whatever it is.
         let document = member(&json, wire!("document"))
             .and_then(|json| rows::document(&write(json, Style::Compact), &self.this));
@@ -1776,6 +1784,7 @@ impl Collection {
             Ok(output) => output,
             Err(error) => return self.fail(&error),
         };
+        self.brought = true;
         let found: Vec<(DataRow, bool)> = output
             .entries
             .iter()
@@ -2517,6 +2526,13 @@ impl Collection {
     #[must_use]
     pub const fn halted(&self) -> Option<&Halted> {
         self.halted.as_ref()
+    }
+
+    /// Whether the last read from a first page was refused or stopped before anything arrived.
+    #[must_use]
+    pub const fn brought_nothing(&self) -> bool {
+        let ended = self.halted.is_some() || self.not_refreshed.is_some();
+        self.running.is_none() && ended && !self.brought
     }
 
     /// How many documents of what is shown arrived and cannot be read, those of a page that has

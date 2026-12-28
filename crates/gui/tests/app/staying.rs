@@ -1431,6 +1431,62 @@ fn a_double_click_opens_what_both_clicks_were_on() {
     }
 }
 
+/// A read that broke off, or one that was stopped, is not begun again by a quick press when
+/// documents came with it: they are counted.
+#[test]
+fn a_refresh_that_brought_documents_is_not_repeated_at_once() {
+    covers!(UI: "UX-121");
+    for (mood, expected) in [
+        (Mood::Breaks(2), 1),
+        (Mood::Breaks(0), 5),
+        (Mood::Refuses, 5),
+        (Mood::Answers, 1),
+    ] {
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "users");
+        // What is there already was read before the first of them, or came with one that broke off.
+        for _ in 0..2 {
+            stage.advance(Duration::from_millis(600));
+            rig.network.firestore(|firestore| firestore.mood = mood);
+            rig.network.forget_sent();
+            for _ in 0..5 {
+                stage.press("secondary-r");
+                rig.settle(&mut stage);
+            }
+            assert_eq!(queries(&rig), expected, "{mood:?}");
+        }
+    }
+}
+
+/// The same goes for the lists of a database and for a document, which are answered whole or not.
+#[test]
+fn a_refresh_of_a_list_or_a_document_is_repeated_once_it_was_refused() {
+    covers!(UI: "UX-121");
+    for is_document in [false, true] {
+        for (mood, expected) in [(Mood::Refuses, 3), (Mood::Answers, 1)] {
+            let rig = stocked();
+            let mut stage = rig.mount(first());
+            collection(&rig, &mut stage, "users");
+            if is_document {
+                select(&rig, &mut stage, "ada", Modifiers::none());
+                rig.press(&mut stage, "enter");
+            } else {
+                rig.click(&mut stage, "TreeItem", DEFAULT);
+            }
+            stage.advance(Duration::from_millis(600));
+            rig.network.firestore(|firestore| firestore.mood = mood);
+            rig.network.forget_sent();
+            for _ in 0..3 {
+                stage.press("secondary-r");
+                rig.settle(&mut stage);
+            }
+            let sent = rig.network.sent();
+            assert_eq!(sent.len(), expected, "{is_document}, {mood:?}: {sent:?}");
+        }
+    }
+}
+
 /// The next tab comes in the place of the one that is closed by its cross. A double click closes
 /// one tab, and asks nothing about the changes of the other.
 #[test]

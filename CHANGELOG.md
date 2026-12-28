@@ -1147,7 +1147,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - A double click or two quick presses of Enter on an account on Home list its projects once. The other rows
   that are pressed as a whole, such as those of the databases and of past runs, take one of two quick
   presses as well.
-- **Refresh** by its shortcut works at once when the last one was refused.
+- **Refresh** by its shortcut works at once when the last one was refused. After one that broke off with
+  documents it waits, as those were counted.
 - A double click on **Remove**, **Move up** or **Move down** beside a value of an array, or on **Remove**
   beside a field, changes one value. The second click removed or moved the value that had come to that place.
 - A double click that closes something which lies over a table no longer opens the document or the cell

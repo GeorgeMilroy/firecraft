@@ -66,6 +66,8 @@ pub struct Document {
     pub open: HashSet<NodePath>,
     pub json: JsonViewState,
     found: Option<Found>,
+    /// Whether the last read was answered.
+    brought: bool,
     halted: Option<Halted>,
     running: Option<Running<GetOutput>>,
     /// When it was not there last, as far as that is known.
@@ -140,6 +142,7 @@ impl Document {
             open: HashSet::new(),
             json: JsonViewState::default(),
             found,
+            brought: false,
             halted: None,
             running: None,
             gone,
@@ -181,6 +184,7 @@ impl Document {
 
     /// Reads it, or reads it again: one read.
     pub(super) fn read(&mut self, engine: &Reader) {
+        self.brought = false;
         self.halted = None;
         self.refreshed = false;
         self.heard = Known::default();
@@ -223,6 +227,7 @@ impl Document {
                 return;
             }
         };
+        self.brought = true;
         self.revision = self.revision.wrapping_add(1);
         self.loads = self.loads.wrapping_add(1);
         let missed = output.gone_at.as_deref().map(Timestamp::parse_rfc3339);
@@ -357,6 +362,12 @@ impl Document {
     #[must_use]
     pub const fn halted(&self) -> Option<&Halted> {
         self.halted.as_ref()
+    }
+
+    /// Whether the last read was refused or stopped.
+    #[must_use]
+    pub const fn brought_nothing(&self) -> bool {
+        self.running.is_none() && self.halted.is_some() && !self.brought
     }
 
     #[must_use]

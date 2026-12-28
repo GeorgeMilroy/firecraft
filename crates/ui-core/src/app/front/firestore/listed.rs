@@ -69,6 +69,8 @@ pub struct Listed {
     running: Option<Reading>,
     /// The tab that asked last; none for the navigator, whose requests are no tab's (PRD-050).
     pub(super) asked_by: Option<TabId>,
+    /// Whether a page arrived since the last listing from a first page began.
+    brought: bool,
     halted: Option<Halted>,
     /// The last refresh that brought nothing, until one succeeds.
     not_refreshed: Option<Halted>,
@@ -89,6 +91,7 @@ impl Listed {
             heard: HashMap::new(),
             running: None,
             asked_by: None,
+            brought: false,
             halted: None,
             not_refreshed: None,
             asks: None,
@@ -111,6 +114,7 @@ impl Listed {
     pub(super) fn refresh(&mut self, engine: &Reader) {
         self.wants_more = false;
         self.heard.clear();
+        self.brought = false;
         self.coming = Some(Pages {
             missed: self.shown.missed.clone(),
             ..Pages::default()
@@ -250,6 +254,7 @@ impl Listed {
                 return false;
             }
         };
+        self.brought = true;
         let wanted = self.shown.count;
         let reading = self.reading_mut();
         reading.entries.extend(entries);
@@ -427,6 +432,13 @@ impl Listed {
     #[must_use]
     pub const fn halted(&self) -> Option<&Halted> {
         self.halted.as_ref()
+    }
+
+    /// Whether the last listing from a first page was refused or stopped before anything arrived.
+    #[must_use]
+    pub const fn brought_nothing(&self) -> bool {
+        let ended = self.halted.is_some() || self.not_refreshed.is_some();
+        self.running.is_none() && ended && !self.brought
     }
 
     /// How many documents arrived that this version cannot read.

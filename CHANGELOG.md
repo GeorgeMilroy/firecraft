@@ -815,9 +815,9 @@ All notable changes to FireCraft are recorded here. The format follows
   keeps its width. A double click makes it follow the names again.
 - **Panels**, a fourth view of a collection beside Table, Tree and JSON, show a path side by side:
   choose a document, and a panel beside it lists its collections and fields; choose one of those, and
-  the next panel shows what is in it, as deep as it goes. The arrow keys go from panel to panel, and
-  a narrow window shows one at a time with a button back. A panel reads its first page when it is
-  opened, and more only when asked.
+  the next panel shows what is in it, as deep as it goes. In a list the arrow keys go from panel to
+  panel, and a narrow window shows one panel at a time with a button back. A panel reads its first
+  page when it is opened, and more only when asked.
   - Each panel has a filter over the names that are loaded, a menu for each of its lines, and a
     button that shows it as a list, a table, a tree or JSON, whatever the others are. A table is for
     documents only.

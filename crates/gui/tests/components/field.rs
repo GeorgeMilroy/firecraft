@@ -51,25 +51,22 @@ fn form_of(breaks: Breaks, setup: Setup, make: impl FnOnce(TextField) -> TextFie
     stage
 }
 
-/// Where the caret goes is found, and the rows in view are drawn, without a look at the whole
-/// text. Nobody listens to the window, since the whole text is handed over with each frame then.
-#[test]
-fn frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one() {
-    covers!(UI: "UX-112", "UX-216");
-    let [mut short, mut long] = [1_000, 200_000].map(|lines| {
-        let setup = Setup::new(320.0, 400.0).unheard();
+/// The quickest move of the caret with each of `keys` in the two `texts`, from the end of each,
+/// with assistive technology listening if they are `heard`.
+fn quickest(texts: [String; 2], heard: bool, keys: [&str; 2]) -> [[Duration; 2]; 2] {
+    let [mut short, mut long] = texts.map(|text| {
+        let setup = Setup::new(320.0, 400.0);
+        let setup = if heard { setup } else { setup.unheard() };
         let mut stage = form_of(Breaks::Kept, setup, |field| {
-            field
-                .code(None, 100_000_000)
-                .text("    true,\n".repeat(lines))
+            field.code(None, 100_000_000).text(text)
         });
         stage.press("ctrl-end");
-        let heard = stage.change(|_, window, _| window.is_a11y_active());
-        assert!(!heard, "the text is told to nobody");
+        let is_heard = stage.change(|_, window, _| window.is_a11y_active());
+        assert_eq!(is_heard, heard, "whether the text is told");
         stage
     });
-    for key in ["left", "up"] {
-        // The quickest of many, by turns: what else the machine does only adds to them.
+    keys.map(|key| {
+        // By turns: what else the machine does only adds to them.
         let mut least = [Duration::MAX; 2];
         for _ in 0..27 {
             for (stage, least) in [&mut short, &mut long].into_iter().zip(&mut least) {
@@ -80,10 +77,50 @@ fn frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one() {
                 assert!(caret(stage) < before, "{key} moves the caret");
             }
         }
-        let [short, long] = least;
+        least
+    })
+}
+
+fn lines(count: usize) -> String {
+    "    true,\n".repeat(count)
+}
+
+/// Where the caret goes is found, and the rows in view are drawn, without a look at the whole
+/// text. Nobody listens to the window, since the whole text is handed over with each frame then.
+#[test]
+fn frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one() {
+    covers!(UI: "UX-112", "UX-216");
+    for [short, long] in quickest([1_000, 200_000].map(lines), false, ["left", "up"]) {
         assert!(
             long < short.saturating_mul(2),
-            "{key} takes {long:?} in 200,000 lines, {short:?} in 1,000"
+            "{long:?} in 200,000 lines, {short:?} in 1,000"
+        );
+    }
+}
+
+/// The same in a text of one line, which goes on in the next row again and again.
+#[test]
+fn frame_time_of_a_caret_in_a_long_line_is_that_of_a_shorter_one() {
+    covers!(UI: "UX-112", "UX-216");
+    let line = |size: usize| "true, ".repeat(size.div_euclid(6));
+    for [short, long] in quickest([20_000, 400_000].map(line), false, ["left", "up"]) {
+        assert!(
+            long < short.saturating_mul(2),
+            "{long:?} in a line of 400 KB, {short:?} in one of 20 KB"
+        );
+    }
+}
+
+/// While assistive technology listens, the whole text is handed over with each frame. It is gone
+/// through once for that: four times the text takes no more than about four times as long, and
+/// would take sixteen times as long if each piece looked at all others.
+#[test]
+fn frame_time_of_a_caret_in_a_text_that_is_told_grows_no_faster_than_the_text() {
+    covers!(UI: "UX-112");
+    for [short, long] in quickest([50_000, 200_000].map(lines), true, ["left", "up"]) {
+        assert!(
+            long < short.saturating_mul(5),
+            "{long:?} in 200,000 lines, {short:?} in 50,000"
         );
     }
 }

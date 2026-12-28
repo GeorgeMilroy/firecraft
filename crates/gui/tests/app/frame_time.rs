@@ -355,11 +355,11 @@ fn frame_time_of_json_in_one_long_line_grows_no_faster_than_the_line() {
     );
 }
 
-/// Assistive technology listens here, as in every test of the app, and is handed the whole text
-/// with each frame: four times the text may take four times the time, and no more. That the caret
-/// by itself takes the same time in both is held by the test of the field alone.
+/// The app around the field, with assistive technology listening as in every test of the app. All
+/// that it draws beside the text takes most of the time, so that this sees only what slows a large
+/// text very much; how the time grows with the text is held by the tests of the field alone.
 #[test]
-fn frame_time_of_a_caret_in_a_text_that_is_told_grows_no_faster_than_the_text() {
+fn frame_time_of_a_caret_in_the_app_is_less_than_four_times_as_long_in_four_times_the_text() {
     covers!(UI: "UX-112", "UX-216");
     let rigs = [stocked(), stocked()];
     let [short, long] = [(&rigs[0], 50_000), (&rigs[1], 200_000)].map(|(rig, count)| {

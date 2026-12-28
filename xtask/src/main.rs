@@ -158,7 +158,8 @@ Commands:
                 run --locked --package firecraft-testkit --features web --profile web
                 --run-ignored only`, in the browser named, or in the first whose WebDriver is
                 installed (CHROMEWEBDRIVER, EDGEWEBDRIVER, GECKOWEBDRIVER or PATH); none is
-                downloaded, and without one the tests do not run (exit code 3). Safari runs only
+                downloaded, and without one the tests do not run (exit code 3). A variable that is
+                set but leads to no driver is an error. Safari runs only
                 when named (safaridriver on PATH or at /usr/bin/safaridriver), one test at a
                 time, without the tests it cannot carry out, which the output names. What the
                 tests saw of the browser is printed

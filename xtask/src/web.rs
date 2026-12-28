@@ -463,7 +463,7 @@ pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
         |variable| std::env::var_os(variable),
         std::env::var_os("PATH"),
         |path| path.is_file(),
-    );
+    )?;
     let Some((driver, path)) = found else {
         return Ok(Ran::NotProvenHere(no_driver(browser)));
     };
@@ -774,12 +774,16 @@ const DRIVERS: &[Driver] = &[
 /// The installed WebDriver for `browser`, or without one the first found of those not
 /// [`Driver::by_name_only`]: from the variables above in their order, then from `path`, then at
 /// the driver's known place.
+///
+/// A variable that is set but leads to no driver is an error, also when another place has one: a
+/// machine that was given a driver is not one that has none, which the gate allows
+/// (`NOT_PROVEN_HERE` in `ci.rs`).
 fn webdriver(
     browser: Option<&str>,
     variable: impl Fn(&str) -> Option<std::ffi::OsString>,
     path: Option<std::ffi::OsString>,
     is_file: impl Fn(&Path) -> bool,
-) -> Option<(&'static Driver, PathBuf)> {
+) -> Result<Option<(&'static Driver, PathBuf)>, String> {
     let program = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let wanted = || {
         DRIVERS.iter().filter(move |driver| match browser {
@@ -787,11 +791,24 @@ fn webdriver(
             None => !driver.by_name_only,
         })
     };
-    let from_variables = wanted().find_map(|driver| {
-        let dir = PathBuf::from(variable(driver.variable?)?);
-        let candidate = dir.join(program(driver.program));
-        is_file(&candidate).then_some((driver, candidate))
-    });
+    let mut from_variables = None;
+    for driver in wanted() {
+        let Some((name, dir)) = driver
+            .variable
+            .and_then(|name| Some((name, variable(name)?)))
+        else {
+            continue;
+        };
+        let candidate = PathBuf::from(dir).join(program(driver.program));
+        if !is_file(&candidate) {
+            return Err(format!(
+                "{name} is set, but the directory it names has no {}; correct the variable or \
+                 remove it",
+                program(driver.program)
+            ));
+        }
+        from_variables = from_variables.or(Some((driver, candidate)));
+    }
     let from_path = || {
         std::env::split_paths(&path?).find_map(|dir| {
             wanted().find_map(|driver| {
@@ -806,7 +823,7 @@ fn webdriver(
             is_file(&candidate).then_some((driver, candidate))
         })
     };
-    from_variables.or_else(from_path).or_else(from_known)
+    Ok(from_variables.or_else(from_path).or_else(from_known))
 }
 
 #[cfg(test)]
@@ -1008,6 +1025,7 @@ mod tests {
         let path = Some(std::ffi::OsString::from("bin"));
         let found = |browser| {
             webdriver(browser, variable, path.clone(), is_file)
+                .unwrap()
                 .map(|(driver, path)| (driver.browser, path))
         };
         assert_eq!(found(None), Some(("edge", installed[0].clone())));
@@ -1020,8 +1038,49 @@ mod tests {
             Some(("chrome", installed[2].clone()))
         );
         assert_eq!(
-            webdriver(Some("chrome"), |_| None, None, is_file).map(|(d, _)| d.browser),
+            webdriver(Some("chrome"), |_| None, None, is_file)
+                .unwrap()
+                .map(|(d, _)| d.browser),
             None
+        );
+    }
+
+    #[test]
+    fn a_variable_that_leads_to_no_driver_is_a_failure_and_not_a_missing_driver() {
+        covers!("QA-053", "QA-093");
+        let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let on_path = PathBuf::from("bin").join(exe("chromedriver"));
+        let is_file = |path: &Path| path == on_path;
+        for (name, program, browser) in [
+            ("CHROMEWEBDRIVER", "chromedriver", "chrome"),
+            ("EDGEWEBDRIVER", "msedgedriver", "edge"),
+            ("GECKOWEBDRIVER", "geckodriver", "firefox"),
+        ] {
+            // Set to a folder without the driver, or to nothing.
+            for value in ["gone", ""] {
+                let variable = |asked: &str| (asked == name).then(|| value.into());
+                // A driver at another place does not hide the mistake.
+                for path in [None, Some(std::ffi::OsString::from("bin"))] {
+                    for wanted in [None, Some(browser)] {
+                        let error = webdriver(wanted, variable, path.clone(), is_file)
+                            .map(|found| found.map(|(driver, _)| driver.browser))
+                            .unwrap_err();
+                        assert!(
+                            error.starts_with(&format!("{name} is set, but"))
+                                && error.contains(&exe(program)),
+                            "{error}"
+                        );
+                    }
+                }
+            }
+        }
+        // The variable of a browser that was not asked for is not read.
+        let edge = |asked: &str| (asked == "EDGEWEBDRIVER").then(|| "gone".into());
+        assert_eq!(
+            webdriver(Some("chrome"), edge, Some("bin".into()), is_file)
+                .unwrap()
+                .map(|(driver, _)| driver.browser),
+            Some("chrome")
         );
     }
 
@@ -1038,6 +1097,7 @@ mod tests {
         let path = || std::env::join_paths(["usr-bin", "local-bin"]).ok();
         let found = |browser| {
             webdriver(browser, |_| None, path(), is_file)
+                .unwrap()
                 .map(|(driver, path)| (driver.browser, path))
         };
         assert_eq!(found(None), Some(("chrome", on_path[1].clone())));
@@ -1047,11 +1107,14 @@ mod tests {
         let only_known = |path: &Path| path == known;
         assert_eq!(
             webdriver(Some("safari"), |_| Some("x".into()), None, only_known)
+                .unwrap()
                 .map(|(driver, path)| (driver.browser, path)),
             Some(("safari", known.to_path_buf()))
         );
         assert_eq!(
-            webdriver(None, |_| None, None, only_known).map(|(driver, _)| driver.browser),
+            webdriver(None, |_| None, None, only_known)
+                .unwrap()
+                .map(|(driver, _)| driver.browser),
             None
         );
         let reason = no_driver(Some("safari"));

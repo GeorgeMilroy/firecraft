@@ -458,3 +458,23 @@ fn two_quick_presses_ask_once() {
         assert!(press(&mut stage, 200) > once, "{case}, on purpose");
     }
 }
+
+/// The shortcut holds back the second run of one tab, and not the first of another.
+#[test]
+fn the_shortcut_runs_at_once_in_another_tab() {
+    covers!(UI: "UX-121", "UX-349");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    menu_of(&rig, &mut stage, "TreeItem", "orders");
+    rig.click(&mut stage, "MenuItem", "Open in a new tab");
+    rig.click(&mut stage, "Tab", "orders");
+    if !has(&mut stage, "Button", "Run") {
+        rig.click(&mut stage, "Button", "Query");
+    }
+    rig.network.forget_sent();
+    for tab in ["orders", "users"] {
+        rig.click(&mut stage, "Tab", tab);
+        rig.press(&mut stage, "secondary-enter");
+    }
+    assert_eq!(queries(&rig), 2);
+}

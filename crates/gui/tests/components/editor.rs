@@ -12,7 +12,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::data_views::editors::{BytesForm, Draft};
 use gpui::prelude::*;
-use gpui::{Context, Entity, EntityInputHandler, Subscription, Window, div};
+use gpui::{Context, Entity, EntityInputHandler, Focusable, Subscription, Window, div};
 
 struct Held<V> {
     view: Entity<V>,
@@ -402,4 +402,38 @@ fn what_the_system_enters_into_json_is_taken_as_a_paste_is() {
         });
     }
     assert_eq!(written(&mut stage), "{  \"a\": \"b\\tc\"}");
+}
+
+/// The field alone, without what holds back the repeats of a key that was pressed elsewhere.
+struct Alone(Entity<SuggestField>);
+
+impl Render for Alone {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// An Enter that is held was not pressed for the entry that is marked by now.
+#[test]
+fn a_held_enter_takes_no_suggestion() {
+    covers!(UI: "UX-121", "FS-054");
+    let mut stage = Setup::new(320.0, 240.0).mount(|window, cx| {
+        let field = cx.new(|cx| TextField::new("Field", Breaks::AtEnd, window, cx));
+        window.focus(&field.focus_handle(cx), cx);
+        let source = Rc::new(|_: &str| {
+            vec![Suggestion {
+                text: "address".into(),
+                detail: "String".into(),
+            }]
+        });
+        Alone(cx.new(|cx| SuggestField::new(field, "Fields", source, cx)))
+    });
+    let value = |stage: &mut Stage<Alone>| {
+        stage.change(|alone, _, cx| alone.0.read(cx).field().read(cx).value().to_owned())
+    };
+    stage.press("down down");
+    stage.repeat("enter");
+    assert_eq!(value(&mut stage), "");
+    stage.press("enter");
+    assert_eq!(value(&mut stage), "address");
 }

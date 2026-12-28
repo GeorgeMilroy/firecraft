@@ -15,7 +15,7 @@ use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, select, stocke
 use crate::pictures::{first, furnished};
 use crate::querying::{building, last, queries};
 use crate::rig::network::Answer;
-use crate::rig::{Rig, window};
+use crate::rig::{ADDRESS, Rig, window};
 use crate::say::{has, says};
 use crate::several::{peopled, result};
 
@@ -882,5 +882,97 @@ fn two_quick_presses_on_undo_do_not_ask_to_redo() {
         }
         presses_at(&rig, &mut stage, undo.middle(), by_key, 1);
         assert!(says(&mut stage, "Make the change of 1 document again?"));
+    }
+}
+
+/// A row is opened or asked once by two quick presses, as a button is.
+#[test]
+fn two_quick_presses_on_a_row_ask_once() {
+    covers!(UI: "UX-121");
+    let mut wrong = Vec::new();
+    for (role, name) in [
+        ("Button", ADDRESS),
+        ("Button", "Shop, live"),
+        ("Button", "Collection users"),
+        ("TreeItem", "orders"),
+        ("GridCell", "ada"),
+    ] {
+        for by_key in [false, true] {
+            if name == "ada" && !by_key {
+                // The first click only selects it, and the second one opens it.
+                continue;
+            }
+            let press = |presses: usize| {
+                let rig = if name == ADDRESS {
+                    let rig = Rig::open();
+                    rig.sign_in();
+                    rig
+                } else {
+                    stocked()
+                };
+                let mut stage = rig.mount(first());
+                match (role, name) {
+                    ("GridCell", _) => collection(&rig, &mut stage, "users"),
+                    ("TreeItem", _) | (_, "Collection users") => {
+                        browse(&rig, &mut stage, "Shop, live");
+                        rig.click(&mut stage, "TreeItem", DEFAULT);
+                    }
+                    _ => {}
+                }
+                stage.advance(Duration::from_millis(600));
+                let at = stage.tree().starting(role, name).middle();
+                if by_key {
+                    match role {
+                        "GridCell" => select(&rig, &mut stage, name, Modifiers::none()),
+                        "TreeItem" => {
+                            let there = (0..40).any(|_| {
+                                stage.press("down");
+                                focused(&mut stage) == name
+                            });
+                            assert!(there);
+                        }
+                        _ => tab_to(&mut stage, name),
+                    }
+                }
+                rig.network.forget_sent();
+                for count in 1..=presses {
+                    presses_at(&rig, &mut stage, at, by_key, count);
+                }
+                let tree = stage.tree();
+                let there = tree.nodes.iter();
+                let there =
+                    there.filter(|it| matches!(it.role.as_str(), "Tab" | "Dialog" | "Heading"));
+                let there: Vec<String> = there.map(|it| it.name.clone()).collect();
+                (rig.network.sent(), there)
+            };
+            let (once, twice) = (press(1), press(2));
+            if once != twice {
+                wrong.push(format!("{name}, by key: {by_key}: {once:?}, {twice:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The account's row lists its projects again when that is asked for on purpose.
+#[test]
+fn a_row_takes_a_press_after_a_moment() {
+    covers!(UI: "UX-121");
+    for by_key in [false, true] {
+        let rig = Rig::open();
+        rig.sign_in();
+        let mut stage = rig.mount(first());
+        let at = stage.tree().starting("Button", ADDRESS).middle();
+        if by_key {
+            tab_to(&mut stage, ADDRESS);
+        }
+        let mut press = |ms: u64| {
+            stage.advance(Duration::from_millis(ms));
+            rig.network.forget_sent();
+            presses_at(&rig, &mut stage, at, by_key, 1);
+            !rig.network.sent().is_empty()
+        };
+        let done = [press(600), press(0), press(599), press(1)];
+        assert_eq!(done, [true, false, false, true], "by key: {by_key}");
     }
 }

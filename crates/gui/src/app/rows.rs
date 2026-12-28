@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Div, ElementId, FocusHandle, KeyDownEvent, Pixels, Role, Stateful, Window, canvas,
-    div,
+    App, Bounds, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, Pixels, Role, Stateful,
+    Window, canvas, div,
 };
 
+use crate::components::button::{self, Pressing};
 use crate::components::{Look, focus_of, inner_ring, is_plain, is_ringed};
 use crate::semantics::{Describe as _, States};
 use crate::text::spoken;
@@ -40,6 +41,9 @@ impl Rows {
 
 /// A row called `name`, one of `rows`: the arrow keys, Home and End move among them. The caller
 /// gives it its content, which the name has to say in full.
+///
+/// Of two quick presses it takes the first alone, so that it opens or asks for something once, and
+/// so that nothing is opened by a press on what stood in its place before.
 pub(super) fn row(
     id: ElementId,
     name: &str,
@@ -65,6 +69,18 @@ pub(super) fn row(
         .cursor_pointer()
         .hover(move |style| style.bg(c.hover))
         .active(move |style| style.bg(c.pressed))
+        .capture_any_mouse_down(|event, window, cx| {
+            let press = Pressing::Pointer(event.position);
+            if event.button == MouseButton::Left && button::is_second(&press, cx) {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        })
+        .capture_key_down(|event, _, cx| {
+            if button::is_press(event) && button::is_second(&Pressing::Key, cx) {
+                cx.stop_propagation();
+            }
+        })
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if !is_plain(event) {
                 return;

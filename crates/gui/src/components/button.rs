@@ -173,6 +173,11 @@ pub(crate) fn taken_by(control: AnyWeakEntity, cx: &mut App) {
     }
 }
 
+/// Whether the press that is taken now follows another one quickly in the same place.
+pub(crate) fn is_second(event: &Pressing, cx: &App) -> bool {
+    QuickPresses::of(event, cx).is_some_and(|(_, again)| again)
+}
+
 /// Whether `event` is Enter or Space going down, which presses what has the focus.
 pub(crate) fn is_press(event: &KeyDownEvent) -> bool {
     !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space")

@@ -1141,6 +1141,9 @@ All notable changes to FireCraft are recorded here. The format follows
   or erased; and a run of quick presses answers none, however long it is.
 - A double click on **Undo** no longer asks at once whether to make the change again. A button that comes
   where you just pressed something else takes no press of the same double press.
+- A double click or two quick presses of Enter on an account on Home list its projects once. The other rows
+  that are pressed as a whole, such as those of the databases and of past runs, take one of two quick
+  presses as well.
 - Turning the wheel over something that does not scroll no longer draws the whole window each time.
 - A table brings its current cell into view when Tab comes to it. Where the details had
   opened over that cell, or the table was scrolled, the focus was on a cell that was not seen.

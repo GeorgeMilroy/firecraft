@@ -91,6 +91,7 @@ fn lines(count: usize) -> String {
 fn frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one() {
     covers!(UI: "UX-112", "UX-216");
     for [short, long] in quickest([1_000, 200_000].map(lines), false, ["left", "up"]) {
+        println!("many lines: {long:?} in 200,000, {short:?} in 1,000");
         assert!(
             long < short.saturating_mul(2),
             "{long:?} in 200,000 lines, {short:?} in 1,000"
@@ -104,6 +105,7 @@ fn frame_time_of_a_caret_in_a_long_line_is_that_of_a_shorter_one() {
     covers!(UI: "UX-112", "UX-216");
     let line = |size: usize| "true, ".repeat(size.div_euclid(6));
     for [short, long] in quickest([20_000, 400_000].map(line), false, ["left", "up"]) {
+        println!("one line: {long:?} in 400 KB, {short:?} in 20 KB");
         assert!(
             long < short.saturating_mul(2),
             "{long:?} in a line of 400 KB, {short:?} in one of 20 KB"

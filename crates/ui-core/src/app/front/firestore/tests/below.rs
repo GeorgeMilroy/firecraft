@@ -984,6 +984,40 @@ mod what_is_below_a_document {
         }
     }
 
+    /// Of what the navigator lists the time is known at which it was written.
+    #[test]
+    fn that_the_navigator_lists_goes_and_comes_as_the_later_answer_says() {
+        covers!("FS-205");
+        let (mut rig, _) = ada(1);
+        let users = rig.root().at("users");
+        let there = |rig: &Rig, id: &str| {
+            let listed = rig.front.firestore.listed(&rig.root().at("users")).unwrap();
+            listed.entries().iter().any(|entry| entry.spot.id() == id)
+        };
+        // Missed while the first page is on its way that has it as it was.
+        for asked in ["for the first time", "again"] {
+            rig.ask(Reading::List(users.clone(), None));
+            rig.spawner.run_until_stalled();
+            rig.lands("(default)", "users/bo", Now::Gone(Some(time(THEN))));
+            rig.settle();
+            assert!(there(&rig, "ada") && !there(&rig, "bo"), "{asked}");
+            rig.lands("(default)", "users/bo", Now::Is(version(5, WRITTEN)));
+            assert!(!there(&rig, "bo"), "{asked}: it was written before that");
+        }
+        // Written anew, and the old deletion is told after that.
+        rig.lands("(default)", "users/bo", Now::Is(version(6, LATER)));
+        rig.lands("(default)", "users/bo", Now::Gone(Some(time(THEN))));
+        assert!(there(&rig, "bo"));
+        // The same for one that was written before it was listed.
+        rig.other_writes("users/cy", json!({}));
+        rig.other_writes("users/cy", json!({}));
+        rig.read(Reading::List(users, None));
+        rig.lands("(default)", "users/cy", Now::Gone(Some(time(BEFORE))));
+        assert!(there(&rig, "cy"));
+        rig.lands("(default)", "users/cy", Now::Gone(Some(time(AFTER))));
+        assert!(!there(&rig, "cy"));
+    }
+
     #[test]
     fn that_a_refresh_did_not_find_does_not_appear_when_an_older_version_is_told_late() {
         covers!("FS-205", "FS-012");

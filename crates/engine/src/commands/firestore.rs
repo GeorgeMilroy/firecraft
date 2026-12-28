@@ -444,6 +444,20 @@ pub enum ListedEntry {
     Missing(String),
 }
 
+impl ListedEntry {
+    /// When the version of the document that was listed was written.
+    #[must_use]
+    pub fn update_time(&self) -> Option<Timestamp> {
+        match self {
+            Self::Found(document) => {
+                let time = document.get("updateTime")?.as_str()?;
+                Timestamp::parse_rfc3339(time).ok()
+            }
+            Self::Missing(_) => None,
+        }
+    }
+}
+
 /// What `firestore.documents.list` returns: one page, read at the time of its request ("loaded
 /// page by page", FS-011).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]

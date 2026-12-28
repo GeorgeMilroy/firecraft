@@ -10,7 +10,7 @@ use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::Timestamp;
 
-use super::changes::{Missed, is_late};
+use super::changes::{Known, Missed, is_late};
 use super::halted::Halted;
 use super::running::{LargeRead, Reader, Running};
 use super::spot::{Spot, SpotKind};
@@ -25,6 +25,8 @@ pub struct Entry {
     pub spot: Spot,
     /// A path with no document but documents below it (FS-008).
     pub missing: bool,
+    /// When the version of the document was written that is known last.
+    written: Option<Timestamp>,
 }
 
 enum Reading {
@@ -186,7 +188,7 @@ impl Listed {
         let result = match self.running.as_mut()? {
             Reading::Collections(running) => running.ended()?.map(|output| {
                 let found = output.collections.iter();
-                let entries = found.map(|path| self.entry(path, false)).collect();
+                let entries = found.map(|path| self.entry(path, false, None)).collect();
                 (entries, output.next_page_token, 0)
             }),
             Reading::Documents(running) => running.ended()?.map(|output| {
@@ -194,9 +196,9 @@ impl Listed {
                 let entries = output.entries.iter().filter_map(|entry| match entry {
                     ListedEntry::Found(document) => {
                         let path = document.get(wire!("path"))?.as_str()?;
-                        Some(self.entry(path, false))
+                        Some(self.entry(path, false, entry.update_time()))
                     }
-                    ListedEntry::Missing(path) => Some(self.entry(path, true)),
+                    ListedEntry::Missing(path) => Some(self.entry(path, true, None)),
                 });
                 let entries: Vec<Entry> = entries.collect();
                 let lost = u64::try_from(arrived.saturating_sub(entries.len()));
@@ -208,10 +210,11 @@ impl Listed {
         Some(self.take(engine, result))
     }
 
-    fn entry(&self, path: &str, missing: bool) -> Entry {
+    fn entry(&self, path: &str, missing: bool, written: Option<Timestamp>) -> Entry {
         Entry {
             spot: self.parent.at(path),
             missing,
+            written,
         }
     }
 
@@ -237,6 +240,13 @@ impl Listed {
         };
         let wanted = self.shown.count;
         let reading = self.reading_mut();
+        // The page can be from before a document of it was missed.
+        let missed = &reading.missed;
+        let is_there = |entry: &Entry| {
+            let gone = missed.known(&entry.spot).gone;
+            entry.written.is_none() || entry.written > gone
+        };
+        let entries = entries.into_iter().filter(is_there);
         reading.entries.extend(entries);
         reading.next = next;
         reading.unread = reading.unread.saturating_add(unread);
@@ -257,12 +267,18 @@ impl Listed {
 
     /// The document at `spot` is `now`, or was not there at `gone`: nothing is listed again for it.
     pub(super) fn landed(&mut self, spot: &Spot, now: Option<&Version>, gone: Option<Timestamp>) {
-        if !self.read {
-            return;
-        }
         let there = now.is_some();
-        // It is said late: it was found gone since.
-        if there && is_late(self.shown.missed.known(spot), now, gone) {
+        let at = self
+            .shown
+            .entries
+            .iter()
+            .position(|entry| entry.spot == *spot);
+        let held = Known {
+            written: at.and_then(|at| self.shown.entries.get(at)?.written),
+            gone: None,
+        };
+        // It is said late: it was found gone since, or was written since.
+        if is_late(held.and(self.shown.missed.known(spot)), now, gone) {
             return;
         }
         // It is one of these, or in one of these collections.
@@ -276,6 +292,9 @@ impl Listed {
                 pages.missed.note(spot.clone(), gone);
             }
         }
+        if !self.read {
+            return;
+        }
         if self.parent.kind() != SpotKind::Collection {
             // A collection is there as soon as it holds a document. Whether it is gone with one is
             // not known.
@@ -285,30 +304,31 @@ impl Listed {
                 && there
                 && *parent == self.parent
             {
-                self.show(holds);
+                self.show(holds, None);
             }
             return;
         }
         let entries = &mut self.shown.entries;
-        let at = entries.iter().position(|entry| entry.spot == *spot);
+        let written = now.map(|now| now.updated);
         match (at, there) {
             (Some(at), true) => {
                 if let Some(entry) = entries.get_mut(at) {
                     entry.missing = false;
+                    entry.written = written;
                 }
             }
             (Some(at), false) => {
                 entries.remove(at);
             }
             (None, true) if spot.trail().iter().rev().nth(1) == Some(&self.parent) => {
-                self.show(spot);
+                self.show(spot, written);
             }
             _ => {}
         }
     }
 
     /// Lists `spot` at its place among the others, unless it is there or may come with a later page.
-    fn show(&mut self, spot: &Spot) {
+    fn show(&mut self, spot: &Spot, written: Option<Timestamp>) {
         let entries = &mut self.shown.entries;
         if entries.iter().any(|entry| entry.spot == *spot) {
             return;
@@ -321,6 +341,7 @@ impl Listed {
         let entry = Entry {
             spot: spot.clone(),
             missing: false,
+            written,
         };
         entries.insert(after.unwrap_or(entries.len()), entry);
     }

@@ -1111,6 +1111,9 @@ All notable changes to FireCraft are recorded here. The format follows
   more. The focus was on nothing.
 - A document that was found deleted no longer comes back into a list when an older answer about it
   arrives late, also when the list never showed it.
+- A document that was written again after it had been deleted stays in the navigator when the old
+  deletion becomes known late, and one that was found deleted while the list was being read for the
+  first time no longer appears in it.
 - A document that is being refreshed no longer says that it is missing when an older answer about it
   arrives meanwhile. The refresh goes on to its end.
 - A document tab shows what a refresh finds also when the clock of the emulator was set back.

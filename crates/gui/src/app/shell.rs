@@ -316,6 +316,7 @@ impl AppView {
             let testing = (self.front.overview.running(&view.id))
                 .then(|| tr!("The connection is being tested."));
             let test = Button::new("status-test", tr!("Test connection"))
+                .running(testing.is_some())
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
                 .on_click(self.on(Action::TestConnection(view.id.clone()), cx));

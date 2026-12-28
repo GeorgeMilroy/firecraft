@@ -6,12 +6,14 @@ use std::time::Duration;
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
+use gpui::Modifiers;
 use serde_json::json;
 
-use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, stocked};
+use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, select, stocked};
 use crate::pictures::{first, furnished};
 use crate::querying::{building, queries};
 use crate::rig::Rig;
+use crate::rig::network::Answer;
 use crate::say::{has, says};
 
 fn focused(stage: &mut Stage<AppView>) -> String {
@@ -363,4 +365,96 @@ fn a_double_click_on_load_more_loads_one_page() {
     stage.click(&at);
     rig.settle(&mut stage);
     assert_eq!(queries(&rig), 2);
+}
+
+/// The second of two quick presses finds the answer to the first. It asks nobody again, whatever
+/// has become of the button meanwhile.
+#[test]
+fn two_quick_presses_ask_once() {
+    covers!(UI: "UX-121");
+    let test = |rig: Rig| {
+        let mut stage = rig.mount(first());
+        rig.open_project(&mut stage, "Shop, live");
+        (rig, stage)
+    };
+    let of_collections = || {
+        let rig = stocked();
+        rig.network.firestore(|firestore| {
+            for at in 0..900 {
+                firestore.put(DEFAULT, &format!("more{at:04}/one"), json!({}));
+            }
+        });
+        let mut stage = rig.mount(first());
+        browse(&rig, &mut stage, "Shop, live");
+        rig.click(&mut stage, "TreeItem", DEFAULT);
+        (rig, stage)
+    };
+    for case in [
+        "Test again",
+        "Test connection",
+        "Test again in the banner",
+        "Find emulators again",
+        "Load more",
+        "List the subcollections again",
+    ] {
+        let (rig, mut stage) = match case {
+            "Test again" | "Test connection" => test(furnished()),
+            "Test again in the banner" => {
+                let rig = stocked();
+                let mut stage = rig.mount(first());
+                collection(&rig, &mut stage, "users");
+                rig.network.answer(Answer::Unreachable);
+                rig.click(&mut stage, "Button", "Test connection");
+                (rig, stage)
+            }
+            "Find emulators again" => {
+                let rig = furnished();
+                let mut stage = rig.mount(first());
+                rig.press(&mut stage, "secondary-k");
+                stage.enter(">Find emulators");
+                rig.settle(&mut stage);
+                rig.press(&mut stage, "enter");
+                (rig, stage)
+            }
+            "Load more" => of_collections(),
+            _ => {
+                let rig = stocked();
+                let mut stage = rig.mount(first());
+                collection(&rig, &mut stage, "users");
+                select(&rig, &mut stage, "ada", Modifiers::none());
+                rig.press(&mut stage, "enter");
+                rig.click(&mut stage, "Button", "List subcollections");
+                (rig, stage)
+            }
+        };
+        stage.advance(Duration::from_millis(600));
+        // The collections go under one another, with the button below the last.
+        let lists = case == "Load more";
+        if lists {
+            stage.scroll((900.0, 400.0), (0.0, -100_000.0));
+            stage.settle();
+        }
+        let tree = stage.tree();
+        let name = case.trim_end_matches(" in the banner");
+        let at = tree.all("Button").filter(|it| it.name == name).last();
+        let at = at
+            .unwrap_or_else(|| panic!("{case}: {:?}", tree.nodes))
+            .clone();
+        rig.network.forget_sent();
+        let press = |stage: &mut Stage<AppView>, ms: u64| {
+            stage.advance(Duration::from_millis(ms));
+            // The button is further down then, and has the focus.
+            if lists && !rig.network.sent().is_empty() {
+                stage.press("enter");
+            } else {
+                stage.click(&at);
+            }
+            rig.settle(stage);
+            rig.network.sent().len()
+        };
+        let once = press(&mut stage, 0);
+        assert!(once > 0, "{case}");
+        assert_eq!(press(&mut stage, 400), once, "{case}");
+        assert!(press(&mut stage, 200) > once, "{case}, on purpose");
+    }
 }

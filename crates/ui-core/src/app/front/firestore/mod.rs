@@ -295,6 +295,8 @@ pub struct Firestore {
     counts: Counts,
     /// The automatic count of a query that is still to be taken.
     awaited: automatic::Awaited,
+    /// What a tab shows was handed out to be changed since that was last looked at.
+    pub(super) handed_out: bool,
     tabs: HashMap<TabId, Content>,
     /// The results of queries on several targets, those of the closed tabs among them.
     results: HashMap<TabId, Several>,
@@ -471,6 +473,7 @@ impl Firestore {
     }
 
     pub fn collection_mut(&mut self, tab: TabId) -> Option<&mut Collection> {
+        self.handed_out = true;
         match self.tabs.get_mut(&tab)? {
             Content::Collection(collection) => Some(collection),
             Content::Document(_) => None,

@@ -351,12 +351,16 @@ fn the_way_back_to_a_cell_scrolls_sideways_to_its_panel() {
     assert!(is_unsaved(&mut stage, "users"));
     rig.adapt(&mut stage, window(850.0, 900.0));
     let right = stage.node("ScrollBar", "Panels").bounds.unwrap()[2];
-    // As long as the focus is in the cell, the panels stay with it.
+    // Nothing behind the cell is scrolled while the focus is in it, as in the table of a tab.
+    let there =
+        |stage: &mut Stage<AppView>| stage.node("Group", "Panel 3 of 3: orders").bounds.unwrap()[0];
+    let before = there(&mut stage);
+    stage.scroll((100.0, 400.0), (5_000.0, 0.0));
+    rig.settle(&mut stage);
+    assert!((there(&mut stage) - before).abs() < 1.0);
     rig.press(&mut stage, "secondary-f");
     stage.scroll((100.0, 400.0), (5_000.0, 0.0));
     rig.settle(&mut stage);
-    let there =
-        |stage: &mut Stage<AppView>| stage.node("Group", "Panel 3 of 3: orders").bounds.unwrap()[0];
     assert!(there(&mut stage) > right - 1.0);
     assert_says(&mut stage, "whose cell is not in view");
     rig.click(&mut stage, "Button", "Go on editing o-03");

@@ -413,6 +413,8 @@ impl AppView {
         self.front.follow();
         self.await_opening(cx);
         self.settle(window, cx);
+        // Else each look at the tabs would lead to the next.
+        self.front.views_followed();
     }
 
     /// Does what the user asked.
@@ -745,6 +747,7 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.front.note_views();
         let theme = Theme::of(cx);
         self.class = theme.layout(window.viewport_size().width);
         self.rows.clear();

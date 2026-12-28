@@ -2,7 +2,6 @@
 
 #[cfg(test)]
 mod restored_tabs {
-    use firecraft_engine::Caller;
     use firecraft_engine::commands::connections::{Remove, RemoveParams};
     use firecraft_engine::commands::data::DataFamily;
     use firecraft_engine::commands::view_state::Service;
@@ -10,6 +9,7 @@ mod restored_tabs {
     use firecraft_engine::commands::workspace_session::{
         Focused, Get, GetParams, Panes, Save, SaveParams, SessionView, Tab,
     };
+    use firecraft_engine::{Caller, StoreState};
     use firecraft_ports::Table;
     use firecraft_ports::fakes::{FakeKvStore, block_on};
     use firecraft_testkit::covers;
@@ -545,6 +545,85 @@ mod restored_tabs {
         assert!(rig.front.quits());
         assert_eq!(count(&rig), 4);
         assert!(rig.front.may_quit());
+    }
+
+    /// The view changes them by itself: no action and no wake says so.
+    #[test]
+    fn are_saved_when_only_their_view_changed_once_the_pause_is_over() {
+        covers!("UX-024");
+        let (mut rig, tab) = Rig::with_paid_orders();
+        let half = SESSION_PAUSE / 2;
+        let due = |rig: &Rig| rig.front.session.due_in(rig.front.now());
+        let kept = |rig: &Rig| rig.saved_tabs()[1].view.clone();
+        rig.front.views_followed();
+        let before = kept(&rig);
+        for view in [DataView::Table, DataView::Json, DataView::Tree] {
+            rig.collection(tab).looks.view = view;
+            rig.front.note_views();
+            assert_eq!(due(&rig), Some(SESSION_PAUSE), "it begins with the first");
+        }
+        rig.clock.advance(half);
+        rig.collection(tab).looks.view = DataView::Panels;
+        rig.front.note_views();
+        assert_eq!(due(&rig), Some(half), "and does not begin anew");
+        assert_eq!(kept(&rig), before);
+        rig.clock.advance(half);
+        rig.follow();
+        let after = kept(&rig);
+        assert_ne!(after, before);
+        // One look for each time that something was changed, and none after a look.
+        rig.front.views_followed();
+        rig.front.note_views();
+        assert_eq!(due(&rig), None);
+        // What was handed out and not changed is not saved again.
+        let _ = rig.collection(tab);
+        rig.front.note_views();
+        let written = rig.kv.committed();
+        rig.clock.advance(SESSION_PAUSE);
+        rig.follow();
+        assert_eq!(rig.kv.committed(), written);
+        assert_eq!(kept(&rig), after);
+    }
+
+    #[test]
+    fn are_not_saved_for_their_view_once_nothing_is_kept() {
+        covers!("UX-024", "SEC-092");
+        // Everything is erased while the pause runs.
+        let (mut rig, tab) = Rig::with_paid_orders();
+        rig.front.data.ask_erase(&rig.front.engine);
+        rig.follow();
+        rig.collection(tab).looks.view = DataView::Tree;
+        rig.front.note_views();
+        assert!(rig.front.session.due_in(rig.front.now()).is_some());
+        let engine = rig.front.engine.clone();
+        rig.front.data.confirm_erase(&engine, "erase");
+        rig.also_sends("data.erase_all");
+        rig.clock.advance(SESSION_PAUSE);
+        rig.settle();
+        assert!(rig.session().is_none(), "it was saved after that");
+
+        // The saved tabs are removed: that begins no pause.
+        let (mut rig, tab) = Rig::with_paid_orders();
+        let family = DataFamily::WorkspaceSession;
+        rig.front.data.ask_clear(&rig.front.engine, family);
+        rig.follow();
+        let engine = rig.front.engine.clone();
+        rig.front.data.confirm_clear(&engine);
+        rig.collection(tab).looks.view = DataView::Tree;
+        rig.front.note_views();
+        assert!(rig.front.session.due_in(rig.front.now()).is_none());
+        rig.also_sends("data.clear");
+        rig.settle();
+        assert!(rig.session().is_none());
+
+        // Another instance has the store by now, or its key went.
+        let (mut rig, tab) = Rig::with_paid_orders();
+        for state in [StoreState::Closed, StoreState::HeldElsewhere] {
+            rig.front.state = state;
+            rig.collection(tab).looks.view = DataView::Tree;
+            rig.front.note_views();
+            assert!(rig.front.session.due_in(rig.front.now()).is_none());
+        }
     }
 
     #[test]

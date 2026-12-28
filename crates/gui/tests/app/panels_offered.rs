@@ -230,9 +230,6 @@ fn a_panel_is_as_wide_as_the_user_made_it_also_after_a_restart() {
     rig.settle(&mut stage);
     let first = width(&mut stage, ": users");
     assert!(first > usual + 30.0);
-    // What changed in a tab is saved when the app next looks at it.
-    rig.looks(&mut stage);
-    rig.settle(&mut stage);
     drop(stage);
 
     let again = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));

@@ -510,6 +510,25 @@ impl Front {
         self.follow_ending();
     }
 
+    /// The view changes what a tab shows by itself, which no action and no wake tells: that is
+    /// looked at once the pause is over that begins here, however often it changes meanwhile. The
+    /// view calls this before it draws.
+    pub fn note_views(&mut self) {
+        if std::mem::take(&mut self.firestore.handed_out)
+            && self.session.due.is_none()
+            && self.keeps_session()
+            && !self.is_removing_session()
+        {
+            self.pause_session();
+        }
+    }
+
+    /// The view has taken in what [`Front::follow`] looked at already, and the user changed
+    /// nothing in doing so.
+    pub const fn views_followed(&mut self) {
+        self.firestore.handed_out = false;
+    }
+
     fn keep_session(&mut self) {
         if let Some(saving) = &mut self.session.saving
             && let Some(result) = ended(saving)

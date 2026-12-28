@@ -929,6 +929,9 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- A change of how a tab is shown, such as its view, the width of a panel or what is chosen in it, is
+  saved within about a second, as other changes are. It was written only with the next thing that
+  happened, and could be lost in a browser or after a crash.
 - A tab that was just split keeps the keyboard focus on something with a name when the window becomes
   too narrow for two panes. Find says that nothing is searched yet before anything is typed.
 - A Google account that needs you to sign in again, or to supply its client, says so at once

@@ -39,7 +39,7 @@ fn no_screen_is_drawn_again_while_nothing_happens() {
         assert_eq!(frames(&rig, &mut stage, 60), 0, "Settings, {motion:?}");
         rig.click(&mut stage, "Button", "Home");
         collection(&rig, &mut stage, "users");
-        for view in ["Table", "Tree", "JSON"] {
+        for view in ["Table", "Tree", "JSON", "Panels"] {
             rig.click(&mut stage, "RadioButton", view);
             assert_eq!(frames(&rig, &mut stage, 60), 0, "{view}, {motion:?}");
         }

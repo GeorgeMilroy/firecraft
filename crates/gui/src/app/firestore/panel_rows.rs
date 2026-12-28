@@ -197,3 +197,102 @@ impl Rows for Items {
         matches!(self.value(row), Some(Value::Reference(_)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use firecraft_model::firestore::DatabaseName;
+    use firecraft_ports::UnknownTimeFormat;
+    use firecraft_testkit::covers;
+    use firecraft_ui_core::app::front::firestore::collection::PanelView;
+    use firecraft_ui_core::data_views::rows::Mark;
+    use firecraft_ui_core::data_views::settings::DisplaySettings;
+    use firecraft_ui_core::dates::SystemTime;
+
+    use super::super::panes::Held;
+    use super::*;
+
+    fn row(id: &str) -> DataRow {
+        DataRow {
+            id: id.to_owned(),
+            fields: [("n".to_owned(), Value::Integer(1))].into_iter().collect(),
+            metadata: Vec::new(),
+            mark: None,
+            gone: None,
+        }
+    }
+
+    fn deleted(id: &str) -> DataRow {
+        DataRow {
+            mark: Some(Mark::Deleted),
+            ..row(id)
+        }
+    }
+
+    fn items(of: PanelOf, items: Vec<PanelItem>) -> Items {
+        let panel = Panel {
+            of,
+            chosen: None,
+            view: PanelView::default(),
+            filter: String::new(),
+            passing: items.len(),
+            loaded: items.len(),
+            items,
+            unread: 0,
+            read: true,
+            ending: None,
+            waits: false,
+        };
+        let show = Showing {
+            settings: DisplaySettings::default(),
+            this: DatabaseName::new("demo-project", "(default)").unwrap(),
+            system: Rc::new(SystemTime::new(Arc::new(UnknownTimeFormat))),
+        };
+        Items::new(panel, "c".to_owned(), show)
+    }
+
+    fn documents(rows: Vec<DataRow>) -> Items {
+        let spot = Spot::database("one", "(default)").at("c");
+        let lines = rows.into_iter().map(|row| PanelItem::Document {
+            there: !row.is_deleted(),
+            row: Arc::new(row),
+        });
+        items(PanelOf::Documents(spot), lines.collect())
+    }
+
+    #[test]
+    fn a_document_that_was_deleted_is_no_line_to_go_back_to_and_none_to_act_on() {
+        covers!(UI: "UX-207", "FS-205");
+        let before = documents(vec![row("ada"), row("bo"), row("cy")]);
+        let now = documents(vec![row("aa"), row("ada"), deleted("bo"), row("cy")]);
+        let rows = BTreeSet::from([0, 1, 2]);
+        let places = now.places_from(&before, &rows);
+        assert_eq!(places, HashMap::from([(0, 1), (2, 3)]));
+        // One that was gone before is found where it stands.
+        let places = now.places_from(&now, &BTreeSet::from([2]));
+        assert_eq!(places, HashMap::from([(2, 2)]));
+        let held = Held::Items(Rc::new(now));
+        let there = held.documents_among(&BTreeSet::from([1, 2, 3]));
+        let there: Vec<_> = there.iter().map(|row| &*row.id).collect();
+        assert_eq!(there, ["ada", "cy"]);
+    }
+
+    #[test]
+    fn what_is_in_an_array_has_no_path() {
+        covers!(UI: "FS-301");
+        let field = |name: &str| Item::Field(name.to_owned());
+        let of = |steps: Vec<Item>, item: PanelItem| {
+            let spot = Spot::database("one", "(default)").at("c/ada");
+            let row = Arc::new(row("ada"));
+            let panel = items(PanelOf::Value { spot, row, steps }, vec![item]);
+            panel.path(0).map(|path| path.format())
+        };
+        let name = || PanelItem::Field("in".to_owned());
+        let path = of(vec![field("map"), field("deep")], name());
+        assert_eq!(path.as_deref(), Some("map.deep.in"));
+        assert_eq!(of(vec![field("list")], PanelItem::Index(0)), None);
+        assert_eq!(of(vec![field("list"), Item::Index(0)], name()), None);
+    }
+}

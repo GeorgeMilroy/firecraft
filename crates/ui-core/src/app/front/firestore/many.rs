@@ -923,3 +923,23 @@ pub(super) struct After {
     pub on: Version,
     pub fields: Map,
 }
+
+#[cfg(test)]
+mod tests {
+    use firecraft_testkit::covers;
+
+    use super::below_document;
+
+    #[test]
+    fn documents_are_said_to_be_of_one_collection_when_all_of_them_are() {
+        covers!("FS-216");
+        let of = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|&path| path.to_owned()).collect();
+            below_document(&paths)
+        };
+        assert_eq!(of(&["c/a/d/1", "c/a/d/2"]).as_deref(), Some("c/a/d"));
+        assert_eq!(of(&["c/a/d/1", "c/a/d/2", "c/b/d/1"]), None);
+        assert_eq!(of(&["c/a", "c/b"]), None, "it is not below a document");
+        assert_eq!(of(&[]), None);
+    }
+}

@@ -940,6 +940,31 @@ mod the_log {
     }
 
     #[test]
+    fn a_save_whose_document_is_gone_when_it_is_looked_up_leaves_no_view_with_it() {
+        covers!("JOB-260", "FS-205");
+        // Whether the log tells of the save, or the document alone.
+        for logged in [true, false] {
+            let name = Draft::String(String::from("Alicia"));
+            let (mut rig, edit) = saved_and_lost(name, true);
+            let users = rig.root().at("users");
+            rig.read(Reading::OpenInNewTab(users));
+            let tab = rig.front.firestore_tab().unwrap().0;
+            let is_deleted = |rig: &Rig| {
+                let rows = rig.front.firestore.collection(tab).unwrap().rows();
+                rows.get(0).unwrap().is_deleted()
+            };
+            assert!(!is_deleted(&rig));
+            if !logged {
+                damages_the_log(&rig);
+            }
+            let documents = std::sync::Arc::clone(&rig.network.documents);
+            documents.lock().unwrap().remove("(default)", ALICE);
+            rig.write(WriteDeed::Check(edit));
+            assert!(is_deleted(&rig), "{logged}");
+        }
+    }
+
+    #[test]
     fn a_zero_that_comes_back_without_its_sign_was_changed_by_nobody() {
         covers!("JOB-262", "JOB-260");
         // Whether the log tells of the save.

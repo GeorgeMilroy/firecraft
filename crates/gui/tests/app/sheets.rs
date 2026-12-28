@@ -378,3 +378,191 @@ fn a_table_in_place_of_a_list_keeps_the_focus_in_the_rows() {
     rig.press(&mut stage, "secondary-a");
     assert_says(&mut stage, "10 selected");
 }
+
+#[test]
+fn the_query_is_offered_for_the_documents_of_the_tab_alone() {
+    covers!(UI: "UX-103", "FS-053");
+    let rig = deep();
+    rig.network.firestore(|firestore| {
+        let fields = json!({"active": {"booleanValue": true}});
+        firestore.put(DEFAULT, "users/ada/orders/o-01", fields);
+    });
+    let mut stage = orders(&rig, wide());
+    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    rig.settle(&mut stage);
+    // Both have the field, the users first.
+    let headers = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let mut all: Vec<Node> = tree
+            .all("ColumnHeader")
+            .filter(|it| it.name == "active")
+            .cloned()
+            .collect();
+        all.sort_by(|a, b| a.middle().0.total_cmp(&b.middle().0));
+        all
+    };
+    for (of_tab, header) in [(true, 0), (false, 1)] {
+        let header = headers(&mut stage)[header].clone();
+        stage.push(
+            header.middle(),
+            gpui::MouseButton::Right,
+            Modifiers::none(),
+            1,
+        );
+        stage.release(header.middle(), gpui::MouseButton::Right, Modifiers::none());
+        rig.settle(&mut stage);
+        assert!(has(&mut stage, "MenuItem", "Hide the column"));
+        for name in ["Sort on the server", "Filter by this column"] {
+            let tree = stage.tree();
+            let offered = tree.all("MenuItem").any(|it| it.name.starts_with(name));
+            assert_eq!(offered, of_tab, "{name}");
+        }
+        rig.press(&mut stage, "escape");
+        let line = if of_tab { "berto" } else { "o-02" };
+        menu_of(&rig, &mut stage, "GridCell", line);
+        let starts = has(&mut stage, "MenuItem", "Start after this document");
+        assert_eq!(starts, of_tab);
+        rig.press(&mut stage, "escape");
+    }
+}
+
+#[test]
+fn a_panel_says_which_of_its_own_columns_a_copy_is_without() {
+    covers!(UI: "UX-101", "UX-105");
+    let rig = deep();
+    let mut stage = orders(&rig, wide());
+    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    rig.settle(&mut stage);
+    of_header(&rig, &mut stage, "total", "Hide the column");
+    select_to(&rig, &mut stage, "o-02", "o-03");
+    menu_of(&rig, &mut stage, "GridCell", "o-03");
+    let note = "without the 1 column that is hidden";
+    assert!(
+        item(&mut stage, "Copy 2 rows as")
+            .description
+            .contains(note)
+    );
+    let name = "Delete 2 documents of users/ada/orders…";
+    rig.click(&mut stage, "MenuItem", name);
+    assert_says(
+        &mut stage,
+        "The field in the 1 column that is hidden here is deleted too.",
+    );
+    rig.press(&mut stage, "escape");
+    select_to(&rig, &mut stage, "berto", "chidi");
+    menu_of(&rig, &mut stage, "GridCell", "berto");
+    let copy = item(&mut stage, "Copy 2 rows as");
+    assert!(!copy.description.contains("hidden"), "{copy:?}");
+    rig.click(&mut stage, "MenuItem", "Delete 2 documents of users…");
+    assert!(!says(&mut stage, "hidden here"));
+}
+
+#[test]
+fn the_column_chooser_goes_with_the_panel_it_is_of() {
+    covers!(UI: "UX-101");
+    let rig = deep();
+    let mut stage = orders(&rig, wide());
+    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    rig.settle(&mut stage);
+    // An assistive technology puts the focus into the first panel while it is open.
+    of_header(&rig, &mut stage, "total", "Columns…");
+    assert!(has(&mut stage, "CheckBox", "total"));
+    // Forward and around, which does not come through the panel between the two.
+    for _ in 0..200 {
+        stage.change(|_, window, cx| window.focus_next(cx));
+        rig.settle(&mut stage);
+        // The columns of that panel are never shown in its place.
+        assert!(!has(&mut stage, "CheckBox", "active"));
+        if !has(&mut stage, "CheckBox", "total") {
+            break;
+        }
+    }
+    assert!(!has(&mut stage, "CheckBox", "total"));
+    // While it is open, a refresh finds the document gone that the panel is below.
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Refresh");
+    of_header(&rig, &mut stage, "total", "Columns…");
+    assert!(has(&mut stage, "CheckBox", "total"));
+    rig.network
+        .firestore(|firestore| firestore.remove(DEFAULT, "users/ada"));
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert!(!has(&mut stage, "CheckBox", "total"));
+    // Nor does it show the columns of the panel that is in use now.
+    assert!(!has(&mut stage, "CheckBox", "active"));
+}
+
+#[test]
+fn a_header_is_judged_by_what_its_own_panel_has_loaded() {
+    covers!(UI: "UX-103");
+    let rig = deep();
+    let mut stage = orders(&rig, wide());
+    // All users are there and not all orders, so that one click sorts and the other asks.
+    let header = stage.node("ColumnHeader", "total");
+    stage.click(&header);
+    rig.settle(&mut stage);
+    assert!(has(
+        &mut stage,
+        "MenuItem",
+        "Sort loaded rows only, falling"
+    ));
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "Button", "Load more: orders");
+    assert_eq!(rows(&mut stage)[0], "o-01");
+    for first in ["o-01", "o-12"] {
+        let header = stage.node("ColumnHeader", "total");
+        stage.click(&header);
+        rig.settle(&mut stage);
+        assert!(!has(
+            &mut stage,
+            "MenuItem",
+            "Sort loaded rows only, falling"
+        ));
+        assert_eq!(rows(&mut stage)[0], first);
+    }
+}
+
+#[test]
+fn a_menu_goes_on_with_its_document_when_others_came_before_it() {
+    covers!(UI: "UX-207", "UX-105");
+    let rig = deep();
+    let mut stage = panels(&rig, wide());
+    rig.network.gate.hold();
+    rig.press(&mut stage, "secondary-r");
+    menu_of(&rig, &mut stage, "GridCell", "chidi");
+    rig.network
+        .firestore(|firestore| firestore.put(DEFAULT, "users/aaron", json!({})));
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "GridCell", "aaron"));
+    rig.click(&mut stage, "MenuItem", "Show in the next panel");
+    assert_eq!(heads(&mut stage), ["users", "chidi"]);
+}
+
+#[test]
+fn the_panel_that_the_focus_comes_into_is_the_one_in_use() {
+    covers!(UI: "UX-105", "UX-120");
+    let rig = deep();
+    let mut stage = orders(&rig, wide());
+    stage.change(|view, window, cx| view.show_as_table(0, window, cx));
+    rig.settle(&mut stage);
+    let filter = stage.node("SearchInput", "Filter orders");
+    stage.click(&filter);
+    let offered = |rig: &Rig, stage: &mut Stage<AppView>| {
+        rig.press(stage, "secondary-k");
+        stage.enter("loaded documents");
+        rig.settle(stage);
+        let found = says(stage, "loaded documents of users/ada/orders");
+        rig.press(stage, "escape");
+        found
+    };
+    assert!(offered(&rig, &mut stage));
+    for _ in 0..20 {
+        if in_use(&mut stage) == "users" {
+            break;
+        }
+        rig.press(&mut stage, "shift-tab");
+    }
+    assert_eq!(in_use(&mut stage), "users");
+    assert!(!offered(&rig, &mut stage));
+}

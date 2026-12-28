@@ -748,6 +748,28 @@ fn a_pane_is_split_and_resized_and_left_with_the_keys() {
 }
 
 #[test]
+fn the_pane_that_tab_goes_into_is_the_one_in_use() {
+    covers!(UI: "UX-022", "UX-120");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    let used = |stage: &mut Stage<AppView>, name: &str| {
+        let there = pane(stage, name);
+        there.description.contains("in use")
+    };
+    assert!(used(&mut stage, "Pane 2 of 2"));
+    for _ in 0..60 {
+        let tree = stage.tree();
+        let owner = tree.focus_owner().unwrap();
+        if tree.is_inside(owner, tree.get("Group", "Pane 1 of 2")) {
+            break;
+        }
+        rig.press(&mut stage, "shift-tab");
+    }
+    assert!(used(&mut stage, "Pane 1 of 2"));
+    assert!(!used(&mut stage, "Pane 2 of 2"));
+}
+
+#[test]
 fn a_key_that_types_a_sign_in_a_field_is_no_shortcut_there() {
     covers!(UI: "UX-140", "UX-310");
     let rig = stocked();

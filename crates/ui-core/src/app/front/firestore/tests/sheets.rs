@@ -452,6 +452,20 @@ mod the_table_of_a_panel {
     }
 
     #[test]
+    fn selected_at_once_stands_for_everything_and_one_of_it_does_not() {
+        covers!("SEC-061", "FS-216");
+        let (mut rig, tab, spot) = orders();
+        let one = [spot.below("o01")];
+        select(&mut rig, tab, &spot, &[0, 1], true);
+        assert_eq!(of(&mut rig, tab).among_in(&spot, &one), Among::Picked);
+        // The only one there is stands for all.
+        select(&mut rig, tab, &spot, &[1], true);
+        assert_eq!(of(&mut rig, tab).among_in(&spot, &one), Among::AllSelected);
+        select(&mut rig, tab, &spot, &[1], false);
+        assert_eq!(of(&mut rig, tab).among_in(&spot, &one), Among::Picked);
+    }
+
+    #[test]
     fn has_no_document_selected_any_more_that_was_deleted() {
         covers!("FS-205", "FS-216");
         let (mut rig, tab, spot) = orders();

@@ -506,6 +506,43 @@ fn a_path_without_a_document_is_listed_as_missing_and_counted_as_an_estimate() {
 // ----- batchGet --------------------------------------------------------------------------------
 
 #[test]
+fn several_missing_documents_were_all_gone_at_the_earliest_time_that_one_was_missed_at() {
+    covers!("FS-306", "FS-205");
+    let missing = |id: &str, time: Option<&str>| {
+        let time = time.map_or_else(String::new, |at| format!(r#","readTime":"{at}""#));
+        format!(r#"{{"missing":"{}"{time}}}"#, name(id))
+    };
+    let first = "2026-12-19T10:00:01Z";
+    for (times, missed) in [
+        (
+            [
+                Some("2026-12-19T10:00:03Z"),
+                Some(first),
+                Some("2026-12-19T10:00:02Z"),
+            ],
+            Some(first),
+        ),
+        // One of which nobody says when leaves it open for all.
+        ([Some(first), None, Some(first)], None),
+    ] {
+        let rig = Rig::new();
+        let ids = ["c/a", "c/b", "c/d"];
+        let all = ids.iter().zip(times).map(|(id, time)| missing(id, time));
+        rig.answer(200, &format!("[{}]", all.collect::<Vec<_>>().join(",")));
+        let got = rig
+            .drive(batch_get(
+                &rig.retrier(),
+                &google(),
+                &ids.map(document),
+                None,
+            ))
+            .unwrap();
+        let missed = missed.and_then(|at| Timestamp::parse_rfc3339(at).ok());
+        assert_eq!(got.missed_at, missed);
+    }
+}
+
+#[test]
 fn a_batch_read_answers_in_the_order_asked_with_missing_documents_as_missing() {
     covers!("FS-306", "FS-140", "FS-142");
     let rig = Rig::new();

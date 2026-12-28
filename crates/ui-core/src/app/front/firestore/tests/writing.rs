@@ -2677,9 +2677,11 @@ mod a_change {
             one("a/3", json!("fields_not_recorded"), json!("stale")),
             one("a/4", json!("another_reason"), json!("current")),
         ]});
-        let Some(Said::Differing(all)) = said_in(&part.to_string(), &this.unwrap()) else {
+        let this = this.unwrap();
+        let Some(Said::Differing(all)) = said_in(&part.to_string(), &this) else {
             panic!("the versions are not read");
         };
+        assert!(all.iter().all(|it| it.gone.is_none()), "nobody said when");
         let read: Vec<_> = all.iter().map(|it| (it.fixed, it.decision)).collect();
         assert_eq!(
             read,
@@ -2690,6 +2692,26 @@ mod a_change {
                 (Some(Fixed::Other), Decision::Current),
             ]
         );
+    }
+
+    #[test]
+    fn says_when_a_document_was_not_there_of_those_that_are_not() {
+        covers!("JOB-132", "FS-205");
+        let this = firecraft_model::firestore::DatabaseName::new("demo-project", "(default)");
+        let now = json!({"path": "a/2", "data": {"n": 1},
+            "updateTime": "2026-12-20T00:00:00Z"});
+        let at = "2026-12-21T00:00:00Z";
+        let part = json!({"gone_at": at, "versions": [
+            {"path": "a/1", "before": null, "now": null, "state": "changed"},
+            {"path": "a/2", "before": null, "now": now, "state": "changed"},
+        ]});
+        let Some(Said::Differing(all)) = said_in(&part.to_string(), &this.unwrap()) else {
+            panic!("the versions are not read");
+        };
+        assert!(all[1].now.is_some(), "it is read");
+        let gone: Vec<_> = all.iter().map(|it| it.gone).collect();
+        let time = firecraft_model::firestore::Timestamp::parse_rfc3339(at).ok();
+        assert_eq!(gone, [time, None]);
     }
 
     /// Loses the answer to the next commit, and waits until the engine gives up.

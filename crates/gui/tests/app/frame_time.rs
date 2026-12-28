@@ -66,7 +66,7 @@ fn fields(row: usize) -> Value {
 }
 
 /// Prints how long most of the frames took, and the longest. The time that half of them kept.
-fn figures(what: &str, mut times: Vec<Duration>) -> Duration {
+pub fn figures(what: &str, mut times: Vec<Duration>) -> Duration {
     times.sort_unstable();
     let at = |percent: usize| times[(times.len() * percent / 100).min(times.len() - 1)];
     println!(

@@ -355,6 +355,7 @@ impl AppView {
         let run = if collection.is_loading() {
             // It is the same control as the one below, so that the focus stays on it.
             Button::new("run", tr!("Stop"))
+                .stops()
                 .icon(Icon::X)
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::Stop(tab)), cx))

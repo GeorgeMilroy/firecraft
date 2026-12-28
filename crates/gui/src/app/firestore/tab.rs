@@ -301,6 +301,7 @@ impl AppView {
                 .child(loading("loading", text, theme))
                 .child(
                     Button::new("stop", tr!("Stop"))
+                        .stops()
                         .height(Height::Compact)
                         .on_click(self.on(read(Reading::Stop(tab)), cx)),
                 ),

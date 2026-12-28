@@ -1084,6 +1084,7 @@ impl AppView {
                     ))
                     .child(
                         Button::new("cancel-listing", tr!("Cancel the listing"))
+                            .stops()
                             .height(Height::Compact)
                             .on_click(self.on(Action::CancelProjectList(id), cx)),
                     );
@@ -1400,6 +1401,7 @@ impl AppView {
                     // It has the ID of the one that begins it, so that the focus goes from one to
                     // the other.
                     Button::new("find-emulators", tr!("Stop looking"))
+                        .stops()
                         .height(Height::Compact)
                         .on_click(self.on(Action::StopFindingEmulators, cx)),
                 );

@@ -123,6 +123,7 @@ impl AppView {
             }
             Step::Waiting => Some(
                 Button::new("stop", tr!("Stop waiting"))
+                    .stops()
                     .on_click(self.adds(|adding, _| adding.on_google(Flow::stop_waiting), cx)),
             ),
             Step::Decision(decision) => {

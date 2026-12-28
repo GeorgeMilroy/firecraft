@@ -213,6 +213,7 @@ impl<'a> Walk<'a> {
     fn button(&mut self, name: &str) {
         self.tab_to("Button", name);
         self.rig.read(&mut self.stage);
+        Rig::comes(&mut self.stage, name);
         self.press("enter");
     }
 

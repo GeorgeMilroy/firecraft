@@ -127,6 +127,7 @@ impl AppView {
                             // It has the ID of the one below, so that the focus goes from one to
                             // the other.
                             Button::new("more-collections", tr!("Stop"))
+                                .stops()
                                 .height(Height::Compact)
                                 .on_click(self.on(read(Reading::StopListing(spot.clone())), cx)),
                         ),

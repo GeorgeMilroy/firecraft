@@ -67,6 +67,7 @@ pub struct Button {
     focus: Option<FocusHandle>,
     clicked: Option<Clicked>,
     destroys: bool,
+    stops: bool,
 }
 
 impl Button {
@@ -95,6 +96,7 @@ impl Button {
             focus: None,
             clicked: None,
             destroys: false,
+            stops: false,
         }
     }
 
@@ -140,6 +142,16 @@ impl Button {
     #[must_use]
     pub fn destroys(self, destroys: bool) -> Self {
         Self { destroys, ..self }
+    }
+
+    /// It stops what another button began, often in the place of that one. A press in the first
+    /// moment after it came was meant for the other: a second Enter, or a double click.
+    #[must_use]
+    pub fn stops(self) -> Self {
+        Self {
+            stops: true,
+            ..self
+        }
     }
 
     #[must_use]
@@ -396,6 +408,13 @@ impl RenderOnce for Button {
                 .text_color(paint.ink)
         });
         let label = inert(self.shown.as_ref().unwrap_or(&self.name));
+        // It is forgotten once the button is not drawn as one that stops, so that the next time
+        // begins anew.
+        let came = self.stops.then(|| {
+            let id = ElementId::from((self.id.clone(), "came"));
+            let came = window.use_keyed_state(id, cx, |_, cx| cx.background_executor().now());
+            *came.read(cx)
+        });
         let mut control = div()
             .id(self.id)
             .semantics(Role::Button, spoken(&self.name), self.usable.states())
@@ -476,7 +495,15 @@ impl RenderOnce for Button {
                             window.prevent_default();
                         }
                     })
-                    .on_click(move |event, window, cx| clicked(event, window, cx))
+                    .on_click(move |event, window, cx| {
+                        let now = cx.background_executor().now();
+                        let is_new = came.is_some_and(|came| {
+                            now.saturating_duration_since(came) < Theme::of(cx).dialog_settles
+                        });
+                        if !is_new {
+                            clicked(event, window, cx);
+                        }
+                    })
                 });
         }
         let tipped =

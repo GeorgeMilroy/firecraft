@@ -392,6 +392,7 @@ impl AppView {
                 .child(
                     div().flex().child(
                         Button::new("stop", tr!("Stop"))
+                            .stops()
                             .height(Height::Compact)
                             .on_click(self.on(read(Reading::StopPeek), cx)),
                     ),

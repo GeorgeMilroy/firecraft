@@ -339,6 +339,7 @@ impl AppView {
                         // It has the ID of the one that begins it, so that the focus goes from one
                         // to the other.
                         Button::new("test", tr!("Cancel the test"))
+                            .stops()
                             .height(Height::Compact)
                             .on_click(self.on(Action::CancelTest(view.id.clone()), cx)),
                     ),

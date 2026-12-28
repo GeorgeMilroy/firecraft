@@ -1087,6 +1087,9 @@ All notable changes to FireCraft are recorded here. The format follows
   Tab or a letter that was still down is let go before Enter. It did nothing then.
 - On Linux with X11 a held key still counts as pressed again and again, as the toolkit does not say
   which it is.
+- Two quick presses of Enter or a double click on **Run** no longer start a query and stop it at once.
+  A button that stops something takes no press in its first 600 milliseconds: the same goes for a
+  connection test, the search for emulators and loading more.
 
 ### Security
 

@@ -1786,6 +1786,7 @@ impl AppView {
         });
         let calculating = several.totals().0.then(|| {
             Button::new("stop-totals", tr!("Stop calculating"))
+                .stops()
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::StopCalculating(tab)), cx))
         });
@@ -1793,6 +1794,7 @@ impl AppView {
         let filter = filter.map(|filter| Self::filter_button(tab, filter, cx));
         let stop = several.is_loading().then(|| {
             Button::new("stop", tr!("Stop"))
+                .stops()
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::Stop(tab)), cx))
         });

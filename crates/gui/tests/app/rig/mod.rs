@@ -781,6 +781,7 @@ impl Rig {
     /// Clicks the control of `role` named `name` and lets the engine do what it asks for.
     pub fn click(&self, stage: &mut Stage<AppView>, role: &str, name: &str) {
         self.read(stage);
+        Self::comes(stage, name);
         stage.click_on(role, name);
         self.settle(stage);
     }
@@ -790,6 +791,13 @@ impl Rig {
         let tree = stage.tree();
         let mut nodes = tree.nodes.iter();
         if nodes.any(|node| node.role == "Dialog" || node.role == "AlertDialog") {
+            stage.advance(std::time::Duration::from_millis(600));
+        }
+    }
+
+    /// Lets the time pass in which a button takes no press that stops something, when `name` is one.
+    pub fn comes(stage: &mut Stage<AppView>, name: &str) {
+        if name.starts_with("Stop") || name.starts_with("Cancel the ") {
             stage.advance(std::time::Duration::from_millis(600));
         }
     }

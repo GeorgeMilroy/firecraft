@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use firecraft_gui::components::Use;
@@ -188,6 +190,52 @@ fn a_key_that_was_down_before_does_not_cancel_the_press() {
             stage.let_go("a");
             stage.let_go(key);
             assert!(log.take().is_empty(), "{key}, a");
+        }
+    }
+}
+
+/// What stops something comes in the place of what began it. It takes no press at first, then the
+/// first one, and waits again when it comes the next time.
+#[test]
+fn a_button_that_stops_takes_no_press_at_first() {
+    covers!(UI: "UX-121");
+    for by_key in [true, false] {
+        let log = Log::default();
+        let runs = Rc::new(Cell::new(false));
+        let (state, told) = (runs.clone(), log.clone());
+        let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+            let (state, told) = (state.clone(), told.clone());
+            let button = if state.get() {
+                Button::new("run", "Stop").stops()
+            } else {
+                Button::new("run", "Run")
+            };
+            button
+                .on_click(move |_, window, _| {
+                    told.add(if state.get() { "stop" } else { "run" });
+                    state.set(!state.get());
+                    window.refresh();
+                })
+                .into_any_element()
+        });
+        let at = stage.node("Button", "Run");
+        stage.press("tab");
+        let press = |stage: &mut Stage<_>| {
+            if by_key {
+                stage.press("enter");
+            } else {
+                stage.click(&at);
+            }
+        };
+        for _ in 0..2 {
+            press(&mut stage);
+            press(&mut stage);
+            stage.advance(Duration::from_millis(599));
+            press(&mut stage);
+            assert_eq!(log.take(), ["run"]);
+            stage.advance(Duration::from_millis(1));
+            press(&mut stage);
+            assert_eq!(log.take(), ["stop"]);
         }
     }
 }

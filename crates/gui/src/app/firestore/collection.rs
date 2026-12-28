@@ -599,6 +599,7 @@ impl AppView {
         });
         let stop = loading.then(|| {
             Button::new("stop", tr!("Stop"))
+                .stops()
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::Stop(tab)), cx))

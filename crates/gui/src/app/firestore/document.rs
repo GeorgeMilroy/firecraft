@@ -340,6 +340,7 @@ impl AppView {
             .when(listed.is_loading(), |el| {
                 el.child(quiet(&tr!("Listing"))).child(
                     Button::new("stop-below", tr!("Stop"))
+                        .stops()
                         .kind(Kind::Quiet)
                         .height(Height::Compact)
                         .on_click(self.on(read(Reading::StopListing(spot.clone())), cx)),

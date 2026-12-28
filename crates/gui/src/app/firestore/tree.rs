@@ -218,6 +218,7 @@ impl AppView {
             None => tr!("Loading what is below"),
         };
         let stop = Button::new("stop-below", tr!("Stop"))
+            .stops()
             .kind(Kind::Quiet)
             .height(Height::Compact)
             .on_click(self.on(read(Reading::Tree(tab, TreeDeed::Stop)), cx));

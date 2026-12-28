@@ -660,6 +660,7 @@ impl AppView {
             let beside = match adding.page() {
                 Page::Testing => Some(
                     Button::new("cancel-test", tr!("Cancel the test"))
+                        .stops()
                         .on_click(self.adds(|adding, _| adding.cancel_test(), cx)),
                 ),
                 Page::Google(flow) => self.google_beside(flow, cx).or_else(|| {

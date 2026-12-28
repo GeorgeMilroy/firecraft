@@ -437,6 +437,7 @@ fn a_running_query_is_stopped_and_one_that_breaks_off_keeps_what_came() {
         .find(|it| it.name == "Stop")
         .unwrap()
         .clone();
+    Rig::comes(&mut stage, "Stop");
     stage.click(&stop);
     rig.settle(&mut stage);
     assert!(stage.tree().find("Button", "Run").is_some());

@@ -269,7 +269,8 @@ pub struct Theme {
     pub spinner_turn: Duration,
     pub tooltip_delay: Duration,
     pub toast_stays: Duration,
-    /// How long a dialog takes no press where the pointer was when it opened.
+    /// How long a dialog takes no press where the pointer was when it opened, and a button that
+    /// stops something none at all.
     pub dialog_settles: Duration,
     /// The slowest double click there is.
     pub double_press: Duration,

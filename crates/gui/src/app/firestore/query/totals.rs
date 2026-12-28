@@ -163,6 +163,7 @@ impl AppView {
         };
         if totals.is_running() {
             let stop = Button::new("stop-totals", tr!("Stop calculating"))
+                .stops()
                 .shown(tr!("Stop"))
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::StopCalculating(tab)), cx));

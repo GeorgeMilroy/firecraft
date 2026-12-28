@@ -556,3 +556,44 @@ fn a_button_of_another_place_takes_a_press_at_once() {
     rig.settle(&mut stage);
     assert_eq!(queries(&rig), 1, "Run");
 }
+
+/// The second of two presses finds the tab read. The button and the shortcut do the same, so that
+/// one after the other is held back too; another tab is not.
+#[test]
+fn two_quick_refreshes_read_once() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    menu_of(&rig, &mut stage, "TreeItem", "orders");
+    rig.click(&mut stage, "MenuItem", "Open in a new tab");
+    rig.click(&mut stage, "Tab", "orders");
+    let at = stage.node("Button", "Refresh");
+    let press = |stage: &mut Stage<AppView>, by_key: bool, ms: u64| {
+        stage.advance(Duration::from_millis(ms));
+        rig.network.forget_sent();
+        if by_key {
+            stage.press("secondary-r");
+        } else {
+            stage.click(&at);
+        }
+        rig.settle(stage);
+        rig.network.sent().len()
+    };
+    for (first, second) in [(false, false), (true, true), (false, true), (true, false)] {
+        let case = format!("by key: {first}, {second}");
+        assert!(press(&mut stage, first, 600) > 0, "{case}");
+        assert_eq!(press(&mut stage, second, 0), 0, "{case}");
+        assert_eq!(press(&mut stage, second, 599), 0, "{case}");
+        assert!(press(&mut stage, second, 1) > 0, "{case}, on purpose");
+    }
+    rig.click(&mut stage, "Tab", "users");
+    assert!(press(&mut stage, false, 0) > 0, "another tab");
+    rig.click(&mut stage, "Tab", "orders");
+    rig.click(&mut stage, "Tab", "users");
+    assert_eq!(
+        press(&mut stage, true, 0),
+        0,
+        "the same after a look at another"
+    );
+}

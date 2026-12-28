@@ -37,6 +37,7 @@ use firecraft_engine::settings::display::DigitGrouping;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::System;
 use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::{Action, Front, Host};
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::settings::Section;
@@ -57,7 +58,7 @@ use self::rows::Rows;
 pub use self::wake::Wake;
 use crate::components::field::{Breaks, TextField};
 use crate::components::menu::{self, Menu};
-use crate::components::{Elapsed, button};
+use crate::components::{Elapsed, button, from_now};
 use crate::keys;
 use crate::theme::{Mode, Theme};
 
@@ -111,6 +112,8 @@ pub struct AppView {
     peek: Option<firestore::peek::Open>,
     /// The tab whose query the shortcut ran last, and how long ago.
     ran: Option<(TabId, Elapsed)>,
+    /// What was read last as a whole by **Load** or **Refresh**, and how long ago.
+    refreshed: Option<(TabId, Option<Spot>, Elapsed)>,
     /// The find bar.
     finding: Option<firestore::finding::Open>,
     /// What the sidebar's tree shows.
@@ -261,6 +264,7 @@ impl AppView {
             ids: None,
             peek: None,
             ran: None,
+            refreshed: None,
             finding: None,
             side: side::Side::default(),
             panes: HashMap::new(),
@@ -400,6 +404,9 @@ impl AppView {
 
     /// Does what the user asked.
     fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_second_refresh(&action, cx) {
+            return;
+        }
         let before = self.front.destination;
         let had_tabs = !self.front.workspace.is_empty();
         self.front.perform(action, self.class);
@@ -408,6 +415,25 @@ impl AppView {
             window.focus(&self.handles.home, cx);
         }
         self.settle(window, cx);
+    }
+
+    /// Whether `action` reads again what a tab has just read, because a button or a shortcut was
+    /// pressed twice. Where it is something else that the tab shows by now, it is not.
+    fn is_second_refresh(&mut self, action: &Action, cx: &App) -> bool {
+        let Action::Firestore(Reading::Load(tab) | Reading::Refresh(tab)) = action else {
+            return false;
+        };
+        let shown = self.front.workspace.tab(*tab);
+        let spot = shown.and_then(|shown| Spot::of(&shown.visit().place));
+        let settles = Theme::of(cx).dialog_settles;
+        let mut last = self.refreshed.iter();
+        if matches!(action, Action::Firestore(Reading::Refresh(_)))
+            && last.any(|(of, at, ago)| of == tab && *at == spot && ago(cx) < settles)
+        {
+            return true;
+        }
+        self.refreshed = Some((*tab, spot, from_now(cx)));
+        false
     }
 
     /// Brings what the view keeps itself, the theme, the tables of the tab in front and the open

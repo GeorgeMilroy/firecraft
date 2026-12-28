@@ -1099,6 +1099,8 @@ All notable changes to FireCraft are recorded here. The format follows
   same goes for one that says why it waits, such as **Test connection** in the status bar and
   **Calculate** in the totals of a query, and for one that was gone while it ran, such as **Test again**
   where nothing answered. A button for another project or tab takes a press at once.
+- A second press on **Refresh**, or on its shortcut, within 600 milliseconds does not read the tab once
+  more.
 - Turning the wheel over something that does not scroll no longer draws the whole window each time.
 - A table brings its current cell into view when Tab comes to it. Where the details had
   opened over that cell, or the table was scrolled, the focus was on a cell that was not seen.

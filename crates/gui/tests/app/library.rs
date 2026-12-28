@@ -101,6 +101,7 @@ pub fn dismissed(rig: &Rig, stage: &mut Stage<AppView>) {
         let Some(button) = tree.all("Button").find(|it| it.name == "Dismiss") else {
             return;
         };
+        Rig::comes(stage, "Dismiss");
         stage.click(button);
         rig.settle(stage);
     }

@@ -226,6 +226,8 @@ impl<'a> Walk<'a> {
     /// Chooses `entry` in the menu that `key` opens on what has the focus. On the way every entry
     /// is stood on: one that cannot be chosen says why (UX-083).
     fn menu(&mut self, key: &str, entry: &str) {
+        // As in [`Self::button`].
+        self.stage.advance(std::time::Duration::from_millis(600));
         self.press(key);
         let tree = self.stage.tree();
         let entries = tree.all("MenuItem").count();

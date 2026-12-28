@@ -88,6 +88,7 @@ fn collections_and_their_documents_are_loaded_when_they_are_opened() {
     assert!(has(&mut stage, "GridCell", "o-10") && !has(&mut stage, "GridCell", "o-11"));
     assert_says(&mut stage, "10 documents loaded, more may exist");
     let more = stage.tree().starting("GridCell", "More may exist");
+    stage.click(&more);
     stage.push(more.middle(), MouseButton::Left, Modifiers::none(), 2);
     rig.settle(&mut stage);
     assert_eq!(sent(&rig), 3);

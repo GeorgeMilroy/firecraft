@@ -43,6 +43,7 @@ fn changed(rig: &Rig) -> Stage<AppView> {
 fn dismiss(rig: &Rig, stage: &mut Stage<AppView>) {
     while has(stage, "Button", "Dismiss") {
         let dismiss = last(stage, "Button", "Dismiss");
+        Rig::comes(stage, "Dismiss");
         stage.click(&dismiss);
         rig.settle(stage);
     }

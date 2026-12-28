@@ -237,6 +237,11 @@ fn the_pointer_selects_opens_scrolls_and_resizes() {
         [2, 4],
         "the menu is for all that are selected"
     );
+    // The first click of the two was of what was there before the table.
+    stage.push(at(0.0, 3.0), MouseButton::Left, Modifiers::default(), 2);
+    assert_eq!(events(&mut stage).last(), Some(&Event::Selected));
+    stage.release(at(0.0, 3.0), MouseButton::Left, Modifiers::default());
+    stage.click_at(at(0.0, 3.0));
     stage.push(at(0.0, 3.0), MouseButton::Left, Modifiers::default(), 2);
     assert_eq!(
         events(&mut stage).last(),

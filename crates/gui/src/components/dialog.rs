@@ -35,6 +35,7 @@ use gpui::{
     WindowId, anchored, canvas, deferred, div, px,
 };
 
+use super::button;
 use super::popup::{self, Opener};
 use super::scroll::ScrollArea;
 use super::tag::Tone;
@@ -151,8 +152,10 @@ pub fn is_new(window: &Window, cx: &App) -> bool {
 }
 
 /// The user typed or pressed something in the topmost dialog of the window, if one is open: it
-/// takes Enter from now on. See the module documentation.
+/// takes Enter from now on. See the module documentation. A key that a field takes as a command
+/// is another one between two presses of Enter as well.
 pub(super) fn was_used(window: &Window, cx: &mut App) {
+    button::another_key(cx);
     let waits = topmost(window, cx).filter(|open| open.untouched.is_some());
     if let Some(focus) = waits.and_then(|open| open.focus.upgrade()) {
         end_wait(&focus, cx);

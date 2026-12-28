@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, Global, GlobalElementId, Hsla, IntoElement,
-    MouseButton, Role, SharedString, Window, div, px, svg,
+    AnyWeakEntity, App, Bounds, ClickEvent, ElementId, FocusHandle, Global, GlobalElementId, Hsla,
+    IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Role, SharedString, Window, canvas, div,
+    px, svg,
 };
 
 use super::dialog;
@@ -73,6 +74,110 @@ impl LastPressed {
     }
 }
 
+/// A press of the primary button, or of Enter or Space, and those that follow it quickly in the
+/// same place: a double press is one that was meant for what stood there at first.
+struct Quick {
+    /// Tells it from every other one.
+    number: u64,
+    /// Where the pointer was, or none for a key.
+    at: Option<Point<Pixels>>,
+    /// How long ago the first of them was.
+    ago: Elapsed,
+    /// Whether the last press is not the first one.
+    again: bool,
+    /// The button or the field that took the first press of the pointer.
+    by: Option<AnyWeakEntity>,
+}
+
+/// The last quick presses of the pointer and of the keyboard.
+#[derive(Default)]
+struct QuickPresses {
+    count: u64,
+    pointer: Option<Quick>,
+    keyboard: Option<Quick>,
+}
+
+impl Global for QuickPresses {}
+
+impl QuickPresses {
+    fn of(event: &Pressing, cx: &App) -> Option<(u64, bool)> {
+        let presses = cx.try_global::<Self>()?;
+        let last = match event {
+            Pressing::Pointer(_) => &presses.pointer,
+            Pressing::Key => &presses.keyboard,
+        };
+        last.as_ref().map(|quick| (quick.number, quick.again))
+    }
+}
+
+/// What a control is pressed with: the primary button at a place, or Enter or Space.
+#[derive(Clone, Copy)]
+pub(crate) enum Pressing {
+    Pointer(Point<Pixels>),
+    Key,
+}
+
+/// Notes a press before anything takes it.
+pub(crate) fn presses(event: &Pressing, cx: &mut App) {
+    let theme = Theme::of(cx);
+    let at = match event {
+        Pressing::Pointer(at) => Some(*at),
+        Pressing::Key => None,
+    };
+    let mut presses = std::mem::take(cx.default_global::<QuickPresses>());
+    let last = match event {
+        Pressing::Pointer(_) => {
+            presses.keyboard = None;
+            &mut presses.pointer
+        }
+        Pressing::Key => &mut presses.keyboard,
+    };
+    let near = |then: Option<Point<Pixels>>| match (at, then) {
+        (Some(now), Some(then)) => {
+            let across = f32::from(now.x) - f32::from(then.x);
+            let down = f32::from(now.y) - f32::from(then.y);
+            across.abs().max(down.abs()) <= theme.same_place
+        }
+        _ => true,
+    };
+    if let Some(quick) = last
+        .as_mut()
+        .filter(|quick| near(quick.at) && (quick.ago)(cx) < theme.dialog_settles)
+    {
+        quick.again = true;
+    } else {
+        presses.count = presses.count.wrapping_add(1);
+        *last = Some(Quick {
+            number: presses.count,
+            at,
+            ago: from_now(cx),
+            again: false,
+            by: None,
+        });
+    }
+    cx.set_global(presses);
+}
+
+/// The user pressed another key, also one that a field takes: the next Enter is no second press, and
+/// is for what has the focus.
+pub(crate) fn another_key(cx: &mut App) {
+    cx.default_global::<QuickPresses>().keyboard = None;
+}
+
+/// Tells that `control` took the press of the pointer that goes on. While it is there, a quick press
+/// close to it is one that is meant for what stands there.
+pub(crate) fn taken_by(control: AnyWeakEntity, cx: &mut App) {
+    let last = cx.default_global::<QuickPresses>().pointer.as_mut();
+    if let Some(quick) = last.filter(|quick| !quick.again) {
+        quick.by = Some(control);
+    }
+}
+
+/// Whether `event` is Enter or Space going down, which presses what has the focus.
+pub(crate) fn is_press(event: &KeyDownEvent) -> bool {
+    !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space")
+}
+
 /// The user presses a key or a button of the pointer: what comes from now on is an answer to that.
 pub(crate) fn begins_anew(by_pointer: bool, cx: &mut App) {
     let settles = Theme::of(cx).dialog_settles;
@@ -115,6 +220,52 @@ struct Drawn {
     came: Option<Elapsed>,
     /// When a press of it began a read or a write.
     began: Option<Elapsed>,
+    /// The quick presses whose first one was of it.
+    first: Option<u64>,
+    /// Whether the press that goes on is a second one, whose first was of what stood here before.
+    late: bool,
+    /// Where it is drawn.
+    place: Option<Bounds<Pixels>>,
+    /// Where it was before it last moved, and how many presses there had been then.
+    left: Option<(u64, Option<Bounds<Pixels>>)>,
+}
+
+impl Drawn {
+    fn press(&mut self, event: &Pressing, cx: &App) {
+        let quick = QuickPresses::of(event, cx);
+        self.late = quick.is_some_and(|(number, again)| {
+            again && self.first != Some(number) && !self.was_beside(event, number, cx)
+        });
+        if !self.late {
+            self.first = quick.map(|(number, _)| number);
+        }
+    }
+
+    fn is_drawn_at(&mut self, place: Bounds<Pixels>, cx: &App) {
+        if self.place != Some(place) {
+            let presses = cx.try_global::<QuickPresses>().map_or(0, |it| it.count);
+            if self.left.is_none_or(|(then, _)| then != presses) {
+                self.left = Some((presses, self.place));
+            }
+            self.place = Some(place);
+        }
+    }
+
+    /// Whether it was at the place of `event` already when the first of these presses, the one with
+    /// this number, was taken by another control, which is there still: two that lie side by side
+    /// were pressed.
+    fn was_beside(&self, event: &Pressing, number: u64, cx: &App) -> bool {
+        let Pressing::Pointer(at) = event else {
+            return false;
+        };
+        let first = cx.try_global::<QuickPresses>();
+        let by = first.and_then(|presses| presses.pointer.as_ref()?.by.as_ref());
+        let place = match self.left {
+            Some((then, before)) if then >= number => before,
+            _ => self.place,
+        };
+        by.is_some_and(|by| by.upgrade().is_some()) && place.is_some_and(|it| it.contains(at))
+    }
 }
 
 type Clicked = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -499,6 +650,10 @@ impl RenderOnce for Button {
             ready,
             came: (is_last || turn == Turn::Stops).then(|| from_now(cx)),
             began: None,
+            first: None,
+            late: false,
+            place: None,
+            left: None,
         });
         drawn.update(cx, |drawn, cx| {
             // One that waited did so for what its press began, when nothing else was pressed since.
@@ -571,6 +726,27 @@ impl RenderOnce for Button {
             )
             .when_some(self.pressed, |el, on| el.aria_toggled(on.into()))
             .when(ringed, |el| el.child(ring(&theme, theme.radius_control)));
+        let (by_pointer, by_key) = (drawn.clone(), drawn.clone());
+        let placed = drawn.clone();
+        control = control.child(
+            canvas(
+                move |place, _, cx| placed.update(cx, |drawn, cx| drawn.is_drawn_at(place, cx)),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+        control = control
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                let event = Pressing::Pointer(event.position);
+                by_pointer.update(cx, |drawn, cx| drawn.press(&event, cx));
+                taken_by(by_pointer.downgrade().into(), cx);
+            })
+            .on_key_down(move |event, _, cx| {
+                if is_press(event) {
+                    by_key.update(cx, |drawn, cx| drawn.press(&Pressing::Key, cx));
+                }
+            });
         if ready {
             let (hover, press) = (paint.hover, paint.press);
             let destroys = self.destroys || self.kind == Kind::Danger;
@@ -597,6 +773,7 @@ impl RenderOnce for Button {
                         }
                     })
                     .on_click(move |event, window, cx| {
+                        let late = drawn.update(cx, |drawn, _| std::mem::take(&mut drawn.late));
                         let settles = Theme::of(cx).dialog_settles;
                         let recent = |since: &Option<Elapsed>| {
                             since.as_ref().is_some_and(|since| since(cx) < settles)
@@ -607,7 +784,7 @@ impl RenderOnce for Button {
                         });
                         let drawn_last = drawn.read(cx);
                         let is_new = recent(&drawn_last.came);
-                        let is_held = is_new || (is_second && recent(&drawn_last.began));
+                        let is_held = late || is_new || (is_second && recent(&drawn_last.began));
                         press_on(&place, cx);
                         if !is_held {
                             let before = begun(cx);
@@ -627,7 +804,7 @@ impl RenderOnce for Button {
             control = control
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| press_on(&place, cx))
                 .on_key_down(move |event, _, cx| {
-                    if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    if is_press(event) {
                         press_on(&by_key, cx);
                     }
                 });

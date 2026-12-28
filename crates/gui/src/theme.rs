@@ -277,6 +277,9 @@ pub struct Theme {
     /// How far the pointer has to go to be somewhere else: the distance within which a system
     /// takes two presses for a double click, which is at most a few points, with a margin.
     pub elsewhere: f32,
+    /// How far apart two quick presses are at most to be two on the same place, less than from the
+    /// middle of the smallest button to the next one.
+    pub same_place: f32,
     pub ring: Pixels,
     pub ring_offset: Pixels,
     pub hairline: Pixels,
@@ -377,6 +380,7 @@ impl Theme {
             dialog_settles: Duration::from_millis(600),
             double_press: Duration::from_millis(1_000),
             elsewhere: 24.0,
+            same_place: 12.0,
             ring: long(focus::WIDTH),
             ring_offset: long(focus::OFFSET),
             hairline: px(stroke::HAIRLINE),

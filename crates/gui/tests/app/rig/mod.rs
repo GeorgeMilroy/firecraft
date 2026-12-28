@@ -815,6 +815,10 @@ impl Rig {
             "Edit the path",
             "Read the log again",
             "Try again",
+            // One of these comes in the place of another.
+            "Dismiss",
+            "Previous",
+            "Back to ",
         ];
         if swaps.iter().any(|begins| name.starts_with(begins)) {
             stage.advance(std::time::Duration::from_millis(600));

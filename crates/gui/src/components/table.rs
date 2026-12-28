@@ -858,7 +858,7 @@ pub struct Table {
     lines: bool,
     /// One row is chosen from them, by the view.
     list: bool,
-    /// The row of a list that was pressed last.
+    /// The row that was pressed last.
     pressed_once: Option<usize>,
     /// Its cells are values of data.
     data: bool,
@@ -2049,13 +2049,11 @@ impl Table {
             });
             return;
         }
+        // The first press can have been of something else, which led to this table.
+        let first = self.pressed_once.replace(row);
+        let twice = event.click_count > 1 && first == Some(row);
         if self.list {
-            // The first press can have led to another list, which is under the pointer by now.
-            let first = self
-                .pressed_once
-                .replace(row)
-                .filter(|_| event.click_count > 1);
-            if first == Some(row) {
+            if twice {
                 cx.emit(Event::Opened {
                     row,
                     column: self.column_id(column),
@@ -2093,7 +2091,7 @@ impl Table {
                 });
                 return;
             }
-            if event.click_count == 2 {
+            if event.click_count == 2 && twice {
                 cx.emit(Event::Opened {
                     row,
                     column: self.column_id(column),

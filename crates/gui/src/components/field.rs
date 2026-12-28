@@ -36,7 +36,7 @@ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 
 use self::code::Code;
 pub(crate) use self::code::LONGEST_ROW;
-use super::button::{Button, Height};
+use super::button::{self, Button, Height};
 use super::dialog;
 use super::form::Label;
 use super::popup;
@@ -1025,6 +1025,7 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        button::taken_by(cx.entity().downgrade().into(), cx);
         self.dragging = true;
         window.focus(&self.focus, cx);
         window.request_virtual_keyboard();

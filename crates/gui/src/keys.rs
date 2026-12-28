@@ -6,12 +6,14 @@ use std::cell::Cell;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, DispatchPhase, ElementId, FocusHandle, Global, IntoElement, KeyBinding,
-    KeyContext, KeyDownEvent, KeyUpEvent, Modifiers, MouseDownEvent, Window, actions, canvas, div,
+    KeyContext, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, Window, actions,
+    canvas, div,
 };
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::keys::{Key, Shortcut};
 
+use crate::components::button::Pressing;
 use crate::components::{button, kept_focus, tooltip};
 
 actions!(firecraft, [FocusNext, FocusPrevious]);
@@ -31,6 +33,7 @@ impl Global for Reached {}
 /// reached where it stays on the only stop there is.
 pub(crate) fn reached(before: Option<&FocusHandle>, window: &Window, cx: &mut App) {
     let now = window.focused(cx).filter(|now| before != Some(now));
+    button::another_key(cx);
     cx.set_global(Reached(now));
 }
 
@@ -276,9 +279,13 @@ impl RenderOnce for Root {
                 canvas(
                     |_, _, _| (),
                     |_, (), window, _| {
-                        window.on_mouse_event(|_: &MouseDownEvent, phase, _, cx| {
+                        window.on_mouse_event(|event: &MouseDownEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
                                 button::begins_anew(true, cx);
+                                if event.button == MouseButton::Left {
+                                    let event = Pressing::Pointer(event.position);
+                                    button::presses(&event, cx);
+                                }
                             }
                         });
                     },
@@ -291,7 +298,13 @@ impl RenderOnce for Root {
                     button::begins_anew(false, cx);
                 }
                 let key = event.keystroke.key.as_str();
-                if !held.update(cx, |held, _| held.press(key, event.is_held)) {
+                let meant = held.update(cx, |held, _| held.press(key, event.is_held));
+                if button::is_press(event) {
+                    button::presses(&Pressing::Key, cx);
+                } else if !event.is_held {
+                    button::another_key(cx);
+                }
+                if !meant {
                     cx.stop_propagation();
                     return;
                 }

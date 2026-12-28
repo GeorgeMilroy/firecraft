@@ -666,6 +666,7 @@ impl Walk {
                 // The notices lie over the button.
                 while has(&mut self.stage, "Button", "Dismiss") {
                     let dismiss = last(&mut self.stage, "Button", "Dismiss");
+                    Rig::comes(&mut self.stage, "Dismiss");
                     self.stage.click(&dismiss);
                     self.rig.settle(&mut self.stage);
                 }

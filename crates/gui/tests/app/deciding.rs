@@ -435,6 +435,8 @@ fn several_that_are_made_again_over_those_of_others_are_not_called_an_undo() {
         sets(&rig, &format!("users/{id}"), "by", "others");
     }
     let redo = last(&mut stage, "Button", "Redo");
+    // It came where "Undo" was pressed.
+    stage.advance(std::time::Duration::from_millis(600));
     stage.click(&redo);
     rig.settle(&mut stage);
     let shown = read_out(&mut stage);

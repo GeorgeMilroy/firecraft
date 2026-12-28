@@ -200,6 +200,8 @@ fn a_list_grows_and_shrinks_with_the_keyboard_alone() {
     stage.click_on("Button", "Remove 1");
     assert_eq!(value(&mut stage).unwrap(), r#"["paid"]"#);
     assert_eq!(stage.tree().focused().unwrap().role, "TextInput");
+    // The next one comes where the first was pressed.
+    stage.advance(std::time::Duration::from_millis(600));
     stage.click_on("Button", "Remove 1");
     assert_eq!(value(&mut stage).unwrap(), "[]");
     assert_eq!(stage.tree().focused().unwrap().name, "Add a value");

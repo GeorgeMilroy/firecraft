@@ -9,9 +9,11 @@ use firecraft_testkit::gui::{Node, Stage};
 use gpui::{Modifiers, MouseButton};
 use serde_json::json;
 
+use crate::changing::act;
+use crate::editing::held;
 use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, select, stocked};
 use crate::pictures::{first, furnished};
-use crate::querying::{building, queries};
+use crate::querying::{building, last, queries};
 use crate::rig::network::Answer;
 use crate::rig::{Rig, window};
 use crate::say::{has, says};
@@ -823,4 +825,62 @@ fn a_dialog_that_goes_on_after_a_question_waits_again() {
     assert!(has(&mut stage, "Dialog", "Create a document in users"));
     rig.press(&mut stage, "enter");
     assert_eq!(rig.network.commits(), 1);
+}
+
+/// Presses Enter, or clicks at `at` as the click number `count` of a double click.
+fn presses_at(rig: &Rig, stage: &mut Stage<AppView>, at: (f32, f32), by_key: bool, count: usize) {
+    if by_key {
+        stage.press("enter");
+    } else {
+        stage.push(at, MouseButton::Left, Modifiers::none(), count);
+        stage.release(at, MouseButton::Left, Modifiers::none());
+    }
+    rig.settle(stage);
+}
+
+/// Goes on with Tab to the control whose name begins with `name`.
+fn tab_to(stage: &mut Stage<AppView>, name: &str) {
+    let there = (0..300).any(|_| {
+        stage.press("tab");
+        focused(stage).starts_with(name)
+    });
+    assert!(there, "Tab does not reach {name}");
+}
+
+/// "Redo" comes where "Undo" was, in another notice. It is not meant by the second press.
+#[test]
+fn two_quick_presses_on_undo_do_not_ask_to_redo() {
+    covers!(UI: "UX-121");
+    for by_key in [false, true] {
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "users");
+        act(&rig, &mut stage, "berto", "Delete the document…");
+        rig.click(&mut stage, "Button", "Delete the document");
+        assert!(held(&rig, "users/berto").is_none());
+        stage.advance(Duration::from_millis(600));
+        let undo = last(&mut stage, "Button", "Undo");
+        if by_key {
+            tab_to(&mut stage, "Undo");
+        }
+        presses_at(&rig, &mut stage, undo.middle(), by_key, 1);
+        assert!(held(&rig, "users/berto").is_some(), "by key: {by_key}");
+        let redo = last(&mut stage, "Button", "Redo");
+        let [left, top, right, bottom] = redo.bounds.unwrap();
+        let (x, y) = undo.middle();
+        assert!((left..right).contains(&x) && (top..bottom).contains(&y));
+        rig.network.forget_sent();
+        for wait in [0, 599] {
+            stage.advance(Duration::from_millis(wait));
+            presses_at(&rig, &mut stage, undo.middle(), by_key, 2);
+            assert_eq!(rig.network.sent(), Vec::<String>::new(), "by key: {by_key}");
+            assert!(!says(&mut stage, "again?"), "by key: {by_key}, {wait}");
+        }
+        stage.advance(Duration::from_millis(600));
+        if by_key {
+            tab_to(&mut stage, "Redo");
+        }
+        presses_at(&rig, &mut stage, undo.middle(), by_key, 1);
+        assert!(says(&mut stage, "Make the change of 1 document again?"));
+    }
 }

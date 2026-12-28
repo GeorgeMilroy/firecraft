@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use firecraft_gui::components::Use;
 use firecraft_gui::components::button::{self, Button, Kind};
+use firecraft_gui::components::field::{Breaks, TextField};
 use firecraft_gui::icons::Icon;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
-use gpui::div;
 use gpui::prelude::*;
+use gpui::{div, px};
 
 use crate::{Log, Scene, scene};
 
@@ -355,4 +356,144 @@ fn a_press_that_began_a_read_is_not_followed_by_a_second() {
         stage.click(&at);
         assert_eq!(log.take(), ["read"]);
     }
+}
+
+/// A button that came where another was pressed takes no press of the same double press, whatever
+/// it does. One that the user went to takes it, and so does one that was beside the other.
+#[test]
+fn a_button_under_a_double_press_on_another_takes_no_second_press() {
+    covers!(UI: "UX-121");
+    for by_key in [true, false] {
+        for between in ["nothing", "elsewhere"] {
+            let log = Log::default();
+            let redo = Rc::new(Cell::new(false));
+            let (state, told) = (redo.clone(), log.clone());
+            let handle = Rc::new(std::cell::OnceCell::new());
+            let mut stage = scene(Setup::new(400.0, 200.0), move |_, cx| {
+                let focus = handle.get_or_init(|| cx.focus_handle()).clone();
+                let (state, told) = (state.clone(), told.clone());
+                let (id, name) = if state.get() {
+                    ("redo", "Redo")
+                } else {
+                    ("undo", "Undo")
+                };
+                let button = Button::new(id, name).focus(focus);
+                let button = button.on_click(move |_, window, _| {
+                    told.add(name);
+                    state.set(true);
+                    window.refresh();
+                });
+                let beside = Button::new("beside", "Beside").on_click(|_, _, _| {});
+                let both = div().size_full().flex().gap_2();
+                both.child(button).child(beside).into_any_element()
+            });
+            let undo = stage.node("Button", "Undo");
+            let beside = stage.node("Button", "Beside");
+            stage.press("tab");
+            let press = |stage: &mut Stage<_>| {
+                if by_key {
+                    stage.press("enter");
+                } else {
+                    stage.click(&undo);
+                }
+            };
+            press(&mut stage);
+            assert_eq!(log.take(), ["Undo"]);
+            match (between, by_key) {
+                ("elsewhere", true) => stage.press("tab shift-tab"),
+                ("elsewhere", false) => stage.click(&beside),
+                _ => {}
+            }
+            press(&mut stage);
+            let case = format!("by key: {by_key}, {between}");
+            if between == "elsewhere" {
+                assert_eq!(log.take(), ["Redo"], "{case}");
+                continue;
+            }
+            stage.advance(Duration::from_millis(599));
+            press(&mut stage);
+            assert!(log.take().is_empty(), "{case}");
+            stage.advance(Duration::from_millis(1));
+            press(&mut stage);
+            assert_eq!(log.take(), ["Redo"], "{case}");
+        }
+    }
+    // Two that were there from the beginning take a press each.
+    let log = Log::default();
+    let mut stage = bar(&log);
+    stage.click_on("Button", "Save");
+    stage.click_on("Button", "Settings");
+    stage.click_on("Button", "Save");
+    assert_eq!(log.take(), ["save", "settings", "save"]);
+}
+
+/// Two buttons side by side that are clicked quickly close to the edge
+/// between them take a press each. One that comes there or moves there by the first press does not.
+#[test]
+fn two_that_lie_side_by_side_take_a_quick_press_each() {
+    covers!(UI: "UX-121");
+    for way in ["stays", "goes", "moves", "comes"] {
+        let log = Log::default();
+        let pressed = Rc::new(Cell::new(false));
+        let (state, told) = (pressed.clone(), log.clone());
+        let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+            let (state, told) = (state.clone(), told.clone());
+            let is_pressed = state.get();
+            let first = told.clone();
+            let one = Button::new("one", "One").on_click(move |_, window, _| {
+                first.add("one");
+                state.set(true);
+                window.refresh();
+            });
+            let two = || {
+                let told = told.clone();
+                Button::new("two", "Two").on_click(move |_, _, _| told.add("two"))
+            };
+            // What was pressed first goes, and leaves its room.
+            let one = (!is_pressed || way != "goes").then_some(one);
+            let left = div().w(px(80.0)).flex().justify_end().children(one);
+            let gap = if is_pressed || way != "moves" {
+                0.0
+            } else {
+                60.0
+            };
+            let two = (is_pressed || way != "comes").then(two);
+            let row = div().size_full().flex().child(left);
+            row.child(div().pl(px(gap)).children(two))
+                .into_any_element()
+        });
+        let [_, top, edge, _] = stage.node("Button", "One").bounds.unwrap();
+        stage.click_at((edge - 3.0, top + 10.0));
+        stage.click_at((edge + 3.0, top + 10.0));
+        let expected: &[&str] = if way == "stays" {
+            &["one", "two"]
+        } else {
+            &["one"]
+        };
+        assert_eq!(log.take(), expected, "{way}");
+    }
+}
+
+/// So does a button beside a field, such as the one that empties it.
+#[test]
+fn a_button_beside_a_field_takes_a_quick_press_after_one_in_the_field() {
+    covers!(UI: "UX-121");
+    let log = Log::default();
+    let told = log.clone();
+    let mut stage = scene(Setup::new(400.0, 200.0), move |window, cx| {
+        let field = window.use_keyed_state("field", cx, |window, cx| {
+            TextField::new("Name", Breaks::of_name(), window, cx).label_hidden()
+        });
+        let told = told.clone();
+        let button = Button::new("empty", "Empty").on_click(move |_, _, _| told.add("empty"));
+        let row = div().size_full().flex();
+        row.child(div().w(px(120.0)).child(field))
+            .child(button)
+            .into_any_element()
+    });
+    let [left, top, _, _] = stage.node("Button", "Empty").bounds.unwrap();
+    stage.click_at((left - 5.0, top + 10.0));
+    assert_eq!(stage.tree().focused().unwrap().name, "Name");
+    stage.click_at((left + 3.0, top + 10.0));
+    assert_eq!(log.take(), ["empty"]);
 }

@@ -527,6 +527,15 @@ opt-level = 3
 [profile.dev.package.swash]
 opt-level = 3
 
+# The toolkit itself, which lays out and paints the windows of that interface. Measured on
+# 2026-12-28 on the machine of the gate, two runs each of the whole row `tests` (5528 tests):
+# 4332 and 4425 processor seconds without this entry, 2758 and 2795 with it. All 1554 pictures of
+# both interfaces are the same to the byte. A build of the tests from nothing takes 1645
+# processor seconds instead of 1351, and the target folder stays at 7.8 GB. The crates below it
+# (taffy and others) gained nothing measurable on top.
+[profile.dev.package.gpui]
+opt-level = 3
+
 # The property tests (ARC-004) spend most of their time generating cases. Optimizing the
 # generator crates, which the code under test never calls, keeps the set within seconds.
 [profile.dev.package.proptest]

@@ -71,6 +71,8 @@ struct Before {
 pub struct Documents {
     /// The time that queries are read at, where it is not that of the others.
     pub queried_at: Option<String>,
+    /// Documents are answered without the time that they were changed at.
+    pub undated: bool,
     /// The fields of each document, by its database and its path.
     held: BTreeMap<(String, String), Value>,
     /// The names that some documents are answered with in place of their own; none for no name.
@@ -592,6 +594,9 @@ impl Place<'_> {
         let (created, changed) = self.held.time(&key);
         let mut written = json!({"name": format!("{}/documents/{path}", self.name),
             "fields": fields, "createTime": created, "updateTime": changed});
+        if let Some(members) = written.as_object_mut().filter(|_| self.held.undated) {
+            members.remove("updateTime");
+        }
         if let (Some(other), Some(members)) = (self.held.named.get(&key), written.as_object_mut()) {
             members.remove("name");
             if let Some(other) = other {

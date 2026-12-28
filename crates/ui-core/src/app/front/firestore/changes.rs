@@ -74,6 +74,7 @@ pub(super) fn is_late(known: Known, now: Option<&Version>, gone: Option<Timestam
 
 /// When documents that are not shown were found not to be there: a version from before that, which
 /// is told late, brings none of them.
+#[derive(Clone)]
 pub(super) struct Missed<K>(HashMap<K, Timestamp>);
 
 impl<K> Default for Missed<K> {

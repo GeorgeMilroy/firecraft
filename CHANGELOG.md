@@ -1129,6 +1129,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - A document that is being refreshed no longer says that it is missing when an older answer about it
   arrives meanwhile. The refresh goes on to its end.
 - A document tab shows what a refresh finds also when the clock of the emulator was set back.
+- A document that was written while the navigator lists its collection is in the list that comes, and
+  one that was found gone does not come back with a list from before that.
 
 ### Security
 

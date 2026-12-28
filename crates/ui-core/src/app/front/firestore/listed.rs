@@ -2,6 +2,8 @@
 //! a time (FS-005, FS-006): what the navigator, the tab of a database and the subcollections of
 //! a document show. Only paths are kept.
 
+use std::collections::HashMap;
+
 use firecraft_engine::commands::firestore::{
     CollectionsOutput, CollectionsParams, DocumentsListOutput, DocumentsListParams,
     ListCollections, ListDocuments, ListedEntry,
@@ -17,6 +19,7 @@ use super::spot::{Spot, SpotKind};
 use super::versions::Version;
 use super::words::Sought;
 use crate::app::workspace::model::TabId;
+use crate::tokens::data::REMEMBERED_CHANGES;
 use crate::wire;
 
 /// One thing a listing named.
@@ -60,6 +63,9 @@ pub struct Listed {
     read: bool,
     /// A listing from a new first page, until as many pages are there as are shown.
     coming: Option<Pages>,
+    /// What was told of documents since the listing was asked for that is on its way, which can be
+    /// from before that.
+    heard: HashMap<Spot, Known>,
     running: Option<Reading>,
     /// The tab that asked last; none for the navigator, whose requests are no tab's (PRD-050).
     pub(super) asked_by: Option<TabId>,
@@ -80,6 +86,7 @@ impl Listed {
             shown: Pages::default(),
             read: false,
             coming: None,
+            heard: HashMap::new(),
             running: None,
             asked_by: None,
             halted: None,
@@ -103,7 +110,11 @@ impl Listed {
     /// have come (FS-012).
     pub(super) fn refresh(&mut self, engine: &Reader) {
         self.wants_more = false;
-        self.coming = Some(Pages::default());
+        self.heard.clear();
+        self.coming = Some(Pages {
+            missed: self.shown.missed.clone(),
+            ..Pages::default()
+        });
         self.send(engine);
     }
 
@@ -111,6 +122,7 @@ impl Listed {
     pub(super) fn more(&mut self, engine: &Reader) {
         if self.running.is_none() && self.shown.next.is_some() {
             self.wants_more = true;
+            self.heard.clear();
             self.coming = None;
             self.send(engine);
         }
@@ -240,13 +252,6 @@ impl Listed {
         };
         let wanted = self.shown.count;
         let reading = self.reading_mut();
-        // The page can be from before a document of it was missed.
-        let missed = &reading.missed;
-        let is_there = |entry: &Entry| {
-            let gone = missed.known(&entry.spot).gone;
-            entry.written.is_none() || entry.written > gone
-        };
-        let entries = entries.into_iter().filter(is_there);
         reading.entries.extend(entries);
         reading.next = next;
         reading.unread = reading.unread.saturating_add(unread);
@@ -261,8 +266,28 @@ impl Listed {
                 self.not_refreshed = None;
             }
             self.read = true;
+            self.catch_up();
         }
         true
+    }
+
+    /// The listing that has come can be from before what was told while it was on its way.
+    fn catch_up(&mut self) {
+        let heard = std::mem::take(&mut self.heard);
+        let missed = &self.shown.missed;
+        self.shown.entries.retain(|entry| {
+            if entry.written.is_some() {
+                return entry.written > missed.known(&entry.spot).gone;
+            }
+            // Without its time, only what was told since it was asked for says that it is gone.
+            let told = heard.get(&entry.spot).copied().unwrap_or_default();
+            entry.missing || told.gone.is_none() || told.written > told.gone
+        });
+        for (spot, known) in heard {
+            if known.written > known.gone {
+                self.stands(&spot, known.written);
+            }
+        }
     }
 
     /// The document at `spot` is `now`, or was not there at `gone`: nothing is listed again for it.
@@ -284,7 +309,15 @@ impl Listed {
         // It is one of these, or in one of these collections.
         let trail = spot.trail();
         let mut above = trail.iter().rev().skip(1);
-        if !there && (above.next() == Some(&self.parent) || above.next() == Some(&self.parent)) {
+        let is_here = above.next() == Some(&self.parent) || above.next() == Some(&self.parent);
+        let written = now.map(|now| now.updated);
+        let on_its_way = self.coming.is_some() || self.running.is_some();
+        let room = self.heard.len() < REMEMBERED_CHANGES || self.heard.contains_key(spot);
+        if is_here && on_its_way && room {
+            let told = self.heard.entry(spot.clone()).or_default();
+            *told = told.and(Known { written, gone });
+        }
+        if is_here && !there {
             for pages in [Some(&mut self.shown), self.coming.as_mut()]
                 .into_iter()
                 .flatten()
@@ -295,35 +328,32 @@ impl Listed {
         if !self.read {
             return;
         }
+        if there {
+            self.stands(spot, written);
+        } else if let Some(at) = at {
+            self.shown.entries.remove(at);
+        }
+    }
+
+    /// There is a document at `spot`, of which this version is known. A collection is there as soon
+    /// as it holds one; whether it is gone with its last is not known.
+    fn stands(&mut self, spot: &Spot, written: Option<Timestamp>) {
+        let trail = spot.trail();
+        let mut above = trail.iter().rev().skip(1);
         if self.parent.kind() != SpotKind::Collection {
-            // A collection is there as soon as it holds a document. Whether it is gone with one is
-            // not known.
-            let trail = spot.trail();
-            let mut above = trail.iter().rev().skip(1);
             if let (Some(holds), Some(parent)) = (above.next(), above.next())
-                && there
                 && *parent == self.parent
             {
                 self.show(holds, None);
             }
             return;
         }
-        let entries = &mut self.shown.entries;
-        let written = now.map(|now| now.updated);
-        match (at, there) {
-            (Some(at), true) => {
-                if let Some(entry) = entries.get_mut(at) {
-                    entry.missing = false;
-                    entry.written = written;
-                }
-            }
-            (Some(at), false) => {
-                entries.remove(at);
-            }
-            (None, true) if spot.trail().iter().rev().nth(1) == Some(&self.parent) => {
-                self.show(spot, written);
-            }
-            _ => {}
+        let mut entries = self.shown.entries.iter_mut();
+        if let Some(entry) = entries.find(|entry| entry.spot == *spot) {
+            entry.missing = false;
+            entry.written = entry.written.max(written);
+        } else if above.next() == Some(&self.parent) {
+            self.show(spot, written);
         }
     }
 

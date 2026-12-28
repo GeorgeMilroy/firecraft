@@ -8,6 +8,7 @@ mod what_is_below_a_document {
 
     use super::super::super::collection::{Collection, DataView, Expansion, TreeDeed};
     use super::super::super::many::Among;
+    use super::super::super::spot::Spot;
     use super::super::super::versions::Version;
     use super::super::super::writing::{Answer, Landed, New, Now, WriteDeed};
     use super::super::super::{Asker, Reading};
@@ -1065,6 +1066,85 @@ mod what_is_below_a_document {
         assert_eq!(ids(&rig), ["ada", "bo"]);
         rig.lands("(default)", "users/az", Now::Is(version(6, LATER)));
         assert_eq!(ids(&rig), ["ada", "az", "bo"]);
+    }
+
+    /// What was told while the navigator lists documents holds over a list that is from before it.
+    #[test]
+    fn that_was_written_while_it_is_listed_is_in_the_list_that_comes() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, _) = ada(1);
+        let users = rig.root().at("users");
+        let there = |rig: &Rig, place: &Spot, id: &str| {
+            let listed = rig.front.firestore.listed(place).unwrap();
+            listed.entries().iter().any(|entry| entry.spot.id() == id)
+        };
+        for asked in ["for the first time", "again"] {
+            rig.ask(Reading::List(users.clone(), None));
+            rig.spawner.run_until_stalled();
+            rig.lands("(default)", "users/new", Now::Is(version(5, LATER)));
+            rig.lands("(default)", "users/went", Now::Is(version(5, THEN)));
+            rig.lands("(default)", "users/went", Now::Gone(Some(time(LATER))));
+            rig.lands(
+                "(default)",
+                "users/ada/deeper/x",
+                Now::Is(version(5, LATER)),
+            );
+            rig.settle();
+            assert!(there(&rig, &users, "new"), "{asked}");
+            assert!(!there(&rig, &users, "went"), "{asked}");
+            assert!(!there(&rig, &users, "x"), "{asked}");
+        }
+        // One that was told before the list was asked for says nothing against it.
+        rig.read(Reading::List(users.clone(), None));
+        assert!(!there(&rig, &users, "new"));
+        // A collection comes with its first document.
+        let root = rig.root();
+        rig.read(Reading::List(root.clone(), None));
+        rig.ask(Reading::List(root.clone(), None));
+        rig.spawner.run_until_stalled();
+        rig.lands("(default)", "fresh/one", Now::Is(version(5, LATER)));
+        rig.settle();
+        assert!(there(&rig, &root, "fresh"));
+    }
+
+    #[test]
+    fn that_was_missed_before_a_refresh_does_not_come_with_an_older_list() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, _) = ada(1);
+        let users = rig.root().at("users");
+        let there = |rig: &Rig, id: &str| {
+            let listed = rig.front.firestore.listed(&rig.root().at("users")).unwrap();
+            listed.entries().iter().any(|entry| entry.spot.id() == id)
+        };
+        rig.read(Reading::List(users.clone(), None));
+        assert!(there(&rig, "bo"));
+        rig.lands("(default)", "users/bo", Now::Gone(Some(time(THEN))));
+        for _ in 0..2 {
+            rig.read(Reading::List(users.clone(), None));
+            assert!(!there(&rig, "bo"), "the version was written before that");
+        }
+    }
+
+    #[test]
+    fn that_is_listed_without_its_time_goes_when_it_is_missed_meanwhile() {
+        covers!("FS-205");
+        let (mut rig, _) = ada(1);
+        rig.network.documents.lock().unwrap().undated = true;
+        let users = rig.root().at("users");
+        let there = |rig: &Rig, id: &str| {
+            let listed = rig.front.firestore.listed(&rig.root().at("users")).unwrap();
+            listed.entries().iter().any(|entry| entry.spot.id() == id)
+        };
+        for asked in ["for the first time", "again"] {
+            rig.ask(Reading::List(users.clone(), None));
+            rig.spawner.run_until_stalled();
+            rig.lands("(default)", "users/bo", Now::Gone(Some(time(THEN))));
+            rig.settle();
+            assert!(there(&rig, "ada") && !there(&rig, "bo"), "{asked}");
+        }
+        // A list that is asked for after that knows better.
+        rig.read(Reading::List(users, None));
+        assert!(there(&rig, "bo"));
     }
 
     #[test]

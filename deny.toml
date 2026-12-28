@@ -15,7 +15,21 @@ targets = [
 all-features = true
 
 [advisories]
-# Every advisory fails the check unless it is listed here with the reason it does not apply.
+# An advisory of a vulnerability fails the check for every crate of the graph above, and so does a
+# notice that a crate is unsound, unless it is listed in `ignore` with the reason it does not
+# apply.
+#
+# A notice that a crate is unmaintained fails the check only for a crate that one of the
+# workspace's own names as a dependency. That is cargo-deny's default (`unmaintained =
+# "workspace"`). With `"all"` the check would fail today (2026-12-28) for these four, which other
+# crates bring along:
+# - `ttf-parser` 0.25.1 (RUSTSEC-2026-0192), a reader of font files, by `gpui`, `fontdb` and
+#   `gpui_renderer_wgpu`. It is in the program `firecraft-gpui` and in the tests of that interface.
+#   No release build has it while both interfaces exist (ADR-0019), nor do the CLI and the web app.
+# - `zvariant` 5.15.1 (RUSTSEC-2026-0370), `zbus_names` 4.3.5 (RUSTSEC-2026-0371) and
+#   `zvariant_derive` 5.15.1 (RUSTSEC-2026-0372), by the `zbus` of the entry below. They are in no
+#   program and no build for any target above, for the reason given there.
+unsound = "all"
 ignore = [
   # `zbus` 5.19.0, a D-Bus client: a message with an unknown header field cuts a program off from
   # the bus. It is corrected from 6.9.0. The crate is in the lock file, and in no build for any of

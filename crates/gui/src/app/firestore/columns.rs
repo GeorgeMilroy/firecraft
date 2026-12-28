@@ -24,6 +24,7 @@ use gpui::{
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::{caption, id_of, say};
+use super::panes::Way;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::field::{self, Breaks, TextField};
 use crate::components::popup::{self, Opener, list_height, panel, walk};
@@ -179,7 +180,7 @@ impl AppView {
             offers.extend(maps);
         }
         offers.push(Offer::Line);
-        offers.push(Self::chooser_offer(false));
+        offers.push(self.chooser_offer(tab, false));
         offers
     }
 
@@ -236,10 +237,20 @@ impl AppView {
 
     // ----- the chooser --------------------------------------------------------------------------
 
+    /// The collection of the panel in use, whose columns are chosen, where it is not the one of
+    /// `tab`.
+    fn columns_of(&self, tab: TabId) -> Option<String> {
+        self.arranged_in(tab)?;
+        self.collection_in_use(tab)?.1
+    }
+
     /// Without a column there is nothing to choose: `unread` when no document was read.
-    pub(super) fn chooser_offer(unread: bool) -> Offer {
+    pub(super) fn chooser_offer(&self, tab: TabId, unread: bool) -> Offer {
         Deed::does(
-            tr!("Columns…"),
+            match self.columns_of(tab) {
+                Some(name) => tr!("Columns of {collection}…", collection = name),
+                None => tr!("Columns…"),
+            },
             Some(Icon::Columns2),
             |this, window, cx| {
                 this.open_chooser(window, cx);
@@ -249,11 +260,39 @@ impl AppView {
         .into()
     }
 
-    pub(super) fn columns_button(&self, laid: Laid<'_>, cx: &mut Context<Self>) -> AnyElement {
-        let button = Button::new("columns", tr!("Columns"))
+    /// What the chooser is called, which is of the panel in use.
+    fn chooser_name(&self, tab: TabId) -> String {
+        match self.columns_of(tab) {
+            Some(name) => tr!("Columns of {collection}", collection = name),
+            None => tr!("Columns"),
+        }
+    }
+
+    /// Opens the chooser for the columns `laid`: none where the panel in use shows no table.
+    pub(super) fn columns_button(
+        &self,
+        tab: TabId,
+        laid: Option<Laid<'_>>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let button = Button::new("columns", self.chooser_name(tab))
+            .shown(tr!("Columns"))
             .icon(Icon::Columns2)
             .height(Height::Compact)
             .expanded(self.chooser.is_some());
+        let Some(laid) = laid else {
+            let listed = match self.current_way(tab) {
+                Some(Way::Panel(level)) => self.listed_in(tab, level),
+                _ => None,
+            };
+            return button
+                .disabled(if listed.is_some() {
+                    tr!("View the panel as a table to choose its columns.")
+                } else {
+                    tr!("Only a panel of documents has columns.")
+                })
+                .into_any_element();
+        };
         if laid.columns().is_empty() {
             return button
                 .disabled(tr!("No document is loaded."))
@@ -527,7 +566,7 @@ impl AppView {
         let open = self.chooser.as_ref()?;
         let laid = self.front.firestore.laid_in_use(open.tab)?;
         let c = theme.colors;
-        let title = tr!("Columns");
+        let title = self.chooser_name(open.tab);
         let sought = open.search.as_ref().map(|it| it.read(cx).value().trim());
         let sought = sought.unwrap_or_default().to_lowercase();
         let all = laid.all_columns();

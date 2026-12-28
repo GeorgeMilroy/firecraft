@@ -219,12 +219,21 @@ impl AppView {
         if collection.looks.view == DataView::Tree {
             controls.push(self.across_button(tab, cx));
         }
-        if collection.looks.view != DataView::Table {
-            return controls;
-        }
+        let laid = match collection.looks.view {
+            DataView::Table => Some(collection.laid()),
+            // It stays where it is while another panel is used, and says what that one lacks.
+            DataView::Panels => {
+                let of = self.arranged_in(tab);
+                of.and_then(|_| self.front.firestore.laid_in_use(tab))
+            }
+            DataView::Tree | DataView::Json => return controls,
+        };
         // Where there is less room, the menu beside the path offers it alone.
         if is_roomy(self.class_in(tab)) {
-            controls.push(self.columns_button(collection.laid(), cx));
+            controls.push(self.columns_button(tab, laid, cx));
+        }
+        if collection.looks.view == DataView::Panels {
+            return controls;
         }
         controls.push(if compact {
             let as_table = collection.looks.as_table;
@@ -745,7 +754,7 @@ impl AppView {
                 );
             }
             if self.arranged_in(tab).is_some() {
-                offers.push(Self::chooser_offer(false));
+                offers.push(self.chooser_offer(tab, false));
             }
             offers.extend(self.preview_offer(tab));
             offers.push(self.views_offer(tab));

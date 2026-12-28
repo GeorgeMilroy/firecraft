@@ -736,7 +736,7 @@ impl AppView {
     /// order here.
     fn result_header_offers(&self, tab: TabId, column: &str, cx: &gpui::App) -> Vec<Offer> {
         let Some(key) = self.column_key(tab, column) else {
-            let mut offers = vec![Self::chooser_offer(false)];
+            let mut offers = vec![self.chooser_offer(tab, false)];
             offers.extend(self.copy_result_column_offer(tab, column, cx));
             return offers;
         };
@@ -1186,7 +1186,7 @@ impl AppView {
         let mut offers: Vec<Offer> = find.into_iter().collect();
         offers.extend(self.result_totals_offers(tab));
         offers.extend([
-            Self::chooser_offer(laid.is_none_or(|laid| laid.columns().is_empty())),
+            self.chooser_offer(tab, laid.is_none_or(|laid| laid.columns().is_empty())),
             self.views_offer(tab),
             Offer::Line,
             Self::page_size_offer(tab).into(),
@@ -1309,7 +1309,7 @@ impl AppView {
         });
         // Where there is less room, the menu beside it offers it alone.
         let columns = loaded && is_roomy(self.class_in(tab));
-        let columns = columns.then(|| self.columns_button(several.laid(), cx));
+        let columns = columns.then(|| self.columns_button(tab, Some(several.laid()), cx));
         let actions = self.menu_button(
             "tab-actions",
             tr!("Actions for the result"),

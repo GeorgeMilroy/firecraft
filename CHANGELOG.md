@@ -831,6 +831,7 @@ All notable changes to FireCraft are recorded here. The format follows
     collection. The dialog of a paste names the collection it writes to, and nothing is pasted when
     the panel shows something else by then. A panel that is shown in another way says where a paste
     is taken, and so do the tree and JSON of a collection and the tab of a document.
+  - **Columns** above the panels chooses the columns of the table in use and names its collection.
 
 ### Changed
 

@@ -456,7 +456,7 @@ fn the_column_chooser_goes_with_the_panel_it_is_of() {
     let mut stage = orders(&rig, wide());
     view_as(&rig, &mut stage, 0, "Table");
     // An assistive technology puts the focus into the first panel while it is open.
-    of_header(&rig, &mut stage, "total", "Columns…");
+    of_header(&rig, &mut stage, "total", "Columns of orders…");
     assert!(has(&mut stage, "CheckBox", "total"));
     // Forward and around, which does not come through the panel between the two.
     for _ in 0..200 {
@@ -472,7 +472,7 @@ fn the_column_chooser_goes_with_the_panel_it_is_of() {
     // While it is open, a refresh finds the document gone that the panel is below.
     rig.network.gate.hold();
     rig.click(&mut stage, "Button", "Refresh");
-    of_header(&rig, &mut stage, "total", "Columns…");
+    of_header(&rig, &mut stage, "total", "Columns of orders…");
     assert!(has(&mut stage, "CheckBox", "total"));
     rig.network
         .firestore(|firestore| firestore.remove(DEFAULT, "users/ada"));
@@ -481,6 +481,87 @@ fn the_column_chooser_goes_with_the_panel_it_is_of() {
     assert!(!has(&mut stage, "CheckBox", "total"));
     // Nor does it show the columns of the panel that is in use now.
     assert!(!has(&mut stage, "CheckBox", "active"));
+}
+
+/// Whether there is a button or an entry for columns, whatever they are of.
+fn of_columns(stage: &mut Stage<AppView>, role: &str) -> bool {
+    let tree = stage.tree();
+    tree.all(role).any(|it| it.name.starts_with("Columns"))
+}
+
+#[test]
+fn the_columns_button_is_of_the_table_in_use_and_names_its_collection() {
+    covers!(UI: "UX-101", "UX-214", "UX-120");
+    let rig = deep();
+    let mut stage = orders(&rig, wide());
+    assert_eq!(headers(&mut stage), ["ID", "total"]);
+    let name = "Columns of orders";
+    rig.click(&mut stage, "Button", name);
+    assert!(has(&mut stage, "Dialog", name));
+    rig.click(&mut stage, "CheckBox", "total");
+    assert_eq!(headers(&mut stage), ["ID"]);
+    rig.press(&mut stage, "escape");
+    assert!(!has(&mut stage, "Dialog", name));
+    let focused = stage.tree().focused().map(|node| node.name.clone());
+    assert_eq!(focused.as_deref(), Some(name), "the focus is back");
+    // It is the tab's own collection in the first panel, as in the other views.
+    view_as(&rig, &mut stage, 0, "Table");
+    select(&rig, &mut stage, "berto", Modifiers::none());
+    assert!(!has(&mut stage, "Button", name));
+    rig.click(&mut stage, "Button", "Columns");
+    assert!(has(&mut stage, "Dialog", "Columns"));
+    assert!(has(&mut stage, "CheckBox", "active"));
+    assert!(!has(&mut stage, "CheckBox", "total"));
+    // Another panel is used while it is open: it is not of that one.
+    stage.change(|view, window, cx| view.use_in_panels(2, window, cx));
+    rig.settle(&mut stage);
+    assert!(!has(&mut stage, "CheckBox", "active"));
+    assert!(!has(&mut stage, "CheckBox", "total"));
+    assert!(has(&mut stage, "Button", name));
+    assert_eq!(sent(&rig), 0);
+}
+
+#[test]
+fn the_columns_button_says_why_a_panel_has_none() {
+    covers!(UI: "UX-101", "UX-214", "UX-160");
+    let rig = deep();
+    let mut stage = orders(&rig, wide());
+    let why = |stage: &mut Stage<AppView>, reason: &str| {
+        let button = stage.node("Button", "Columns");
+        assert!(button.disabled);
+        assert!(button.description.contains(reason), "{button:?}");
+    };
+    let place = stage.node("Button", "Columns of orders").middle().0;
+    for view in ["List", "Tree", "JSON"] {
+        view_as(&rig, &mut stage, 2, view);
+        why(
+            &mut stage,
+            "View the panel as a table to choose its columns.",
+        );
+    }
+    choose(&rig, &mut stage, "berto");
+    rig.press(&mut stage, "right");
+    assert_eq!(in_use(&mut stage), "berto");
+    why(&mut stage, "Only a panel of documents has columns.");
+    let now = stage.node("Button", "Columns").middle().0;
+    assert!((now - place).abs() < 0.5, "it stays where it was");
+    // The panels that follow are of another place, and nothing is chosen in the menu either.
+    rig.click(&mut stage, "Button", "Actions for users");
+    assert!(!of_columns(&mut stage, "MenuItem"));
+}
+
+#[test]
+fn a_narrow_window_offers_the_columns_of_the_panel_in_the_menu() {
+    covers!(UI: "UX-101", "UX-028", "UX-046");
+    let rig = deep();
+    let mut stage = orders(&rig, wide());
+    rig.adapt(&mut stage, window(360.0, 900.0));
+    assert!(!of_columns(&mut stage, "Button"));
+    rig.click(&mut stage, "Button", "Actions for users");
+    rig.click(&mut stage, "MenuItem", "Columns of orders…");
+    assert!(has(&mut stage, "Dialog", "Columns of orders"));
+    assert!(has(&mut stage, "CheckBox", "total"));
+    drawn(&rig, &mut stage, "panels-columns");
 }
 
 #[test]

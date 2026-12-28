@@ -1075,6 +1075,8 @@ All notable changes to FireCraft are recorded here. The format follows
   is edited, a warning about the size says so when it is of the text before what was typed last.
 - While a large JSON text is edited, the numbers of added, changed and removed values also say so when
   they are of the text before what was typed last.
+- Turning the wheel far beyond the end of the fields, of a document's details or of a long list no
+  longer leaves the area empty until something else is drawn.
 - A text of several lines stays where it is scrolled to, wherever the caret stands, at every scale of
   the screen and when the window gets another size. It went back to the caret at once. Any key that
   moves the caret or changes the text brings the caret back into view. A caret that is in view stays

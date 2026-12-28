@@ -61,6 +61,31 @@ fn reads(stage: &mut Stage<Held>) -> u64 {
     touched().saturating_sub(before)
 }
 
+/// A turn of the wheel that goes far beyond an end shows what is there with its own frame: no other
+/// one follows it.
+#[test]
+fn a_wheel_far_beyond_an_end_shows_what_is_there() {
+    covers!(UI: "UX-110");
+    let mut stage = editor(1_000);
+    let shown = |stage: &mut Stage<Held>| -> Vec<String> {
+        let tree = stage.tree();
+        tree.all("Group").map(|row| row.name.clone()).collect()
+    };
+    for (way, end) in [(-1.0, "field000999"), (1.0, "last")] {
+        let mut turn = |by: f32| stage.wheel((350.0, 250.0), (0.0, by));
+        turn(way * 1_000_000.0);
+        turn(way * 1_000_000.0);
+        // The heights of what is built there are known now.
+        turn(way * -2_000.0);
+        turn(way * 1_000_000.0);
+        let at_once = shown(&mut stage);
+        stage.settle();
+        assert_eq!(at_once, shown(&mut stage), "beyond {end}");
+        let is_there = at_once.iter().any(|name| name.ends_with(end));
+        assert!(is_there && at_once.len() > 10, "{end}: {at_once:?}");
+    }
+}
+
 /// A frame of a document with very many values costs what is in view: at the start, far down, in
 /// a map, with all of it folded, with a change of type looked at, and with a fault.
 #[test]
@@ -80,8 +105,6 @@ fn a_frame_of_the_fields_reads_what_is_in_view() {
         stage.wheel(at, (0.0, -row * count as f32));
         read.push(("in the map", reads(&mut stage)));
         stage.wheel(at, (0.0, row * 10.0 * count as f32));
-        // Beyond the end there is nothing to draw, and the next frame is back at it.
-        stage.settle();
         for field in ["list", "many"] {
             stage.click_on("Button", &format!("Fold {field}"));
         }

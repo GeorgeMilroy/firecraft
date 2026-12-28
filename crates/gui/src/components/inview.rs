@@ -211,7 +211,11 @@ impl<K: Clone + Eq + Hash + 'static> Column<K> {
         } else {
             f32::from(window.viewport_size().height)
         };
-        let from = -f32::from(handle.offset().y) - self.top;
+        // A turn of the wheel can go beyond either end. Only when the area is laid out does it go
+        // back, and no frame follows that one: what is built is what will be in view then.
+        let down = -f32::from(handle.offset().y);
+        let down = down.min(f32::from(handle.max_offset().y)).max(0.0);
+        let from = down - self.top;
         [from - high * HALF, from + high + high * HALF]
     }
 }

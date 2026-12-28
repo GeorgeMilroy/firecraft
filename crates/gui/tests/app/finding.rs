@@ -87,6 +87,33 @@ fn the_cells_of_the_table_are_stepped_through_without_a_read() {
     assert_eq!(rig.network.sent().len(), before);
 }
 
+/// Enter and Shift+Enter go on while they are held, but not when they went down in another window.
+#[test]
+fn a_held_enter_goes_from_match_to_match() {
+    covers!(UI: "UX-108", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    find(&rig, &mut stage, " exam");
+    let mut holds = |key: &str, from_elsewhere: bool| {
+        if from_elsewhere {
+            stage.go_away_and_back();
+        } else {
+            stage.hold(key);
+        }
+        for _ in 0..3 {
+            stage.repeat(key);
+        }
+        stage.let_go(key);
+        rig.settle(&mut stage);
+        position(&mut stage)
+    };
+    assert_eq!(holds("enter", false), "5 of 6");
+    assert_eq!(holds("enter", true), "5 of 6");
+    assert_eq!(holds("shift-enter", true), "5 of 6");
+    assert_eq!(holds("shift-enter", false), "1 of 6");
+}
+
 #[test]
 fn the_current_match_stays_on_its_cell_when_rows_come_and_the_order_changes() {
     covers!(UI: "UX-108");

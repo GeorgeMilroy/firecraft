@@ -1076,7 +1076,9 @@ All notable changes to FireCraft are recorded here. The format follows
   entry of a menu or a list, or close one tab after another.
 - Enter or Space that was pressed before another window came to the front, or in that window, does
   nothing when FireCraft is in front again. A button took it for its own press, so that a question
-  could be answered by it. A key that is held opens a row or a card once.
+  could be answered by it, a switch in Settings was turned off, and a project on Home was opened. A
+  key that is held opens a row or a card once. In Find, Enter and Shift+Enter still go from match to
+  match for as long as they are held.
 
 ### Security
 

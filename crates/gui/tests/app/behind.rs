@@ -9,7 +9,7 @@ use crate::editing::{beside, held};
 use crate::firestore::{collection, menu_of, stocked};
 use crate::pictures::first;
 use crate::querying::building;
-use crate::rig::PROJECT;
+use crate::rig::{PROJECT, Rig};
 use crate::say::has;
 
 const REMOVE: &str = "Remove connection";
@@ -92,6 +92,54 @@ fn an_enter_that_is_still_held_from_another_window_deletes_nothing() {
     rig.settle(&mut stage);
     assert_eq!(rig.network.commits(), 1);
     assert!(held(&rig, "users/berto").is_none());
+}
+
+/// Repeats Enter and Space, which went down in another window, and lets them go. After each of them
+/// it is as `before` says.
+fn from_elsewhere(
+    rig: &Rig,
+    stage: &mut Stage<AppView>,
+    before: impl Fn(&mut Stage<AppView>) -> bool,
+) {
+    for key in ["enter", "space"] {
+        stage.go_away_and_back();
+        stage.repeat(key);
+        stage.repeat(key);
+        stage.let_go(key);
+        rig.settle(stage);
+        assert!(before(stage), "{key} acted");
+    }
+}
+
+/// A switch that has the focus is not turned by a key that is still held from another window.
+#[test]
+fn a_key_that_is_held_from_another_window_changes_no_setting() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "Behavior");
+    tab_to(&mut stage, "Say when an action succeeded");
+    from_elsewhere(&rig, &mut stage, |_| {
+        rig.setting("interface.success_toasts") == true
+    });
+    rig.press(&mut stage, "space");
+    assert_eq!(rig.setting("interface.success_toasts"), false);
+}
+
+/// Neither does it open the project of production whose row on Home has the focus.
+#[test]
+fn a_key_that_is_held_from_another_window_opens_no_project() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    let row = stage.tree().starting("Button", "Shop, live, project ");
+    tab_to(&mut stage, &row.name);
+    from_elsewhere(&rig, &mut stage, |stage| {
+        stage.tree().all("Tab").count() == 0
+    });
+    rig.press(&mut stage, "enter");
+    assert_eq!(stage.tree().all("Tab").count(), 1);
 }
 
 /// The Enter that chose the entry of a menu is still held when the question comes up. It is no

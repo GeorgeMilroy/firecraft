@@ -388,6 +388,7 @@ impl AppView {
                 .placeholder(tr!("Find"))
                 .limit(FIND_TEXT)
                 .search()
+                .repeats()
         });
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             Event::Changed => this.seek(window, cx),

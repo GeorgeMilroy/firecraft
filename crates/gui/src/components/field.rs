@@ -266,6 +266,7 @@ pub struct TextField {
     refused: Option<SharedString>,
     /// The view draws the error, where there is more room for it.
     error_apart: bool,
+    repeats: bool,
     usable: Use,
     icon: Option<Icon>,
     mono: bool,
@@ -349,6 +350,7 @@ impl TextField {
             error: None,
             refused: None,
             error_apart: false,
+            repeats: false,
             usable: Use::default(),
             icon: None,
             mono: false,
@@ -434,6 +436,14 @@ impl TextField {
     pub fn search(mut self) -> Self {
         self.search = true;
         self.icon = Some(Icon::Search);
+        self
+    }
+
+    /// Enter goes on for as long as it is held, as from match to match. Only for what may be done
+    /// any number of times: elsewhere a press of Enter submits once.
+    #[must_use]
+    pub fn repeats(mut self) -> Self {
+        self.repeats = true;
         self
     }
 
@@ -1725,7 +1735,7 @@ impl Render for TextField {
                     cx.stop_propagation();
                     if this.code.is_some() {
                         this.begin_line(window, cx);
-                    } else if !event.is_held {
+                    } else if this.repeats || !event.is_held {
                         // A key that is held was pressed for something else, maybe in another
                         // window: it answers no question.
                         cx.emit(Event::Submitted);

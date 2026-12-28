@@ -83,6 +83,10 @@ pub const RENEW_LATER: firecraft_model::ErrorCode = error_code!("auth.driver.ren
 /// let the user cancel (ARC-052).
 pub const MAX_RENEWAL_WAIT: Duration = FAILED_RENEWAL_PAUSE;
 
+/// The longest that [`TokenDriver::renewals_ended`] waits. Not every HTTP adapter ends a request
+/// that gets no answer: the browser's has no time limit of its own.
+pub const RENEWAL_ANSWER_WAIT: Duration = Duration::from_secs(30);
+
 /// The cache kept answering with something other than a token or an error.
 pub const NO_PROGRESS: firecraft_model::ErrorCode = error_code!("auth.driver.no_progress");
 
@@ -525,23 +529,37 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
         }
     }
 
-    /// Waits for the renewal of `connection`'s token for `scopes` that is running, if one is, also
-    /// when a token is held: what it finds out of the credential is then known. The token held is
-    /// kept, and used on when the renewal gets no answer.
-    pub async fn renewal_ended(&self, connection: &C, scopes: ScopeSet) {
-        let running = {
+    /// Waits for the renewals of `connection`'s tokens for each of `scopes` that are running, also
+    /// where a token is held: what they find out of the credential is then known. No longer than
+    /// [`RENEWAL_ANSWER_WAIT`] for all of them together. The tokens held are kept, and used on when
+    /// a renewal gets no answer, or none in that time.
+    pub async fn renewals_ended(&self, connection: &C, scopes: impl IntoIterator<Item = ScopeSet>) {
+        let running: Vec<Arc<Done>> = {
             let state = self.inner.lock();
-            let key = state
-                .sources
-                .get(connection)
-                .map(|source| slot_scopes(&**source, scopes));
-            key.and_then(|key| state.cache.get(connection, key)?.renewing())
-                .and_then(|ticket| state.waits.get(&ticket).cloned())
+            let Some(source) = state.sources.get(connection) else {
+                return;
+            };
+            scopes
+                .into_iter()
+                .filter_map(|scopes| {
+                    let key = slot_scopes(&**source, scopes);
+                    let ticket = state.cache.get(connection, key)?.renewing()?;
+                    state.waits.get(&ticket).cloned()
+                })
+                .collect()
         };
-        if let Some(done) = running {
-            // How it ended is for the request that needs the token to say.
-            let _ = Waiting(done).await;
+        if running.is_empty() {
+            return;
         }
+        let limit = self.inner.clock.monotonic();
+        let limit = limit.saturating_add(RENEWAL_ANSWER_WAIT);
+        let all = async {
+            for done in running {
+                // How it ended is for the request that needs the token to say.
+                let _ = Waiting(done).await;
+            }
+        };
+        let _ = before(&*self.inner.clock, limit, all).await;
     }
 
     /// Calls `use_token` with `connection`'s token for `scopes`, its generation and its source,

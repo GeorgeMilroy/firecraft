@@ -1306,12 +1306,12 @@ fn what_began_last_decides_whether_a_credential_is_good() {
     rig.driver.renewal_requested(&"shop", scopes()).unwrap();
     let later = rig.driver.moment();
     rig.driver.told(&"shop", &held, later, Ok(()));
-    drive(&rig.spawner, rig.driver.renewal_ended(&"shop", scopes()));
+    drive(&rig.spawner, rig.driver.renewals_ended(&"shop", [scopes()]));
     assert_eq!(attention(), None);
     assert_eq!(drive(&rig.spawner, using(&rig, "shop")).unwrap(), "tok-2");
     script.then(refusal());
     rig.driver.renewal_requested(&"shop", scopes()).unwrap();
-    drive(&rig.spawner, rig.driver.renewal_ended(&"shop", scopes()));
+    drive(&rig.spawner, rig.driver.renewals_ended(&"shop", [scopes()]));
     assert_eq!(attention(), Some(refused.clone()));
 
     // What is told of an earlier source is not of the credential that replaced it.
@@ -1358,7 +1358,7 @@ fn each_change_of_what_needs_attention_is_reported_once() {
     let failure = |error| Script::Fail(RenewalFailure::NeedsAttention(error));
     script.then(failure(refused.clone()));
     rig.driver.renewal_requested(&"shop", scopes()).unwrap();
-    drive(&rig.spawner, rig.driver.renewal_ended(&"shop", scopes()));
+    drive(&rig.spawner, rig.driver.renewals_ended(&"shop", [scopes()]));
     assert_eq!(reports(), 1, "a renewal nobody waited for was refused");
     assert!(drive(&rig.spawner, using(&rig, "shop")).is_err());
     script.then(failure(refused.clone()));

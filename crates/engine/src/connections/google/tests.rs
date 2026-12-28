@@ -3305,6 +3305,33 @@ fn a_good_test_with_tokens_held_ends_a_refusal() {
     assert_eq!(marked, well);
 }
 
+/// A token endpoint that never answers, where nothing else ends the request, holds up neither the
+/// user's test nor the listing of a connection that holds tokens for longer than thirty seconds;
+/// they go on with those, and the refusal stays (CON-130).
+#[test]
+fn a_renewal_that_never_ends_is_waited_for_thirty_seconds() {
+    covers!("CON-130", "CON-050");
+    for command in ["connections.test", "projects.list"] {
+        let (rig, first, _) = one_refused(true);
+        rig.google.set(|google| google.holds_renewals = true);
+        let mut running = rig.start(command, &json!({ "connection": first }), None);
+        rig.spawner.run_until_stalled();
+        rig.clock.advance(Duration::from_secs(29));
+        rig.spawner.run_until_stalled();
+        assert!(!running.is_ended(), "{command} waits for the answer");
+        rig.clock.advance(Duration::from_secs(1));
+        rig.spawner.run_until_stalled();
+        assert!(running.is_ended(), "{command} goes on without it");
+        let answer = block_on(running.outcome()).unwrap().unwrap();
+        if command == "connections.test" {
+            let services = answer["test"]["services"].as_array().unwrap();
+            let failed = |one: &Value| one["outcome"] == "failed";
+            assert!(!services.iter().any(failed), "{answer}");
+        }
+        assert_eq!(standing(&rig).0, "needs_attention", "{command}");
+    }
+}
+
 /// The account holds a token when Google refuses one of its connections: a listing of the user
 /// asks for a new one, which ends the refusal, and a script's uses the one held, which says nothing
 /// (CON-130).

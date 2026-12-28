@@ -2553,6 +2553,15 @@ impl Collection {
         beside_unread(self.unread())
     }
 
+    /// The same for Find, which searches what is shown: in the panels that is the panel in use.
+    #[must_use]
+    pub fn unread_beside_found(&self) -> Option<String> {
+        match self.looks.view {
+            DataView::Panels => beside_unread(self.unread_in_use()),
+            _ => self.unread_beside(),
+        }
+    }
+
     /// The time the rows are of, as the server wrote it, and the first page's when the rows span
     /// two (FS-011); none for a listing, which has none.
     #[must_use]

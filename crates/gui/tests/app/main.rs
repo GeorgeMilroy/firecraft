@@ -30,6 +30,7 @@ mod elsewhere;
 mod expanding;
 mod fields;
 mod finding;
+mod finding_in_panels;
 mod firestore;
 mod firestore_states;
 mod first;

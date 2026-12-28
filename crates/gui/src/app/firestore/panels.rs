@@ -78,6 +78,8 @@ struct Level {
     names: Option<f32>,
     /// Its text, which is written once for all its folds.
     prepared: Option<Rc<Prepared>>,
+    /// Whether Find went to one of its lines, which is then the active one.
+    found: bool,
     _events: [Subscription; 2],
 }
 
@@ -425,6 +427,7 @@ impl AppView {
             edge: cx.focus_handle().tab_stop(true),
             names: None,
             prepared: None,
+            found: false,
             _events: [changed, entered],
         }
     }
@@ -457,6 +460,8 @@ impl AppView {
             Some(Surface::Grid(table)) => table.read(cx).pointed().is_none(),
             _ => true,
         };
+        let there = pane.panels.levels.get(level);
+        let goes = untouched && !there.is_some_and(|there| there.found);
         let table = self.grid(
             tab,
             way,
@@ -476,7 +481,7 @@ impl AppView {
                 row: has_lines.then(|| chosen.unwrap_or(0)),
                 column: 0,
             };
-            if untouched && table.active() != place {
+            if goes && table.active() != place {
                 table.go_to(place, cx);
             }
             table.set_busy(busy, cx);
@@ -524,6 +529,21 @@ impl AppView {
             table.set_busy(busy, cx);
             table.set_description(said, cx);
         });
+    }
+
+    /// Scrolls sideways to the panel at `level`.
+    pub(super) fn reveal_panel(&self, tab: TabId, level: usize, cx: &App) {
+        if let Some(pane) = self.pane(tab) {
+            pane.panels.reveal(level, Theme::of(cx).scale);
+        }
+    }
+
+    /// Find went to a line of the list in the panel at `level`.
+    pub(super) fn found_in_list(&mut self, tab: TabId, level: usize) {
+        let pane = self.pane_mut(tab);
+        if let Some(there) = pane.and_then(|pane| pane.panels.levels.get_mut(level)) {
+            there.found = true;
+        }
     }
 
     /// What a panel holds as a tree, whose open nodes the state has.
@@ -623,6 +643,14 @@ impl AppView {
             table.set_busy(busy, cx);
             table.set_description(said, cx);
         });
+    }
+
+    /// What the panel `way` lists is called.
+    pub(super) fn panel_name(&self, tab: TabId, way: Way) -> Option<String> {
+        match way {
+            Way::Panel(level) => Some(short_name(&self.items_at(tab, level)?.name)),
+            _ => None,
+        }
     }
 
     /// What the panel `way` is of; none for another view, and for what is not among what is

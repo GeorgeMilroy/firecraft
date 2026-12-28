@@ -540,16 +540,12 @@ fn no_other_view_is_said_to_be_shown() {
 }
 
 #[test]
-fn a_list_is_one_to_choose_from_and_says_that_it_has_no_find() {
-    covers!(UI: "UX-120", "UX-160");
+fn a_list_is_one_to_choose_from() {
+    covers!(UI: "UX-120");
     let rig = deep();
     let mut stage = panels(&rig, first());
     let list = stage.node("Grid", "Items of users");
     assert!(!list.multiselectable);
-    choose(&rig, &mut stage, "ada");
-    rig.press(&mut stage, "secondary-f");
-    assert_says(&mut stage, "Find is not there in the panels.");
-    assert!(!has(&mut stage, "SearchInput", "Find in what is loaded"));
 }
 
 #[test]

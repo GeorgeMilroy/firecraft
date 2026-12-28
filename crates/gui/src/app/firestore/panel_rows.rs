@@ -2,13 +2,15 @@
 //! collection, the collections and fields of a document, or what is in a map or an array.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use firecraft_model::firestore::{FieldPath, Value};
 use firecraft_ui_core::app::front::firestore::collection::{Item, Panel, PanelItem, PanelOf};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::data_views::previews::one_line;
 use firecraft_ui_core::data_views::rows::DataRow;
-use firecraft_ui_core::data_views::value::show;
+use firecraft_ui_core::data_views::search::mark_of;
+use firecraft_ui_core::data_views::value::{display_text, show, show_id};
 
 use super::show::{Showing, cell_of, id_cell, went};
 use crate::components::table::{Cell, Rows};
@@ -152,6 +154,53 @@ impl Items {
         self.item(row).map(|item| item.name()).unwrap_or_default()
     }
 
+    /// What Find reads of `row`: its name and the value it holds itself. No text is in both.
+    pub(super) fn searched(&self, row: usize) -> String {
+        let name = match self.at(row) {
+            None => return String::new(),
+            Some(PanelItem::Document { row, .. }) => show_id(&row.id, &self.show.settings).text,
+            Some(PanelItem::Collection(name)) => one_line(name),
+            Some(item) => name_of(&item.item()),
+        };
+        match self.value(row) {
+            None | Some(Value::Map(_) | Value::Array(_)) => name,
+            value => [name, display_text(value, &self.show.context())].join("\n"),
+        }
+    }
+
+    /// What tells `row` from the others: a collection and a field can have the same name.
+    pub(super) fn mark(&self, row: usize) -> u64 {
+        let is_group = matches!(self.at(row), Some(PanelItem::Collection(_)));
+        mark_of(&(is_group, self.raw_name(row)))
+    }
+
+    /// How many lines from the first on are as they were in `before`.
+    pub(super) fn same_as(&self, before: &Self) -> usize {
+        let same = match (&self.panel.of, &before.panel.of) {
+            (PanelOf::Document { row, .. }, PanelOf::Document { row: was, .. })
+            | (PanelOf::Value { row, .. }, PanelOf::Value { row: was, .. }) => {
+                Arc::ptr_eq(row, was)
+            }
+            (PanelOf::Documents(_), PanelOf::Documents(_)) => true,
+            _ => false,
+        };
+        if !same || !self.is_of(before) {
+            return 0;
+        }
+        let both = self.panel.items.iter().zip(&before.panel.items);
+        let is_same = |(now, was): &(&PanelItem, &PanelItem)| match (now, was) {
+            (
+                PanelItem::Document { row, there },
+                PanelItem::Document {
+                    row: was,
+                    there: then,
+                },
+            ) => Arc::ptr_eq(row, was) && there == then,
+            (now, was) => now.item() == was.item(),
+        };
+        both.take_while(is_same).count()
+    }
+
     /// The path of the field that `row` is; none for what is in an array.
     pub(super) fn path(&self, row: usize) -> Option<FieldPath> {
         let steps: &[Item] = match &self.panel.of {
@@ -201,7 +250,6 @@ impl Rows for Items {
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
-    use std::sync::Arc;
 
     use firecraft_model::firestore::DatabaseName;
     use firecraft_ports::UnknownTimeFormat;

@@ -1,5 +1,5 @@
-//! **Find** (UX-108): one bar for the table, the tree, the JSON and the details of the tab in
-//! front, over all of it that is loaded. The search is
+//! **Find** (UX-108): one bar for the table, the tree, the JSON, the details and the panel in use
+//! of the tab in front, over all of it that is loaded. The search is
 //! `firecraft_ui_core::data_views::search`'s, which goes on a slice at a time between frames;
 //! here is what it searches, the bar, and the way to the current match. It asks nothing of the
 //! server and selects nothing.
@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
-use firecraft_ui_core::app::front::firestore::collection::Laid;
+use firecraft_ui_core::app::front::firestore::collection::{Laid, PanelView};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::search::{Found, Ground, Hit, Search, mark_of};
@@ -26,6 +26,8 @@ use gpui::{
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
 use super::super::parts::say;
+use super::panel_rows::Items;
+use super::panels::{PlaceOf, view_of};
 use super::panes::{Held, Seen, Surface, Way, wide};
 use super::several;
 use super::show::{Documents, Lines, NAME, Nodes, VALUE};
@@ -51,6 +53,8 @@ enum Searched {
     Several(Rc<several::Documents>, Rc<Vec<String>>),
     Nodes(Rc<Nodes>),
     Lines(Rc<Lines>),
+    /// The lines of a list in a panel.
+    Items(Rc<Items>),
     /// The names and the values of the fields in the details.
     Fields(Rc<Vec<[SharedString; 2]>>),
 }
@@ -62,6 +66,7 @@ impl Ground for Searched {
             Self::Several(documents, _) => documents.count(),
             Self::Nodes(nodes) => nodes.documents().len(),
             Self::Lines(lines) => lines.lines(),
+            Self::Items(items) => items.count(),
             Self::Fields(fields) => fields.len(),
         }
     }
@@ -72,6 +77,7 @@ impl Ground for Searched {
             Self::Several(documents, _) => mark_of(&documents.identity(unit)),
             Self::Nodes(nodes) => mark_of(&nodes.documents().get(unit).map(|row| &row.id)),
             Self::Lines(lines) => lines.mark(unit),
+            Self::Items(items) => items.mark(unit),
             Self::Fields(fields) => mark_of(&fields.get(unit).map(|[name, _]| name.as_ref())),
         }
     }
@@ -103,6 +109,7 @@ impl Ground for Searched {
                 lines.mark(unit);
                 visit(0, &lines.drawn(unit));
             }
+            Self::Items(items) => visit(mark_of(NAME), &items.searched(unit)),
             Self::Fields(fields) => {
                 if let Some([name, value]) = fields.get(unit) {
                     visit(0, &inert(name));
@@ -127,6 +134,7 @@ impl Searched {
             }
             (Self::Nodes(now), Self::Nodes(before)) => now.same_as(before),
             (Self::Lines(now), Self::Lines(before)) => now.same_as(before),
+            (Self::Items(now), Self::Items(before)) => now.same_as(before),
             _ => 0,
         }
     }
@@ -168,8 +176,10 @@ impl Finds for Findings {
                 };
                 search.found(*at, node_mark(below, column))
             }
-            Drawn::Pane(Held::Lines(_) | Held::Items(_)) | Drawn::No => Found::No,
-            Drawn::Pane(Held::Documents(_)) | Drawn::Several => search.found(row, mark_of(column)),
+            Drawn::Pane(Held::Lines(_)) | Drawn::No => Found::No,
+            Drawn::Pane(Held::Documents(_) | Held::Items(_)) | Drawn::Several => {
+                search.found(row, mark_of(column))
+            }
         }
     }
 
@@ -234,6 +244,8 @@ impl State {
 struct Of {
     /// The tab, what it shows, how, and whether it is its details.
     place: (TabId, Option<Spot>, Way, bool),
+    /// Of a panel: what it is of, and how it shows that.
+    panel: Option<(Option<PlaceOf>, PanelView)>,
     seen: State,
     /// Of the details.
     version: u64,
@@ -281,11 +293,7 @@ impl AppView {
             return Some((tab, Way::Table, Shown::Table(table.clone())));
         }
         let (tab, _) = self.front.firestore_tab()?;
-        // The panels have their filters for what they list.
         let way = self.current_way(tab)?;
-        if matches!(way, Way::Panel(_)) {
-            return None;
-        }
         // The editor of a document is in the place of its data.
         if self.front.firestore.document(tab).is_some() && self.edit_in(tab).is_some() {
             return None;
@@ -333,19 +341,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.can_find() {
-            let tab = self.front.firestore_tab().map(|(tab, _)| tab);
-            let way = tab.and_then(|tab| self.current_way(tab));
-            if !matches!(way, Some(Way::Panel(_))) || !keys::is(shortcuts::FIND, event) {
-                return false;
-            }
-            if !event.is_held {
-                self.front.firestore.tell(tr!(
-                    "Find is not there in the panels. Each has a filter for the names in it, and \
-                     the other views have Find."
-                ));
-                self.settle(window, cx);
-            }
-            return true;
+            return false;
         }
         if keys::is(shortcuts::FIND, event) {
             if !event.is_held {
@@ -462,7 +458,12 @@ impl AppView {
                 _ if open.from_text && is_there => open.opener.give_back(window, cx),
                 // What is being typed goes on where it can be seen.
                 Some(Shown::Table(_)) if tab.is_some_and(|it| self.focus_cell(it, window, cx)) => {}
-                Some(Shown::Table(table)) => window.focus(&table.focus_handle(cx), cx),
+                Some(Shown::Table(table)) => {
+                    // A panel without lines has the focus itself.
+                    let of_panel = tab.and_then(|tab| self.focus_in_panels(tab, cx));
+                    let focus = of_panel.unwrap_or_else(|| table.focus_handle(cx));
+                    window.focus(&focus, cx);
+                }
                 Some(Shown::Cards(cards)) => window.focus(&cards.focus_handle(cx), cx),
                 Some(Shown::Details(details)) if !is_there => {
                     window.focus(&details.focus_handle(cx), cx);
@@ -517,6 +518,7 @@ impl AppView {
                 let (_, _, seen, columns) = result;
                 Of {
                     place: (*tab, None, *way, false),
+                    panel: None,
                     seen: State::Several(seen),
                     version: 0,
                     columns: Rc::new(columns),
@@ -530,6 +532,11 @@ impl AppView {
             };
             Some(Of {
                 place: (*tab, Some(spot), *way, details.is_some()),
+                panel: matches!(way, Way::Panel(_)).then(|| {
+                    let held = self.pane(*tab).and_then(|pane| pane.held(*way));
+                    let view = held.map(view_of).unwrap_or_default();
+                    (self.panel_of(*tab, *way), view)
+                }),
                 seen: State::Pane(self.pane(*tab)?.seen(*way)?.of_text()),
                 version: details.unwrap_or_default(),
                 columns: Rc::new(self.searched_columns(*tab, *way)),
@@ -541,16 +548,15 @@ impl AppView {
             .as_ref()
             .and_then(|(tab, way, _)| self.pane(*tab)?.held(*way).cloned());
         let hidden = found.as_ref().map_or(0, |(tab, way, shown)| {
-            let laid = self.front.firestore.laid(*tab);
-            let in_rows = matches!(way, Way::Table | Way::Cards);
-            laid.filter(|_| in_rows && !matches!(shown, Shown::Details(_)))
+            let laid = self.laid_of(*tab, *way);
+            laid.filter(|_| !matches!(shown, Shown::Details(_)))
                 .map_or(0, Laid::hidden_columns)
         });
         let unread = found.as_ref().and_then(|(tab, _, _)| {
             let state = &self.front.firestore;
             match state.several(*tab) {
                 Some(several) => several.unread_beside(),
-                None => state.collection(*tab)?.unread_beside(),
+                None => state.collection(*tab)?.unread_beside_found(),
             }
         });
         let Some(open) = &mut self.finding else {
@@ -572,10 +578,13 @@ impl AppView {
                 }
                 (_, Some(Held::Nodes(nodes)), _) => Some(Searched::Nodes(nodes.clone())),
                 (_, Some(Held::Lines(lines)), _) => Some(Searched::Lines(lines.clone())),
+                (_, Some(Held::Items(items)), _) => Some(Searched::Items(items.clone())),
                 _ => None,
             };
             match (&open.of, &of) {
-                (Some(before), Some(now)) if before.place == now.place => {
+                (Some(before), Some(now))
+                    if before.place == now.place && before.panel == now.panel =>
+                {
                     let same = match (&searched, &open.searched) {
                         (Some(searched), Some(old)) if now.seen.is_written_as(&before.seen) => {
                             searched.same_as(old)
@@ -633,14 +642,25 @@ impl AppView {
     /// The columns whose cells are searched: all that the user did not hide, those too for which
     /// a card has no room.
     fn searched_columns(&self, tab: TabId, way: Way) -> Vec<String> {
-        let Some(collection) = self.front.firestore.collection(tab) else {
-            return Vec::new();
-        };
-        let shown = collection.laid().shown_columns();
-        match way {
-            Way::Table | Way::Cards => shown.iter().map(|column| column.name()).collect(),
-            Way::Tree | Way::Json | Way::Panel(_) => Vec::new(),
+        if let Some(laid) = self.laid_of(tab, way) {
+            let shown = laid.shown_columns().iter();
+            return shown.map(|column| column.name()).collect();
         }
+        // A list has the one column of its lines.
+        let held = self.pane(tab).and_then(|pane| pane.held(way));
+        let is_list = matches!(held, Some(Held::Items(_)));
+        Vec::from_iter(is_list.then(|| NAME.to_owned()))
+    }
+
+    /// The columns of the table that `way` is; none for another view.
+    fn laid_of(&self, tab: TabId, way: Way) -> Option<Laid<'_>> {
+        if matches!(way, Way::Table | Way::Cards) {
+            // Also of a result, which is no collection.
+            return self.front.firestore.laid(tab);
+        }
+        let place = self.table_place(tab, way)?;
+        let table = self.front.firestore.collection(tab)?.table_of(&place)?;
+        Some(table.laid())
     }
 
     /// Searches the first slice at once, and the others between frames. A search that was going on
@@ -720,7 +740,10 @@ impl AppView {
         else {
             return;
         };
-        let tab = of.place.0;
+        let (tab, _, way, _) = of.place;
+        if let Way::Panel(level) = way {
+            self.reveal_panel(tab, level, cx);
+        }
         match (&shown, &searched) {
             (Shown::Table(table), Searched::Cells(_, columns) | Searched::Several(_, columns)) => {
                 let column = columns
@@ -729,6 +752,16 @@ impl AppView {
                 let place = Place {
                     row: Some(hit.unit),
                     column: column.unwrap_or_default(),
+                };
+                table.update(cx, |table, cx| table.go_to(place, cx));
+            }
+            (Shown::Table(table), Searched::Items(_)) => {
+                if let Way::Panel(level) = way {
+                    self.found_in_list(tab, level);
+                }
+                let place = Place {
+                    row: Some(hit.unit),
+                    column: 0,
                 };
                 table.update(cx, |table, cx| table.go_to(place, cx));
             }
@@ -751,14 +784,15 @@ impl AppView {
                 let mut path = NodePath::row(hit.unit);
                 let mut around = Vec::new();
                 for step in steps {
-                    around.push(path.clone());
+                    // What a panel is of is not closed, and other panels show it too.
+                    if nodes.is_seen(path.steps()) {
+                        around.push(path.clone());
+                    }
                     path = path.with(step);
                 }
-                self.open_nodes(tab, around, window, cx);
-                let place = match self.pane(tab).and_then(|pane| pane.held(Way::Tree)) {
-                    Some(Held::Nodes(nodes)) => nodes.place(&path),
-                    _ => None,
-                };
+                self.open_nodes(tab, way, around, window, cx);
+                let nodes = self.nodes_in(tab, way);
+                let place = nodes.and_then(|nodes| nodes.place(&path));
                 table.update(cx, |table, cx| {
                     let column = table.columns().iter().position(|it| it.is(column));
                     let place = Place {
@@ -775,7 +809,7 @@ impl AppView {
                     .drawn(hit.unit)
                     .get(..hit.range.start)
                     .map_or(0, |text| text.chars().count());
-                let Some(json) = self.json_mut(tab, Way::Json) else {
+                let Some(json) = self.json_mut(tab, way) else {
                     return;
                 };
                 let folded = json.folded.len();
@@ -805,13 +839,18 @@ impl AppView {
     fn open_nodes(
         &mut self,
         tab: TabId,
+        way: Way,
         paths: Vec<NodePath>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let place = self.place_in_panel(tab, way);
         let state = &mut self.front.firestore;
         let open = match state.collection_mut(tab) {
-            Some(collection) => &mut collection.looks.open,
+            Some(collection) => match collection.open_in_mut(place.as_ref()) {
+                Some(open) => open,
+                None => return,
+            },
             None => match state.document_mut(tab) {
                 Some(document) => &mut document.open,
                 None => return,
@@ -875,7 +914,13 @@ impl AppView {
             }));
         let mut about = vec![match &open.shown {
             Some(Shown::Details(_)) => tr!("Searches the fields in the details"),
-            _ => tr!("Searches loaded content only"),
+            _ => match open.of.as_ref().and_then(|of| {
+                let (_, _, way, _) = of.place;
+                self.panel_name(tab, way)
+            }) {
+                Some(name) => tr!("Searches what is loaded in the panel {name}", name = name),
+                None => tr!("Searches loaded content only"),
+            },
         }];
         about.extend(open.unread.clone());
         if open.hidden > 0 {

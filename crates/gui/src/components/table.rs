@@ -27,6 +27,7 @@ use gpui::{
     StyledText, Window, canvas, container_query, div, point, px, relative,
 };
 
+use super::button;
 use super::choice::asks_for_menu;
 use super::scroll::{Axis, Extent, ScrollBar};
 use super::spinner::spinner;
@@ -858,8 +859,8 @@ pub struct Table {
     lines: bool,
     /// One row is chosen from them, by the view.
     list: bool,
-    /// The row that was pressed last.
-    pressed_once: Option<usize>,
+    /// The row that was pressed last, and which press of the pointer that was.
+    pressed_once: Option<(usize, u64)>,
     /// Its cells are values of data.
     data: bool,
     /// Lines are drawn between its rows and its columns.
@@ -2049,9 +2050,10 @@ impl Table {
             });
             return;
         }
-        // The first press can have been of something else, which led to this table.
-        let first = self.pressed_once.replace(row);
-        let twice = event.click_count > 1 && first == Some(row);
+        // The first press can have been of something else, which led to this table or lay over it.
+        let press = button::clicks(cx);
+        let first = self.pressed_once.replace((row, press));
+        let twice = event.click_count > 1 && first == Some((row, press.wrapping_sub(1)));
         if self.list {
             if twice {
                 cx.emit(Event::Opened {

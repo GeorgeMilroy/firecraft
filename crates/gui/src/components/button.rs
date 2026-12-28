@@ -95,6 +95,8 @@ struct Quick {
 #[derive(Default)]
 struct QuickPresses {
     count: u64,
+    /// How often any button of the pointer was pressed.
+    clicks: u64,
     pointer: Option<Quick>,
     keyboard: Option<Quick>,
 }
@@ -211,6 +213,11 @@ pub(crate) fn goes_on(event: &Pressing, cx: &mut App) {
     }
 }
 
+/// How often any button of the pointer was pressed so far, the press that goes on included.
+pub(crate) fn clicks(cx: &App) -> u64 {
+    cx.try_global::<QuickPresses>().map_or(0, |it| it.clicks)
+}
+
 /// Lets nothing below take the second of two quick presses of the pointer.
 pub(crate) fn takes_no_second(event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
     let press = Pressing::Pointer(event.position);
@@ -240,6 +247,8 @@ pub(crate) fn begins_anew(by_pointer: bool, cx: &mut App) {
     last.before = last.now.take();
     if by_pointer {
         last.before = last.before.take().or(took.map(|(of, _)| of));
+        let presses = cx.default_global::<QuickPresses>();
+        presses.clicks = presses.clicks.wrapping_add(1);
     } else {
         last.took = took;
     }

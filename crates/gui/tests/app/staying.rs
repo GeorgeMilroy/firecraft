@@ -1388,6 +1388,49 @@ fn two_quick_presses_change_one_value() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A double click opens a row of a table when both clicks were on it. One before them does not count,
+/// where the first of the two was on something that lay over the row.
+#[test]
+fn a_double_click_opens_what_both_clicks_were_on() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let row = stage.tree().starting("GridCell", "berto");
+    let [left, top, _, bottom] = row.bounds.unwrap();
+    let y = (top + bottom) / 2.0;
+    let tree = stage.tree();
+    let beside = tree.all("GridCell").filter_map(|it| it.bounds);
+    let beside = beside.filter(|at| at[1] == top && at[0] > left);
+    let beside = beside.map(|at| (at[0] + 20.0, y)).next().unwrap();
+    let shows = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let others = tree.nodes.iter().filter(|it| it.role != "GridCell");
+        let others: Vec<String> = others.map(|it| it.name.clone()).collect();
+        (rig.network.sent(), others, focused(stage))
+    };
+    // The ID, which opens the document, and another column, whose cell is edited.
+    for at in [row.middle(), beside] {
+        stage.advance(Duration::from_millis(600));
+        presses_at(&rig, &mut stage, at, false, 1);
+        stage.press("delete");
+        rig.settle(&mut stage);
+        stage.advance(Duration::from_millis(600));
+        rig.network.forget_sent();
+        let cancel = stage.node("Button", "Cancel").middle();
+        presses_at(&rig, &mut stage, cancel, false, 1);
+        assert!(!has(&mut stage, "Button", "Cancel"));
+        let before = shows(&mut stage);
+        presses_at(&rig, &mut stage, at, false, 2);
+        assert_eq!(shows(&mut stage), before);
+        stage.advance(Duration::from_millis(600));
+        presses_at(&rig, &mut stage, at, false, 1);
+        presses_at(&rig, &mut stage, at, false, 2);
+        assert_ne!(shows(&mut stage), before, "a double click opens it");
+        rig.click(&mut stage, "TreeItem", "users");
+    }
+}
+
 /// The next tab comes in the place of the one that is closed by its cross. A double click closes
 /// one tab, and asks nothing about the changes of the other.
 #[test]

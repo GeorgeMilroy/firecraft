@@ -525,6 +525,27 @@ fn the_size_of_a_text_that_was_typed_since_is_said_to_be_from_before() {
     assert!(!says(&mut stage, before));
 }
 
+/// So do the numbers of what is added, changed and removed.
+#[test]
+fn the_changes_of_a_text_that_was_typed_since_are_said_to_be_from_before() {
+    covers!(UI: "UX-112", "FS-086");
+    let rig = stocked();
+    let mut stage = with_flags(&rig, 150_000);
+    let bar = |stage: &mut Stage<AppView>, said: &str| {
+        let tree = stage.tree();
+        tree.all("Label").any(|label| label.name == said)
+    };
+    stage.enter("\"a\": 1,");
+    assert!(bar(&mut stage, "Not saved"), "nothing is known of it yet");
+    stage.advance(CHECK_PAUSE);
+    assert!(bar(&mut stage, "1 added"));
+    stage.enter("\"b\": 1,");
+    assert!(bar(&mut stage, "Before what was typed last: 1 added"));
+    assert!(!bar(&mut stage, "1 added"));
+    stage.advance(CHECK_PAUSE);
+    assert!(bar(&mut stage, "2 added"));
+}
+
 /// The caret stays in view wherever a key takes it, in a window that is 1,600 points high.
 #[test]
 fn the_caret_is_brought_into_view_at_either_end() {

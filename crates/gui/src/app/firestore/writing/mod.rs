@@ -713,11 +713,19 @@ impl AppView {
         });
         let forms = forms.filter(|_| edit.is_open());
         let title = tr!("Editing {document}", document = short(edit.spot().id()));
+        // Until a large text is judged, what is known is of the one before.
+        let known = |said: String| {
+            if edit.is_stale() {
+                tr!("Before what was typed last: {said}", said = said)
+            } else {
+                said
+            }
+        };
         let count = verdict
             .edited
             .as_ref()
-            .map(|edited| in_numbers(&edited.diff))
-            .filter(|_| edit.is_open() && changed);
+            .filter(|_| edit.is_open() && changed)
+            .map(|edited| known(in_numbers(&edited.diff)));
         let state = count.unwrap_or_else(|| {
             if changed {
                 not_all_saved(edit)
@@ -726,14 +734,7 @@ impl AppView {
             }
         });
         let size = verdict.size.filter(|size| size.warn);
-        let size = size.map(|size| {
-            let said = near_words(size.size, size.limit);
-            if edit.is_stale() {
-                tr!("Before what was typed last: {said}", said = said)
-            } else {
-                said
-            }
-        });
+        let size = size.map(|size| known(near_words(size.size, size.limit)));
         let bar = strip("edit-bar", theme)
             .semantics(Role::Toolbar, title.clone(), States::default())
             .border_b(theme.hairline)

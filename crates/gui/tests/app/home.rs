@@ -693,3 +693,39 @@ fn a_credential_that_stopped_working_is_said_on_its_row() {
     let row = stage.tree().starting("Button", "Shop, live, ");
     assert!(row.name.contains("Needs attention"), "{row}");
 }
+
+/// Saving failed, and the user corrects what was typed: Enter in the field saves at once, and so does
+/// a press of the button once 600 milliseconds went by since it was busy.
+#[test]
+fn settings_that_were_not_saved_are_saved_by_the_next_press() {
+    covers!(UI: "UX-121");
+    for by_key in [true, false] {
+        let rig = Rig::open();
+        rig.add_token("Shop");
+        let mut stage = rig.mount(window(1_280.0, 800.0));
+        offer(&rig, &mut stage, "Shop", "Settings");
+        stage.enter("One");
+        rig.saved.kv.cut_after(0);
+        let save = stage.node("Button", "Save");
+        stage.click(&save);
+        rig.settle(&mut stage);
+        rig.saved.kv.restore();
+        assert_eq!(rig.connections()[0].name, "Shop");
+        let field = stage.node("TextInput", "Name");
+        stage.click(&field);
+        stage.press("end");
+        stage.enter("Two");
+        if by_key {
+            stage.press("enter");
+        } else {
+            stage.advance(std::time::Duration::from_millis(600));
+            let save = stage.node("Button", "Save");
+            stage.click(&save);
+        }
+        rig.settle(&mut stage);
+        assert!(
+            rig.connections()[0].name.ends_with("Two"),
+            "by key: {by_key}"
+        );
+    }
+}

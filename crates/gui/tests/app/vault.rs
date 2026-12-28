@@ -340,3 +340,30 @@ fn the_passphrase_is_removed_only_once_it_was_said_what_goes_with_it() {
     rig.derive(&mut stage);
     assert_says(&mut stage, "The passphrase was removed");
 }
+
+/// After a wrong passphrase, Enter in the field tries the next one at once, and the button takes a
+/// press once 600 milliseconds went by since it was busy.
+#[test]
+fn the_right_passphrase_is_tried_by_the_next_press() {
+    covers!(UI: "SEC-129", "UX-121");
+    let saved = protected();
+    for by_key in [true, false] {
+        let rig = web(&saved);
+        let mut stage = rig.mount(first());
+        fill(&rig, &mut stage, "Passphrase", OTHER);
+        let unlock = stage.node("Button", "Unlock");
+        stage.click(&unlock);
+        rig.derive(&mut stage);
+        assert_says(&mut stage, "That is not the passphrase.");
+        fill(&rig, &mut stage, "Passphrase", PASS);
+        if by_key {
+            stage.press("enter");
+        } else {
+            stage.advance(std::time::Duration::from_millis(600));
+            let unlock = stage.node("Button", "Unlock");
+            stage.click(&unlock);
+        }
+        rig.derive(&mut stage);
+        assert!(has(&mut stage, "Heading", "Projects"), "by key: {by_key}");
+    }
+}

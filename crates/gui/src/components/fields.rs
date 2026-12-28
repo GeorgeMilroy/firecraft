@@ -1473,7 +1473,9 @@ impl FieldsEditor {
             always.extend([at.saturating_sub(1), at, at.saturating_add(1).min(last)]);
         }
         let assumed = f32::from(theme.control_compact) + 2.0 * f32::from(theme.space.xs);
-        let view = column.view(&self.scroll, window);
+        // With the room that `render` leaves above and below the rows.
+        let total = rows.heights.total(assumed) + 2.0 * f32::from(theme.space.xs);
+        let view = column.view(&self.scroll, window, [0.0, column.shrunk(total)]);
         let pieces = rows.heights.pieces(assumed, view, &always);
         let mut drawn = Vec::new();
         for (piece, high) in pieces {

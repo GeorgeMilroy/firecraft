@@ -110,6 +110,11 @@ impl Heights {
         high + f64::from(others.saturating_sub(measured)) * f64::from(assumed)
     }
 
+    /// How high all items are.
+    pub(super) fn total(&self, assumed: f32) -> f32 {
+        self.before(self.known.len(), assumed) as f32
+    }
+
     /// The first item that ends at `from` or behind it.
     fn first(&self, from: f64, assumed: f32) -> usize {
         let (mut low, mut high) = (0_usize, self.known.len());
@@ -170,6 +175,8 @@ impl Heights {
 pub(super) struct Column<K> {
     /// Where it starts in the content that scrolls.
     top: f32,
+    /// How high it was laid out last.
+    high: f32,
     heights: HashMap<K, f32>,
 }
 
@@ -177,6 +184,7 @@ impl<K> Default for Column<K> {
     fn default() -> Self {
         Self {
             top: 0.0,
+            high: 0.0,
             heights: HashMap::new(),
         }
     }
@@ -201,9 +209,21 @@ impl<K: Clone + Eq + Hash + 'static> Column<K> {
             .collect();
     }
 
+    /// How much less than it was laid out with last the column takes now that it is `high`.
+    pub(super) fn shrunk(&self, high: f32) -> f32 {
+        (self.high - high).max(0.0)
+    }
+
     /// From where to where the column is built while `handle` scrolls it: what is in view, and
-    /// half as much on either side.
-    pub(super) fn view(&self, handle: &ScrollHandle, window: &Window) -> [f32; 2] {
+    /// half as much on either side. `above` is how much what stands above the column has
+    /// [shrunk](Self::shrunk) since the last frame, and `all` how much everything has that scrolls
+    /// with it.
+    pub(super) fn view(
+        &self,
+        handle: &ScrollHandle,
+        window: &Window,
+        [above, all]: [f32; 2],
+    ) -> [f32; 2] {
         let high = f32::from(handle.bounds().size.height);
         // Before the first frame nothing is measured: no more than a window is in view.
         let high = if high > 0.0 {
@@ -211,11 +231,12 @@ impl<K: Clone + Eq + Hash + 'static> Column<K> {
         } else {
             f32::from(window.viewport_size().height)
         };
-        // A turn of the wheel can go beyond either end. Only when the area is laid out does it go
-        // back, and no frame follows that one: what is built is what will be in view then.
-        let down = -f32::from(handle.offset().y);
-        let down = down.min(f32::from(handle.max_offset().y)).max(0.0);
-        let from = down - self.top;
+        // A turn of the wheel can go beyond either end, and so does the offset when there is less to
+        // scroll through than before. Only when the area is laid out does it go back, which may
+        // be the last frame for a while: what is built is what will be in view then.
+        let most = f32::from(handle.max_offset().y) - all;
+        let down = (-f32::from(handle.offset().y)).min(most).max(0.0);
+        let from = down - (self.top - above);
         [from - high * HALF, from + high + high * HALF]
     }
 }
@@ -239,7 +260,7 @@ pub(super) fn stay_at_end(handle: &ScrollHandle) -> impl IntoElement + use<> {
     })
 }
 
-/// Goes to the start of the column and says where that is.
+/// Goes to the start of the column, over all of it, and says where that is and how high it is.
 pub(super) fn start<K: 'static>(
     column: &Entity<Column<K>>,
     handle: &ScrollHandle,
@@ -250,6 +271,7 @@ pub(super) fn start<K: 'static>(
             - f32::from(handle.bounds().top())
             - f32::from(handle.offset().y);
         column.update(cx, |column, _| {
+            column.high = f32::from(bounds.size.height);
             if (column.top - top).abs() > NEAR {
                 column.top = top;
                 again(window);

@@ -789,24 +789,43 @@ impl RenderOnce for Tree {
             on_fold: self.on_fold.clone(),
             on_menu: self.on_menu.clone(),
         };
+        let side = f32::from(theme.row_side);
+        let high = |column: &Column<SharedString>, node: &Node| match node.said {
+            Some(_) => column.height(&node.id).unwrap_or(side),
+            None => side,
+        };
+        let columns: Vec<_> = (0..self.sections.len())
+            .map(|place| {
+                let key = (
+                    self.id.clone(),
+                    SharedString::from(format!("column-{place}")),
+                );
+                window.use_keyed_state(key, cx, |_, _| Column::<SharedString>::default())
+            })
+            .collect();
+        let shrunk: Vec<f32> = self
+            .sections
+            .iter()
+            .zip(&columns)
+            .map(|(section, column)| {
+                let column = column.read(cx);
+                let nodes = section.nodes.iter();
+                column.shrunk(nodes.map(|node| high(column, node)).sum())
+            })
+            .collect();
+        let all: f32 = shrunk.iter().sum();
+        let mut above = 0.0_f32;
         let mut first = 0_usize;
         let mut sections = Vec::new();
         let mut built = HashMap::new();
-        for (place, section) in self.sections.iter().enumerate() {
+        let each = self.sections.iter().zip(columns).zip(shrunk);
+        for (place, ((section, column), shrunk)) in each.enumerate() {
             let folds = section.nodes.iter().any(|node| node.open.is_some());
-            let key = (
-                self.id.clone(),
-                SharedString::from(format!("column-{place}")),
-            );
-            let column = window.use_keyed_state(key, cx, |_, _| Column::<SharedString>::default());
-            let side = f32::from(theme.row_side);
-            let high = |node: &Node| match node.said {
-                Some(_) => column.read(cx).height(&node.id).unwrap_or(side),
-                None => side,
-            };
+            let high = |node: &Node| high(column.read(cx), node);
             let view = self.scroll.as_ref().map_or([f32::MIN, f32::MAX], |scroll| {
-                column.read(cx).view(scroll, window)
+                column.read(cx).view(scroll, window, [above, all])
             });
+            above += shrunk;
             let always = current.checked_sub(first);
             let pieces = inview::pieces(
                 section.nodes.len(),

@@ -17,6 +17,7 @@ mod select;
 mod selectable;
 mod table;
 mod toggle;
+mod tree;
 mod workbench;
 
 use std::cell::RefCell;

@@ -6,6 +6,7 @@ use firecraft_engine::settings::ToastPosition;
 use firecraft_gui::components::button::Button;
 use firecraft_gui::components::dialog::{self, Dialog, Dismissed};
 use firecraft_gui::components::field::{self, Breaks, TextField};
+use firecraft_gui::components::select::{Choice, Select};
 use firecraft_gui::components::tag::Tone;
 use firecraft_gui::components::toast::{Acted, Manner, Toast, Toasts};
 use firecraft_gui::keys;
@@ -13,12 +14,14 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Setup, Stage};
 use gpui::prelude::*;
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, Modifiers, MouseButton, Subscription, Window, div,
+    Context, Entity, EntityInputHandler as _, FocusHandle, Focusable, Modifiers, MouseButton,
+    Subscription, Window, div,
 };
 
 pub struct Page {
     dialog: Option<(Entity<Dialog>, Subscription)>,
     field: Entity<TextField>,
+    select: Entity<Select>,
     toasts: Entity<Toasts>,
     behind: usize,
     acted: usize,
@@ -85,7 +88,9 @@ impl Render for Page {
             });
             actions.extend(extra);
             actions.extend(answer);
-            dialog::layer(dialog, Some(self.field.clone().into_any_element()), actions)
+            let select = self.first.is_some().then(|| self.select.clone());
+            let content = div().child(self.field.clone()).children(select);
+            dialog::layer(dialog, Some(content.into_any_element()), actions)
         });
         keys::root(
             div()
@@ -120,9 +125,11 @@ fn stage(setup: Setup) -> Stage<Page> {
                 page.answer();
             }
         });
+        let choices = ["Iowa", "Belgium", "Finland"].map(Choice::new).into();
         Page {
             dialog: None,
             field,
+            select: cx.new(|cx| Select::new("Location", choices, Some(0), cx)),
             toasts,
             behind: 0,
             acted: 0,
@@ -207,7 +214,8 @@ fn a_dialog_takes_enter_after_a_moment_or_once_it_was_used() {
             assert_eq!(now(stage), if on_field { "Name" } else { "Answer" });
         };
         open(&mut stage);
-        for wait in [0, 150, 250, 199] {
+        // Each press that is held back lets the wait begin again.
+        for wait in [0, 150, 300, 300, 599] {
             stage.advance(Duration::from_millis(wait));
             stage.press("enter shift-enter");
             if !on_field {
@@ -215,7 +223,7 @@ fn a_dialog_takes_enter_after_a_moment_or_once_it_was_used() {
             }
             assert_eq!(answered(&mut stage), 0, "{on_field}, {wait}");
         }
-        stage.advance(Duration::from_millis(1));
+        stage.advance(Duration::from_millis(600));
         stage.press("enter");
         assert_eq!(answered(&mut stage), 1, "{on_field}, after a moment");
         for used in ["a", "tab shift-tab"] {
@@ -224,6 +232,19 @@ fn a_dialog_takes_enter_after_a_moment_or_once_it_was_used() {
             stage.press("enter");
             assert_eq!(answered(&mut stage), 1, "{on_field}, {used}");
         }
+        // A key that repeats was pressed for something else: it neither ends the wait nor lets it
+        // begin again.
+        open(&mut stage);
+        stage.repeat("down");
+        stage.press("enter");
+        assert_eq!(answered(&mut stage), 0, "{on_field}, a held key");
+        open(&mut stage);
+        stage.advance(Duration::from_millis(400));
+        stage.repeat("enter");
+        assert_eq!(answered(&mut stage), 0, "{on_field}, Enter is held");
+        stage.advance(Duration::from_millis(200));
+        stage.press("enter");
+        assert_eq!(answered(&mut stage), 1, "{on_field}, Enter was held");
         // The time of the next step runs anew.
         open(&mut stage);
         stage.advance(Duration::from_millis(600));
@@ -237,7 +258,102 @@ fn a_dialog_takes_enter_after_a_moment_or_once_it_was_used() {
         stage.advance(Duration::from_millis(600));
         stage.press("enter");
         assert_eq!(answered(&mut stage), 1, "{on_field}, the next step");
+        // So does that of one that was hidden, whatever was typed in it before.
+        open(&mut stage);
+        stage.press("a");
+        stage.change(|page, window, cx| {
+            if let Some((dialog, _)) = &page.dialog {
+                dialog.update(cx, |dialog, cx| {
+                    dialog.hide(window, cx);
+                    dialog.show(window, cx);
+                });
+            }
+        });
+        stage.press("enter");
+        assert_eq!(answered(&mut stage), 0, "{on_field}, shown again");
+        stage.advance(Duration::from_millis(600));
+        stage.press("enter");
+        assert_eq!(answered(&mut stage), 1, "{on_field}, shown again");
     }
+}
+
+/// A key that a field takes as a command shows that the dialog is used, as a letter does, also
+/// where it changes nothing; and so does what an input method or assistive technology does.
+#[test]
+fn a_dialog_takes_enter_at_once_after_a_command_in_its_field() {
+    covers!(UI: "UX-121");
+    let mut stage = stage(Setup::new(640.0, 480.0));
+    stage.set_clipboard("Pasted");
+    stage.change(|page, _, cx| page.first = Some(page.field.focus_handle(cx)));
+    let mut ignored = Vec::new();
+    for text in ["", "Views"] {
+        for used in [
+            "ctrl-v",
+            "backspace",
+            "delete",
+            "left",
+            "home",
+            "end",
+            "shift-left",
+            "ctrl-a",
+            "ctrl-c",
+            "ctrl-x",
+            "ctrl-z",
+            "ctrl-shift-z",
+            "composed",
+            "selected",
+        ] {
+            stage.press("escape");
+            stage.change(|page, window, cx| {
+                page.field.update(cx, |field, cx| field.set(text, cx));
+                page.answered = 0;
+                page.open(window, cx);
+            });
+            match used {
+                "composed" | "selected" => stage.change(|page, window, cx| {
+                    page.field.update(cx, |field, cx| {
+                        if used == "composed" {
+                            field.replace_and_mark_text_in_range(None, "e", None, window, cx);
+                            field.replace_text_in_range(None, "\u{e9}", window, cx);
+                        } else {
+                            field.set_selected_text_range(0..0, window, cx);
+                        }
+                    });
+                }),
+                keys => stage.press(keys),
+            }
+            stage.press("enter");
+            if stage.read(|page| page.answered) != 1 {
+                ignored.push(format!("{used} in {text:?}"));
+            }
+        }
+    }
+    assert_eq!(ignored, Vec::<String>::new());
+}
+
+#[test]
+fn a_list_in_a_dialog_is_chosen_from_at_once() {
+    covers!(UI: "UX-121");
+    let mut stage = stage(Setup::new(640.0, 480.0));
+    stage.change(|page, window, cx| {
+        page.first = Some(page.select.focus_handle(cx));
+        page.open(window, cx);
+    });
+    assert_eq!(now(&mut stage), "Location");
+    stage.press("enter");
+    assert_eq!(now(&mut stage), "Location", "the list opens too soon");
+    stage.press("down down enter");
+    assert_eq!(stage.node("ComboBox", "Location").value, "Belgium");
+    // Tab closes the list, and is a press in the dialog as well: Enter opens the list again.
+    stage.press("escape");
+    stage.change(|page, window, cx| {
+        page.open(window, cx);
+        page.select.update(cx, |select, cx| select.open(window, cx));
+    });
+    stage.press("tab");
+    assert_eq!(now(&mut stage), "Location");
+    stage.press("enter");
+    assert_eq!(now(&mut stage), "Belgium");
 }
 
 #[test]

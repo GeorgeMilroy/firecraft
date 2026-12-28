@@ -733,7 +733,14 @@ fn two_quick_presses_do_not_answer_the_dialog_that_the_first_opened() {
 #[test]
 fn enter_answers_a_dialog_on_purpose() {
     covers!(UI: "UX-121");
-    for how in ["after a moment", "typed", "tab", "pressed"] {
+    for how in [
+        "after a moment",
+        "typed",
+        "pasted",
+        "erased",
+        "tab",
+        "pressed",
+    ] {
         let rig = stocked();
         let mut stage = rig.mount(window(1_280.0, 3_000.0));
         collection(&rig, &mut stage, "users");
@@ -742,6 +749,11 @@ fn enter_answers_a_dialog_on_purpose() {
         match how {
             "after a moment" => stage.advance(Duration::from_millis(600)),
             "typed" => stage.enter("x"),
+            "pasted" => {
+                stage.set_clipboard("x");
+                stage.press("ctrl-v");
+            }
+            "erased" => stage.press("backspace"),
             "tab" => stage.press("tab shift-tab"),
             _ => {
                 let field = stage.node("TextInput", "Document ID");
@@ -751,4 +763,64 @@ fn enter_answers_a_dialog_on_purpose() {
         rig.press_at_once(&mut stage, "enter");
         assert_eq!(rig.network.commits(), 1, "{how}");
     }
+}
+
+#[test]
+fn a_name_that_is_pasted_is_taken_with_enter_at_once() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    menu_of(&rig, &mut stage, "Tab", "users");
+    down_to(&mut stage, "Rename tab…");
+    rig.press_at_once(&mut stage, "enter");
+    assert!(stage.tree().all("Dialog").next().is_some());
+    stage.set_clipboard("People");
+    rig.press_at_once(&mut stage, "ctrl-a ctrl-v enter");
+    assert!(stage.tree().all("Dialog").next().is_none());
+    assert!(has(&mut stage, "Tab", "People"));
+}
+
+/// However long Enter is pressed again and again, it answers nothing that nobody has read.
+#[test]
+fn a_run_of_enters_writes_nothing() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 3_000.0));
+    collection(&rig, &mut stage, "users");
+    presses(&rig, &mut stage, "Create a document");
+    for wait in [300, 300, 300, 599] {
+        stage.advance(Duration::from_millis(wait));
+        rig.press_at_once(&mut stage, "enter");
+        assert_eq!(rig.network.commits(), 0);
+    }
+    stage.advance(Duration::from_millis(600));
+    rig.press_at_once(&mut stage, "enter");
+    assert_eq!(rig.network.commits(), 1);
+}
+
+/// The second press on "Go on" does not write what was typed before the question.
+#[test]
+fn a_dialog_that_goes_on_after_a_question_waits_again() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 3_000.0));
+    collection(&rig, &mut stage, "users");
+    presses(&rig, &mut stage, "Create a document");
+    stage.enter("gita");
+    rig.press(&mut stage, "escape");
+    assert!(says(&mut stage, "Drop what you typed?"));
+    // By keyboard, as the second press of a double click has nothing under it.
+    let far = (0..20).find(|_| {
+        stage.press("tab");
+        focused(&mut stage) == "Go on"
+    });
+    assert!(far.is_some(), "Tab does not reach it");
+    stage.press("enter");
+    assert_eq!(focused(&mut stage), "Document ID");
+    rig.press_at_once(&mut stage, "enter");
+    assert_eq!(rig.network.commits(), 0);
+    assert!(has(&mut stage, "Dialog", "Create a document in users"));
+    rig.press(&mut stage, "enter");
+    assert_eq!(rig.network.commits(), 1);
 }

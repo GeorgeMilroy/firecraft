@@ -16,9 +16,12 @@
 //!
 //! Enter waits as long, and so does Space where it types nothing: the first focus is often in a
 //! field or on a button that answers, and the second of two quick presses would send what nobody
-//! has read. It is over as soon as the user types, presses another key or presses something in the
-//! dialog, and begins again with the next step of one that has several. Assistive technology does
-//! not wait: it presses one button by its name.
+//! has read. The wait begins again with each press that it holds back, so that a run of them
+//! answers nothing however long it is, and with the next step of a dialog that has several. It is
+//! over as soon as the user types, presses another key or presses something in the dialog. A key
+//! that a field takes as a command, such as Backspace or the one that pastes, reaches no listener
+//! for keys, so the fields say that they are used (`was_used`); that covers input methods, too.
+//! Assistive technology does not wait: it presses one button by its name.
 //!
 //! In the Compact class it is a sheet that covers the window (UX-041), its actions at the foot.
 
@@ -93,6 +96,9 @@ struct Open {
     since: Since,
     /// Where its actions begin, once it was drawn with some.
     foot: Option<Pixels>,
+    /// How long ago it opened, its step began or it held a press back, until something was typed
+    /// or pressed in it.
+    untouched: Option<Elapsed>,
 }
 
 impl Global for Opened {}
@@ -102,6 +108,12 @@ impl Opened {
     fn forget(&mut self, gone: &FocusHandle) {
         self.0
             .retain(|open| open.focus.upgrade().is_some_and(|focus| focus != *gone));
+    }
+
+    /// The open dialog with this focus.
+    fn of(&mut self, focus: &FocusHandle) -> Option<&mut Open> {
+        let mut opened = self.0.iter_mut();
+        opened.find(|open| open.focus.upgrade().as_ref() == Some(focus))
     }
 }
 
@@ -125,8 +137,7 @@ pub(super) fn foot(window: &Window, cx: &App) -> Option<Pixels> {
 
 /// Keeps where the actions of the dialog with this focus begin, and draws again what goes by it.
 fn place_foot(focus: &FocusHandle, top: Pixels, window: &mut Window, cx: &mut App) {
-    let mut opened = cx.default_global::<Opened>().0.iter_mut();
-    let open = opened.find(|open| open.focus.upgrade().as_ref() == Some(focus));
+    let open = cx.default_global::<Opened>().of(focus);
     if let Some(open) = open.filter(|open| open.foot != Some(top)) {
         open.foot = Some(top);
         window.defer(cx, |window, _| window.refresh());
@@ -137,6 +148,48 @@ fn place_foot(focus: &FocusHandle, top: Pixels, window: &mut Window, cx: &mut Ap
 /// something cannot be meant for it. See the module documentation.
 pub fn is_new(window: &Window, cx: &App) -> bool {
     topmost(window, cx).is_some_and(|open| (open.since.time)(cx) < Theme::of(cx).dialog_settles)
+}
+
+/// The user typed or pressed something in the topmost dialog of the window, if one is open: it
+/// takes Enter from now on. See the module documentation.
+pub(super) fn was_used(window: &Window, cx: &mut App) {
+    let waits = topmost(window, cx).filter(|open| open.untouched.is_some());
+    if let Some(focus) = waits.and_then(|open| open.focus.upgrade()) {
+        end_wait(&focus, cx);
+    }
+}
+
+fn end_wait(focus: &FocusHandle, cx: &mut App) {
+    if let Some(open) = cx.default_global::<Opened>().of(focus) {
+        open.untouched = None;
+    }
+}
+
+/// Whether `event` in the dialog with this focus is a press of Enter or Space that was meant for
+/// what was there before. Any other press ends the wait; a key that repeats is none.
+fn is_too_soon(focus: &FocusHandle, event: &KeyDownEvent, window: &Window, cx: &mut App) -> bool {
+    let Some(open) = cx.default_global::<Opened>().of(focus) else {
+        return false;
+    };
+    let Some(time) = open.untouched.clone() else {
+        return false;
+    };
+    if time(cx) >= Theme::of(cx).dialog_settles {
+        end_wait(focus, cx);
+        return false;
+    }
+    let answers = match event.keystroke.key.as_str() {
+        "enter" => true,
+        "space" => !is_typing(window),
+        _ => false,
+    };
+    if !event.is_held {
+        let anew = answers.then(|| from_now(cx));
+        if let Some(open) = cx.default_global::<Opened>().of(focus) {
+            open.untouched = anew;
+        }
+    }
+    answers
 }
 
 /// Brings the focus back into the topmost dialog of the window when it is on something else that
@@ -171,8 +224,6 @@ pub struct Dialog {
     opener: Opener,
     scroll: ScrollHandle,
     since: Option<Since>,
-    /// How long ago it opened or its step began, until something was typed or pressed in it.
-    untouched: Option<Elapsed>,
     /// What had the focus when it was hidden.
     left: Option<FocusHandle>,
     _lost: Option<Subscription>,
@@ -200,7 +251,6 @@ impl Dialog {
             opener,
             scroll: ScrollHandle::new(),
             since: None,
-            untouched: None,
             left: None,
             _lost: None,
         };
@@ -215,34 +265,13 @@ impl Dialog {
             focus: self.focus.downgrade(),
             since: since.clone(),
             foot: None,
+            untouched: Some(since.time.clone()),
         });
         // When the control that has the focus goes away, the focus stays in the dialog.
         self._lost = Some(cx.on_focus_lost(window, |this, window, cx| {
             window.focus(&this.focus, cx);
         }));
-        self.untouched = Some(since.time.clone());
         self.since = Some(since);
-    }
-
-    /// Whether `event` is one of two quick presses of which the first opened this dialog. Any other
-    /// press ends the wait; a key that repeats is none.
-    fn is_too_soon(&mut self, event: &KeyDownEvent, window: &Window, cx: &App) -> bool {
-        let Some(opened) = &self.untouched else {
-            return false;
-        };
-        if opened(cx) >= Theme::of(cx).dialog_settles {
-            self.untouched = None;
-            return false;
-        }
-        let answers = match event.keystroke.key.as_str() {
-            "enter" => true,
-            "space" => !is_typing(window),
-            _ => false,
-        };
-        if !answers && !event.is_held {
-            self.untouched = None;
-        }
-        answers
     }
 
     /// Another dialog takes the place of this one until [`Dialog::show`]. The view does not draw
@@ -275,7 +304,6 @@ impl Dialog {
             opener: Opener::default(),
             scroll: ScrollHandle::new(),
             since: None,
-            untouched: None,
             left: None,
             _lost: None,
         }
@@ -289,9 +317,18 @@ impl Dialog {
     }
 
     /// Another step of it begins: its content is shown from the start, and Enter waits again.
-    pub fn next_step(&mut self, cx: &App) {
+    pub fn next_step(&mut self, cx: &mut App) {
         self.scroll.set_offset(gpui::Point::default());
-        self.untouched = Some(from_now(cx));
+        self.wait_again(cx);
+    }
+
+    /// Enter waits as it does in a dialog that opened only now: a question in it was answered, and
+    /// the focus is on something else.
+    pub fn wait_again(&self, cx: &mut App) {
+        let now = from_now(cx);
+        if let Some(open) = cx.default_global::<Opened>().of(&self.focus) {
+            open.untouched = Some(now);
+        }
     }
 
     /// Gives the focus back to what had it before the dialog opened. The view drops the dialog.
@@ -387,7 +424,7 @@ impl RenderOnce for Layer {
         let next = self.dialog.clone();
         let previous = self.dialog.clone();
         let escape = self.dialog.clone();
-        let (pressed, typed) = (self.dialog.clone(), self.dialog.clone());
+        let (pressed, typed) = (state.focus.clone(), state.focus.clone());
         let id = ElementId::from(("dialog", self.dialog.entity_id()));
         let since = state.since.clone();
         let (on_card, beside) = (self.dropped.clone(), self.dropped);
@@ -421,34 +458,35 @@ impl RenderOnce for Layer {
                         window.prevent_default();
                         cx.stop_propagation();
                     } else {
-                        pressed.update(cx, |dialog, _| dialog.untouched = None);
+                        end_wait(&pressed, cx);
                     }
                 })
                 .capture_key_down(move |event, window, cx| {
-                    if typed.update(cx, |dialog, cx| dialog.is_too_soon(event, window, cx)) {
+                    if is_too_soon(&typed, event, window, cx) {
                         cx.stop_propagation();
                     }
                 })
             })
             .when(!self.in_place, |el| {
-                el.on_action(move |_: &FocusNext, window, cx| {
-                    next.update(cx, |dialog, cx| {
-                        dialog.untouched = None;
-                        popup::walk(&dialog.focus, true, window, cx);
-                    });
-                })
-                .on_action(move |_: &FocusPrevious, window, cx| {
-                    previous.update(cx, |dialog, cx| {
-                        dialog.untouched = None;
-                        popup::walk(&dialog.focus, false, window, cx);
-                    });
-                })
-                .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        escape.update(cx, |_, cx| cx.emit(Dismissed));
-                    }
-                })
+                // Also where a list or a menu in it takes Tab.
+                el.capture_action(|_: &FocusNext, window, cx| was_used(window, cx))
+                    .capture_action(|_: &FocusPrevious, window, cx| was_used(window, cx))
+                    .on_action(move |_: &FocusNext, window, cx| {
+                        next.update(cx, |dialog, cx| {
+                            popup::walk(&dialog.focus, true, window, cx);
+                        });
+                    })
+                    .on_action(move |_: &FocusPrevious, window, cx| {
+                        previous.update(cx, |dialog, cx| {
+                            popup::walk(&dialog.focus, false, window, cx);
+                        });
+                    })
+                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            escape.update(cx, |_, cx| cx.emit(Dismissed));
+                        }
+                    })
             })
             .occlude()
             .relative()

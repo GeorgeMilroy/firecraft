@@ -200,6 +200,10 @@ impl AppView {
             && let Some(id) = self.writing_id()
         {
             id.focus_handle(cx).focus(window, cx);
+            // The second of two quick presses on "Go on" is not one that creates it.
+            if let Some(shown) = &self.dialog {
+                shown.dialog.update(cx, |dialog, cx| dialog.wait_again(cx));
+            }
         }
     }
 

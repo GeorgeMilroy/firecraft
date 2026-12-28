@@ -163,8 +163,8 @@ fn a_button_that_destroys_takes_no_press_before_it_can_be_read_and_the_keyboard_
     rig.settle(&mut stage);
     assert!(!has(&mut stage, "AlertDialog", "Delete berto?"));
     act(&rig, &mut stage, "berto", "Delete the document…");
-    rig.press(&mut stage, "tab");
-    rig.press(&mut stage, "enter");
+    rig.press_at_once(&mut stage, "tab");
+    rig.press_at_once(&mut stage, "enter");
     assert!(held(&rig, "users/berto").is_none(), "the keyboard waits");
 }
 

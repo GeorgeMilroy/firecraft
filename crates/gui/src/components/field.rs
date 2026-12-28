@@ -37,6 +37,7 @@ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation as _};
 use self::code::Code;
 pub(crate) use self::code::LONGEST_ROW;
 use super::button::{Button, Height};
+use super::dialog;
 use super::form::Label;
 use super::popup;
 use super::spinner::spinner;
@@ -795,7 +796,9 @@ impl TextField {
         self.asked = self.asked.wrapping_add(1);
     }
 
+    /// The user moved the caret or selected something, also where that changes nothing.
     fn moved(&mut self, window: &Window, cx: &mut Context<Self>) {
+        dialog::was_used(window, cx);
         self.ask_for_caret();
         self.leave_column();
         self.history.last = None;
@@ -843,6 +846,7 @@ impl TextField {
         if range.is_empty() && new.is_empty() {
             return false;
         }
+        dialog::was_used(window, cx);
         let cut = self.text.get(range.clone()).unwrap_or_default();
         let of = |text: &str| {
             if self.masked || self.is_code() {
@@ -888,6 +892,7 @@ impl TextField {
     }
 
     fn erase(&mut self, to: usize, window: &Window, cx: &mut Context<Self>) {
+        dialog::was_used(window, cx);
         let range = if self.selected.is_empty() {
             let at = self.head();
             at.min(to)..at.max(to)
@@ -899,6 +904,7 @@ impl TextField {
     }
 
     fn go(&mut self, back: bool, window: &Window, cx: &mut Context<Self>) {
+        dialog::was_used(window, cx);
         if !self.usable.is_ready() {
             return;
         }
@@ -928,6 +934,7 @@ impl TextField {
     }
 
     fn paste_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        dialog::was_used(window, cx);
         if self.refuses(text, cx) {
             return;
         }
@@ -1611,10 +1618,12 @@ impl TextField {
         }))
         .on_action(cx.listener(|this, _: &Undo, window, cx| this.go(true, window, cx)))
         .on_action(cx.listener(|this, _: &Redo, window, cx| this.go(false, window, cx)))
-        .on_action(cx.listener(|this, _: &Copy, _, cx| {
+        .on_action(cx.listener(|this, _: &Copy, window, cx| {
+            dialog::was_used(window, cx);
             this.copy(cx);
         }))
         .on_action(cx.listener(|this, _: &Cut, window, cx| {
+            dialog::was_used(window, cx);
             if this.usable.is_ready() && this.copy(cx) {
                 this.edit(this.selected.clone(), "", Edit::Whole, window, cx);
             }

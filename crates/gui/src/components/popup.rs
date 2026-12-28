@@ -23,6 +23,13 @@ impl Opener {
         Self(window.focused(cx))
     }
 
+    /// Whether it is still there to take the focus.
+    pub(crate) fn is_drawn(&self, window: &Window) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|focus| focus.is_rendered(window))
+    }
+
     pub(crate) fn give_back(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(focus) = self.0.take() {
             window.focus(&focus, cx);

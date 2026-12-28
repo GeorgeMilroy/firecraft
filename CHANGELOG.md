@@ -1090,6 +1090,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - Two quick presses of Enter or a double click on **Run** no longer start a query and stop it at once.
   A button that stops something takes no press in its first 600 milliseconds: the same goes for a
   connection test, the search for emulators and loading more.
+- Escape in Find gives the focus to the documents when the field it was opened from is not shown any
+  more. The focus was on nothing.
 
 ### Security
 

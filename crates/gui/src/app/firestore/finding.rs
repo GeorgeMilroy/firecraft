@@ -438,13 +438,19 @@ impl AppView {
         let on_nothing = window.focused(cx).is_none() || self.handles.workspace.is_focused(window);
         if on_nothing || open.place.contains_focused(window, cx) {
             let tab = self.front.firestore_tab().map(|(tab, _)| tab);
+            let is_there = open.opener.is_drawn(window);
             // The view that was searched, when what had the focus before is not there.
-            match shown {
-                _ if open.from_text => open.opener.give_back(window, cx),
+            let searched =
+                shown.or_else(|| self.found_in(open.in_details).map(|(.., shown)| shown));
+            match searched {
+                _ if open.from_text && is_there => open.opener.give_back(window, cx),
                 // What is being typed goes on where it can be seen.
                 Some(Shown::Table(_)) if tab.is_some_and(|it| self.focus_cell(it, window, cx)) => {}
                 Some(Shown::Table(table)) => window.focus(&table.focus_handle(cx), cx),
                 Some(Shown::Cards(cards)) => window.focus(&cards.focus_handle(cx), cx),
+                Some(Shown::Details(details)) if !is_there => {
+                    window.focus(&details.focus_handle(cx), cx);
+                }
                 Some(Shown::Details(_)) | None => open.opener.give_back(window, cx),
             }
         }

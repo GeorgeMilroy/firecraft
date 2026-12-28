@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::editing::{editing, part};
 use crate::firestore::{DEFAULT, collection, ids, menu_of, stocked};
 use crate::pictures::{first, pictures};
+use crate::querying::building;
 use crate::rig::Rig;
 use crate::say::{assert_says, fill, has, says};
 use crate::shell::{WIDTHS, is_sound, is_walked, windows};
@@ -401,4 +402,38 @@ fn escape_goes_back_to_the_value_that_was_being_written() {
     assert_eq!(position(&mut stage), "1 of 2");
     rig.press(&mut stage, "escape");
     assert_eq!(on(&mut stage), before);
+}
+
+/// Find was opened from a field of the builder, and the builder was closed since. Escape gives the
+/// focus to what was searched, and to that field when it is still there.
+#[test]
+fn escape_goes_to_the_documents_when_the_field_before_is_gone() {
+    covers!(UI: "UX-108", "UX-121");
+    for (closes, typed) in [(true, true), (true, false), (false, true)] {
+        let rig = stocked();
+        let mut stage = building(&rig);
+        let limit = stage.node("TextInput", "Limit");
+        stage.click(&limit);
+        rig.press(&mut stage, "secondary-f");
+        if typed {
+            stage.enter("exam");
+            rig.settle(&mut stage);
+        }
+        if closes {
+            rig.click(&mut stage, "Button", "Query");
+            assert!(stage.tree().find("TextInput", "Limit").is_none());
+            let field = stage.node("SearchInput", "Find");
+            stage.click(&field);
+        }
+        rig.press(&mut stage, "escape");
+        assert_eq!(stage.tree().all("Search").count(), 0);
+        let tree = stage.tree();
+        let owner = tree.focus_owner().map(|it| it.name.clone());
+        let wanted = if closes {
+            "Documents of users"
+        } else {
+            "Limit"
+        };
+        assert_eq!(owner.as_deref(), Some(wanted), "{closes} {typed}");
+    }
 }

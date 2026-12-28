@@ -25,9 +25,9 @@ use firecraft_ui_core::tokens::shape::HALF;
 use firecraft_ui_core::tokens::shell::{PANEL, PANEL_MAX, SIDE_MIN};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle,
-    Focusable as _, KeyDownEvent, MouseButton, Pixels, Role, ScrollHandle, Stateful, Subscription,
-    Window, div, point, px,
+    AnyElement, App, Bounds, Context, Div, DragMoveEvent, ElementId, Empty, Entity, FocusHandle,
+    Focusable as _, KeyDownEvent, MouseButton, Pixels, Role, ScrollHandle, SharedString, Stateful,
+    Subscription, Window, div, point, px,
 };
 
 use super::super::AppView;
@@ -235,6 +235,21 @@ fn load_words(panel: &Panel) -> Option<String> {
         Some(Tail::Loading) => Some(tr!("Load")),
         None => (!panel.read).then(|| tr!("Load")),
     }
+}
+
+/// The ID of a part of the panel at `level`, which is another when the panel is of something else: a
+/// press on what was there before says nothing of what is there now.
+fn identity(part: &'static str, level: usize, of: &PanelOf) -> ElementId {
+    let mut path = String::new();
+    if let Some((spot, steps)) = of.place() {
+        path.push_str(spot.path().unwrap_or_default());
+        for step in steps {
+            // No name in a path holds this.
+            path.push(char::from(0));
+            path.push_str(&step.name());
+        }
+    }
+    ElementId::from((ElementId::from((part, level)), SharedString::from(path)))
 }
 
 /// The step of a tree to `item` from what holds it.
@@ -1219,7 +1234,7 @@ impl AppView {
                 .into_any_element()
         });
         let drawn = div()
-            .id(("panel", level))
+            .id(identity("panel", level, &panel.of))
             .semantics(Role::Group, called, States::default())
             .track_focus(&there.area)
             .relative()
@@ -1398,7 +1413,8 @@ impl AppView {
         let name = short_name(&there.items.name);
         let range = [SIDE_MIN, PANEL_MAX];
         let label = tr!("Width of the panel {name}", name = name);
-        let drawn = edge(("panel-width", level), label, (now, range), focus, theme);
+        let id = identity("panel-width", level, &there.items.panel.of);
+        let drawn = edge(id, label, (now, range), focus, theme);
         Some(
             drawn
                 .on_drag(Edge(tab, level), |edge, _, _, cx| {

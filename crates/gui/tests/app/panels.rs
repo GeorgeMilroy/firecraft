@@ -524,6 +524,42 @@ fn a_menu_gives_the_focus_to_the_panel_when_its_line_went() {
     }
 }
 
+/// The second of two quick presses is not a new wish, but one on another button is.
+#[test]
+fn a_press_on_the_button_of_another_collection_is_not_lost() {
+    covers!(UI: "PRD-015", "UX-160");
+    let rig = deep();
+    rig.network.firestore(|firestore| {
+        for number in 2..=12 {
+            let path = format!("users/ada/notes/n-{number:02}");
+            firestore.put(DEFAULT, &path, json!({}));
+        }
+        // Three pages, so that the button is still there after the second.
+        for number in 13..=25 {
+            let path = format!("users/ada/orders/o-{number:02}");
+            firestore.put(DEFAULT, &path, json!({}));
+        }
+    });
+    let mut stage = panels(&rig, window(1_280.0, 900.0));
+    choose(&rig, &mut stage, "ada");
+    choose(&rig, &mut stage, "notes");
+    choose(&rig, &mut stage, "orders");
+    stage.advance(Duration::from_millis(600));
+    rig.network.gate.hold();
+    rig.click(&mut stage, "Button", "Load more: orders");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Button", "Load more: orders"));
+    choose(&rig, &mut stage, "notes");
+    rig.network.forget_sent();
+    // At once: a click of the rig lets the time pass that a button takes to come back.
+    let button = stage.node("Button", "Load more: notes");
+    stage.click(&button);
+    rig.settle(&mut stage);
+    assert_eq!(sent(&rig), 1);
+    assert!(has(&mut stage, "GridCell", "n-12"));
+}
+
 #[test]
 fn no_other_view_is_said_to_be_shown() {
     covers!(UI: "UX-160");

@@ -844,6 +844,8 @@ pub struct Table {
     pointed: bool,
     /// The active cell is a header only because there were no rows.
     rowless: bool,
+    /// Whether it had its focus ring when it was drawn last.
+    ringed: bool,
     /// By [`Rows::key_of`].
     selected: Arc<BTreeSet<usize>>,
     /// They were selected all at once, not picked; one that is taken out leaves the others so.
@@ -904,6 +906,7 @@ impl Table {
             },
             pointed: false,
             rowless: false,
+            ringed: false,
             selected: Arc::default(),
             all: false,
             anchor: 0,
@@ -1315,6 +1318,18 @@ impl Table {
             let right = left + frame.column_width(column);
             self.offset.0 = toward(self.offset.0, left, right, frame.across.view);
         }
+    }
+
+    /// Whether the active cell is in view. Of one that is wider than the view a part is enough.
+    fn shows_active(&self) -> bool {
+        let (frame, column) = (&self.frame, self.active.column);
+        let left = frame.edge(column) - frame.held();
+        let right = left + frame.column_width(column);
+        let (from, to) = (self.offset.0, self.offset.0 + frame.across.view);
+        let is_whole = left >= from && right <= to;
+        let fills = right - left > frame.across.view && left < to && right > from;
+        (column < frame.pinned || is_whole || fills)
+            && self.active.row.is_none_or(|row| self.has_in_view(row))
     }
 
     fn scroll_to(&mut self, offset: (f64, f64), cx: &mut Context<Self>) {
@@ -2705,6 +2720,10 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
             &theme,
         )
     };
+    let ringed = {
+        let table = entity.read(cx);
+        is_ringed(&table.focus, table.look, window)
+    };
     let frame = entity.update(cx, |table, _| {
         // Other room, such as less of it when a line comes below, does not take the active row
         // out of view.
@@ -2718,12 +2737,18 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
             table.reveal_row(row);
             table.frame = framed(table);
         }
+        // Who comes to it with the keyboard sees where. Until then it stays as it was left, also
+        // where details beside it take the room of the active cell.
+        if ringed && !table.ringed && !table.shows_active() {
+            table.reveal();
+            table.frame = framed(table);
+        }
+        table.ringed = ringed;
         let frame = table.frame.clone();
         table.offset = (frame.across.offset, frame.down.offset);
         frame
     });
     let table = entity.read(cx);
-    let ringed = is_ringed(&table.focus, table.look, window);
     Draw {
         table,
         entity: entity.clone(),

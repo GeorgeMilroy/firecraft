@@ -1,6 +1,7 @@
 use std::cell::Cell as Count;
 use std::rc::Rc;
 
+use firecraft_gui::components::button::Button;
 use firecraft_gui::components::table::{Cell, Column, Event, Manner, Order, Place, Rows, Table};
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
@@ -571,5 +572,55 @@ fn a_key_that_is_held_acts_on_a_row_once() {
         stage.repeat(key);
         stage.let_go(key);
         assert_eq!(events(&mut stage), [], "{key}");
+    }
+}
+
+/// The table got narrower, or was scrolled, while the focus was elsewhere. It stays as it was left
+/// until the keyboard comes back to it, and then shows the current cell.
+#[test]
+fn the_keyboard_comes_to_a_cell_that_is_seen() {
+    covers!(UI: "UX-121");
+    let mut stage = Setup::new(524.0, 380.0).mount(|_, cx| {
+        let rows = Rc::new(Numbers::new(100));
+        let names = ["Rows".into(), "Columns".into()];
+        Beside(cx.new(|cx| Table::new("Documents", names, columns(20), rows, cx)))
+    });
+    stage.press("tab tab right right right right");
+    let edges = |stage: &mut Stage<Beside>| {
+        let tree = stage.tree();
+        let cell = tree.all("GridCell").find(|it| it.name == "0/4")?;
+        cell.bounds.map(|[left, _, right, _]| (left, right))
+    };
+    assert!(edges(&mut stage).unwrap().1 > 300.0);
+    stage.press("shift-tab");
+    stage.resize(300.0, 380.0);
+    assert!(edges(&mut stage).is_none_or(|(_, right)| right > 300.0));
+    stage.press("tab");
+    let (left, right) = edges(&mut stage).unwrap();
+    assert!(left >= 100.0 && right <= 300.0, "{left} to {right}");
+    // A row that was scrolled away.
+    stage.press("shift-tab");
+    stage.change(|page, _, cx| {
+        page.0
+            .update(cx, |table, cx| table.scroll_back((50.0, 0.0), cx))
+    });
+    assert_eq!(edges(&mut stage), None);
+    stage.press("tab");
+    assert!(edges(&mut stage).is_some());
+}
+
+/// A table with a button before it.
+struct Beside(Entity<Table>);
+
+impl Render for Beside {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        keys::root(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(Button::new("before", "Before"))
+                .child(div().flex_1().min_h_0().child(self.0.clone())),
+        )
     }
 }

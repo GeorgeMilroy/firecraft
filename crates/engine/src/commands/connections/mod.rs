@@ -139,8 +139,9 @@ pub(crate) enum Renew {
     /// The user's own test: the pause after a failed renewal ends, "needs attention" holds no probe
     /// back, and new tokens are asked for while the ones held are used (CON-051).
     Now,
-    /// The same, and the probes wait for the answers, though not without a limit: whether the credential is good is what the
-    /// test is to find out, and probes with the tokens held would end before it is known (CON-130).
+    /// The same, and the probes wait for the answers, though not without a limit: whether the
+    /// credential is good is what the test is to find out, and probes with the tokens held would
+    /// end before it is known (CON-130).
     First,
 }
 

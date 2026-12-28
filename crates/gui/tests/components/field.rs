@@ -112,15 +112,18 @@ fn frame_time_of_a_caret_in_a_long_line_is_that_of_a_shorter_one() {
 }
 
 /// While assistive technology listens, the whole text is handed over with each frame. It is gone
-/// through once for that: four times the text takes no more than about four times as long, and
-/// would take sixteen times as long if each piece looked at all others.
+/// through once for that: four times the text takes about four times as long, and would take
+/// sixteen times as long if each piece looked at all others. The bound is twice the one and half
+/// the other. Both texts are of megabytes: a copy of one that fits into a near cache of the
+/// processor is quicker for its length, and more so on a busy machine.
 #[test]
 fn frame_time_of_a_caret_in_a_text_that_is_told_grows_no_faster_than_the_text() {
     covers!(UI: "UX-112");
-    for [short, long] in quickest([50_000, 200_000].map(lines), true, ["left", "up"]) {
+    for [short, long] in quickest([200_000, 800_000].map(lines), true, ["left", "up"]) {
+        println!("told: {long:?} in 800,000 lines, {short:?} in 200,000");
         assert!(
-            long < short.saturating_mul(5),
-            "{long:?} in 200,000 lines, {short:?} in 50,000"
+            long < short.saturating_mul(8),
+            "{long:?} in 800,000 lines, {short:?} in 200,000"
         );
     }
 }

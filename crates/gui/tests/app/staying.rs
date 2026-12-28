@@ -8,7 +8,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use serde_json::json;
 
-use crate::firestore::{DEFAULT, browse, collection, menu_of, stocked};
+use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, stocked};
 use crate::pictures::{first, furnished};
 use crate::querying::{building, queries};
 use crate::rig::Rig;
@@ -311,4 +311,31 @@ fn run_works_at_once_in_another_tab() {
     stage.click(&run);
     rig.settle(&mut stage);
     assert!(has(&mut stage, "Button", "Stop"), "it runs as well");
+}
+
+/// A table that was scrolled with the pointer stays there when a key is pressed that is not for it,
+/// and when the palette or another window gives the focus back.
+#[test]
+fn a_scrolled_table_stays_where_it_is() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    let cell = stage.tree().all("GridCell").next().unwrap().clone();
+    stage.click(&cell);
+    rig.press(&mut stage, "right");
+    let [left, top, ..] = cell.bounds.unwrap();
+    stage.scroll((left + 5.0, top + 5.0), (0.0, -700.0));
+    let there = ids(&mut stage);
+    assert!(!there.contains(&cell.name), "{there:?}");
+    rig.press(&mut stage, "secondary-0");
+    assert_eq!(ids(&mut stage), there, "a shortcut");
+    stage.scroll((left + 5.0, top + 5.0), (0.0, 0.0));
+    rig.press(&mut stage, "secondary-k");
+    rig.press(&mut stage, "escape");
+    assert_eq!(stage.tree().focus_owner().unwrap().role, "Grid");
+    assert_eq!(ids(&mut stage), there, "the palette");
+    stage.go_away_and_back();
+    rig.press(&mut stage, "secondary-0");
+    assert_eq!(ids(&mut stage), there, "another window");
 }

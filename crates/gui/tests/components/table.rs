@@ -609,6 +609,34 @@ fn the_keyboard_comes_to_a_cell_that_is_seen() {
     assert!(edges(&mut stage).is_some());
 }
 
+/// Who scrolled the table with the pointer and then presses a key that does not move in it still
+/// sees what he scrolled to. The pointer hid the ring, and the key shows it again.
+#[test]
+fn a_key_after_scrolling_leaves_the_table_where_it_is() {
+    covers!(UI: "UX-121");
+    let mut stage = Setup::new(524.0, 380.0).mount(|_, cx| {
+        let rows = Rc::new(Numbers::new(100));
+        let names = ["Rows".into(), "Columns".into()];
+        Beside(cx.new(|cx| Table::new("Documents", names, columns(20), rows, cx)))
+    });
+    let scrolled =
+        |stage: &mut Stage<Beside>| stage.change(|page, _, cx| page.0.read(cx).scrolled());
+    stage.press("tab tab");
+    stage.scroll((300.0, 200.0), (0.0, -900.0));
+    let there = scrolled(&mut stage);
+    assert!(there.0 > 10.0, "{there:?}");
+    for key in ["secondary-c", "f24"] {
+        stage.press(key);
+        assert_eq!(scrolled(&mut stage), there, "{key}");
+    }
+    stage.go_away_and_back();
+    stage.press("f24");
+    assert_eq!(scrolled(&mut stage), there, "another window");
+    // Tab away and back is what comes to it.
+    stage.press("shift-tab tab");
+    assert!(scrolled(&mut stage).0 < 1.0);
+}
+
 /// A table with a button before it.
 struct Beside(Entity<Table>);
 

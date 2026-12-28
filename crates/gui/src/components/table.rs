@@ -844,8 +844,8 @@ pub struct Table {
     pointed: bool,
     /// The active cell is a header only because there were no rows.
     rowless: bool,
-    /// Whether it had its focus ring when it was drawn last.
-    ringed: bool,
+    /// Whether it had the focus when it was drawn last, with its ring or without.
+    had_focus: bool,
     /// By [`Rows::key_of`].
     selected: Arc<BTreeSet<usize>>,
     /// They were selected all at once, not picked; one that is taken out leaves the others so.
@@ -906,7 +906,7 @@ impl Table {
             },
             pointed: false,
             rowless: false,
-            ringed: false,
+            had_focus: false,
             selected: Arc::default(),
             all: false,
             anchor: 0,
@@ -2720,10 +2720,13 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
             &theme,
         )
     };
-    let ringed = {
-        let table = entity.read(cx);
-        is_ringed(&table.focus, table.look, window)
-    };
+    let table = entity.read(cx);
+    let ringed = is_ringed(&table.focus, table.look, window);
+    let focused = table.focus.is_focused(window);
+    let (focus, had_focus) = (table.focus.clone(), table.had_focus);
+    // Not a dialog or the palette that gives the focus back, and not a key after the pointer, which
+    // only shows the ring again.
+    let comes = focused && !had_focus && keys::was_reached(&focus, cx);
     let frame = entity.update(cx, |table, _| {
         // Other room, such as less of it when a line comes below, does not take the active row
         // out of view.
@@ -2737,13 +2740,13 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
             table.reveal_row(row);
             table.frame = framed(table);
         }
-        // Who comes to it with the keyboard sees where. Until then it stays as it was left, also
-        // where details beside it take the room of the active cell.
-        if ringed && !table.ringed && !table.shows_active() {
+        // Who comes to it with Tab sees where. Until then it stays as it was left, also where
+        // details beside it take the room of the active cell.
+        if comes && !table.shows_active() {
             table.reveal();
             table.frame = framed(table);
         }
-        table.ringed = ringed;
+        table.had_focus = focused;
         let frame = table.frame.clone();
         table.offset = (frame.across.offset, frame.down.offset);
         frame
@@ -2754,7 +2757,7 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
         entity: entity.clone(),
         frame,
         theme,
-        focused: ringed || table.focus.is_focused(window),
+        focused: ringed || focused,
         ringed,
     }
     .all()

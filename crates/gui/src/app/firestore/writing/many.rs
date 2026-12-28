@@ -249,7 +249,27 @@ pub(super) fn words(many: &Many) -> (String, String, Tone) {
             count = count
         ),
     };
-    let about = match many.below() {
+    let place = if many.doing == Doing::Paste {
+        // Which panel or table it was asked for in is not seen from here.
+        many.collection()
+    } else {
+        many.below()
+    };
+    let about = match place {
+        Some(place) if many.doing == Doing::Paste => {
+            let place = short_name(&place);
+            format!(
+                "{about} {}",
+                tr!(
+                    "It writes to the collection {collection}.",
+                    collection = place
+                )
+            )
+        }
+        None if many.doing == Doing::Paste => {
+            let said = tr!("It writes to several collections, which the paths below name.");
+            format!("{about} {said}")
+        }
         Some(place) if count > 1 => format!("{about} {}", all_of(&place)),
         _ => about,
     };

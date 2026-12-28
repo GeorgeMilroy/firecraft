@@ -203,10 +203,12 @@ impl AppView {
             self.settle(window, cx);
             return;
         }
-        if let Some((_, Cells { rows, columns })) = self.block_in(tab, cx) {
+        if let Some((way, (_, Cells { rows, columns }))) =
+            self.current_way(tab).zip(self.block_in(tab, cx))
+        {
             let form = if typed { Form::Typed } else { Form::Tabs };
             let rows: Vec<usize> = rows.into_iter().collect();
-            self.write_block(tab, Way::Table, &rows, Some(&columns), form, cx);
+            self.write_block(tab, way, &rows, Some(&columns), form, cx);
             return;
         }
         let Some((way, pane)) = self.current_way(tab).zip(self.pane(tab)) else {
@@ -861,11 +863,7 @@ impl AppView {
                 }
             }
         };
-        let mut offers = if way == Way::Table {
-            self.block_offers(tab, row, of_block, cx)
-        } else {
-            Vec::new()
-        };
+        let mut offers = self.block_offers(tab, row, of_block, cx);
         // The keys that copy mean the block then.
         let in_block = !offers.is_empty();
         offers.extend(self.opening_offers(tab, &spot, !refers));
@@ -940,9 +938,7 @@ impl AppView {
                 .unless(absent)
                 .into(),
             );
-            // A panel takes no cells in.
             let begins = self.begins_over(tab, (row, column), cx);
-            let begins = begins.filter(|_| way == Way::Table);
             let paste = begins.map(|begins| self.paste_offer(tab, Some(begins)));
             cell.extend(paste.map(Offer::from));
         }
@@ -1019,7 +1015,6 @@ impl AppView {
         }
         offers.push(copy.inner(copies.into()).unless(not_all.clone()).into());
         let block = self.block_around(tab, row, cx);
-        let block = block.filter(|_| way == Way::Table);
         let (rows, chosen, everything) = match block {
             Some((_, cells)) => (cells.rows, cells.columns, false),
             None if column.is_empty() => (rows, Vec::new(), everything),

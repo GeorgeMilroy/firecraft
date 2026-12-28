@@ -11,8 +11,9 @@ mod a_paste {
 
     use super::super::{Mood, Reading, Rig, SECRET};
     use crate::app::front::Action;
+    use crate::app::front::firestore::collection::{DataView, Item};
     use crate::app::front::firestore::many::{Block, Skip};
-    use crate::app::front::firestore::pasting::{Below, Pasted};
+    use crate::app::front::firestore::pasting::{Below, Pasted, PastedAt, elsewhere};
     use crate::app::front::firestore::writing::{Answer, Sheet, WriteDeed};
     use crate::app::front::marking::{MarkDeed, OnDatabase};
     use crate::app::workspace::model::TabId;
@@ -28,7 +29,12 @@ mod a_paste {
             let rows = collection.rows().len();
             let spots = (row..rows).map(|row| (collection.spot_of(row).unwrap(), true));
             let path = |name: &&str| FieldPath::parse(name).unwrap();
+            let view = self.front.connections.view(&self.connection).unwrap();
             Below {
+                at: PastedAt {
+                    collection: collection.place_in_use().unwrap(),
+                    leads: LeadsTo::of(view),
+                },
                 documents: spots.take(PASTE_CELLS).collect(),
                 rows: rows - row,
                 columns: columns.iter().map(|it| it.as_ref().map(path)).collect(),
@@ -316,6 +322,53 @@ mod a_paste {
             said.ends_with("holds no document. Nothing was pasted."),
             "{said}"
         );
+    }
+
+    /// What the user is told last, when nothing is asked.
+    fn refused(rig: &mut Rig) {
+        assert!(rig.sheet().is_none());
+        let news = rig.front.firestore.writing.take_news();
+        let said: Vec<String> = news.into_iter().map(|it| it.text).collect();
+        assert_eq!(said, [elsewhere()]);
+        assert_eq!(rig.commits(), 0);
+    }
+
+    #[test]
+    fn goes_to_the_collection_that_it_was_asked_for_in_and_to_no_other() {
+        covers!("UX-206");
+        let (mut rig, tab) = Rig::with_people();
+        let of_tab = rig.below(tab, 0, &[Some("name")]);
+        let of_tab = Pasted::over(&of_tab, "x").unwrap();
+        // The panel of a document is in use, which is no collection.
+        let collection = rig.collection(tab);
+        collection.looks.view = DataView::Panels;
+        collection.choose_in_panel(0, Some(Item::Document(String::from("ada"))));
+        collection.focus_panel(1);
+        rig.write(WriteDeed::Paste(tab, of_tab.clone()));
+        refused(&mut rig);
+        rig.collection(tab).focus_panel(0);
+        let mut other = of_tab.clone();
+        other.at.collection = rig.root().at("users/ada/users");
+        rig.write(WriteDeed::Paste(tab, other));
+        refused(&mut rig);
+        rig.write(WriteDeed::Paste(tab, of_tab));
+        assert_eq!(rig.many().collection().as_deref(), Some("users"));
+    }
+
+    #[test]
+    fn goes_nowhere_when_the_connection_leads_elsewhere_by_then() {
+        covers!("UX-206", "ARC-052");
+        let (mut rig, tab) = Rig::with_people();
+        let below = rig.below(tab, 0, &[Some("name")]);
+        let pasted = Pasted::over(&below, "x").unwrap();
+        rig.replaces(|it| it["projectId"] = json!("other-project"));
+        rig.settle();
+        // The same documents are shown there.
+        rig.read(Reading::Refresh(tab));
+        rig.forget();
+        let _ = rig.front.firestore.writing.take_news();
+        rig.write(WriteDeed::Paste(tab, pasted));
+        refused(&mut rig);
     }
 
     #[test]

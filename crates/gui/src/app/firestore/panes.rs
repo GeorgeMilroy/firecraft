@@ -1021,13 +1021,7 @@ impl AppView {
             let mut table = Table::new(name, bars, columns, rows, cx).data();
             table.set_ruled(ruled, cx);
             match held {
-                Held::Documents(_) => {
-                    let table = table.numbered().movable().expands().peeks();
-                    match way {
-                        Way::Panel(_) => table,
-                        _ => table.blocks(),
-                    }
-                }
+                Held::Documents(_) => table.numbered().movable().expands().peeks().blocks(),
                 Held::Nodes(_) => table.tree().peeks(),
                 Held::Lines(_) => table.lines().numbered(),
                 Held::Items(_) => table.list().peeks(),
@@ -1433,7 +1427,7 @@ impl AppView {
             }
             Event::Block => cx.notify(),
             // Only the lists of the panels have it, which took it above.
-            Event::Chosen(_) | Event::Turned(_) | Event::NoBlock => {}
+            Event::Chosen(_) | Event::Turned(_) => {}
             Event::Opened { row, column } => {
                 let cell = (*row, column.as_ref());
                 // On the name of a reference, what it refers to is opened.

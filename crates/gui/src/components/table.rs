@@ -518,8 +518,6 @@ pub enum Event {
     Selected,
     /// Another block of cells was taken, or none any more.
     Block,
-    /// A key or the pointer asked for a block of cells where none can be taken. Rows are selected.
-    NoBlock,
     /// Enter, F2 or a double click on this cell: open or edit it.
     Opened { row: usize, column: SharedString },
     /// A press on this row of a [list](Table::list).
@@ -826,8 +824,6 @@ struct Dragging {
     adds: bool,
     /// It left where it went down: until then it is a click.
     moved: bool,
-    /// Cells are meant where none can be taken, which is said once another column is reached.
-    in_vain: bool,
     /// What Escape brings back.
     before: Chosen,
 }
@@ -1575,15 +1571,6 @@ impl Table {
         let x = f64::from(f32::from(at.x) - f32::from(self.bounds.left()));
         let y = f64::from(f32::from(at.y) - f32::from(self.bounds.top()));
         let (row, column) = self.frame.nearest(x, y);
-        if dragging.in_vain && column != dragging.from.1 {
-            cx.emit(Event::NoBlock);
-            if let Some(dragging) = &mut self.dragging {
-                dragging.in_vain = false;
-            }
-        }
-        let Some(dragging) = &self.dragging else {
-            return;
-        };
         let to = (
             row.min(last),
             if dragging.rows {
@@ -1902,9 +1889,6 @@ impl Table {
                 self.take_block(from, (row, to.column), cx);
             } else {
                 self.select_range(row, cx);
-                if across {
-                    cx.emit(Event::NoBlock);
-                }
             }
         } else if let Some(row) = to.row {
             // A range begins where the active row was last moved to without Shift.
@@ -2111,7 +2095,6 @@ impl Table {
             rows,
             adds,
             moved: false,
-            in_vain: !(self.blocks || on_numbers || adds || held.shift),
             before,
         });
     }

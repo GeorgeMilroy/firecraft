@@ -77,7 +77,7 @@ impl AppView {
                 if self.is_web() && self.why_not_pasted(tab).is_none() {
                     return false;
                 }
-                let paste = vec![self.paste_offer(tab, None).into()];
+                let paste = vec![self.paste_offer(tab, self.begins_at(tab, cx)).into()];
                 return self.carries_out(paste, Does::Paste, event, window, cx);
             };
             // A browser hands the text over with an event of its own, which follows this one.
@@ -92,7 +92,7 @@ impl AppView {
         true
     }
 
-    /// Why nothing is pasted into the view that has the focus, which is not the table of a tab;
+    /// Why nothing is pasted into the view that has the focus, which is no table of documents;
     /// none while something is typed there.
     fn why_no_paste_here(&self, window: &Window, cx: &App) -> Option<String> {
         let (tab, _) = self.front.firestore_tab()?;
@@ -104,8 +104,15 @@ impl AppView {
         if is_typing(window) || !focus.is_focused(window) {
             return None;
         }
-        Some(if matches!(way, Way::Panel(_)) {
-            tr!("Nothing is pasted into a panel. Open its collection as a table to paste there.")
+        Some(if let Way::Panel(level) = way {
+            if self.listed_in(tab, level).is_some() {
+                tr!("Nothing is pasted in this view. View the panel as a table to paste there.")
+            } else {
+                tr!(
+                    "Nothing is pasted in this panel. View the panel of its collection as a table \
+                     to paste there."
+                )
+            }
         } else if self.front.firestore.collection(tab).is_some() {
             tr!("Nothing is pasted in this view. View the collection as a table to paste.")
         } else {

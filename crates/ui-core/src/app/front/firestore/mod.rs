@@ -1809,6 +1809,14 @@ impl Firestore {
                     }
                     self.judge_everything();
                 }
+                // It goes where it was asked for, and nowhere else.
+                if let WriteDeed::Paste(tab, pasted) = &deed {
+                    let there = self.collection(*tab).and_then(Collection::place_in_use);
+                    if there.as_ref() != Some(&pasted.at.collection) {
+                        self.writing.say(Status::Warning, pasting::elsewhere());
+                        return false;
+                    }
+                }
                 let all = all_of.and_then(|(tab, _, of)| self.loaded(tab, of.as_ref()));
                 if all_of.is_some() && all.is_none() {
                     // Without its result it cannot be judged.

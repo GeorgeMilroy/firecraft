@@ -33,6 +33,7 @@ use gpui::{
 use super::super::AppView;
 use super::super::offers::{Deed, Offer, about};
 use super::super::parts::{loading, say, short, short_name, told, words};
+use super::copying::cells_words;
 use super::inspector::{edge, width_with};
 use super::meant::Meant;
 use super::navigator::icon_of;
@@ -853,7 +854,7 @@ impl AppView {
     // ----- what the user does -------------------------------------------------------------------
 
     /// The panel at `level` is the one in use: menus, keys and the palette are for it.
-    pub(super) fn use_panel(
+    pub(in crate::app) fn use_panel(
         &mut self,
         tab: TabId,
         level: usize,
@@ -988,20 +989,12 @@ impl AppView {
         // The lines of the other views are opened as those of the tab are.
         let held = self.pane(tab).and_then(|it| it.held(Way::Panel(level)));
         let is_list = matches!(held, Some(Held::Items(_)));
-        let is_table = matches!(held, Some(Held::Documents(_)));
         match event {
             Event::Chosen(row) => self.choose_line(tab, (level, *row), false, window, cx),
             Event::Turned(row) if self.is_chosen(tab, level, *row) => {
                 self.choose_none(tab, level, window, cx);
             }
             Event::Turned(row) => self.choose_line(tab, (level, *row), false, window, cx),
-            Event::NoBlock if is_table => {
-                let said = tr!(
-                    "No cells are taken in a panel, only rows. Open its collection as a table to \
-                     take a block of cells."
-                );
-                self.say_briefly(said, window, cx);
-            }
             Event::Opened { row, .. } if is_list => self.open_line(tab, (level, *row), window, cx),
             _ => return false,
         }
@@ -1509,8 +1502,13 @@ impl AppView {
         }
         let count = (panel.read && panel.loaded > 0).then(|| counted(panel));
         let selected = self.selected_in(tab, level);
+        let way = Way::Panel(level);
+        let is_table = self.table_place(tab, way).is_some();
+        let table = self.table_of(tab, way).filter(|_| is_table);
         let selected = (selected > 1)
             .then(|| tr!(one: "{count} selected", other: "{count} selected", count = selected));
+        let block = table.and_then(|table| table.read(cx).block());
+        let block = block.map(cells_words);
         let unread = (panel.unread > 0).then(|| unread_words(panel.unread));
         let has_groups = matches!(panel.of, PanelOf::Document { .. });
         let waits = panel.waits.then(|| tr!("Waits for your answer"));
@@ -1546,6 +1544,7 @@ impl AppView {
         .children(
             selected
                 .into_iter()
+                .chain(block)
                 .chain(unread)
                 .chain(said)
                 .map(|said| say(&said, Type::Caption, c.text_secondary, theme)),

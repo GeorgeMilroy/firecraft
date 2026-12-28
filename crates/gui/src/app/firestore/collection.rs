@@ -344,7 +344,8 @@ impl AppView {
         } else {
             surface
         };
-        let taker = (self.is_web() && way == Way::Table).then(|| self.takes_cells(tab, cx));
+        let taker = (self.is_web() && matches!(way, Way::Table | Way::Panel(_)))
+            .then(|| self.takes_cells(tab, cx));
         let edit = self.edit_in(tab);
         let details = (way == Way::Table && collection.looks.details == Some(true))
             .then(|| match (edit, pane.and_then(|pane| pane.details())) {
@@ -557,8 +558,9 @@ impl AppView {
             let is_gone = (collection.marks().deleted > 0).then_some(is_gone);
             let at = (tab, collection.revision());
             said.extend(self.selected_words(at, collection.selected(), is_gone));
+            // A panel says so of its own block.
+            said.extend(self.block_taken(tab, cx).map(cells_words));
         }
-        said.extend(self.block_taken(tab, cx).map(cells_words));
         said.extend(self.gathered_words(tab, cx));
         if let Some(name) = collection.laid().saved_view() {
             said.push(tr!("Saved view: {name}", name = inert(name).0));

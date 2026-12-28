@@ -11,9 +11,8 @@ use serde_json::json;
 
 use crate::below::{deep, on};
 use crate::changing::undo;
-use crate::columns::headers;
 use crate::editing::{held, part};
-use crate::firestore::{collection, menu_of};
+use crate::firestore::collection;
 use crate::menus::closes;
 use crate::panel_views::{along, cells_in, shows, wide};
 use crate::panels::{choose, drawn, heads, in_use, panels, view_as};
@@ -278,71 +277,6 @@ fn each_view_says_what_the_next_panel_shows() {
     shows(&rig, &mut stage, 2, PanelView::Table);
     shows(&rig, &mut stage, 1, PanelView::List);
     assert_eq!(leading(&mut stage), Vec::<String>::new());
-}
-
-#[test]
-fn what_a_table_in_a_panel_does_not_do_is_said() {
-    covers!(UI: "UX-160");
-    let rig = deep();
-    let mut stage = along(&rig, &["ada", "orders"], PanelView::Table);
-    let cell = stage.tree().starting("GridCell", "o-02");
-    stage.click(&cell);
-    rig.press(&mut stage, "shift-right");
-    assert_says(&mut stage, "No cells are taken in a panel, only rows.");
-    assert_says(&mut stage, "as a table to take a block of cells.");
-    let nothing = "Nothing is pasted into a panel.";
-    stage.set_clipboard("7");
-    rig.press(&mut stage, "secondary-v");
-    assert_says(&mut stage, nothing);
-    for cell in ["o-02", "2"] {
-        menu_of(&rig, &mut stage, "GridCell", cell);
-        assert!(!says(&mut stage, "Paste"), "{cell}");
-        closes(&rig, &mut stage);
-    }
-    menu_of(&rig, &mut stage, "GridCell", "o-02");
-    closes(&rig, &mut stage);
-    assert_eq!(rig.network.commits(), 0);
-    // The table that it names takes both.
-    menu_of(&rig, &mut stage, "GridCell", "o-02");
-    closes(&rig, &mut stage);
-    assert!(headers(&mut stage).contains(&"total".to_owned()));
-    drop(stage);
-    // So it is in the other views, each of which is asked for the first time.
-    for view in [PanelView::List, PanelView::Tree, PanelView::Json] {
-        let mut stage = along(&rig, &["ada", "orders"], view);
-        let line = match view {
-            PanelView::Json => cells_in(&mut stage, "JSON of orders").remove(1),
-            _ => String::from("o-02"),
-        };
-        let line = stage.tree().starting("GridCell", &line);
-        stage.click(&line);
-        rig.settle(&mut stage);
-        stage.set_clipboard("7");
-        assert!(!says(&mut stage, nothing), "{view:?}");
-        rig.press(&mut stage, "secondary-v");
-        assert_says(&mut stage, nothing);
-    }
-    assert_eq!(rig.network.commits(), 0);
-}
-
-#[test]
-fn cells_that_are_dragged_over_in_a_panel_are_said_to_select_rows() {
-    covers!(UI: "UX-160", "UX-207");
-    let rig = deep();
-    let mut stage = along(&rig, &["ada", "orders"], PanelView::Table);
-    let at =
-        |stage: &mut Stage<AppView>, name: &str| stage.tree().starting("GridCell", name).middle();
-    let said = "No cells are taken in a panel, only rows.";
-    let (from, below) = (at(&mut stage, "o-02"), at(&mut stage, "o-04"));
-    stage.drag(from, below);
-    rig.settle(&mut stage);
-    assert_says(&mut stage, "3 selected");
-    assert!(!says(&mut stage, said), "rows are what was meant");
-    let beside = at(&mut stage, "5");
-    stage.drag(from, beside);
-    rig.settle(&mut stage);
-    assert_says(&mut stage, "4 selected");
-    assert_says(&mut stage, said);
 }
 
 #[test]

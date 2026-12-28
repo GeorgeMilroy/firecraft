@@ -35,7 +35,7 @@ use super::edit::{Edit, Meanwhile, Planned, State};
 use super::is_emulator;
 use super::logged::{Found, Logged};
 use super::many::{Among, Doing, Many, Opened, Wish, left_out_words, too_many};
-use super::pasting::Pasted;
+use super::pasting::{Pasted, elsewhere};
 use super::rows;
 use super::running::{Reader, Running, Step};
 use super::sending::{self, Call, Flight, Made};
@@ -1467,6 +1467,11 @@ impl Writing {
                 self.change_many(connections, tab, (&wish, None), (all, held));
             }
             WriteDeed::Paste(tab, pasted) => {
+                let leads = connections.view(&pasted.at.collection.connection);
+                if leads.is_ok_and(|view| LeadsTo::of(view) != pasted.at.leads) {
+                    self.say(Status::Warning, elsewhere());
+                    return;
+                }
                 let wish = Wish {
                     doing: Doing::Paste,
                     among: Among::Picked,

@@ -3,11 +3,13 @@
 //! so that none of them acts on what the user does not see marked. What is selected in another
 //! view of the tab counts for nothing until that view is shown again.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
+use firecraft_engine::LeadsTo;
+use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::collection::Collection;
 use firecraft_ui_core::app::front::firestore::many::Among;
-use firecraft_ui_core::app::front::firestore::pasting::Below;
+use firecraft_ui_core::app::front::firestore::pasting::{Below, PastedAt, elsewhere};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::layout::ColumnKey;
@@ -67,10 +69,11 @@ impl Meant {
     }
 }
 
-/// The cell from which a menu pastes, as the row was when the menu was opened.
+/// The cell from which is pasted, with its place, as they were when the user asked for that.
 #[derive(Clone)]
 pub(super) struct Begins {
     pub pointed: Pointed,
+    pub at: PastedAt,
     pub row: usize,
     pub column: String,
 }
@@ -221,46 +224,85 @@ impl AppView {
         })
     }
 
-    /// The cell of the table in `tab` from which a paste begins: the first of the block that is
-    /// taken, or the one that the user points at.
-    pub(super) fn begins_at(&self, tab: TabId, cx: &App) -> Option<(usize, String)> {
+    /// The cell of the table that `tab` shows from which a paste begins: the first of the block that
+    /// is taken, or the one that the user points at.
+    pub(super) fn begins_at(&self, tab: TabId, cx: &App) -> Option<Begins> {
         if let Some((_, cells)) = self.block_in(tab, cx) {
-            return Some((cells.rows.first().copied()?, cells.columns.first()?.clone()));
+            let row = cells.rows.first().copied()?;
+            return self.begins_in(tab, row, cells.columns.first()?.clone());
         }
-        let Surface::Grid(table) = self.pane(tab)?.surface(Way::Table)? else {
-            return None;
-        };
-        let table = table.read(cx);
-        Some((table.pointed()?, table.active_column_id().to_string()))
+        let table = self.table_shown(tab)?.read(cx);
+        self.begins_in(tab, table.pointed()?, table.active_column_id().to_string())
+    }
+
+    /// The cell of `column` in `row` of the table that `tab` shows, with where that is now.
+    pub(super) fn begins_in(&self, tab: TabId, row: usize, column: String) -> Option<Begins> {
+        let way = self.current_way(tab)?;
+        Some(Begins {
+            pointed: self.pointed(tab, way, row)?,
+            at: self.pasted_at(tab, way)?,
+            row,
+            column,
+        })
+    }
+
+    /// The place whose documents `way` shows as a table; none in another view.
+    fn pasted_at(&self, tab: TabId, way: Way) -> Option<PastedAt> {
+        let collection = self.table_place(tab, way).filter(|_| way != Way::Cards)?;
+        let leads = self.leads_of(&collection)?;
+        Some(PastedAt { collection, leads })
+    }
+
+    /// Where the connection of `spot` leads now.
+    fn leads_of(&self, spot: &Spot) -> Option<LeadsTo> {
+        let view = self.front.connections.view(&spot.connection).ok()?;
+        Some(LeadsTo::of(view))
     }
 
     /// The documents that a paste from the cell `begins` can fall on, and its columns: just what
     /// the table shows from there on, in its order (UX-206).
-    pub(super) fn pasted_over(
-        &self,
-        tab: TabId,
-        (row, column): &(usize, String),
-        cx: &App,
-    ) -> Option<Below> {
-        let collection = self.front.firestore.collection(tab)?;
-        let pane = self.pane(tab)?;
-        let (Surface::Grid(table), Held::Documents(held)) =
-            (pane.surface(Way::Table)?, pane.held(Way::Table)?)
+    ///
+    /// # Errors
+    ///
+    /// Why nothing is pasted: that cell is not shown any more, or not there. What took its place is
+    /// not meant.
+    pub(super) fn pasted_over(&self, begins: &Begins, cx: &App) -> Result<Below, String> {
+        let (tab, way) = (begins.pointed.tab, begins.pointed.way);
+        let collection = self.front.firestore.collection(tab);
+        let collection = collection.filter(|it| {
+            self.current_way(tab) == Some(way)
+                && it.place_in_use().as_ref() == Some(&begins.at.collection)
+                && self.leads_of(&begins.at.collection).as_ref() == Some(&begins.at.leads)
+        });
+        let (collection, pane) = collection.zip(self.pane(tab)).ok_or_else(elsewhere)?;
+        // The place is the same, and shown in another way or not read again yet.
+        let (Some(Surface::Grid(table)), Some(Held::Documents(held))) =
+            (pane.surface(way), pane.held(way))
         else {
-            return None;
+            return Err(tr!(
+                "The table is not shown there any more, so nothing was pasted."
+            ));
         };
+        let places = self.places_now(&begins.pointed, &BTreeSet::from([begins.row]));
+        let row = places.and_then(|places| places.first().copied());
+        let row =
+            row.ok_or_else(|| tr!("The row is not shown any more, so nothing was pasted."))?;
         let columns = table.read(cx).columns();
-        let first = columns.iter().position(|it| it.name() == column)?;
-        let columns = columns.get(first..)?.iter();
-        let documents = (*row..).map_while(|place| {
+        let first = columns.iter().position(|it| it.name() == begins.column);
+        let columns = first.and_then(|first| columns.get(first..));
+        let columns = columns
+            .ok_or_else(|| tr!("The column is not shown any more, so nothing was pasted."))?;
+        let documents = (row..).map_while(|place| {
             let (at, shown) = held.row(place)?;
             let there = !held.is_missing(at) && !shown.is_deleted();
             Some((collection.spot_of_row(shown), there))
         });
-        Some(Below {
+        Ok(Below {
+            at: begins.at.clone(),
             documents: documents.take(PASTE_CELLS).collect(),
-            rows: Rows::count(held.as_ref()).saturating_sub(*row),
+            rows: Rows::count(held.as_ref()).saturating_sub(row),
             columns: columns
+                .iter()
                 .map(|it| held.key(it.name()).and_then(ColumnKey::field).cloned())
                 .collect(),
         })

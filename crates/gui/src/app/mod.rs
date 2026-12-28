@@ -371,6 +371,36 @@ impl AppView {
         }
     }
 
+    /// Uses the panel at `level` in the same way. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn use_in_panels(&mut self, level: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tab_in_front() {
+            self.use_panel(tab, level, window, cx);
+        }
+    }
+
+    /// Reads what the tab in front shows anew, or else what its panel at `level` holds, in the same
+    /// way. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn read_again(&mut self, level: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use firecraft_ui_core::app::front::{Action, firestore::Reading};
+        if let Some(tab) = self.tab_in_front() {
+            let reading = match level {
+                0 => Reading::Refresh(tab),
+                _ => Reading::Panel(tab, level),
+            };
+            self.perform(Action::Firestore(reading), window, cx);
+        }
+    }
+
+    /// Hands `text` over as a browser does when the user pastes. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn hand_over(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tab_in_front() {
+            self.take_cells(tab, text, window, cx);
+        }
+    }
+
     /// Tells the view what the system asks for now.
     pub fn set_system(&mut self, system: System, cx: &mut Context<Self>) {
         self.system = system;

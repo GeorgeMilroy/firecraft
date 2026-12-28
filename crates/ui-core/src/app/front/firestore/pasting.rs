@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use firecraft_engine::LeadsTo;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, FieldPath, Kind, Map};
 
@@ -17,8 +18,25 @@ use crate::wire;
 /// A text and the field that it falls on.
 type Cell = (String, FieldPath);
 
+/// Where a paste goes, as it was when the user asked for it. It goes nowhere else: where another
+/// place is shown by then, nothing is pasted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PastedAt {
+    /// The collection whose table it begins in, with its connection and its database.
+    pub collection: Spot,
+    /// Where that connection leads.
+    pub leads: LeadsTo,
+}
+
+/// Why nothing is pasted where another place is shown by now.
+#[must_use]
+pub fn elsewhere() -> String {
+    tr!("Another place is shown or in use there now, so nothing was pasted.")
+}
+
 /// The cells of a table from the one where a paste begins, as the user sees them.
 pub struct Below {
+    pub at: PastedAt,
     /// The documents from its row on, as many as a paste can fall on, and whether each is there.
     pub documents: Vec<(Spot, bool)>,
     /// How many rows are loaded from there on.
@@ -30,6 +48,7 @@ pub struct Below {
 /// What is pasted, laid out over the documents from the cell where it begins.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pasted {
+    pub(super) at: PastedAt,
     pub(super) spots: Vec<Spot>,
     /// The cells of each of the documents.
     cells: Rc<Vec<Vec<Cell>>>,
@@ -65,6 +84,7 @@ impl Pasted {
         };
         check_fit(&lines, room).map_err(|error| error.said())?;
         let mut pasted = Self {
+            at: below.at.clone(),
             spots: Vec::new(),
             cells: Rc::default(),
             left_out: 0,

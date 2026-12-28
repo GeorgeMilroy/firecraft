@@ -827,10 +827,10 @@ All notable changes to FireCraft are recorded here. The format follows
   - A document is created in the collection of the panel in use, by the key, the button, the menu and
     the palette, and what is of the tab alone, as its count, its query and its filter, names the
     collection it is of.
-  - Taking a block of cells and pasting are done in the table of the collection itself. A panel says
-    so when something is pasted there, whatever it is shown as, and as a table also when it is asked
-    for a block. So do the tree and JSON of a collection and the tab of a document when something is
-    pasted there.
+  - Cells are taken as a block, copied and pasted into in the table of a panel as in that of a
+    collection. The dialog of a paste names the collection it writes to, and nothing is pasted when
+    the panel shows something else by then. A panel that is shown in another way says where a paste
+    is taken, and so do the tree and JSON of a collection and the tab of a document.
 
 ### Changed
 

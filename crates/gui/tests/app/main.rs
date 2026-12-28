@@ -65,6 +65,7 @@ mod panels;
 mod panels_offered;
 mod panels_time;
 mod pasting;
+mod pasting_in_panels;
 mod peeking;
 mod pictures;
 mod pressing;

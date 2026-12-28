@@ -19,7 +19,7 @@ use gpui::{App, Entity};
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer};
-use super::panes::{Surface, Way};
+use super::panes::Surface;
 use super::several::TARGET;
 use crate::components::table::{Block, Table};
 use crate::icons::Icon;
@@ -140,12 +140,14 @@ impl AppView {
         })
     }
 
-    /// The table that `tab` shows; none in a view that is another.
-    fn table_shown(&self, tab: TabId) -> Option<&Entity<Table>> {
+    /// The table of documents that `tab` shows: its own, or that of the panel in use. None in a view
+    /// that is another.
+    pub(super) fn table_shown(&self, tab: TabId) -> Option<&Entity<Table>> {
         if self.is_result(tab) {
             return self.result_table(tab);
         }
-        let way = self.current_way(tab).filter(|way| *way == Way::Table)?;
+        let way = self.current_way(tab)?;
+        self.table_place(tab, way)?;
         match self.pane(tab)?.surface(way)? {
             Surface::Grid(table) => Some(table),
             Surface::Cards(_) => None,

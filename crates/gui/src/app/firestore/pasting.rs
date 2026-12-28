@@ -1,8 +1,6 @@
 //! Pasting text into the table (UX-206). The clipboard is read when the user pastes and at no other
 //! time, and what is on it is shown in a dialog before anything is sent.
 
-use std::collections::BTreeSet;
-
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::pasting::Pasted;
@@ -16,7 +14,6 @@ use super::super::AppView;
 use super::super::offers::{Deed, Does};
 use super::copying::Cells;
 use super::meant::Begins;
-use super::panes::{Surface, Way};
 use super::tab::read;
 use crate::components::paste;
 use crate::keys::is_typing;
@@ -25,17 +22,8 @@ use crate::{clipboard, keys};
 impl AppView {
     /// The tab whose table has the focus, while nothing is typed there.
     pub(super) fn tab_with_focused_table(&self, window: &Window, cx: &App) -> Option<TabId> {
-        // The result of several targets is at no single place.
         let tab = self.front.workspace.focused_tab()?.id();
-        let table = if self.is_result(tab) {
-            self.result_table(tab)?
-        } else {
-            let way = self.current_way(tab).filter(|way| *way == Way::Table)?;
-            match self.pane(tab)?.surface(way)? {
-                Surface::Grid(table) => table,
-                Surface::Cards(_) => return None,
-            }
-        };
+        let table = self.table_shown(tab)?;
         (table.focus_handle(cx).is_focused(window) && !is_typing(window)).then_some(tab)
     }
 
@@ -50,15 +38,11 @@ impl AppView {
         self.why_not_written(collection.spot())
     }
 
-    /// Pasting from the cell that `begins` names in `tab`, or else from where the user points.
+    /// Pasting from the cell that `begins` names in `tab`, which is taken when this is offered.
     pub(super) fn paste_offer(&self, tab: TabId, begins: Option<Begins>) -> Deed {
         let web = self.is_web();
         let paste = Deed::does(tr!("Paste here…"), None, move |this, window, cx| {
-            let begins = match &begins {
-                Some(begins) => this.begins_now(begins),
-                None => this.begins_at(tab, cx),
-            };
-            let Some(begins) = begins else {
+            let Some(begins) = &begins else {
                 let said = tr!("Choose the cell to paste from first.");
                 this.say_briefly(said, window, cx);
                 return;
@@ -66,9 +50,7 @@ impl AppView {
             if web {
                 // A page reads the clipboard only when the user pastes with the keys.
                 // The table took the cell over when the menu was opened on it.
-                if let Some(Surface::Grid(table)) =
-                    this.pane(tab).and_then(|pane| pane.surface(Way::Table))
-                {
+                if let Some(table) = this.table_shown(tab) {
                     window.focus(&table.focus_handle(cx), cx);
                 }
                 let keys = keys::shown(shortcuts::PASTE);
@@ -77,7 +59,7 @@ impl AppView {
                 return;
             }
             let text = clipboard::read(cx).unwrap_or_default();
-            this.paste_cells(tab, &begins, &text, window, cx);
+            this.paste_cells(tab, begins, &text, window, cx);
         });
         paste.doing(Does::Paste).unless(self.why_not_pasted(tab))
     }
@@ -86,19 +68,18 @@ impl AppView {
     fn paste_cells(
         &mut self,
         tab: TabId,
-        begins: &(usize, String),
+        begins: &Begins,
         text: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let below = self.pasted_over(tab, begins, cx);
-        match below.map(|below| Pasted::over(&below, text)) {
-            Some(Ok(pasted)) => {
+        let below = self.pasted_over(begins, cx);
+        match below.and_then(|below| Pasted::over(&below, text)) {
+            Ok(pasted) => {
                 let deed = read(Reading::Write(WriteDeed::Paste(tab, pasted)));
                 self.perform(deed, window, cx);
             }
-            Some(Err(why)) => self.say_briefly(why, window, cx),
-            None => {}
+            Err(why) => self.say_briefly(why, window, cx),
         }
     }
 
@@ -114,18 +95,27 @@ impl AppView {
             },
             move |text, window, cx| {
                 // The view may be gone with its window.
-                let _ = view.update(cx, |this, cx| {
-                    if this.tab_with_focused_table(window, cx) != Some(tab) {
-                        return;
-                    }
-                    // Why it takes none was said when the keys were pressed.
-                    let begins = this.begins_at(tab, cx);
-                    if let Some(begins) = begins.filter(|_| this.why_not_pasted(tab).is_none()) {
-                        this.paste_cells(tab, &begins, &text, window, cx);
-                    }
-                });
+                let _ = view.update(cx, |this, cx| this.take_cells(tab, &text, window, cx));
             },
         )
+    }
+
+    /// Pastes `text` from where the user points in the table that has the focus in `tab`.
+    pub(in crate::app) fn take_cells(
+        &mut self,
+        tab: TabId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab_with_focused_table(window, cx) != Some(tab) {
+            return;
+        }
+        // Why it takes none was said when the keys were pressed.
+        let begins = self.begins_at(tab, cx);
+        if let Some(begins) = begins.filter(|_| self.why_not_pasted(tab).is_none()) {
+            self.paste_cells(tab, &begins, text, window, cx);
+        }
     }
 
     /// Where the entry of a menu over `column` of `row` pastes from: the first cell of the block
@@ -141,16 +131,6 @@ impl AppView {
             Some((rows.first().copied()?, columns.first()?.clone()))
         });
         let (row, column) = first.unwrap_or_else(|| (row, column.to_owned()));
-        Some(Begins {
-            pointed: self.pointed(tab, Way::Table, row)?,
-            row,
-            column,
-        })
-    }
-
-    /// Where that cell is now; none when its row is not shown any more.
-    fn begins_now(&self, begins: &Begins) -> Option<(usize, String)> {
-        let places = self.places_now(&begins.pointed, &BTreeSet::from([begins.row]))?;
-        Some((*places.first()?, begins.column.clone()))
+        self.begins_in(tab, row, column)
     }
 }

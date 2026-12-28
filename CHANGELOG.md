@@ -1069,6 +1069,8 @@ All notable changes to FireCraft are recorded here. The format follows
   seconds with each key.
 - Editing a large document after most of its values were removed no longer slows with the size of the
   document: how many values are added, changed and removed is counted once, not with every frame.
+- Editing the fields of a document with very many values no longer slows every frame with their number:
+  the rows are kept while nothing changes them, and only those in view are looked at.
 - A text of several lines stays where it is scrolled to, wherever the caret stands, at every scale of
   the screen and when the window gets another size. It went back to the caret at once. Any key that
   moves the caret or changes the text brings the caret back into view. A caret that is in view stays

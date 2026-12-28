@@ -12,16 +12,17 @@ thread_local! {
     static TOUCHED: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Notes that `items` were read or copied.
-pub(super) fn touch(items: usize) {
+/// Notes that `items` were read or copied: of a list, or of anything else that a frame is not to
+/// go through as a whole.
+pub fn touch(items: usize) {
     if cfg!(debug_assertions) {
         let items = u64::try_from(items).unwrap_or(u64::MAX);
         TOUCHED.with(|touched| touched.set(touched.get().saturating_add(items)));
     }
 }
 
-/// How many items of lists, and how many differences between two versions of a record, were read
-/// or copied on this thread. Tests hold the work for what
+/// How many items of lists, values of a document and differences between two of its versions were
+/// read or copied on this thread. Tests hold the work for what
 /// arrives to it; a build without debug assertions does not count.
 #[must_use]
 pub fn touched() -> u64 {

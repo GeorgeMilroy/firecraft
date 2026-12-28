@@ -5,15 +5,16 @@
 //! Only the rows in view are built, and with them the one that has the focus and its neighbours,
 //! which Tab goes to next.
 
+mod rows;
 mod typed;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{Kind, Reference, Value};
 use firecraft_model::must_escape;
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Shared};
-use firecraft_ui_core::data_views::editor_ops::{Changing, Op, holds_read_only, record_path};
+use firecraft_ui_core::data_views::editor_ops::{Changing, Op, record_path};
 use firecraft_ui_core::data_views::editors::{
     Draft, Entry, Outcome, TypeChange, may_add, type_changes,
 };
@@ -29,6 +30,7 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Task, Window, div, px,
 };
 
+use self::rows::{Converted, Folds, Known, Row, Rows};
 pub use self::typed::Showing;
 use self::typed::Tools;
 use super::Use;
@@ -57,17 +59,6 @@ pub enum Event {
 /// How much of a value is shown where it cannot be typed.
 const SHOWN: usize = 400;
 
-/// A row, by the place of what it is about.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Row {
-    /// A value with its name.
-    Value(Vec<usize>),
-    /// The change of its type that is looked at.
-    Change(Vec<usize>),
-    /// What adds a value to the array or map there, or a field to the document.
-    Add(Vec<usize>),
-}
-
 /// The controls of a row, kept from frame to frame.
 struct Controls {
     /// The row as a whole.
@@ -86,7 +77,10 @@ pub struct FieldsEditor {
     drafts: Shared,
     /// Why nothing can be typed now.
     closed: Option<SharedString>,
-    folded: HashSet<Vec<usize>>,
+    folded: Folds,
+    /// The rows as they were drawn last, none after another text or another shape.
+    rows: Option<Rows>,
+    known: Known,
     controls: HashMap<Row, Controls>,
     /// The state of the drafts that the controls were made for.
     shape: u64,
@@ -250,7 +244,9 @@ impl FieldsEditor {
             tools,
             drafts,
             closed: None,
-            folded: HashSet::new(),
+            folded: Folds::default(),
+            rows: None,
+            known: Known::default(),
             controls: HashMap::new(),
             shape,
             form,
@@ -369,7 +365,7 @@ impl FieldsEditor {
             return;
         };
         for above in 1..at.len() {
-            self.folded.remove(at.get(..above).unwrap_or_default());
+            self.folded.unfold(at.get(..above).unwrap_or_default());
         }
         let row = Row::Value(at);
         self.go_to(row.clone(), window, cx);
@@ -394,6 +390,7 @@ impl FieldsEditor {
         self.refused = None;
         self.later = None;
         self.controls.clear();
+        self.rows = None;
         self.column.update(cx, |column, _| column.forget());
         if form == Form::Json && self.json.read(cx).value() != text {
             self.json.update(cx, |json, cx| json.set(text, cx));
@@ -460,47 +457,7 @@ impl FieldsEditor {
         }
     }
 
-    // ----- the rows -----------------------------------------------------------------------------
-
-    fn rows(&self) -> Vec<Row> {
-        fn walk(
-            draft: &Draft,
-            at: Vec<usize>,
-            folded: &HashSet<Vec<usize>>,
-            changing: Option<&[usize]>,
-            rows: &mut Vec<Row>,
-        ) {
-            rows.push(Row::Value(at.clone()));
-            if changing == Some(at.as_slice()) {
-                rows.push(Row::Change(at.clone()));
-            }
-            let children: Vec<&Draft> = match draft {
-                Draft::Map(children) => children.iter().map(|child| &child.draft).collect(),
-                Draft::Array(items) => items.iter().collect(),
-                _ => return,
-            };
-            if folded.contains(&at) {
-                return;
-            }
-            for (index, child) in children.into_iter().enumerate() {
-                let mut below = at.clone();
-                below.push(index);
-                walk(child, below, folded, changing, rows);
-            }
-            rows.push(Row::Add(at));
-        }
-        let drafts = self.drafts.borrow();
-        let changing = drafts.changing().map(|changing| changing.at.as_slice());
-        let mut rows = Vec::new();
-        for (index, entry) in drafts.entries().iter().enumerate() {
-            walk(&entry.draft, vec![index], &self.folded, changing, &mut rows);
-        }
-        rows.push(Row::Add(Vec::new()));
-        if self.closed.is_some() {
-            rows.retain(|row| matches!(row, Row::Value(_)));
-        }
-        rows
-    }
+    // ----- the controls of a row -----------------------------------------------------------------
 
     /// The types that a value directly in the container at `at` can have, with why not.
     fn addable(&self, at: &[usize]) -> Vec<(Kind, Option<String>)> {
@@ -630,7 +587,7 @@ impl FieldsEditor {
         let Some((name, draft)) = find(drafts.entries(), at) else {
             return;
         };
-        let fixed = holds_read_only(draft);
+        let fixed = self.known.is_fixed(&drafts, at, draft);
         if let Some(name) = name
             && !fixed
             && not_for_a_field(name).is_none()
@@ -821,24 +778,33 @@ impl FieldsEditor {
         Some((kind, Draft::of(&value, drafts.this()), value, loses))
     }
 
+    /// The same as it is shown.
+    fn in_words(&self, at: &[usize]) -> Option<Converted> {
+        let (kind, draft, value, loses) = self.converted(at)?;
+        let drafts = self.drafts.borrow();
+        let (_, old) = find(drafts.entries(), at)?;
+        let was = old.value(drafts.this(), drafts.edition()).ok();
+        Some(Converted {
+            kind,
+            was: said(old, was.as_ref(), &self.drafts),
+            becomes: said(&draft, Some(&value), &self.drafts),
+            loses,
+        })
+    }
+
     fn convert(&mut self, at: &[usize], window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, draft, ..)) = self.converted(at) {
-            self.forget_folds(at);
+            self.folded.forget_below(at);
             let op = Op::Replace(at.to_vec(), draft);
             self.act(op, Row::Value(at.to_vec()), window, cx);
         }
-    }
-
-    /// The places below `parent` are those of other values now.
-    fn forget_folds(&mut self, parent: &[usize]) {
-        self.folded.retain(|at| !at.starts_with(parent));
     }
 
     fn remove(&mut self, at: &[usize], window: &mut Window, cx: &mut Context<Self>) {
         let Some((last, parent)) = at.split_last() else {
             return;
         };
-        self.forget_folds(parent);
+        self.folded.forget_below(parent);
         let next = {
             let drafts = self.drafts.borrow();
             let mut after = parent.to_vec();
@@ -866,7 +832,7 @@ impl FieldsEditor {
             last.checked_add(1)
         };
         let Some(to) = to else { return };
-        self.forget_folds(parent);
+        self.folded.forget_below(parent);
         let mut place = parent.to_vec();
         place.push(to);
         let row = Row::Value(place);
@@ -889,7 +855,7 @@ impl FieldsEditor {
         // Like the one it goes before: a list is mostly of one type.
         let kind = kind.filter(|kind| *kind != Kind::Vector);
         if let Some((_, parent)) = at.split_last() {
-            self.forget_folds(parent);
+            self.folded.forget_below(parent);
         }
         let op = Op::Insert(at.to_vec(), kind.unwrap_or(Kind::String));
         self.act(op, Row::Value(at.to_vec()), window, cx);
@@ -909,7 +875,7 @@ impl FieldsEditor {
                 find(drafts.entries(), &place).and_then(|(name, _)| name) == name
             })
         };
-        self.forget_folds(parent);
+        self.folded.forget_below(parent);
         let mut place = parent.to_vec();
         place.push(last.saturating_sub(usize::from(before)));
         let op = Op::ReplaceNamesake(at.to_vec());
@@ -917,9 +883,7 @@ impl FieldsEditor {
     }
 
     fn fold(&mut self, at: &[usize], cx: &mut Context<Self>) {
-        if !self.folded.remove(at) {
-            self.folded.insert(at.to_vec());
-        }
+        self.folded.turn(at);
         cx.notify();
     }
 
@@ -1073,15 +1037,14 @@ impl FieldsEditor {
         let c = theme.colors;
         let row = Row::Change(at.to_vec());
         let controls = self.controls.get(&row)?;
-        let (kind, draft, value, loses) = self.converted(at)?;
-        let becomes = said(&draft, Some(&value), &self.drafts);
-        let was = {
+        let Converted {
+            kind,
+            was,
+            becomes,
+            loses,
+        } = {
             let drafts = self.drafts.borrow();
-            let (_, draft) = find(drafts.entries(), at)?;
-            let value = draft.value(drafts.this(), drafts.edition()).ok();
-            let draft = draft.clone();
-            drop(drafts);
-            said(&draft, value.as_ref(), &self.drafts)
+            self.known.converted(&drafts, at, || self.in_words(at))?
         };
         let title = tr!(
             "Change {field} to {kind}",
@@ -1259,14 +1222,18 @@ impl FieldsEditor {
         let drafts = self.drafts.borrow();
         let (name, draft) = find(drafts.entries(), at)?;
         let kind = draft.kind();
-        let fixed = holds_read_only(draft);
-        let value = draft.value(drafts.this(), drafts.edition()).ok();
+        let fixed = self.known.is_fixed(&drafts, at, draft);
         let holds = held(draft);
         let whole = matches!(draft, Draft::ReadOnly(_));
+        // Of what may hold very much no value is made to draw it.
+        let value = (holds.is_none() && !whole)
+            .then(|| draft.value(drafts.this(), drafts.edition()).ok())
+            .flatten();
+        let verdict = drafts.seen();
 
         let mut notes = Vec::new();
         if open {
-            if drafts.has_namesake(at) {
+            if self.known.has_namesake(&drafts, at) {
                 let place = at.to_vec();
                 let action = Button::new("replace", tr!("Replace the other one")).on_click(
                     cx.listener(move |this, _, window, cx| {
@@ -1281,9 +1248,9 @@ impl FieldsEditor {
                     Some(action),
                     theme,
                 ));
-            } else if let Some(fault) = &drafts.seen().fault
-                && value.is_some()
+            } else if let Some(fault) = &verdict.fault
                 && fault.at.as_ref() == Some(&record_path(drafts.entries(), at))
+                && self.known.is_readable(&drafts, at, draft)
             {
                 notes.push(Self::note(
                     "fault",
@@ -1389,9 +1356,21 @@ impl FieldsEditor {
                 .items_center()
                 .into_any_element(),
             _ if kind == Kind::Null && open => div().into_any_element(),
-            _ => still(&said(draft, value.as_ref(), &self.drafts)).into_any_element(),
+            _ => {
+                let text = match draft {
+                    Draft::ReadOnly(value) => self
+                        .known
+                        .said(&drafts, at, || said(draft, Some(value), &self.drafts)),
+                    _ => said(draft, value.as_ref(), &self.drafts),
+                };
+                still(&text).into_any_element()
+            }
         };
-        let follow = match &value {
+        let refers = match draft {
+            Draft::ReadOnly(value) => Some(value),
+            _ => value.as_ref(),
+        };
+        let follow = match refers {
             Some(Value::Reference(reference)) => {
                 let same = reference.database.project() == drafts.this().project();
                 let button = Button::icon_only(
@@ -1460,58 +1439,59 @@ impl FieldsEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let rows = self.rows();
-        let held = self
-            .controls
-            .iter()
-            .find(|(_, controls)| controls.focus.contains_focused(window, cx))
-            .map(|(row, _)| row.clone());
+        let mut before = self.rows.take();
+        let mut built = before.iter().flat_map(|rows| {
+            let built = rows.built.iter();
+            built.filter_map(|at| rows.get(*at))
+        });
+        // Only what was drawn can hold the focus.
+        let held = built
+            .find(|row| {
+                let controls = self.controls.get(row);
+                controls.is_some_and(|it| it.focus.contains_focused(window, cx))
+            })
+            .cloned();
         if held.is_some() {
             self.wanted.clone_from(&held);
         }
+        let column = self.column.read(cx);
+        if let Some(rows) = &mut before {
+            rows.measure(|row| column.height(row));
+        }
+        let mut rows = {
+            let drafts = self.drafts.borrow();
+            let closed = self.closed.is_some();
+            before
+                .filter(|rows| rows.are_of(&drafts, &self.folded, closed))
+                .unwrap_or_else(|| {
+                    Rows::new(&drafts, &self.folded, closed, |row| column.height(row))
+                })
+        };
         let last = rows.len().saturating_sub(1);
         let mut always = vec![0, last];
-        if let Some(at) = self
-            .wanted
-            .as_ref()
-            .and_then(|wanted| rows.iter().position(|row| row == wanted))
-        {
+        if let Some(at) = self.wanted.as_ref().and_then(|row| rows.place_of(row)) {
             always.extend([at.saturating_sub(1), at, at.saturating_add(1).min(last)]);
         }
         let assumed = f32::from(theme.control_compact) + 2.0 * f32::from(theme.space.xs);
-        let (pieces, heights): (Vec<Piece>, Vec<f32>) = {
-            let column = self.column.read(cx);
-            let high = |at: usize| {
-                rows.get(at)
-                    .and_then(|row| column.height(row))
-                    .unwrap_or(assumed)
-            };
-            let view = column.view(&self.scroll, window);
-            inview::pieces(rows.len(), high, view, &always)
-                .into_iter()
-                .map(|piece| {
-                    let height = match piece {
-                        Piece::Item(at) => high(at),
-                        Piece::Room(room) => room,
-                    };
-                    (piece, height)
-                })
-                .unzip()
-        };
+        let view = column.view(&self.scroll, window);
+        let pieces = rows.heights.pieces(assumed, view, &always);
         let mut drawn = Vec::new();
-        for (piece, high) in pieces.into_iter().zip(heights) {
+        for (piece, high) in pieces {
             match piece {
                 Piece::Room(room) => drawn.push(inview::room(room).into_any_element()),
                 Piece::Item(at) => {
-                    let Some(row) = rows.get(at) else { continue };
-                    let row = row.clone();
+                    let Some(row) = rows.get(at).cloned() else {
+                        continue;
+                    };
                     if let Some(line) = self.draw_row(&row, theme, window, cx) {
+                        rows.built.push(at);
                         let gauge = inview::gauge(&self.column, &self.scroll, row, high);
                         drawn.push(line.child(gauge).into_any_element());
                     }
                 }
             }
         }
+        self.rows = Some(rows);
         drawn
     }
 }

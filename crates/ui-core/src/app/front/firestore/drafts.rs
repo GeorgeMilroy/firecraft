@@ -5,6 +5,7 @@
 //! as it is now.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
@@ -18,6 +19,7 @@ use crate::data_views::editors::{
     Draft, Edited, Entry, SizeReport, entries, map_value, size_report,
 };
 use crate::data_views::json::{EditContext, check, fields_text, rule_text};
+use crate::data_views::list::touch;
 use crate::data_views::value::inert;
 use crate::tokens::data::CHECKED_BYTES;
 use crate::wire;
@@ -78,6 +80,8 @@ pub struct Drafts {
     verdict: RefCell<Rc<Verdict>>,
     /// The verdict is of an earlier text.
     stale: Cell<bool>,
+    /// Counts the changes of what is typed, each of which was judged.
+    changes: Cell<u64>,
 }
 
 /// Counts only: all of it is the project's data (SEC-091).
@@ -110,6 +114,7 @@ impl Drafts {
             shape: 0,
             verdict: RefCell::default(),
             stale: Cell::new(false),
+            changes: Cell::new(0),
         };
         drafts.judge();
         drafts
@@ -131,7 +136,7 @@ impl Drafts {
     /// Holds `fields`, as if they had been typed.
     pub(super) fn take(&mut self, fields: &Map) {
         self.entries = entries(fields, &self.this);
-        self.judge();
+        self.reshaped();
     }
 
     #[must_use]
@@ -169,6 +174,13 @@ impl Drafts {
     #[must_use]
     pub const fn shape(&self) -> u64 {
         self.shape
+    }
+
+    /// Which change of what is typed was judged last. What was found out about the values holds as
+    /// long as this and [`Self::shape`] stay.
+    #[must_use]
+    pub const fn changes(&self) -> u64 {
+        self.changes.get()
     }
 
     /// The change of type that is looked at.
@@ -333,38 +345,34 @@ impl Drafts {
         self.reshaped();
     }
 
-    /// Whether another field of the same map has the name of the one at `at` (FS-084).
+    /// The fields of the map at `parent`, or of the document, that have the name of another one of
+    /// the same map (FS-084). The items of an array have no name.
     #[must_use]
-    pub fn has_namesake(&self, at: &[usize]) -> bool {
-        let Some((last, parent)) = at.split_last() else {
-            return false;
-        };
-        let mut siblings = Some(self.entries.as_slice());
+    pub fn namesakes(&self, parent: &[usize]) -> HashSet<usize> {
+        let mut siblings = self.entries.as_slice();
         let mut held: Option<&Draft> = None;
         for index in parent {
             held = match held {
-                None => siblings
-                    .and_then(|siblings| siblings.get(*index))
-                    .map(|entry| &entry.draft),
+                None => siblings.get(*index).map(|entry| &entry.draft),
                 Some(Draft::Map(children)) => children.get(*index).map(|entry| &entry.draft),
                 Some(Draft::Array(items)) => items.get(*index),
                 Some(_) => None,
             };
             siblings = match held {
-                Some(Draft::Map(children)) => Some(children),
-                _ => None,
+                Some(Draft::Map(children)) => children,
+                Some(_) => &[],
+                None => return HashSet::new(),
             };
-            if held.is_none() {
-                return false;
+        }
+        touch(siblings.len());
+        let mut first = HashMap::with_capacity(siblings.len());
+        let mut found = HashSet::new();
+        for (at, entry) in siblings.iter().enumerate() {
+            if let Some(other) = first.insert(entry.name.as_str(), at) {
+                found.extend([other, at]);
             }
         }
-        let Some(siblings) = siblings else {
-            return false;
-        };
-        siblings.get(*last).is_some_and(|entry| {
-            let mut others = siblings.iter().enumerate();
-            others.any(|(at, other)| at != *last && other.name == entry.name)
-        })
+        found
     }
 
     fn judge(&self) {
@@ -382,6 +390,7 @@ impl Drafts {
             verdict.changed = verdict.edited.is_some();
         }
         self.verdict.replace(Rc::new(verdict));
+        self.changes.set(self.changes.get().wrapping_add(1));
         self.stale.set(false);
     }
 

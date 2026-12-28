@@ -6,6 +6,7 @@ use firecraft_model::firestore::{DatabaseName, Kind};
 
 use super::diff::{DiffPath, Step};
 use super::editors::{Draft, Entry};
+use super::list::touch;
 
 /// A change of type being looked at (FS-085): the value's place, the type chosen, and whether
 /// the loss is confirmed.
@@ -197,6 +198,7 @@ pub fn named(label: &str, part: &str) -> String {
 /// each one whole as [`Draft::ReadOnly`], as the value itself says
 /// ([`firecraft_model::firestore::Value::is_read_only`]).
 pub fn holds_read_only(draft: &Draft) -> bool {
+    touch(1);
     match draft {
         Draft::ReadOnly(_) => true,
         Draft::Map(entries) => entries.iter().any(|entry| holds_read_only(&entry.draft)),

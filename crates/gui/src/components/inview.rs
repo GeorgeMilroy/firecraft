@@ -11,6 +11,7 @@ use std::hash::Hash;
 use gpui::prelude::*;
 use gpui::{App, Bounds, Div, Entity, Pixels, ScrollHandle, Window, canvas, point, px};
 
+use firecraft_ui_core::data_views::list::touch;
 use firecraft_ui_core::tokens::shape::HALF;
 
 /// A difference that is not worth another frame.
@@ -32,6 +33,7 @@ pub(super) fn pieces(
     view: [f32; 2],
     always: &[usize],
 ) -> Vec<Piece> {
+    touch(count);
     let [from, to] = view;
     let mut pieces = Vec::new();
     let (mut at, mut room) = (0.0_f32, 0.0_f32);
@@ -52,6 +54,116 @@ pub(super) fn pieces(
         pieces.push(Piece::Room(room));
     }
     pieces
+}
+
+/// The heights of the items of a long column that stays the same for many frames. Which of them
+/// are in view is found without a look at the others: each entry of `sums` holds a run of items
+/// before it, how many of them were measured and how high those are together.
+pub(super) struct Heights {
+    known: Vec<Option<f32>>,
+    sums: Vec<(u32, f64)>,
+}
+
+impl Heights {
+    /// Of items of which these are measured.
+    pub(super) fn new(known: impl Iterator<Item = Option<f32>>) -> Self {
+        let known: Vec<Option<f32>> = known.collect();
+        let mut sums: Vec<(u32, f64)> = known
+            .iter()
+            .map(|high| high.map_or((0, 0.0), |high| (1, f64::from(high))))
+            .collect();
+        for at in 0..sums.len() {
+            let sum = sums.get(at).copied().unwrap_or_default();
+            if let Some(more) = sums.get_mut(at | at.saturating_add(1)) {
+                *more = (more.0.saturating_add(sum.0), more.1 + sum.1);
+            }
+        }
+        Self { known, sums }
+    }
+
+    /// The item `at` is measured now.
+    pub(super) fn set(&mut self, at: usize, high: f32) {
+        let Some(known) = self.known.get_mut(at) else {
+            return;
+        };
+        let old = known.replace(high);
+        if old == Some(high) {
+            return;
+        }
+        let more = f64::from(high) - old.map_or(0.0, f64::from);
+        let mut at = at;
+        while let Some(sum) = self.sums.get_mut(at) {
+            *sum = (sum.0.saturating_add(u32::from(old.is_none())), sum.1 + more);
+            at |= at.saturating_add(1);
+        }
+    }
+
+    /// How high the first `count` items are, with `assumed` for each that was not measured.
+    fn before(&self, count: usize, assumed: f32) -> f64 {
+        let (mut left, mut measured, mut high) = (count, 0_u32, 0.0_f64);
+        while let Some(sum) = left.checked_sub(1).and_then(|last| self.sums.get(last)) {
+            measured = measured.saturating_add(sum.0);
+            high += sum.1;
+            left &= left.saturating_sub(1);
+        }
+        let others = u32::try_from(count).unwrap_or(u32::MAX);
+        high + f64::from(others.saturating_sub(measured)) * f64::from(assumed)
+    }
+
+    /// The first item that ends at `from` or behind it.
+    fn first(&self, from: f64, assumed: f32) -> usize {
+        let (mut low, mut high) = (0_usize, self.known.len());
+        while low < high {
+            let middle = low.midpoint(high);
+            if self.before(middle.saturating_add(1), assumed) >= from {
+                high = middle;
+            } else {
+                low = middle.saturating_add(1);
+            }
+        }
+        low
+    }
+
+    /// What [`pieces`] gives, each with its height, for items that are `assumed` high until they
+    /// are measured.
+    pub(super) fn pieces(
+        &self,
+        assumed: f32,
+        view: [f32; 2],
+        always: &[usize],
+    ) -> Vec<(Piece, f32)> {
+        let [from, to] = view.map(f64::from);
+        let count = self.known.len();
+        let high = |item: usize| self.known.get(item).copied().flatten().unwrap_or(assumed);
+        let mut item = self.first(from, assumed);
+        let mut at = self.before(item, assumed);
+        let mut built = Vec::new();
+        while item < count && at <= to {
+            built.push(item);
+            at += f64::from(high(item));
+            item = item.saturating_add(1);
+        }
+        built.extend(always.iter().filter(|item| **item < count));
+        built.sort_unstable();
+        built.dedup();
+        touch(built.len());
+        let mut pieces = Vec::new();
+        let mut done = 0_usize;
+        for next in built.into_iter().map(Some).chain([None]) {
+            let end = next.unwrap_or(count);
+            if end > done {
+                let room = (self.before(end, assumed) - self.before(done, assumed)) as f32;
+                if room > 0.0 {
+                    pieces.push((Piece::Room(room), room));
+                }
+            }
+            if let Some(item) = next {
+                pieces.push((Piece::Item(item), high(item)));
+                done = item.saturating_add(1);
+            }
+        }
+        pieces
+    }
 }
 
 /// What is known of a column from frame to frame, by the keys of its items.
@@ -187,8 +299,10 @@ pub(super) fn room(height: f32) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Piece, pieces};
+    use super::{Heights, Piece, pieces};
     use firecraft_testkit::covers;
+    use firecraft_testkit::property::config;
+    use firecraft_testkit::property::proptest::prelude::*;
 
     /// Of the row, that a tree is virtualised; what it tells assistive technology is proven in the
     /// navigator.
@@ -214,5 +328,43 @@ mod tests {
         assert_eq!(pieces(0, high, [0.0, 100.0], &[]), []);
         let all = pieces(4, high, [f32::MIN, f32::MAX], &[]);
         assert_eq!(all.len(), 4);
+    }
+
+    proptest! {
+        #![proptest_config(config(256))]
+
+        // What is found without a look at every item is what a walk through all of them finds,
+        // however many are measured, and also after some are measured again. Quarters of a point
+        // are added up exactly.
+        #[test]
+        fn what_is_in_view_is_found_as_by_a_walk(
+            mut known in prop::collection::vec(prop::option::of(0_u8..200), 0..120),
+            again in prop::collection::vec((0_usize..130, 0_u8..200), 0..20),
+            (from, high) in (-200_i16..6_000, 0_i16..900),
+            always in prop::collection::vec(0_usize..120, 0..5),
+        ) {
+            covers!(P: "FS-084");
+            let quarters = |high: u8| f32::from(high) / 4.0;
+            let mut heights = Heights::new(known.iter().map(|high| high.map(quarters)));
+            for (at, high) in again {
+                heights.set(at, quarters(high));
+                if let Some(known) = known.get_mut(at) {
+                    *known = Some(high);
+                }
+            }
+            let high_of = |at: usize| known.get(at).copied().flatten().map_or(36.0, quarters);
+            let from = f32::from(from);
+            let view = [from, from + f32::from(high)];
+            let found = heights.pieces(36.0, view, &always);
+            for (piece, high) in &found {
+                let is = match piece {
+                    Piece::Item(at) => high_of(*at),
+                    Piece::Room(room) => *room,
+                };
+                prop_assert_eq!(*high, is);
+            }
+            let found: Vec<Piece> = found.into_iter().map(|(piece, _)| piece).collect();
+            prop_assert_eq!(found, pieces(known.len(), high_of, view, &always));
+        }
     }
 }

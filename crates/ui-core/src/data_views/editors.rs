@@ -20,6 +20,7 @@ use firecraft_model::typed_json::text::{self as editor, TextError};
 
 use super::diff::{DiffPath, RecordDiff, Step, diff_fields, update_mask};
 use super::json::range_text;
+use super::list::touch;
 use crate::tokens::data::{PERCENT, SIZE_WARNING_SHARE};
 
 /// How a bytes value is typed (FS-081).
@@ -191,6 +192,7 @@ impl Draft {
         edition: Edition,
         at: &DiffPath,
     ) -> Result<Value, DraftError> {
+        touch(1);
         let fail = |message: String| DraftError {
             path: at.clone(),
             message,

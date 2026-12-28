@@ -7,6 +7,7 @@ mod cards;
 mod choice;
 mod editor;
 mod field;
+mod fields;
 mod fonts;
 mod menu;
 mod overlay;

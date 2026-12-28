@@ -249,10 +249,10 @@ pub fn ci_excluded_binary_ids() -> Vec<String> {
 /// The profiles whose reports can hold the results of the tests of `verify`, when a contributor
 /// may lack what those tests need: E (the emulators, the desktop app) from `ci`, `e2e` or
 /// `desktop`, C (the emulators, the operating system's keychain and drive letters) from `e2e` or
-/// `keychain`, each
-/// test by its binary ([`profile_of`]), W from `web`, B from `bench`. The other test kinds run
-/// everywhere, in the `ci` profile, as the C tests of every other binary do, so a gap in them is
-/// never excused by a missing report.
+/// `keychain`, W from `web`, B from `bench`. Which of them a test waits for is decided by its
+/// binary ([`profile_of`]). The other test kinds, and the tests of these kinds in every other
+/// binary, run everywhere, in the `ci` profile, so a gap in them is never excused by a missing
+/// report.
 pub const fn report_profiles(verify: Verify) -> &'static [&'static str] {
     match verify {
         Verify::E => &["ci", "e2e", "desktop"],
@@ -265,9 +265,11 @@ pub const fn report_profiles(verify: Verify) -> &'static [&'static str] {
 
 /// The profile whose report holds the results of the tests of `binary`, as the trace names
 /// binaries (`package::binary`): the profile of a binary that the `ci` profile leaves out
-/// ([`CI_EXCLUDED_BINARIES`]), and `ci` for every other.
+/// ([`CI_EXCLUDED_BINARIES`]), `bench` for a bench target, which `ci` does not build, and `ci` for
+/// every other.
 pub fn profile_of(binary: &str) -> &'static str {
     match binary {
+        _ if binary.contains("::bench/") => "bench",
         "firecraft-testkit::emulators" => "e2e",
         "firecraft-testkit::web" => "web",
         "firecraft::self_test" => "desktop",
@@ -304,6 +306,9 @@ pub struct KindResult {
     /// When the kind is not judged: the absent reports that could still prove it. Empty
     /// otherwise.
     pub absent: Vec<String>,
+    /// The reports of rows that are not proven here for which further tests of the kind wait,
+    /// though one of its tests passed: the kind is satisfied, and not all of its proof was made.
+    pub waiting: Vec<String>,
     /// When the kind is unproven and cannot be proven on this platform: why
     /// ([`PlatformBound::describe`]).
     pub not_applicable: Option<String>,
@@ -344,7 +349,8 @@ pub enum Status {
     Verified,
     /// Some are.
     Partial,
-    /// None is.
+    /// None is; or, whatever is satisfied, what is missing waits only for tests of rows that are
+    /// not proven here ([`Matrix::not_proven_here`]).
     Unverified,
     /// Every Verify code not satisfied is not judged, because a report that could prove it is
     /// absent.
@@ -390,7 +396,8 @@ pub struct Matrix {
     pub not_judged: Vec<String>,
     /// The absent reports that the requirements of `not_judged` wait for.
     pub absent_reports: BTreeSet<String>,
-    /// The due requirements that wait only for reports of rows that are not proven here.
+    /// The due requirements of which everything else is proven and that wait for reports of rows
+    /// that are not proven here.
     pub not_proven_here: Vec<String>,
 }
 
@@ -597,6 +604,7 @@ pub fn build(input: &Input<'_>) -> Matrix {
                     tests,
                     evidence,
                     absent: Vec::new(),
+                    waiting: Vec::new(),
                     not_applicable: None,
                 };
                 let bound = input
@@ -634,37 +642,33 @@ pub fn build(input: &Input<'_>) -> Matrix {
                 }
                 if let Some(entry) = bound.filter(|_| !ran) {
                     result.not_applicable = Some(entry.describe());
-                } else if verify.is_test()
-                    && !result.satisfied(*verify)
-                    && result.tests.iter().any(|(_, outcome)| outcome.is_none())
-                {
+                } else if verify.is_test() {
+                    // Each test by its binary's report, whatever the kind of its marker.
+                    let waiting: BTreeSet<&str> = result
+                        .tests
+                        .iter()
+                        .filter(|(_, outcome)| outcome.is_none())
+                        .map(|(test, _)| profile_of(binary_of(test)))
+                        .collect();
                     // A report that is never written on this platform cannot prove anything.
                     let could_prove = |profile: &str| {
                         report_profiles(*verify).contains(&profile)
                             && input.absent.contains(&profile)
                             && !input.bound.iter().any(|entry| entry.profile == profile)
                     };
-                    result.absent = if *verify == Verify::C {
-                        // Each test by its binary's report: not judged only when every test
-                        // without a result waits for an absent report that could prove it.
-                        let waiting: BTreeSet<&str> = result
-                            .tests
+                    if result.satisfied(*verify) {
+                        result.waiting = waiting
                             .iter()
-                            .filter(|(_, outcome)| outcome.is_none())
-                            .map(|(test, _)| profile_of(binary_of(test)))
-                            .collect();
-                        if waiting.iter().all(|profile| could_prove(profile)) {
-                            waiting.iter().map(|profile| junit_path(profile)).collect()
-                        } else {
-                            Vec::new()
-                        }
-                    } else {
-                        report_profiles(*verify)
-                            .iter()
-                            .filter(|profile| could_prove(profile))
+                            .filter(|profile| {
+                                could_prove(profile) && input.unproven.contains(profile)
+                            })
                             .map(|profile| junit_path(profile))
-                            .collect()
-                    };
+                            .collect();
+                    } else if waiting.iter().all(|profile| could_prove(profile)) {
+                        // Not judged only when every test without a result waits for an absent
+                        // report that could prove it.
+                        result.absent = waiting.iter().map(|profile| junit_path(profile)).collect();
+                    }
                 }
                 (*verify, result)
             })
@@ -703,13 +707,17 @@ pub fn build(input: &Input<'_>) -> Matrix {
                 .iter()
                 .flat_map(|(_, result)| &result.absent)
                 .all(|report| unproven.contains(report));
+        // A kind is satisfied by one passing test. That does not make the requirement verified
+        // while another test of it waits for a row that is not proven here.
+        let complete = kinds.iter().all(|(_, result)| result.waiting.is_empty());
         let status = if requirement.withdrawn {
             Status::Withdrawn
-        } else if satisfied == kinds.len() {
+        } else if complete && satisfied == kinds.len() {
             Status::Verified
-        } else if kinds
-            .iter()
-            .all(|(verify, result)| result.satisfied(*verify) || result.not_applicable())
+        } else if complete
+            && kinds
+                .iter()
+                .all(|(verify, result)| result.satisfied(*verify) || result.not_applicable())
         {
             Status::NotApplicable
         } else if waits {
@@ -848,11 +856,19 @@ fn describe(verify: Verify, result: &KindResult, have_results: bool) -> String {
     if !have_results {
         return format!("{verify}: {} test(s), no results", result.tests.len());
     }
-    format!(
+    let passing = format!(
         "{verify}: {}/{} passing",
         result.passing(),
         result.tests.len()
-    )
+    );
+    if result.waiting.is_empty() {
+        passing
+    } else {
+        format!(
+            "{passing}, the rest waits for {}",
+            result.waiting.join(", ")
+        )
+    }
 }
 
 pub fn markdown(matrix: &Matrix, completed: &[Milestone], have_results: bool) -> String {
@@ -995,6 +1011,7 @@ pub fn to_json(matrix: &Matrix, completed: &[Milestone], have_results: bool) -> 
                             "not_judged": result.not_judged(),
                             "not_applicable": result.not_applicable,
                             "absent_reports": result.absent,
+                            "waits_for": result.waiting,
                             "tests": tests,
                             "evidence": evidence,
                         }),
@@ -2019,8 +2036,8 @@ mod tests {
 ";
 
     /// The matrix of `SLOW_SPEC` with the profiles `absent` not read: `pkg a` (U) proves QA-001,
-    /// `pkg c` (U) is QA-004's unit test, `pkg x` the emulator test of QA-001 and QA-004, and
-    /// `pkg b` the web test of QA-002.
+    /// `pkg c` (U) is QA-004's unit test, [`EMULATED`] the emulator test of QA-001 and QA-004, and
+    /// [`IN_BROWSER`] the web test of QA-002.
     fn slow(completed: &[Milestone], results: &Results, absent: &[&str]) -> Matrix {
         slow_on(completed, results, absent, &[], &[])
     }
@@ -2039,8 +2056,8 @@ mod tests {
         let markers = [
             marker("pkg a", Verify::U, &["QA-001"]),
             marker("pkg c", Verify::U, &["QA-004"]),
-            marker("pkg x", Verify::E, &["QA-001", "QA-004"]),
-            marker("pkg b", Verify::W, &["QA-002"]),
+            marker(EMULATED, Verify::E, &["QA-001", "QA-004"]),
+            marker(IN_BROWSER, Verify::W, &["QA-002"]),
         ];
         build(&Input {
             catalog: &catalog,
@@ -2065,6 +2082,10 @@ mod tests {
         matrix.problems.iter().map(ToString::to_string).collect()
     }
 
+    /// An end-to-end test that only the `e2e` profile runs.
+    const EMULATED: &str = "firecraft-testkit::emulators x";
+    /// A web test, which only the `web` profile runs.
+    const IN_BROWSER: &str = "firecraft-testkit::web b";
     const M0: [Milestone; 1] = [Milestone::Stage(0)];
     const E2E: &str = "target/nextest/e2e/junit.xml";
     const WEB: &str = "target/nextest/web/junit.xml";
@@ -2108,7 +2129,7 @@ mod tests {
             all.extend_from_slice(emulators);
             results(&all)
         };
-        let emulators = ran(&[("pkg x", Outcome::Passed)]);
+        let emulators = ran(&[(EMULATED, Outcome::Passed)]);
         let web = slow_on(&M0, &emulators, &["web", "bench"], &["web"], &[]);
         assert_eq!(
             statuses(&web),
@@ -2161,6 +2182,136 @@ mod tests {
         assert_eq!(incomplete(&open, Vec::new()), None);
     }
 
+    /// The matrix of `spec` with these markers, M0 completed.
+    fn due(
+        spec: &str,
+        markers: &[Marker],
+        results: &Results,
+        absent: &[&str],
+        unproven: &[&str],
+    ) -> Matrix {
+        let (catalog, problems) = catalog(&[doc("docs/specs/012-quality.md", spec)]);
+        assert_eq!(problems, Vec::<String>::new());
+        build(&Input {
+            catalog: &catalog,
+            completed: &M0,
+            markers,
+            results: Some(results),
+            absent,
+            unproven,
+            evidence: &[],
+            today: today(),
+            tests: &sources(),
+            binaries: &binaries(),
+            bound: &[],
+        })
+    }
+
+    #[test]
+    fn an_absent_report_excuses_only_the_tests_of_the_binaries_it_is_of() {
+        covers!("QA-030", "QA-093");
+        let spec = "\
+| QA-001 | It MUST a. | M0 | W |
+| QA-002 | It MUST b. | M0 | E |
+| QA-003 | It MUST c. | M0 | B |
+| QA-004 | It MUST d. | M0 | B |
+| QA-005 | It MUST e. | M0 | W |
+";
+        // The first three stand in binaries of the ci profile, whose report was read and does not
+        // list them, whatever the kind of their marker says.
+        let markers = [
+            marker("pkg w", Verify::W, &["QA-001"]),
+            marker("pkg::cli e", Verify::E, &["QA-002"]),
+            marker("pkg::frame_time b", Verify::B, &["QA-003"]),
+            marker("pkg::bench/speed b", Verify::B, &["QA-004"]),
+            marker(IN_BROWSER, Verify::W, &["QA-005"]),
+        ];
+        let absent = ["web", "bench", "e2e", "desktop", "keychain"];
+        let matrix = due(spec, &markers, &Results::new(), &absent, &["web"]);
+        assert_eq!(
+            statuses(&matrix),
+            [
+                "unverified",
+                "unverified",
+                "unverified",
+                "not judged",
+                "unverified"
+            ]
+        );
+        assert_eq!(matrix.not_judged, ["QA-004"]);
+        assert_eq!(matrix.not_proven_here, ["QA-005"]);
+        let found = problems(&matrix);
+        assert_eq!(found.len(), 3, "{found:?}");
+        for (line, id) in found.iter().zip(["QA-001", "QA-002", "QA-003"]) {
+            assert!(line.contains(id) && !line.contains("not judged"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_requirement_that_also_waits_for_another_report_is_not_excused() {
+        covers!("QA-030", "QA-093");
+        let spec = "| QA-001 | It MUST a. | M0 | E, W |\n";
+        let markers = [
+            marker(EMULATED, Verify::E, &["QA-001"]),
+            marker(IN_BROWSER, Verify::W, &["QA-001"]),
+        ];
+        let with =
+            |unproven: &[&str]| due(spec, &markers, &Results::new(), &["web", "e2e"], unproven);
+        for unproven in [&["web"], &["e2e"]] {
+            let matrix = with(unproven);
+            assert_eq!(statuses(&matrix), ["not judged"], "{unproven:?}");
+            assert_eq!(matrix.not_judged, ["QA-001"]);
+            assert!(matrix.not_proven_here.is_empty());
+        }
+        assert_eq!(with(&["web", "e2e"]).not_proven_here, ["QA-001"]);
+    }
+
+    #[test]
+    fn a_kind_with_a_passing_test_is_not_complete_while_another_waits_for_a_row_not_proven_here() {
+        covers!("QA-030", "QA-093", "SEC-126");
+        // As SEC-126: contract tests of the ci profile, and one that changes drive letters.
+        let spec = "| QA-001 | It MUST a. | M0 | U, C |\n";
+        let drives = "firecraft-platform-native::drives d";
+        let markers = [
+            marker("pkg a", Verify::U, &["QA-001"]),
+            marker(IN_CI, Verify::C, &["QA-001"]),
+            marker(drives, Verify::C, &["QA-001"]),
+        ];
+        let ran = |others: &[(&str, Outcome)]| {
+            let mut all = vec![("pkg a", Outcome::Passed), (IN_CI, Outcome::Passed)];
+            all.extend_from_slice(others);
+            results(&all)
+        };
+        let plain = due(spec, &markers, &ran(&[]), &["keychain"], &["keychain"]);
+        assert_eq!(statuses(&plain), ["unverified"]);
+        assert_eq!(plain.not_proven_here, ["QA-001"]);
+        assert_eq!(problems(&plain), Vec::<String>::new());
+        assert!(matches!(
+            incomplete(&plain, Vec::new()),
+            Some(Ran::NotProvenHere(reason)) if reason.contains("QA-001")
+        ));
+        let text = markdown(&plain, &M0, true);
+        assert!(
+            text.contains(&format!(
+                "| QA-001 | unverified | U: 1/1 passing; C: 1/2 passing, the rest waits for \
+                 {KEYCHAIN} |"
+            )),
+            "{text}"
+        );
+        assert_eq!(
+            to_json(&plain, &M0, true)["requirements"][0]["verify"]["C"]["waits_for"][0],
+            KEYCHAIN
+        );
+        // Once the row ran, it is verified.
+        let all = ran(&[(drives, Outcome::Passed)]);
+        assert_eq!(statuses(&due(spec, &markers, &all, &[], &[])), ["verified"]);
+        // Another gap is still a problem, which the waiting test does not hide.
+        let failed = results(&[("pkg a", Outcome::Failed), (IN_CI, Outcome::Passed)]);
+        let gap = due(spec, &markers, &failed, &["keychain"], &["keychain"]);
+        assert!(gap.not_proven_here.is_empty());
+        assert_eq!(problems(&gap).len(), 1);
+    }
+
     #[test]
     fn with_every_report_present_a_missing_result_is_a_failure() {
         covers!("QA-030", "QA-093");
@@ -2178,7 +2329,7 @@ mod tests {
         let failed = results(&[
             ("pkg a", Outcome::Passed),
             ("pkg c", Outcome::Passed),
-            ("pkg x", Outcome::Failed),
+            (EMULATED, Outcome::Failed),
         ]);
         let matrix = slow(&M0, &failed, &["e2e"]);
         assert_eq!(statuses(&matrix)[0], "partial");
@@ -2187,8 +2338,8 @@ mod tests {
         let all = results(&[
             ("pkg a", Outcome::Passed),
             ("pkg c", Outcome::Passed),
-            ("pkg x", Outcome::Passed),
-            ("pkg b", Outcome::Passed),
+            (EMULATED, Outcome::Passed),
+            (IN_BROWSER, Outcome::Passed),
         ]);
         let matrix = slow(&M0, &all, &["bench"]);
         assert_eq!(
@@ -2296,7 +2447,7 @@ mod tests {
         let all = results(&[
             ("pkg a", Outcome::Passed),
             ("pkg c", Outcome::Passed),
-            ("pkg x", Outcome::Passed),
+            (EMULATED, Outcome::Passed),
         ]);
         let matrix = slow_on(&M0, &all, &["web", "bench", "desktop"], &[], &[&BOUND]);
         assert_eq!(statuses(&matrix)[0], "verified");
@@ -2370,7 +2521,7 @@ mod tests {
             let ran = results(&[
                 ("pkg a", Outcome::Passed),
                 ("pkg c", Outcome::Passed),
-                ("pkg x", outcome),
+                (EMULATED, outcome),
             ]);
             let matrix = slow_on(&[], &ran, &["web", "bench", "desktop"], &[], &[&BOUND]);
             // Not exempt: the kind is judged, and the status shows that it is unproven.
@@ -2380,7 +2531,7 @@ mod tests {
             assert_eq!(
                 problems(&matrix),
                 [format!(
-                    "docs/specs/012-quality.md:1: the E test pkg x of QA-001 {word} on linux, \
+                    "docs/specs/012-quality.md:1: the E test {EMULATED} of QA-001 {word} on linux, \
                      where PLATFORM_BOUND exempts that proof only while no test of it runs; a \
                      test that ran is judged as everywhere (QA-030, QA-070)"
                 )]
@@ -2401,7 +2552,7 @@ mod tests {
         let skipped = results(&[
             ("pkg a", Outcome::Passed),
             ("pkg c", Outcome::Passed),
-            ("pkg x", Outcome::Skipped),
+            (EMULATED, Outcome::Skipped),
         ]);
         let matrix = slow_on(&[], &skipped, &["web", "bench", "desktop"], &[], &[&BOUND]);
         assert_eq!(statuses(&matrix)[0], "not applicable");

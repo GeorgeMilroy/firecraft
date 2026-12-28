@@ -313,8 +313,8 @@ struct Pair {
 
 impl Pair {
     /// Does each of `acts` `rounds` times on both texts by turns. It ends after three rounds in
-    /// which the long one took `hopeless` times as long as the short one, so that a test does not go on and on when
-    /// the long one stands still.
+    /// which the long one took `hopeless` times as long as the short one, so that a test does not
+    /// go on and on when the long one stands still.
     fn quickest(&mut self, rounds: usize, hopeless: u32, acts: [&Act; 2]) -> (Duration, Duration) {
         let mut slowest = (Duration::ZERO, Duration::ZERO);
         for act in acts {

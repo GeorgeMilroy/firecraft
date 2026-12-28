@@ -238,8 +238,8 @@ fn scrolling_100000_rows_lays_out_only_what_is_in_view() {
     println!(
         "table frame time: {} frames over {LARGE} rows x {COLUMNS} columns at {} rows a \
          frame, {}: p50 {p50:?}, p95 {p95:?}, p99 {p99:?}, max {max:?}, quickest {quickest:?}; \
-         {SMALL} rows p50 {small_p50:?}, quickest {small_quickest:?}; at most {} rows and {} cells laid out a frame; \
-         set up in {setup:?}",
+         {SMALL} rows p50 {small_p50:?}, quickest {small_quickest:?}; at most {} rows and {} \
+         cells laid out a frame; set up in {setup:?}",
         large_times.len(),
         if cfg!(debug_assertions) {
             STEP * DEBUG_SAMPLE

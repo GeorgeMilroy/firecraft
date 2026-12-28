@@ -107,7 +107,8 @@ values in a plain test with `property::draw`, not with a runner of your own.
 - Choose the number of cases so that all properties together stay under about 20 seconds. For a
   deeper run on your machine set `PROPTEST_CASES` when you run `cargo nextest` yourself:
   `cargo xtask` removes every `PROPTEST_*` and `NEXTEST_*` variable from the programs it starts,
-  so the gate always proves the same thing.
+  and every `CARGO_PROFILE_*` one but those for debug information, so the gate always proves the
+  same thing.
 
 ## Local checks
 

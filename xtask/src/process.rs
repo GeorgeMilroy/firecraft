@@ -17,17 +17,22 @@ use std::process::{Command, Stdio};
 ///   committed configuration (QA-074).
 /// - `CARGO_ALIAS_`: an alias such as `CARGO_ALIAS_NEXTEST` would turn `cargo nextest` into
 ///   another command.
+/// - `CARGO_PROFILE_`: the settings of cargo's build profiles; without debug assertions, for one,
+///   the tests that count what is read pass with nothing counted. `Cargo.toml` decides instead.
 /// - `CARGO_LLVM_COV_TARGET_DIR`: the coverage tool would leave its profiles in another folder than
 ///   the one that is searched for empty ones (QA-069).
 pub const REMOVED_PREFIXES: &[&str] = &[
     "NEXTEST_",
     "PROPTEST_",
     "CARGO_ALIAS_",
+    "CARGO_PROFILE_",
     "CARGO_LLVM_COV_TARGET_DIR",
 ];
 
-/// Variables under [`REMOVED_PREFIXES`] that are kept all the same. None is needed today.
-pub const KEPT_VARIABLES: &[&str] = &[];
+/// Variables under [`REMOVED_PREFIXES`] that are kept all the same: how much debug information the
+/// builds of the tests have. It changes what a debugger shows and not what a check proves, and a
+/// machine that is short of memory or disk space builds without it.
+pub const KEPT_VARIABLES: &[&str] = &["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"];
 
 /// Whether the variable `name` is removed from the environment of every program started here.
 pub fn removed_variable(name: &OsStr) -> bool {
@@ -249,6 +254,11 @@ mod tests {
             "PROPTEST_MAX_SHRINK_ITERS",
             "PROPTEST_FORK",
             "CARGO_ALIAS_NEXTEST",
+            "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS",
+            "CARGO_PROFILE_TEST_DEBUG_ASSERTIONS",
+            "CARGO_PROFILE_DEV_OVERFLOW_CHECKS",
+            "CARGO_PROFILE_DEV_PACKAGE_FIRECRAFT_UI_CORE_DEBUG_ASSERTIONS",
+            "CARGO_PROFILE_RELEASE_WEB_OPT_LEVEL",
             "CARGO_LLVM_COV_TARGET_DIR",
             // Windows' names ignore case.
             "nextest_retries",
@@ -266,6 +276,8 @@ mod tests {
             "FIRECRAFT_GPUI_BINARY",
             "XTASK_NO_EMULATORS",
             "MY_NEXTEST_RETRIES",
+            "CARGO_PROFILE_DEV_DEBUG",
+            "CARGO_PROFILE_TEST_DEBUG",
         ] {
             assert!(!removed_variable(OsStr::new(name)), "{name}");
         }
@@ -275,10 +287,14 @@ mod tests {
                 "NEXTEST_",
                 "PROPTEST_",
                 "CARGO_ALIAS_",
+                "CARGO_PROFILE_",
                 "CARGO_LLVM_COV_TARGET_DIR"
             ]
         );
-        assert!(KEPT_VARIABLES.is_empty());
+        assert_eq!(
+            KEPT_VARIABLES,
+            ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"]
+        );
     }
 
     /// Where the coverage profiles are searched, among others: the folder that cargo builds in.

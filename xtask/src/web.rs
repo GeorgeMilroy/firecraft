@@ -235,7 +235,8 @@ fn build_once() -> Result<Ran, String> {
     let hosts = hosts()?;
     let machine = crate::paths::Machine::here()?;
     println!("Building the browser app with Trunk: release, offline, locked, build paths remapped");
-    let status = Command::new("trunk")
+    // Trunk starts cargo.
+    let status = process::remove_variables(&mut Command::new("trunk"))
         .args(["build", "--release"])
         .current_dir(repo::path(APP_DIR)?)
         .env("CARGO_ENCODED_RUSTFLAGS", crate::paths::rustflags(&machine))

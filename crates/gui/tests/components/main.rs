@@ -5,6 +5,7 @@ mod blocks;
 mod button;
 mod cards;
 mod choice;
+mod counting;
 mod editor;
 mod field;
 mod fields;

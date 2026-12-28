@@ -98,16 +98,13 @@ impl AppView {
             .child(self.top_bar(theme, cx))
             .child(middle)
             .child(self.status_bar(theme, cx));
-        let layout = if view.width < least {
-            ScrollArea::new(
-                WINDOW,
-                [tr!("Window").into(), tr!("Window, across").into()],
-                layout.h(view.height),
-            )
-            .into_any_element()
-        } else {
-            layout.into_any_element()
-        };
+        // Always drawn, also where nothing is to be scrolled: what is in it keeps its state, such
+        // as where it is scrolled to, when the window gets narrower than that.
+        let layout = ScrollArea::new(
+            WINDOW,
+            [tr!("Window").into(), tr!("Window, across").into()],
+            layout.h(view.height),
+        );
         div()
             .id("app")
             .size_full()

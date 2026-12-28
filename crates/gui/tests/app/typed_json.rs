@@ -765,3 +765,35 @@ fn wrapping_long_lines_leaves_the_caret_in_view() {
         }
     }
 }
+
+/// How far the text is scrolled down, seen from the area that it is in.
+fn scrolled(stage: &mut Stage<AppView>) -> f32 {
+    let mut top = |role, name| {
+        let node = stage.node(role, name);
+        node.bounds.expect("it is drawn")[1]
+    };
+    top("ScrollBar", "Fields") - top("MultilineTextInput", TEXT)
+}
+
+/// A window that is narrower than the narrowest layout scrolls as a whole, and what is in it stays
+/// as it was.
+#[test]
+fn a_long_text_stays_where_it_is_when_the_window_scrolls_as_a_whole() {
+    covers!(UI: "UX-216", "UX-085", "UX-042");
+    let rig = stocked();
+    let (mut stage, ..) = long_text(&rig, false);
+    rig.set("appearance.scale_percent", 200);
+    rig.adapt(&mut stage, window(740.0, 800.0));
+    rig.settle(&mut stage);
+    stage.wheel((370.0, 600.0), (0.0, 5_000.0));
+    rig.settle(&mut stage);
+    let before = scrolled(&mut stage);
+    for width in [700.0, 740.0] {
+        rig.adapt(&mut stage, window(width, 800.0));
+        rig.settle(&mut stage);
+        let scrolls = stage.tree().find("ScrollBar", "Window, across").is_some();
+        assert_eq!(scrolls, width < 720.0, "{width}");
+        let after = scrolled(&mut stage);
+        assert!((after - before).abs() < 2.0, "{width}: {before} {after}");
+    }
+}

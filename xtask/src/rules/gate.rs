@@ -11,7 +11,8 @@
 //! a push is never judged by an old copy, and without an argument after `check` it checks all it
 //! knows. Each of the two rows therefore passes exactly what [`DENY_ARGS`] gives: an option could keep it from fetching
 //! (`--offline`), name another configuration or leave a crate out, and an argument after `check`
-//! narrows what is checked.
+//! can narrow what is checked. The arguments that `fuzz lock` has there only keep it from warning of
+//! entries of the shared `deny.toml` that match nothing in its small tree.
 //!
 //! The table is read from the source of `ci.rs` with the Rust tokenizer, so that the rule sees
 //! the rows that run, not a copy of them.
@@ -41,6 +42,12 @@ const DENY_ARGS: &[(&str, &[&str])] = &[
             "fuzz/Cargo.toml",
             "--locked",
             "check",
+            "--allow",
+            "license-exception-not-encountered",
+            "--allow",
+            "unused-wrapper",
+            "--allow",
+            "advisory-not-detected",
         ],
     ),
 ];
@@ -286,7 +293,10 @@ const CHECKS: &[Check] = &[
         requirement: "SEC-080",
         action: Action::CargoTool {
             tool: "deny",
-            args: &["deny", "--manifest-path", "fuzz/Cargo.toml", "--locked", "check"],
+            args: &[
+                "deny", "--manifest-path", "fuzz/Cargo.toml", "--locked", "check",
+                "--allow", "license-exception-not-encountered", "--allow", "unused-wrapper", "--allow", "advisory-not-detected",
+            ],
         },
     },
 ];
@@ -390,6 +400,8 @@ const CHECKS: &[Check] = &[
                 "\"fuzz/Cargo.toml\", \"--locked\", \"check\"",
                 "\"fuzz/Cargo.toml\", \"--locked\", \"check\", \"bans\"",
             ),
+            // A lint about a dependency, silenced as those about unused entries are.
+            ("\"advisory-not-detected\"", "\"vulnerability\""),
             ("\"fuzz/Cargo.toml\"", "\"Cargo.toml\""),
         ] {
             let found = mutated(from, to);

@@ -413,7 +413,8 @@ fn a_button_under_a_double_press_on_another_takes_no_second_press() {
             stage.advance(Duration::from_millis(599));
             press(&mut stage);
             assert!(log.take().is_empty(), "{case}");
-            stage.advance(Duration::from_millis(1));
+            // It is held back too, and the time begins again.
+            stage.advance(Duration::from_millis(600));
             press(&mut stage);
             assert_eq!(log.take(), ["Redo"], "{case}");
         }
@@ -471,6 +472,78 @@ fn two_that_lie_side_by_side_take_a_quick_press_each() {
             &["one"]
         };
         assert_eq!(log.take(), expected, "{way}");
+    }
+}
+
+/// A button that was under the pressed one, and shows when that one moves away, does not lie beside it.
+#[test]
+fn a_button_that_the_pressed_one_covered_takes_no_second_press() {
+    covers!(UI: "UX-121");
+    let log = Log::default();
+    let pressed = Rc::new(Cell::new(false));
+    let told = log.clone();
+    let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+        let (state, over, under) = (pressed.clone(), told.clone(), told.clone());
+        let left = if state.get() { 200.0 } else { 0.0 };
+        let one = Button::new("one", "One").on_click(move |_, window, _| {
+            over.add("one");
+            state.set(true);
+            window.refresh();
+        });
+        let two = Button::new("two", "Two").on_click(move |_, _, _| under.add("two"));
+        let over = div().absolute().occlude().top_0().left(px(left)).child(one);
+        let row = div().size_full().relative().child(div().flex().child(two));
+        row.child(over).into_any_element()
+    });
+    let at = stage.node("Button", "One").middle();
+    stage.click_at(at);
+    stage.click_at(at);
+    assert_eq!(log.take(), ["one"]);
+    stage.advance(Duration::from_millis(600));
+    stage.click_at(at);
+    assert_eq!(log.take(), ["two"]);
+}
+
+/// Presses that go on for longer than 600 milliseconds, on what came in the place of the button
+/// that was meant, are all of them held back. On the button itself each one counts.
+#[test]
+fn a_run_of_presses_is_for_the_first_button_however_long_it_is() {
+    covers!(UI: "UX-121");
+    for (wanted, by_key) in [(1_usize, false), (5, false), (1, true), (5, true)] {
+        let log = Log::default();
+        let done = Rc::new(Cell::new(0_usize));
+        let told = log.clone();
+        let handle = Rc::new(std::cell::OnceCell::new());
+        let mut stage = scene(Setup::new(400.0, 200.0), move |_, cx| {
+            let focus = handle.get_or_init(|| cx.focus_handle()).clone();
+            let (state, told) = (done.clone(), told.clone());
+            let name = if state.get() < wanted { "Undo" } else { "Redo" };
+            Button::new(name, name)
+                .focus(focus)
+                .on_click(move |_, window, _| {
+                    told.add(name);
+                    state.set(state.get().saturating_add(1));
+                    window.refresh();
+                })
+                .into_any_element()
+        });
+        let at = stage.node("Button", "Undo").middle();
+        stage.press("tab");
+        let press = |stage: &mut Stage<_>| {
+            if by_key {
+                stage.press("enter");
+            } else {
+                stage.click_at(at);
+            }
+        };
+        for _ in 0..12 {
+            press(&mut stage);
+            stage.advance(Duration::from_millis(150));
+        }
+        assert_eq!(log.take(), vec!["Undo"; wanted], "{wanted}, {by_key}");
+        stage.advance(Duration::from_millis(450));
+        press(&mut stage);
+        assert_eq!(log.take(), ["Redo"], "{wanted}, {by_key}");
     }
 }
 

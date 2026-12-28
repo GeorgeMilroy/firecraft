@@ -985,8 +985,10 @@ fn a_row_takes_a_press_after_a_moment() {
             presses_at(&rig, &mut stage, at, by_key, 1);
             !rig.network.sent().is_empty()
         };
-        let done = [press(600), press(0), press(599), press(1)];
-        assert_eq!(done, [true, false, false, true], "by key: {by_key}");
+        // One that is held back lets the time begin again.
+        let done = [press(600), press(0), press(599), press(1), press(600)];
+        let expected = [true, false, false, false, true];
+        assert_eq!(done, expected, "by key: {by_key}");
     }
 }
 

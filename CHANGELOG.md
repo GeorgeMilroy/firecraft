@@ -1148,6 +1148,7 @@ All notable changes to FireCraft are recorded here. The format follows
   that are pressed as a whole, such as those of the databases and of past runs, take one of two quick
   presses as well.
 - **Refresh** by its shortcut works at once when the last one was refused.
+- Quick clicks that go on for longer than 600 milliseconds after **Undo** is gone do not press **Redo**.
 - Turning the wheel over something that does not scroll no longer draws the whole window each time.
 - A table brings its current cell into view when Tab comes to it. Where the details had
   opened over that cell, or the table was scrolled, the focus was on a cell that was not seen.

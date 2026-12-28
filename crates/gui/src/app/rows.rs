@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Div, ElementId, FocusHandle, KeyDownEvent, MouseButton, Pixels, Role, Stateful,
-    Window, canvas, div,
+    App, Bounds, Div, ElementId, FocusHandle, KeyDownEvent, Pixels, Role, Stateful, Window, canvas,
+    div,
 };
 
 use crate::components::button::{self, Pressing};
@@ -69,15 +69,10 @@ pub(super) fn row(
         .cursor_pointer()
         .hover(move |style| style.bg(c.hover))
         .active(move |style| style.bg(c.pressed))
-        .capture_any_mouse_down(|event, window, cx| {
-            let press = Pressing::Pointer(event.position);
-            if event.button == MouseButton::Left && button::is_second(&press, cx) {
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-        })
+        .capture_any_mouse_down(button::takes_no_second)
         .capture_key_down(|event, _, cx| {
             if button::is_press(event) && button::is_second(&Pressing::Key, cx) {
+                button::goes_on(&Pressing::Key, cx);
                 cx.stop_propagation();
             }
         })

@@ -5,8 +5,8 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyWeakEntity, App, Bounds, ClickEvent, ElementId, FocusHandle, Global, GlobalElementId, Hsla,
-    IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Role, SharedString, WeakFocusHandle,
-    Window, canvas, div, px, svg,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Role, SharedString,
+    WeakFocusHandle, Window, canvas, div, px, svg,
 };
 
 use super::dialog;
@@ -197,6 +197,30 @@ pub(crate) fn taken_by(control: AnyWeakEntity, cx: &mut App) {
     }
 }
 
+/// A button or a row was pressed: where that followed another press quickly, taken or held back, the
+/// next one is measured from this one, so that a run of them is one however long it is.
+pub(crate) fn goes_on(event: &Pressing, cx: &mut App) {
+    let now = from_now(cx);
+    let presses = cx.default_global::<QuickPresses>();
+    let last = match event {
+        Pressing::Pointer(_) => &mut presses.pointer,
+        Pressing::Key => &mut presses.keyboard,
+    };
+    if let Some(quick) = last.as_mut().filter(|quick| quick.again) {
+        quick.ago = now;
+    }
+}
+
+/// Lets nothing below take the second of two quick presses of the pointer.
+pub(crate) fn takes_no_second(event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+    let press = Pressing::Pointer(event.position);
+    if event.button == MouseButton::Left && is_second(&press, cx) {
+        goes_on(&press, cx);
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+}
+
 /// Whether the press that is taken now follows another one quickly in the same place.
 pub(crate) fn is_second(event: &Pressing, cx: &App) -> bool {
     QuickPresses::of(event, cx).is_some_and(|(_, again)| again)
@@ -283,19 +307,24 @@ impl Drawn {
     }
 
     /// Whether it was at the place of `event` already when the first of these presses, the one with
-    /// this number, was taken by another control, which is there still: two that lie side by side
-    /// were pressed.
+    /// this number, was taken by another control, which is there still, and was not at the place of
+    /// this one: two that lie side by side were pressed.
     fn was_beside(&self, event: &Pressing, number: u64, cx: &App) -> bool {
         let Pressing::Pointer(at) = event else {
             return false;
         };
-        let first = cx.try_global::<QuickPresses>();
-        let by = first.and_then(|presses| presses.pointer.as_ref()?.by.as_ref());
+        let presses = cx.try_global::<QuickPresses>();
+        let Some(first) = presses.and_then(|presses| presses.pointer.as_ref()) else {
+            return false;
+        };
         let place = match self.left {
             Some((then, before)) if then >= number => before,
             _ => self.place,
         };
-        by.is_some_and(|by| by.upgrade().is_some()) && place.is_some_and(|it| it.contains(at))
+        first.by.as_ref().is_some_and(|by| by.upgrade().is_some())
+            && place.is_some_and(|place| {
+                place.contains(at) && !first.at.is_some_and(|first| place.contains(&first))
+            })
     }
 }
 
@@ -771,11 +800,13 @@ impl RenderOnce for Button {
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                 let event = Pressing::Pointer(event.position);
                 by_pointer.update(cx, |drawn, cx| drawn.press(&event, cx));
+                goes_on(&event, cx);
                 taken_by(by_pointer.downgrade().into(), cx);
             })
             .on_key_down(move |event, _, cx| {
                 if is_press(event) {
                     by_key.update(cx, |drawn, cx| drawn.press(&Pressing::Key, cx));
+                    goes_on(&Pressing::Key, cx);
                 }
             });
         if ready {

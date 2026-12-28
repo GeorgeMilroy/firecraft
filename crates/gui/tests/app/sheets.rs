@@ -360,7 +360,7 @@ fn what_is_loaded_in_a_panel_is_what_a_field_is_changed_in() {
 
 #[test]
 fn a_table_in_place_of_a_list_keeps_the_focus_in_the_rows() {
-    covers!(UI: "UX-120");
+    covers!(UI: "UX-121");
     let rig = deep();
     let mut stage = panels(&rig, wide());
     choose(&rig, &mut stage, "ada");

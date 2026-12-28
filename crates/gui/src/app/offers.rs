@@ -301,6 +301,7 @@ impl AppView {
     ) {
         let mut deeds = Vec::new();
         let entries = entries(offers, &mut deeds);
+        let from_panel = self.focused_in_panels(window, cx);
         let menu = cx.new(|cx| Menu::open(name, entries, window, cx));
         let events = cx.subscribe_in(&menu, window, move |this, _, event, window, cx| {
             this.menu = None;
@@ -313,6 +314,9 @@ impl AppView {
                 for action in actions.clone() {
                     this.perform(action, window, cx);
                 }
+            }
+            if let Some(opener) = &from_panel {
+                this.regain_panel(opener, window, cx);
             }
             cx.notify();
         });

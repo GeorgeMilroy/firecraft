@@ -416,7 +416,7 @@ fn button(name: &str) -> (String, String) {
 
 #[test]
 fn what_asks_for_more_keeps_the_focus_until_all_is_there() {
-    covers!(UI: "UX-120", "UX-160");
+    covers!(UI: "UX-121", "UX-160");
     let rig = deep();
     let mut stage = panels(&rig, first());
     choose(&rig, &mut stage, "ada");
@@ -454,7 +454,7 @@ fn what_asks_for_more_keeps_the_focus_until_all_is_there() {
 
 #[test]
 fn a_panel_keeps_the_focus_when_its_lines_go() {
-    covers!(UI: "UX-120");
+    covers!(UI: "UX-121");
     let rig = deep();
     for from in ["o-02", "Filter orders"] {
         let mut stage = panels(&rig, first());
@@ -478,6 +478,38 @@ fn a_panel_keeps_the_focus_when_its_lines_go() {
         assert_eq!(focused(&mut stage), button("Load more: orders"));
         rig.press(&mut stage, "enter");
         assert_eq!(focused(&mut stage).1, "Items of orders");
+    }
+}
+
+/// The lines that a menu was opened from can go while it is open.
+#[test]
+fn a_menu_gives_the_focus_to_the_panel_when_its_line_went() {
+    covers!(UI: "UX-121");
+    for (parent_goes, panel) in [(false, "orders"), (true, "ada")] {
+        for end in ["escape", "Copy path"] {
+            let rig = deep();
+            let mut stage = panels(&rig, first());
+            choose(&rig, &mut stage, "ada");
+            choose(&rig, &mut stage, "orders");
+            choose(&rig, &mut stage, "o-02");
+            rig.network.gate.hold();
+            rig.press(&mut stage, "secondary-r");
+            rig.press(&mut stage, "shift-f10");
+            assert!(has(&mut stage, "MenuItem", "Copy path"));
+            if parent_goes {
+                rig.network
+                    .firestore(|firestore| firestore.remove(DEFAULT, "users/ada"));
+            }
+            rig.network.gate.release();
+            rig.settle(&mut stage);
+            if end == "escape" {
+                rig.press(&mut stage, end);
+            } else {
+                rig.click(&mut stage, "MenuItem", end);
+            }
+            assert_eq!(in_use(&mut stage), panel, "{end}");
+            assert!(!has(&mut stage, "GridCell", "o-02"));
+        }
     }
 }
 
@@ -545,5 +577,7 @@ fn a_long_name_leaves_room_for_the_value() {
         "GridCell",
         &format!("{name}: there, String")
     ));
+    // Where one panel is shown at a time, that is the one with the long name.
+    rig.press(&mut stage, "right");
     drawn(&rig, &mut stage, "panels-names");
 }

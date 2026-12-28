@@ -478,6 +478,60 @@ impl AppView {
         }
     }
 
+    /// What has the focus, when that is in the panels of the tab in front.
+    pub(in crate::app) fn focused_in_panels(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        let (tab, _) = self.front.firestore_tab()?;
+        let levels = &self.pane(tab)?.panels.levels;
+        let mut areas = levels.iter().map(|it| &it.area);
+        let is_in = areas.any(|area| area.contains_focused(window, cx));
+        window.focused(cx).filter(|_| is_in)
+    }
+
+    /// Gives the focus to the panel in use, unless something lies over it or the tab in front shows
+    /// no panels. Whether it did.
+    pub(in crate::app) fn focus_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_covered() {
+            return false;
+        }
+        let tab = self.front.firestore_tab().map(|(tab, _)| tab);
+        let focus = tab.and_then(|tab| self.focus_in_panels(tab, cx));
+        if let Some(focus) = &focus {
+            window.focus(focus, cx);
+        }
+        focus.is_some()
+    }
+
+    /// A menu closed that was opened from `opener`, which had the focus in a panel. Where that is not
+    /// drawn any more, the panel in use has it (UX-121).
+    pub(in crate::app) fn regain_panel(
+        &self,
+        opener: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let went_on = window.focused(cx).is_some_and(|now| now != *opener);
+        let pane = self
+            .front
+            .firestore_tab()
+            .and_then(|(tab, _)| self.pane(tab));
+        let mut levels = pane.into_iter().flat_map(|pane| &pane.panels.levels);
+        if !went_on && !levels.any(|it| it.area.contains(opener, window)) {
+            self.focus_panel(window, cx);
+        }
+    }
+
+    /// What has the focus while `tab` shows panels: something in the panel in use.
+    fn focus_in_panels(&self, tab: TabId, cx: &App) -> Option<FocusHandle> {
+        let Way::Panel(level) = self.current_way(tab)? else {
+            return None;
+        };
+        Self::panel_focus(self.pane(tab)?, level, cx)
+    }
+
     // ----- what the user does -------------------------------------------------------------------
 
     /// The panel at `level` is the one in use: menus, keys and the palette are for it.

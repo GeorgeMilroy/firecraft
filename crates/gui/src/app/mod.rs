@@ -202,7 +202,10 @@ impl AppView {
             cx.notify();
         });
         let unfocused = cx.on_focus_lost(window, |this, window, cx| {
-            this.focus_workspace(window, cx);
+            // It went with the lines of a panel.
+            if !this.focus_panel(window, cx) {
+                this.focus_workspace(window, cx);
+            }
         });
         // A window of another width class shows the same documents in another view.
         let resized = cx.observe_window_bounds(window, |this, window, cx| {

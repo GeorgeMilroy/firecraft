@@ -2,11 +2,12 @@
 //! searched, and scrolled from top to bottom at 40 rows a frame and back.
 //!
 //! An optimized build loads 100,000 rows, scrolls the whole way, and holds that a frame takes no
-//! longer than over the first page alone. A debug build, many times slower, takes two pages, so
-//! that every run holds the rule that only what is in view is drawn. The figures are printed. A
-//! frame is the event and what it makes the app draw, with the accessibility tree and without
-//! what the graphics device does: they are no proof of the budget of ARC-061. It takes about a
-//! minute; run it as the benchmarks run:
+//! longer than over the first page alone. A debug build, many times slower, takes two pages and
+//! holds no time, which other tests beside it would disturb: it counts the rows that each frame
+//! draws and the items of the loaded rows that it reads, and holds both to those of the first
+//! page. The figures are printed. A frame is the event and what it makes the app draw, with the
+//! accessibility tree and without what the graphics device does: they are no proof of the budget
+//! of ARC-061. It takes about a minute; run it as the benchmarks run:
 //!
 //! ```text
 //! cargo nextest run -p firecraft-gui --all-features --profile bench --cargo-profile release \
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant};
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
+use firecraft_ui_core::data_views::list::touched;
 use firecraft_ui_core::dates::number;
 use firecraft_ui_core::tokens::data::FIND_PAUSE;
 use serde_json::{Value, json};
@@ -78,8 +80,18 @@ fn figures(what: &str, mut times: Vec<Duration>) -> Duration {
     at(50)
 }
 
-/// Scrolls down to the last row and back, and times each frame.
-fn there_and_back(stage: &mut Stage<AppView>, rows: usize) -> Vec<Duration> {
+/// The most that one frame did, counted.
+#[derive(Clone, Copy, Debug, Default)]
+struct Most {
+    /// The rows it drew.
+    drawn: usize,
+    /// The items of the loaded rows and of their order that it read. An optimized build does not
+    /// count them.
+    read: u64,
+}
+
+/// Scrolls down to the last row and back, times each frame, and counts what it did.
+fn there_and_back(stage: &mut Stage<AppView>, rows: usize) -> (Vec<Duration>, Most) {
     let row = stage.node("GridCell", "row000001");
     let at = row.middle();
     let next = stage.node("GridCell", "row000002").middle();
@@ -87,20 +99,24 @@ fn there_and_back(stage: &mut Stage<AppView>, rows: usize) -> Vec<Duration> {
     let frames = rows.div_ceil(STEP);
     stage.point_at(at);
     let mut times = Vec::with_capacity(frames * 2);
+    let mut most = Most::default();
     for by in [-step, step] {
         for frame in 0..frames {
+            let before = touched();
             let start = Instant::now();
             stage.wheel(at, (0.0, by));
             times.push(start.elapsed());
-            if frame % 100 == 0 {
+            most.read = most.read.max(touched() - before);
+            if cfg!(debug_assertions) || frame % 100 == 0 {
                 let drawn = stage.tree().all("Row").count();
                 assert!((1..=STEP * 3).contains(&drawn), "{drawn} rows are drawn");
+                most.drawn = most.drawn.max(drawn);
             }
         }
         let end = if by < 0.0 { rows - 1 } else { 0 };
         assert!(says(stage, &format!("row{end:06}")), "row {end} is reached");
     }
-    times
+    (times, most)
 }
 
 /// Holds the page `page` and the next one on the server, and no other: it reads all that it has
@@ -186,8 +202,14 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "many");
     arrives(&rig, &mut stage, &mut Spent::default());
-    let few = (0..ROUNDS).flat_map(|_| there_and_back(&mut stage, PAGE));
-    let few = figures("One page, Find closed", few.collect());
+    let mut few = Vec::new();
+    let mut of_few = Most::default();
+    for _ in 0..ROUNDS {
+        let (times, most) = there_and_back(&mut stage, PAGE);
+        few.extend(times);
+        of_few = most;
+    }
+    let few = figures("One page, Find closed", few);
     let start = Instant::now();
     let mut spent = Spent::default();
     for page in 1..PAGES {
@@ -216,7 +238,8 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
         spent.rig
     );
     figures("Loading", spent.frames);
-    figures("Find closed", there_and_back(&mut stage, rows));
+    let (times, closed) = there_and_back(&mut stage, rows);
+    figures("Find closed", times);
 
     rig.press(&mut stage, "secondary-f");
     let start = Instant::now();
@@ -233,12 +256,26 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
         position(&mut stage)
     );
     figures("Searching", slices);
+    if cfg!(debug_assertions) {
+        // Counts, which no other work on the machine changes.
+        let (times, open) = there_and_back(&mut stage, rows);
+        figures("Find open", times);
+        println!("the most a frame did: one page {of_few:?}, all {closed:?}, Find open {open:?}");
+        assert!(of_few.read > 0, "what is read is counted");
+        for all in [closed, open] {
+            assert!(
+                all.drawn <= of_few.drawn && all.read <= of_few.read,
+                "a frame over {rows} rows did {all:?}, over {PAGE} {of_few:?}"
+            );
+        }
+        return;
+    }
     let bound = few * 3 / 2 + Duration::from_millis(2);
     // What else the machine does only adds to the time, and may begin after the first page was
     // measured: the quickest round tells the most. Work over all rows would be in every one.
     let mut all = Duration::MAX;
     for _ in 0..AGAIN {
-        all = all.min(figures("Find open", there_and_back(&mut stage, rows)));
+        all = all.min(figures("Find open", there_and_back(&mut stage, rows).0));
         if all <= bound {
             break;
         }
@@ -249,41 +286,49 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
     );
 }
 
-/// How long most moves of the caret take at the end of the Typed JSON of `count` booleans, of the
-/// key that takes longer.
-fn moves(count: usize) -> Duration {
-    const MOVES: usize = 9;
-    let rig = stocked();
-    let mut stage = with_flags(&rig, count);
-    stage.press("ctrl-end");
-    let mut of = |key: &str| {
-        let times = (0..MOVES).map(|_| {
-            let start = Instant::now();
-            stage.hold(key);
-            start.elapsed()
-        });
-        figures(&format!("{key} in {count} lines"), times.collect())
-    };
-    of("left").max(of("up"))
+/// The quickest of a few times: what else the machine does only adds to them.
+#[derive(Clone, Copy)]
+struct Quickest(Duration);
+
+impl Quickest {
+    const NONE: Self = Self(Duration::MAX);
+
+    fn of(&mut self, act: impl FnOnce()) {
+        let start = Instant::now();
+        act();
+        self.0 = self.0.min(start.elapsed());
+    }
 }
 
-/// How long a key takes at the end of `size` bytes of JSON in one line, and how long a move of the
-/// caret does: the quickest of a few, because what else the machine does only adds to the time.
-fn in_one_row(size: usize, times: usize) -> Duration {
-    let rig = stocked();
-    let mut stage = with_flags(&rig, 3);
-    paste(&mut stage, &in_one_line(size));
-    let mut of = |act: &dyn Fn(&mut Stage<AppView>)| {
-        let once = (0..times).map(|_| {
-            let start = Instant::now();
-            act(&mut stage);
-            start.elapsed()
-        });
-        once.min().expect("it is done at least once")
-    };
-    let took = of(&|stage| stage.enter(" ")).max(of(&|stage| stage.hold("left")));
-    println!("one line of {size} bytes: {took:?}");
-    took
+/// What is done to a text and timed.
+type Act = dyn Fn(&mut Stage<AppView>);
+
+/// The two texts of a comparison and what the slower of two acts took on each. Both are timed in
+/// the same loop, so that both see the same load of the machine.
+struct Pair {
+    short: Stage<AppView>,
+    long: Stage<AppView>,
+}
+
+impl Pair {
+    /// Does each of `acts` `rounds` times on both texts by turns. It ends after three rounds in
+    /// which the long one took `hopeless` times as long as the short one, so that a test does not go on and on when
+    /// the long one stands still.
+    fn quickest(&mut self, rounds: usize, hopeless: u32, acts: [&Act; 2]) -> (Duration, Duration) {
+        let mut slowest = (Duration::ZERO, Duration::ZERO);
+        for act in acts {
+            let (mut short, mut long) = (Quickest::NONE, Quickest::NONE);
+            for round in 0..rounds {
+                short.of(|| act(&mut self.short));
+                long.of(|| act(&mut self.long));
+                if round >= 2 && long.0 >= short.0 * hopeless {
+                    break;
+                }
+            }
+            slowest = (slowest.0.max(short.0), slowest.1.max(long.0));
+        }
+        slowest
+    }
 }
 
 /// JSON without line breaks, as it is pasted, is one line. What is drawn of it is walked through
@@ -291,20 +336,42 @@ fn in_one_row(size: usize, times: usize) -> Duration {
 #[test]
 fn frame_time_of_json_in_one_long_line_grows_no_faster_than_the_line() {
     covers!(UI: "UX-112", "UX-216");
-    let short = in_one_row(10_000, 9);
-    let once = in_one_row(100_000, 1);
-    // It is not measured again and again when it stands still.
-    let is_as_fast = once < short * 15
-        || (once < short * 60 && (0..AGAIN).any(|_| in_one_row(100_000, 5) < short * 15));
-    assert!(is_as_fast, "{once:?} for 100 KB, {short:?} for 10 KB");
+    let rigs = [stocked(), stocked()];
+    let [short, long] = [(&rigs[0], 10_000), (&rigs[1], 100_000)].map(|(rig, size)| {
+        let mut stage = with_flags(rig, 3);
+        paste(&mut stage, &in_one_line(size));
+        stage
+    });
+    let (short, long) = Pair { short, long }.quickest(
+        9,
+        60,
+        [&|stage| stage.enter(" "), &|stage| stage.hold("left")],
+    );
+    println!("one line: {long:?} for 100 KB, {short:?} for 10 KB");
+    assert!(
+        long < short * 15,
+        "{long:?} for 100 KB, {short:?} for 10 KB"
+    );
 }
 
 /// Where the caret goes is found without a look at the whole text.
 #[test]
 fn frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one() {
     covers!(UI: "UX-216");
-    let short = moves(1_000);
-    // Other work on the machine may slow a part of it.
-    let is_as_fast = (0..AGAIN).any(|_| moves(200_000) < short * 2);
-    assert!(is_as_fast, "a move takes longer in a long text");
+    let rigs = [stocked(), stocked()];
+    let [short, long] = [(&rigs[0], 1_000), (&rigs[1], 200_000)].map(|(rig, count)| {
+        let mut stage = with_flags(rig, count);
+        stage.press("ctrl-end");
+        stage
+    });
+    let (short, long) = Pair { short, long }.quickest(
+        27,
+        60,
+        [&|stage| stage.hold("left"), &|stage| stage.hold("up")],
+    );
+    println!("a move of the caret: {long:?} in 200,000 lines, {short:?} in 1,000");
+    assert!(
+        long < short * 2,
+        "a move takes {long:?} in 200,000 lines, {short:?} in 1,000"
+    );
 }

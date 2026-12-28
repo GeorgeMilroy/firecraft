@@ -3,16 +3,20 @@
 //! frame and back.
 //!
 //! The tree lays out and draws only the nodes in view, so a frame costs the same whether 1,000
-//! nodes are shown or 100,000: the test scrolls a tree of each at once, frame for frame, and
-//! holds the large one's median to the small one's. It counts the nodes each frame puts in the
-//! accessibility tree, which are those it laid out.
+//! nodes are shown or 100,000: the test scrolls a tree of each at once, frame for frame. It
+//! counts the nodes that each frame puts in the accessibility tree, which are those it laid out,
+//! and holds the most of the large tree to the most of the small one.
 //!
-//! The budget of ARC-061 (16.7 ms at the 95th percentile, 33 ms at the 99th) is a promise of
-//! an optimized build on the reference machine (QA-067). A debug build is many times slower:
-//! there the test checks the budget not at all, and times only every sixteenth frame of the
-//! scroll, so that it ends within the time the ordinary tests are given. An optimized build
-//! scrolls the whole way at 40 nodes a frame and holds the budget. The figures are printed
-//! either way. Run it as the benchmarks run:
+//! Work that lays nothing out, such as a walk past all nodes, is not in that count: the tree
+//! cannot tell of it, so the time has to. Both trees are drawn in the same loop, and what else the
+//! machine does only adds to a frame, so their quickest frames are compared, which it disturbs
+//! least.
+//!
+//! An optimized build, as a benchmark, holds the medians to the same bound, and the frames to the
+//! budget of ARC-061 (16.7 ms at the 95th percentile, 33 ms at the 99th), which is a promise on
+//! the reference machine (QA-067). A debug build, that of the ordinary tests, draws only every
+//! sixteenth frame of the scroll, so that it ends within the time those tests are given. The
+//! figures are printed either way. Run it as the benchmarks run:
 //!
 //! ```text
 //! cargo nextest run -p firecraft-ui --all-features --profile bench --cargo-profile release \
@@ -189,6 +193,7 @@ fn scrolling_100000_nodes_lays_out_only_what_is_in_view() {
     let mut large_times = Vec::with_capacity(large_path.len());
     let mut small_times = Vec::with_capacity(large_path.len());
     let mut most_laid_out = 0;
+    let mut most_of_small = 0;
     for (frame, position) in large_path.iter().enumerate() {
         let small_position = small_path[frame % small_path.len()];
         // Each first in turn, so that both see the same load of the machine.
@@ -199,14 +204,13 @@ fn scrolling_100000_nodes_lays_out_only_what_is_in_view() {
             small_times.push(scroll_to(&mut small, small_position));
             large_times.push(scroll_to(&mut large, *position));
         }
-        if frame % 50 == 0 {
-            let laid_out = large.query_all_by_role(Role::TreeItem).count();
-            most_laid_out = most_laid_out.max(laid_out);
-            assert!(
-                laid_out <= limit,
-                "frame {frame} laid out {laid_out} nodes, more than the {limit} in and around view"
-            );
-        }
+        let laid_out = large.query_all_by_role(Role::TreeItem).count();
+        assert!(
+            laid_out <= limit,
+            "frame {frame} laid out {laid_out} nodes, more than the {limit} in and around view"
+        );
+        most_laid_out = most_laid_out.max(laid_out);
+        most_of_small = most_of_small.max(small.query_all_by_role(Role::TreeItem).count());
     }
     // The scroll reached the last node and came back to the first.
     assert_eq!(large.state().0.focused(), Some(0));
@@ -222,10 +226,13 @@ fn scrolling_100000_nodes_lays_out_only_what_is_in_view() {
     let mut small_sorted = small_times.clone();
     small_sorted.sort_unstable();
     let small_p50 = percentile(&small_sorted, 50);
+    let quickest = sorted.first().copied().unwrap();
+    let small_quickest = small_sorted.first().copied().unwrap();
     println!(
         "tree frame time: {} frames over {large_nodes} nodes ({LARGE} records of {FIELDS} \
          fields, all open) at {} nodes a frame, {}: p50 {p50:?}, p95 {p95:?}, p99 {p99:?}, max \
-         {max:?}; {small_nodes} nodes p50 {small_p50:?}; at most {most_laid_out} nodes laid out \
+         {max:?}, quickest {quickest:?}; {small_nodes} nodes p50 {small_p50:?}, quickest \
+         {small_quickest:?}; at most {most_laid_out} nodes laid out \
          a frame; set up in {setup:?}",
         large_times.len(),
         if cfg!(debug_assertions) {
@@ -240,14 +247,29 @@ fn scrolling_100000_nodes_lays_out_only_what_is_in_view() {
         },
     );
 
-    // A frame's cost does not grow with the nodes shown.
-    let bound = small_p50 * 3 / 2 + Duration::from_millis(2);
+    // What a frame lays out does not grow with the nodes shown: a count, which no other work on
+    // the machine changes.
+    assert!(most_of_small > 0);
     assert!(
-        p50 <= bound,
-        "a frame over {large_nodes} nodes took {p50:?} (median), over {small_nodes} nodes \
-         {small_p50:?}: more than the bound of {bound:?}"
+        most_laid_out <= most_of_small,
+        "a frame over {large_nodes} nodes laid out up to {most_laid_out}, over {small_nodes} \
+         nodes {most_of_small}"
+    );
+    // Nor does its time.
+    let bound = |small: Duration| small * 3 / 2 + Duration::from_millis(2);
+    assert!(
+        quickest <= bound(small_quickest),
+        "the quickest frame over {large_nodes} nodes took {quickest:?}, over {small_nodes} nodes \
+         {small_quickest:?}: more than the bound of {:?}",
+        bound(small_quickest)
     );
     if !cfg!(debug_assertions) {
+        let bound = bound(small_p50);
+        assert!(
+            p50 <= bound,
+            "a frame over {large_nodes} nodes took {p50:?} (median), over {small_nodes} nodes \
+             {small_p50:?}: more than the bound of {bound:?}"
+        );
         assert!(
             p95 <= Duration::from_micros(16_700),
             "p95 {p95:?} is over 16.7 ms"

@@ -51,6 +51,11 @@
 //! the absent reports. Any other gap of a due requirement, including a kind with no test at all,
 //! stays a failure, and a failure outranks "not run". `cargo xtask ci` fails a "not run".
 //!
+//! In that gate a report can be absent because its row ended "not proven here" (QA-024). A
+//! requirement that waits only for such reports is **unverified**, and a due one is named: the
+//! trace then ends "not proven here" as well, unless something failed or did not run. So the gate
+//! can pass once the milestone is completed, and the matrix does not read as if it were proven.
+//!
 //! Another gap is **not applicable**: a proof that cannot be made on this platform yet, listed
 //! with its reason in [`PLATFORM_BOUND`] (the desktop app's E proof on Linux, until M11). Such a
 //! kind is not held against the requirement here: it is never counted as satisfied, never fails,
@@ -385,6 +390,8 @@ pub struct Matrix {
     pub not_judged: Vec<String>,
     /// The absent reports that the requirements of `not_judged` wait for.
     pub absent_reports: BTreeSet<String>,
+    /// The due requirements that wait only for reports of rows that are not proven here.
+    pub not_proven_here: Vec<String>,
 }
 
 /// Inputs of the matrix, all as values.
@@ -396,6 +403,8 @@ pub struct Input<'a> {
     pub results: Option<&'a Results>,
     /// The profiles of [`PROFILES`] whose report was not read because it does not exist.
     pub absent: &'a [&'a str],
+    /// Those of `absent` whose row of `cargo xtask ci` ended "not proven here" in this run.
+    pub unproven: &'a [&'a str],
     pub evidence: &'a [Record],
     /// Today's date: an evidence record cannot be dated after it.
     pub today: Date,
@@ -683,6 +692,17 @@ pub fn build(input: &Input<'_>) -> Matrix {
             .iter()
             .filter(|(verify, result)| result.satisfied(*verify))
             .count();
+        // Whether every unproven kind waits for an absent report, and whether each such report is
+        // of a row that is not proven here.
+        let waits = kinds.iter().all(|(verify, result)| {
+            result.satisfied(*verify) || result.not_judged() || result.not_applicable()
+        });
+        let unproven: Vec<String> = input.unproven.iter().copied().map(junit_path).collect();
+        let unproven_here = waits
+            && kinds
+                .iter()
+                .flat_map(|(_, result)| &result.absent)
+                .all(|report| unproven.contains(report));
         let status = if requirement.withdrawn {
             Status::Withdrawn
         } else if satisfied == kinds.len() {
@@ -692,10 +712,13 @@ pub fn build(input: &Input<'_>) -> Matrix {
             .all(|(verify, result)| result.satisfied(*verify) || result.not_applicable())
         {
             Status::NotApplicable
-        } else if kinds.iter().all(|(verify, result)| {
-            result.satisfied(*verify) || result.not_judged() || result.not_applicable()
-        }) {
-            Status::NotJudged
+        } else if waits {
+            // Never "partial" or "verified": nothing on this machine is going to prove the rest.
+            if unproven_here {
+                Status::Unverified
+            } else {
+                Status::NotJudged
+            }
         } else if satisfied > 0 {
             Status::Partial
         } else {
@@ -709,6 +732,8 @@ pub fn build(input: &Input<'_>) -> Matrix {
                     .iter()
                     .flat_map(|(_, result)| result.absent.iter().cloned()),
             );
+        } else if due && status == Status::Unverified && unproven_here {
+            matrix.not_proven_here.push(requirement.id.clone());
         } else if due && !matches!(status, Status::Verified | Status::NotApplicable) {
             let missing: Vec<String> = kinds
                 .iter()
@@ -846,6 +871,13 @@ pub fn markdown(matrix: &Matrix, completed: &[Milestone], have_results: bool) ->
             .join(", ")
     };
     let _ = writeln!(out, "\nCompleted milestones: {completed_text}.");
+    if !matrix.not_proven_here.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nNot fully proven on this machine: {}.",
+            not_proven_reason(matrix)
+        );
+    }
     if !have_results {
         let _ = writeln!(
             out,
@@ -993,6 +1025,7 @@ pub fn to_json(matrix: &Matrix, completed: &[Milestone], have_results: bool) -> 
         "tests": matrix.tests,
         "not_judged": matrix.not_judged,
         "absent_reports": matrix.absent_reports,
+        "not_proven_here": matrix.not_proven_here,
         "requirements": requirements,
     })
 }
@@ -1153,7 +1186,7 @@ pub fn run(run_tests: bool, today: Date) -> Result<Ran, String> {
     }
     let fresh: &'static [&'static str] = if run_tests { &[CI_PROFILE] } else { &[] };
     let (results, read) = read_reports(Age::CheckExcept(fresh))?;
-    report(results.as_ref(), &read, today)
+    report(results.as_ref(), &read, &[], today)
 }
 
 /// Runs the tests with the `ci` profile, which writes the JUnit report. An old report is removed
@@ -1177,8 +1210,14 @@ pub fn run_nextest() -> Result<(), String> {
 
 /// Builds and writes the matrix from the results given, read from the reports `read` that were
 /// written on this machine, and prints the summary. "Not run" when no problem was found but a due
-/// requirement is not judged.
-pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result<Ran, String> {
+/// requirement is not judged; "not proven here" when the due ones that lack a proof wait only for
+/// the reports of the profiles `unproven`.
+pub fn report(
+    results: Option<&Results>,
+    read: &[String],
+    unproven: &[&str],
+    today: Date,
+) -> Result<Ran, String> {
     let (_, catalog) = repo::catalog()?;
     let completed = repo::completed()?;
     let scan = markers::scan(
@@ -1240,6 +1279,7 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         markers: &markers,
         results,
         absent: &absent,
+        unproven,
         evidence: &evidence,
         today,
         tests: &scan.tests,
@@ -1324,6 +1364,9 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
     for id in &matrix.not_judged {
         println!("trace: not judged: {id}");
     }
+    for id in &matrix.not_proven_here {
+        println!("trace: not proven here: {id}");
+    }
     for entry in &bound {
         println!(
             "trace: the {} proof of {} is {}",
@@ -1333,14 +1376,9 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         );
     }
     repo::report("trace", &problems)?;
-    let not_run: Vec<String> = (!matrix.not_judged.is_empty())
-        .then(|| not_judged_reason(&matrix))
-        .into_iter()
-        .chain(history_not_run)
-        .chain(reviews_not_run)
-        .collect();
-    if !not_run.is_empty() {
-        return Ok(Ran::NotRun(not_run.join("; ")));
+    let not_run: Vec<String> = history_not_run.into_iter().chain(reviews_not_run).collect();
+    if let Some(ran) = incomplete(&matrix, not_run) {
+        return Ok(ran);
     }
     println!(
         "trace: passed ({})",
@@ -1351,6 +1389,30 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         }
     );
     Ok(Ran::Passed)
+}
+
+/// How the trace ends when nothing failed but something is missing. What did not run, `not_run`
+/// or a due requirement that is not judged, outranks what is not proven here.
+fn incomplete(matrix: &Matrix, not_run: Vec<String>) -> Option<Ran> {
+    let not_run: Vec<String> = (!matrix.not_judged.is_empty())
+        .then(|| not_judged_reason(matrix))
+        .into_iter()
+        .chain(not_run)
+        .collect();
+    if !not_run.is_empty() {
+        return Some(Ran::NotRun(not_run.join("; ")));
+    }
+    (!matrix.not_proven_here.is_empty()).then(|| Ran::NotProvenHere(not_proven_reason(matrix)))
+}
+
+/// Which due requirements wait only for rows that are not proven here.
+fn not_proven_reason(matrix: &Matrix) -> String {
+    format!(
+        "{} requirement(s) of completed milestones wait only for tests that this machine did not \
+         run, and stay unverified: {}",
+        matrix.not_proven_here.len(),
+        matrix.not_proven_here.join(", ")
+    )
 }
 
 /// Why the check did not run: how many due requirements are not judged, and which absent
@@ -1370,11 +1432,12 @@ fn not_judged_reason(matrix: &Matrix) -> String {
 mod tests {
     use super::{
         CI_EXCLUDED_BINARIES, CI_PROFILE, Input, Matrix, PLATFORM_BOUND, PROFILES, PlatformBound,
-        SYSTEM_BINARIES, Status, bound_here, build, markdown, markers_here, not_judged_reason,
-        profile_of, stale_bounds, to_json, totals,
+        SYSTEM_BINARIES, Status, bound_here, build, incomplete, markdown, markers_here,
+        not_judged_reason, profile_of, stale_bounds, to_json, totals,
     };
     use crate::catalog::tests::{build as catalog, doc};
     use crate::catalog::{Milestone, Verify};
+    use crate::ci::Ran;
     use crate::date::Date;
     use crate::evidence::{Record, Verdict};
     use crate::junit::{Outcome, Results};
@@ -1450,6 +1513,7 @@ mod tests {
             markers: &markers,
             results: Some(results),
             absent: &[],
+            unproven: &[],
             evidence,
             today: today(),
             tests: &sources(),
@@ -1564,6 +1628,7 @@ mod tests {
             markers: &[],
             results: None,
             absent: &[],
+            unproven: &[],
             evidence: &records,
             today: today(),
             tests: &sources(),
@@ -1701,6 +1766,7 @@ mod tests {
             markers: &markers,
             results: Some(&results),
             absent: &[],
+            unproven: &[],
             evidence: &[],
             today: today(),
             tests: &sources(),
@@ -1763,6 +1829,7 @@ mod tests {
             markers: markers_in_order,
             results: Some(&results),
             absent: &[],
+            unproven: &[],
             evidence: &[],
             today: today(),
             tests: &sources(),
@@ -1897,6 +1964,7 @@ mod tests {
             markers: &markers,
             results: Some(&all),
             absent: &[],
+            unproven: &[],
             evidence: &[],
             today: today(),
             tests: &sources(),
@@ -1954,14 +2022,16 @@ mod tests {
     /// `pkg c` (U) is QA-004's unit test, `pkg x` the emulator test of QA-001 and QA-004, and
     /// `pkg b` the web test of QA-002.
     fn slow(completed: &[Milestone], results: &Results, absent: &[&str]) -> Matrix {
-        slow_on(completed, results, absent, &[])
+        slow_on(completed, results, absent, &[], &[])
     }
 
-    /// [`slow`], with the proofs of `bound` not applicable on this platform.
+    /// [`slow`], with the rows of the profiles `unproven` not proven here, and the proofs of
+    /// `bound` not applicable on this platform.
     fn slow_on(
         completed: &[Milestone],
         results: &Results,
         absent: &[&str],
+        unproven: &[&str],
         bound: &[&PlatformBound],
     ) -> Matrix {
         let (catalog, problems) = catalog(&[doc("docs/specs/012-quality.md", SLOW_SPEC)]);
@@ -1978,6 +2048,7 @@ mod tests {
             markers: &markers,
             results: Some(results),
             absent,
+            unproven,
             evidence: &[],
             today: today(),
             tests: &sources(),
@@ -2026,6 +2097,68 @@ mod tests {
             "2 requirement(s) due are not judged (QA-001, QA-002): the reports that could prove \
              them are absent: target/nextest/e2e/junit.xml, target/nextest/web/junit.xml"
         );
+    }
+
+    #[test]
+    fn a_requirement_that_waits_only_for_rows_not_proven_here_is_named_and_stays_unverified() {
+        covers!("QA-030", "QA-093");
+        // Without QA-003, whose test does not exist, and with QA-004's emulator test passed.
+        let ran = |emulators: &[(&str, Outcome)]| {
+            let mut all = vec![("pkg a", Outcome::Passed), ("pkg c", Outcome::Passed)];
+            all.extend_from_slice(emulators);
+            results(&all)
+        };
+        let emulators = ran(&[("pkg x", Outcome::Passed)]);
+        let web = slow_on(&M0, &emulators, &["web", "bench"], &["web"], &[]);
+        assert_eq!(
+            statuses(&web),
+            ["verified", "unverified", "unverified", "verified"]
+        );
+        assert_eq!(web.not_proven_here, ["QA-002"]);
+        assert!(web.not_judged.is_empty());
+        // Only the requirement without any test is a problem.
+        assert_eq!(problems(&web).len(), 1);
+        assert!(problems(&web)[0].contains("QA-003"));
+        let reason = "1 requirement(s) of completed milestones wait only for tests that this \
+                      machine did not run, and stay unverified: QA-002";
+        assert_eq!(
+            incomplete(&web, Vec::new()),
+            Some(Ran::NotProvenHere(String::from(reason)))
+        );
+        // The files do not let the closed milestone read as proven.
+        let text = markdown(&web, &M0, true);
+        assert!(
+            text.contains(&format!("Not fully proven on this machine: {reason}.")),
+            "{text}"
+        );
+        assert!(text.contains("| QA-002 | unverified | W: 1 test(s), not judged"));
+        assert_eq!(totals(&web)[&Milestone::Stage(0)], [4, 2, 0, 2, 0, 0]);
+        assert_eq!(to_json(&web, &M0, true)["not_proven_here"][0], "QA-002");
+        // A proof already made does not make it "partial".
+        let unit = ran(&[]);
+        let half = slow_on(&M0, &unit, &["web", "e2e"], &["web", "e2e"], &[]);
+        assert_eq!(half.not_proven_here, ["QA-001", "QA-002", "QA-004"]);
+        assert_eq!(statuses(&half), ["unverified"; 4]);
+        // Any other absent report is a check that did not run, and outranks it.
+        let other = slow_on(&M0, &unit, &["web", "e2e"], &["web"], &[]);
+        assert_eq!(other.not_proven_here, ["QA-002"]);
+        assert_eq!(other.not_judged, ["QA-001", "QA-004"]);
+        assert!(matches!(
+            incomplete(&other, Vec::new()),
+            Some(Ran::NotRun(reason)) if reason.contains("QA-001, QA-004")
+        ));
+        // So does a history that could not be read.
+        assert_eq!(
+            incomplete(&web, vec![String::from("no history")]),
+            Some(Ran::NotRun(String::from("no history")))
+        );
+        // A row that is not proven here excuses no test that is missing from a report.
+        let read = slow_on(&M0, &unit, &["bench"], &["web"], &[]);
+        assert!(read.not_proven_here.is_empty());
+        assert_eq!(problems(&read).len(), 4);
+        // Before the milestone is completed nothing is due, and nothing is missing.
+        let open = slow_on(&[], &emulators, &["web"], &["web"], &[]);
+        assert_eq!(incomplete(&open, Vec::new()), None);
     }
 
     #[test]
@@ -2116,7 +2249,7 @@ mod tests {
         let unit = results(&[("pkg a", Outcome::Passed), ("pkg c", Outcome::Passed)]);
         // The e2e report was read and lists no emulator test; the desktop report is never
         // written on this platform.
-        let matrix = slow_on(&M0, &unit, &["web", "bench", "desktop"], &[&BOUND]);
+        let matrix = slow_on(&M0, &unit, &["web", "bench", "desktop"], &[], &[&BOUND]);
         assert_eq!(
             statuses(&matrix),
             ["not applicable", "not judged", "unverified", "partial"]
@@ -2148,7 +2281,7 @@ mod tests {
         );
         // Any other gap still fails, and names only what can be proven here.
         let failed = results(&[("pkg a", Outcome::Failed), ("pkg c", Outcome::Passed)]);
-        let matrix = slow_on(&M0, &failed, &["web", "bench", "desktop"], &[&BOUND]);
+        let matrix = slow_on(&M0, &failed, &["web", "bench", "desktop"], &[], &[&BOUND]);
         assert_eq!(statuses(&matrix)[0], "unverified");
         assert!(
             problems(&matrix).contains(
@@ -2165,7 +2298,7 @@ mod tests {
             ("pkg c", Outcome::Passed),
             ("pkg x", Outcome::Passed),
         ]);
-        let matrix = slow_on(&M0, &all, &["web", "bench", "desktop"], &[&BOUND]);
+        let matrix = slow_on(&M0, &all, &["web", "bench", "desktop"], &[], &[&BOUND]);
         assert_eq!(statuses(&matrix)[0], "verified");
     }
 
@@ -2177,7 +2310,7 @@ mod tests {
             ..BOUND
         };
         let unit = results(&[("pkg a", Outcome::Passed)]);
-        let matrix = slow_on(&[], &unit, &[], &[&wrong]);
+        let matrix = slow_on(&[], &unit, &[], &[], &[&wrong]);
         assert_eq!(
             problems(&matrix),
             [
@@ -2239,7 +2372,7 @@ mod tests {
                 ("pkg c", Outcome::Passed),
                 ("pkg x", outcome),
             ]);
-            let matrix = slow_on(&[], &ran, &["web", "bench", "desktop"], &[&BOUND]);
+            let matrix = slow_on(&[], &ran, &["web", "bench", "desktop"], &[], &[&BOUND]);
             // Not exempt: the kind is judged, and the status shows that it is unproven.
             assert_eq!(statuses(&matrix)[0], "partial");
             let first = &matrix.rows[0].kinds;
@@ -2253,7 +2386,7 @@ mod tests {
                 )]
             );
             // Due, it fails as on any platform.
-            let matrix = slow_on(&M0, &ran, &["web", "bench", "desktop"], &[&BOUND]);
+            let matrix = slow_on(&M0, &ran, &["web", "bench", "desktop"], &[], &[&BOUND]);
             assert!(
                 problems(&matrix).contains(
                     &"docs/specs/012-quality.md:1: QA-001 is due in the completed milestone M0 \
@@ -2270,7 +2403,7 @@ mod tests {
             ("pkg c", Outcome::Passed),
             ("pkg x", Outcome::Skipped),
         ]);
-        let matrix = slow_on(&[], &skipped, &["web", "bench", "desktop"], &[&BOUND]);
+        let matrix = slow_on(&[], &skipped, &["web", "bench", "desktop"], &[], &[&BOUND]);
         assert_eq!(statuses(&matrix)[0], "not applicable");
         assert_eq!(problems(&matrix), Vec::<String>::new());
     }
@@ -2334,6 +2467,7 @@ mod tests {
             markers: &markers,
             results: Some(results),
             absent,
+            unproven: &[],
             evidence: &[],
             today: today(),
             tests: &sources(),

@@ -96,7 +96,8 @@ Commands:
                 that could not run, for a missing tool, report or Git history, or
                 XTASK_NO_EMULATORS, fails. A plain run allows two proofs to be missing and names
                 them at the end as not proven here: `keychain`, and `web smoke` where no WebDriver
-                is installed; --strict allows none. --fail-fast stops at the first failure;
+                is installed; the trace then names the requirements of a completed milestone that
+                wait only for these. --strict allows none. --fail-fast stops at the first failure;
                 --since is passed to the secret scan
   fmt           Format the workspace
   fmt --check   Check formatting without changing files

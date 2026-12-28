@@ -35,7 +35,9 @@ tag.
   (QA-024). Nothing runs after the push. A check that could not run, such as one whose tool is
   missing, fails it. Two proofs may be missing, and the gate names them at its end as "not proven
   here": the contract tests that change the machine (`keychain`), and the web smoke tests where no
-  WebDriver is installed. `--strict` allows neither.
+  WebDriver is installed. `--strict` allows neither. Once a milestone is completed, the trace names
+  its requirements that wait only for these two as "not proven here" as well and keeps them
+  unverified, so a closed milestone does not read as fully proven.
 - The gate's row `dependencies` fetches the advisory database on every run and fails when it cannot,
   so a push is never judged by an old copy. The options that would stop it from fetching are refused
   (QA-042). The row `fuzz lock` does the same for `fuzz/Cargo.lock`, which the fuzz targets have of

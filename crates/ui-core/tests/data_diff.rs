@@ -19,8 +19,8 @@ use firecraft_testkit::covers;
 use firecraft_testkit::property::config;
 use firecraft_testkit::property::proptest::prelude::*;
 use firecraft_ui_core::data_views::diff::{
-    ChangeKind, DiffPath, LineKind, Step, apply, diff_fields, diff_lines, first_text, hunks,
-    second_text, update_mask,
+    ChangeKind, Counts, DiffPath, LineKind, Step, apply, diff_fields, diff_lines, first_text,
+    hunks, second_text, update_mask,
 };
 
 fn map(fields: &[(&str, Value)]) -> Map {
@@ -93,6 +93,13 @@ fn two_records_are_compared_field_by_field_at_every_depth() {
             (ChangeKind::Added, String::from("tags[2]")),
         ]
     );
+    // How many there are of each kind is kept beside the list, those in maps and arrays included.
+    let counts = Counts {
+        added: 2,
+        changed: 4,
+        removed: 1,
+    };
+    assert_eq!(diff.changes.counts(), counts);
     // The integer that became a double is a change: an integer never equals a double.
     let count = diff.changes.get(1).unwrap();
     assert_eq!(count.before, Some(Value::Integer(2)));
@@ -286,6 +293,13 @@ proptest! {
         prop_assert_eq!(apply(Some(&first), &diff), Some(second.clone()));
         // "Same" is JOB-040's equality.
         prop_assert_eq!(diff.changes.is_empty(), first == second);
+        let count = |kind| diff.changes.iter().filter(|change| change.kind == kind).count();
+        let counts = Counts {
+            added: count(ChangeKind::Added),
+            changed: count(ChangeKind::Changed),
+            removed: count(ChangeKind::Removed),
+        };
+        prop_assert_eq!(diff.changes.counts(), counts);
         // Every field the mask lists is a field of one version or the other.
         for path in update_mask(&diff.changes) {
             let top = &path.segments()[0];

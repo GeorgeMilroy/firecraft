@@ -1,6 +1,8 @@
 //! A document typed as Typed JSON: written again with its indents, long lines wrapped, values of
 //! every marker put in, what timestamps and references say, and web addresses.
 
+use std::time::Duration;
+
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
@@ -386,6 +388,33 @@ fn what_a_text_changes_is_not_counted_again_with_every_frame() {
         reads(1_000),
         "in a frame of the bar, of the question"
     );
+}
+
+/// A save that removes something takes no press in the first moment of its question, as a second
+/// press of what opened it would be; one that removes nothing is sent at once.
+#[test]
+fn a_save_that_removes_something_does_not_take_a_press_too_soon() {
+    covers!(UI: "SEC-052", "FS-086");
+    for (text, removes) in [
+        (r#"{"flags": [true]}"#, true),
+        (r#"{"flags": [true, true, true], "a": 1}"#, false),
+    ] {
+        let rig = stocked();
+        let mut stage = with_flags(&rig, 3);
+        stage.press("ctrl-a");
+        paste(&mut stage, text);
+        rig.press(&mut stage, "ctrl-s");
+        assert!(has(&mut stage, "Dialog", "Save ada?"));
+        stage.click_on("Button", "Save");
+        rig.follow(&mut stage);
+        assert_eq!(rig.network.commits(), usize::from(!removes), "{text}");
+        if removes {
+            stage.advance(Duration::from_millis(600));
+            stage.click_on("Button", "Save");
+            rig.follow(&mut stage);
+            assert_eq!(rig.network.commits(), 1, "{text}");
+        }
+    }
 }
 
 /// A large text waits for a pause to be judged, and what is saved is what is typed by then. The

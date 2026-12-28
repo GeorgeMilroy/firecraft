@@ -1784,8 +1784,8 @@ impl Firestore {
             Reading::Write(deed) => {
                 // An offer that was made for everything stays one, whatever is selected by now.
                 let all_of = match &deed {
-                    WriteDeed::Delete(tab, spots, among, _) => Some((*tab, *among, spots)),
-                    WriteDeed::ChangeMany(tab, wish) => Some((*tab, wish.among, &wish.spots)),
+                    WriteDeed::Delete(tab, _, among, _, of) => Some((*tab, *among, of)),
+                    WriteDeed::ChangeMany(tab, wish) => Some((*tab, wish.among, &wish.of)),
                     _ => None,
                 };
                 let all_of = all_of.filter(|(_, among, _)| among.is_everything());
@@ -1796,7 +1796,7 @@ impl Firestore {
                     }
                     self.judge_everything();
                 }
-                let all = all_of.and_then(|(tab, _, spots)| self.loaded(tab, spots));
+                let all = all_of.and_then(|(tab, _, of)| self.loaded(tab, of.as_ref()));
                 if all_of.is_some() && all.is_none() {
                     // Without its result it cannot be judged.
                     self.writing.say(Status::Warning, writing::not_shown());
@@ -1914,11 +1914,12 @@ impl Firestore {
         }
     }
 
-    /// Everything that `tab` holds of the collection that `documents` were chosen in, and what is
-    /// said of that now.
-    fn loaded(&self, tab: TabId, documents: &[Spot]) -> Option<Everything> {
+    /// Everything that `tab` holds of the collection at `of`, or of its own without one, and what is
+    /// said of that now. None when it has no table of that any more.
+    fn loaded(&self, tab: TabId, of: Option<&Spot>) -> Option<Everything> {
         let collection = self.collection(tab)?;
-        let at = collection.place_of_all(documents);
+        let at = of.unwrap_or_else(|| collection.spot()).clone();
+        collection.table_of(&at)?;
         Some(Everything {
             tab,
             why: collection.why_not_all_in(&at),
@@ -1931,10 +1932,7 @@ impl Firestore {
     #[must_use]
     pub fn hidden_note(&self, question: &writing::Question) -> Option<String> {
         let tab = question.deletes_in()?;
-        let place = self
-            .collection(tab)
-            .map(|collection| collection.place_of_paths(&question.paths));
-        let hidden = self.laid_at(tab, place.as_ref())?.hidden_columns();
+        let hidden = self.laid_at(tab, question.of())?.hidden_columns();
         (hidden > 0).then(|| {
             tr!(
                 one: "The field in the {count} column that is hidden here is deleted too.",

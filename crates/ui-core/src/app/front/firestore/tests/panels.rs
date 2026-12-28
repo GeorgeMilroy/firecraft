@@ -119,7 +119,7 @@ mod the_panels_of_a_tab {
 
     fn deletes(rig: &mut Rig, tab: TabId, path: &str) {
         let spot = rig.root().at(path);
-        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0, None));
         rig.answer_sheet(Answer::Yes);
     }
 

@@ -53,6 +53,7 @@ mod a_field {
                 field: field.to_owned(),
                 spots: spots.unwrap(),
                 left_out: 0,
+                of: None,
             };
             WriteDeed::ChangeMany(tab, wish)
         }
@@ -450,6 +451,7 @@ mod a_field {
             field: "n".into(),
             spots: spots.collect(),
             left_out: 0,
+            of: None,
         };
         rig.write(WriteDeed::ChangeMany(tab, wish));
         assert!(rig.sheet().is_none());

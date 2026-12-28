@@ -179,7 +179,7 @@ mod the_table_of_a_panel {
         assert_eq!(drawn(&rig, tab, &spot), "/ a m n late");
         assert_eq!(ids(&rig, tab, &spot).len(), 12);
         let gone = spot.below("o03");
-        rig.write(WriteDeed::Delete(tab, vec![gone], Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, vec![gone], Among::Picked, 0, None));
         rig.answer_sheet(Answer::Yes);
         let shown = table(&rig, tab, &spot);
         assert!(shown.missing().contains(&3) && shown.missing().len() == 1);
@@ -329,15 +329,23 @@ mod the_table_of_a_panel {
         assert!(!rig.front.firestore.refuses_all(tab));
         // It is what the documents are of that counts, whichever panel has the focus by now.
         rig.forget();
-        let all = |spots: &[Spot]| WriteDeed::Delete(tab, spots.to_vec(), Among::AllSelected, 0);
-        rig.write(all(&picked));
+        let all = |spots: &[Spot], of: &Spot| {
+            WriteDeed::Delete(tab, spots.to_vec(), Among::AllSelected, 0, Some(of.clone()))
+        };
+        rig.write(all(&picked, &spot));
         assert!(rig.sheet().is_none(), "nothing is asked");
         of(&mut rig, tab).focus_panel(2);
-        rig.write(all(&users));
+        rig.write(all(&users, &own));
         assert!(rig.sheet().is_some());
         rig.answer_sheet(Answer::No);
         // Those that were picked go on.
-        rig.write(WriteDeed::Delete(tab, picked.to_vec(), Among::Picked, 0));
+        rig.write(WriteDeed::Delete(
+            tab,
+            picked.to_vec(),
+            Among::Picked,
+            0,
+            None,
+        ));
         assert!(rig.sheet().is_some());
         rig.answer_sheet(Answer::Yes);
         assert_eq!(table(&rig, tab, &spot).missing().len(), 2);
@@ -356,6 +364,7 @@ mod the_table_of_a_panel {
                 field: "n".into(),
                 spots: vec![spot.below("o00"), spot.below("o01")],
                 left_out: 0,
+                of: Some(spot.clone()),
             };
             rig.write(WriteDeed::ChangeMany(tab, wish));
             // What cannot be read in another collection says nothing of this one.
@@ -376,5 +385,69 @@ mod the_table_of_a_panel {
             assert!(problem.message.starts_with(REFUSED), "{refreshed}");
             assert_eq!(rig.commits(), 0);
         }
+    }
+
+    /// The collection group `c` in panels, its first document opened down to the collection `c`
+    /// in it, of which one document cannot be read, and the places of both.
+    fn of_a_group() -> (Rig, TabId, [Spot; 2]) {
+        let mut rig = Rig::new();
+        for path in ["c/a0", "c/a0/c/a0b0", "c/a1", "c/a1/c/a1b0"] {
+            rig.put(path, json!({"n": number(1)}));
+        }
+        rig.open("c");
+        rig.read(Reading::OpenGroup(rig.root().at("c")));
+        let tab = rig.front.workspace.focused_tab().unwrap().id();
+        of(&mut rig, tab).looks.view = DataView::Panels;
+        rig.put("c/a0/c/a0b1", json!({"x": {"laterValue": 1}}));
+        goes(&mut rig, tab, &["c/a0", "c"]);
+        let below = rig.root().at("c/a0/c");
+        let group = of(&mut rig, tab).spot().clone();
+        rig.forget();
+        (rig, tab, [group, below])
+    }
+
+    #[test]
+    fn of_a_group_and_of_a_collection_of_it_are_told_apart() {
+        covers!("SEC-061", "FS-216");
+        let (mut rig, tab, [group, below]) = of_a_group();
+        let picked = [rig.root().at("c/a0/c/a0b0"), rig.root().at("c/a1/c/a1b0")];
+        // The one that cannot be read is of the panel after it.
+        assert!(of(&mut rig, tab).why_not_all_in(&group).is_none());
+        assert!(of(&mut rig, tab).why_not_all_in(&below).is_some());
+        let all = |spots: &[Spot], place: &Spot| {
+            WriteDeed::Delete(
+                tab,
+                spots.to_vec(),
+                Among::AllSelected,
+                0,
+                Some(place.clone()),
+            )
+        };
+        rig.write(all(&picked[..1], &below));
+        assert!(rig.sheet().is_none(), "nothing is asked");
+        rig.write(all(&picked, &group));
+        assert!(rig.sheet().is_some());
+        // Nor does another panel hide anything of the table that they were chosen in.
+        let hide = Arrange::Hide(key("n"), true);
+        rig.read(Reading::Arrange(tab, Some(below.clone()), hide));
+        assert_eq!(drawn(&rig, tab, &below), "/");
+        let note = rig.front.firestore.hidden_note(rig.question());
+        assert_eq!(note, None);
+        rig.answer_sheet(Answer::No);
+        let one = vec![picked[0].clone()];
+        rig.write(WriteDeed::Delete(tab, one, Among::Picked, 0, Some(below)));
+        assert!(rig.front.firestore.hidden_note(rig.question()).is_some());
+    }
+
+    #[test]
+    fn counts_what_a_group_could_not_read_for_the_group_alone() {
+        covers!("SEC-061");
+        let (mut rig, tab, [group, _]) = of_a_group();
+        rig.put("c/a2", json!({"x": {"laterValue": 1}}));
+        rig.read(Reading::Refresh(tab));
+        goes(&mut rig, tab, &["c/a1", "c"]);
+        let other = rig.root().at("c/a1/c");
+        assert!(of(&mut rig, tab).why_not_all_in(&group).is_some());
+        assert!(of(&mut rig, tab).why_not_all_in(&other).is_none());
     }
 }

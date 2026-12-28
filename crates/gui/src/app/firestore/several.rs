@@ -583,6 +583,7 @@ impl AppView {
                 Among::Picked
             },
             across: None,
+            of: None,
         })
     }
 

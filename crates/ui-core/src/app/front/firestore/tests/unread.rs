@@ -77,7 +77,7 @@ mod counted {
         let spots = rows.map(|row| rig.root().at(format!("users/{}", row.id)));
         let spots: Vec<Spot> = spots.collect();
         let among = collection.among(&spots);
-        WriteDeed::Delete(tab, spots, among, 0)
+        WriteDeed::Delete(tab, spots, among, 0, None)
     }
 
     #[test]

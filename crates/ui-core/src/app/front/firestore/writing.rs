@@ -70,8 +70,10 @@ pub enum WriteDeed {
     CreateNew(TabId, New),
     Duplicate(TabId, Spot),
     /// Asks before the documents are deleted, each in the version that the tab shows. The last is how
-    /// many were chosen besides at which there is no document.
-    Delete(TabId, Vec<Spot>, Among, usize),
+    /// many were chosen besides at which there is no document, and then comes the collection in whose
+    /// table they were chosen, which the documents do not tell: a document of a collection group is
+    /// of its own collection too. None is that of the tab.
+    Delete(TabId, Vec<Spot>, Among, usize, Option<Spot>),
     /// Shows what changing a field does to each of several documents, and asks.
     ChangeMany(TabId, Wish),
     /// Shows what pasted values do to the documents they fall on, and asks.
@@ -451,6 +453,8 @@ struct Change {
     undoes: Option<Done>,
     /// What the user decided to restore for that, in the versions they were shown.
     decided: Vec<Both>,
+    /// The collection in whose table its documents were chosen; none for that of the tab.
+    of: Option<Spot>,
     /// It is of everything that a result holds, not of what the user picked.
     all: Option<Everything>,
     /// How many were chosen besides at which there is no document.
@@ -544,6 +548,11 @@ impl Question {
     pub fn deletes_in(&self) -> Option<TabId> {
         self.change.tab.filter(|_| self.what == What::Delete)
     }
+
+    /// The collection in whose table its documents were chosen; none for that of the tab.
+    pub(super) const fn of(&self) -> Option<&Spot> {
+        self.change.of.as_ref()
+    }
 }
 
 /// What a save would change, before it is sent (UX-114, FS-084).
@@ -583,6 +592,8 @@ pub struct Differs {
     /// are in the versions that were shown. They go with the next answer.
     kept: Vec<Both>,
     tab: Option<TabId>,
+    /// The collection in whose table they were chosen.
+    of: Option<Spot>,
     /// The deletion is of everything that a result holds.
     all_of: Option<Everything>,
     /// How many were selected besides at which there is no document: the next question says so too.
@@ -833,10 +844,10 @@ pub enum Sheet {
         edit: u64,
         target: Target,
     },
-    Differs(Differs),
+    Differs(Box<Differs>),
     Making(Box<Making>),
     Many(Box<Many>),
-    Passing(Passing),
+    Passing(Box<Passing>),
     /// What is typed in an editor would be replaced by a file.
     Replacing(Box<from_file::Replacing>),
 }
@@ -1443,8 +1454,14 @@ impl Writing {
                 Some(held) => self.make(engine, connections, tab, &spot, held, true),
                 None => self.say(Status::Warning, not_shown()),
             },
-            WriteDeed::Delete(tab, spots, _, left_out) => {
-                self.delete(engine, connections, tab, (&spots, left_out), (all, held));
+            WriteDeed::Delete(tab, spots, _, left_out, of) => {
+                self.delete(
+                    engine,
+                    connections,
+                    tab,
+                    (&spots, left_out, of),
+                    (all, held),
+                );
             }
             WriteDeed::ChangeMany(tab, wish) => {
                 self.change_many(connections, tab, (&wish, None), (all, held));
@@ -1456,6 +1473,7 @@ impl Writing {
                     field: String::new(),
                     spots: pasted.spots.clone(),
                     left_out: 0,
+                    of: None,
                 };
                 self.change_many(connections, tab, (&wish, Some(pasted)), (None, held));
             }
@@ -1776,7 +1794,7 @@ impl Writing {
         engine: &Reader,
         connections: &Connections,
         tab: TabId,
-        (spots, left_out): (&[Spot], usize),
+        (spots, left_out, of): (&[Spot], usize, Option<Spot>),
         (all, held): (Option<Everything>, impl Fn(TabId, &Spot) -> Option<Held>),
     ) {
         let Some(first) = spots.first() else {
@@ -1829,6 +1847,7 @@ impl Writing {
             diff: None,
             undoes: None,
             decided: Vec::new(),
+            of,
             all,
             left_out,
             step: 0,
@@ -1984,6 +2003,7 @@ impl Writing {
             diff: None,
             undoes: None,
             decided: Vec::new(),
+            of: None,
             all: many.all.clone(),
             left_out: many.without_document,
             step: 0,
@@ -2174,9 +2194,9 @@ impl Writing {
             Some(open) if passing.says(open) => {}
             Some(open) => {
                 passing.again = true;
-                *open = passing;
+                **open = passing;
             }
-            None => self.open_sheet(Sheet::Passing(passing), false),
+            None => self.open_sheet(Sheet::Passing(Box::new(passing)), false),
         }
     }
 
@@ -2198,7 +2218,7 @@ impl Writing {
         now.again = true;
         now.number = self.number();
         if let Some(sheet) = self.sheets.get_mut(at) {
-            *sheet = Sheet::Passing(now);
+            *sheet = Sheet::Passing(Box::new(now));
         }
         true
     }
@@ -2318,6 +2338,7 @@ impl Writing {
             diff: None,
             undoes: Some(done.clone()),
             decided,
+            of: None,
             all: None,
             left_out: 0,
             step: 0,
@@ -2384,6 +2405,7 @@ impl Writing {
             this,
             undoes: None,
             decided: Vec::new(),
+            of: None,
             all: None,
             left_out: 0,
             step: 0,
@@ -2611,6 +2633,7 @@ impl Writing {
                     diff: None,
                     undoes: None,
                     decided: Vec::new(),
+                    of: differs.of,
                     all: differs.all_of,
                     left_out: differs.left_out,
                     step: 0,
@@ -2682,6 +2705,7 @@ impl Writing {
             diff: Some(Rc::new(diff)),
             undoes: None,
             decided: Vec::new(),
+            of: None,
             all: None,
             left_out: 0,
             step: 0,
@@ -2790,6 +2814,7 @@ impl Writing {
                     diff: None,
                     undoes: None,
                     decided: Vec::new(),
+                    of: None,
                     all: None,
                     left_out: 0,
                     step: 0,
@@ -3658,7 +3683,7 @@ impl Writing {
             // What is not listed is in the version that was decided on, and is not asked again.
             let listed = |both: &Both| differing.iter().any(|it| it.path == both.path);
             let kept = change.decided.into_iter().filter(|both| !listed(both));
-            let sheet = Sheet::Differs(Differs {
+            let sheet = Sheet::Differs(Box::new(Differs {
                 number: self.number(),
                 target: change.target,
                 kept: kept.collect(),
@@ -3671,9 +3696,10 @@ impl Writing {
                 field: None,
                 unsure,
                 tab: None,
+                of: None,
                 all_of: None,
                 left_out: change.left_out,
-            });
+            }));
             self.open_sheet(sheet, false);
             return;
         }
@@ -3681,7 +3707,7 @@ impl Writing {
             // What was shown is not what there is any more: it is begun again on what is read anew.
             For::Many(number, doing) if !differing.is_empty() => {
                 self.sheets.retain(|sheet| sheet.number() != number);
-                let sheet = Sheet::Differs(Differs {
+                let sheet = Sheet::Differs(Box::new(Differs {
                     number: self.number(),
                     target: change.target,
                     several: true,
@@ -3694,9 +3720,10 @@ impl Writing {
                     this: change.this,
                     undoes: None,
                     tab: change.tab,
+                    of: None,
                     all_of: None,
                     left_out: change.left_out,
-                });
+                }));
                 self.open_sheet(sheet, false);
             }
             For::Edit(number, _)
@@ -3741,7 +3768,7 @@ impl Writing {
                 if !unsure && self.is_not_all(&change) {
                     return;
                 }
-                let sheet = Sheet::Differs(Differs {
+                let sheet = Sheet::Differs(Box::new(Differs {
                     number: self.number(),
                     target: change.target,
                     several: matches!(change.call, Call::DeleteSelected(_)),
@@ -3754,9 +3781,10 @@ impl Writing {
                     this: change.this,
                     undoes: None,
                     tab: change.tab,
+                    of: change.of,
                     all_of: change.all,
                     left_out: change.left_out,
-                });
+                }));
                 self.open_sheet(sheet, false);
             }
             by => {

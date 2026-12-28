@@ -336,7 +336,7 @@ impl AppView {
         };
         let deed = match then {
             Then::Duplicate => WriteDeed::Duplicate(tab, spot),
-            Then::Delete => WriteDeed::Delete(tab, vec![spot], Among::Picked, 0),
+            Then::Delete => WriteDeed::Delete(tab, vec![spot], Among::Picked, 0, None),
             Then::SaveFile => {
                 let line = None;
                 let deed = FileDeed::Save { tab, line, spot };

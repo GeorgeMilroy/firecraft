@@ -125,7 +125,7 @@ mod a_marked_row {
         assert_eq!(finds(&mut rig, "b"), ["1 of 3 loaded rows"; 2]);
         // What is deleted while the filter stands, and what a new one finds after that.
         let gone = vec![rig.root().at("users/b")];
-        rig.write(WriteDeed::Delete(tab, gone, Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, gone, Among::Picked, 0, None));
         rig.answer_sheet(Answer::Yes);
         let state = &rig.front.firestore;
         let none = Some("0 of 2 loaded rows".to_owned());
@@ -146,7 +146,13 @@ mod a_marked_row {
         let collection = rig.front.firestore.collection_mut(tab).unwrap();
         collection.select([0, 1], Some(0));
         collection.looks.open.insert(NodePath::row(0));
-        rig.write(WriteDeed::Delete(tab, vec![spot.clone()], Among::Picked, 0));
+        rig.write(WriteDeed::Delete(
+            tab,
+            vec![spot.clone()],
+            Among::Picked,
+            0,
+            None,
+        ));
         rig.answer_sheet(Answer::Yes);
         assert_eq!(rig.ids(tab), ["b", "c"]);
         assert_eq!(marks(&rig, tab), [Some(Mark::Deleted), None]);
@@ -168,7 +174,7 @@ mod a_marked_row {
         assert!(collection.missing().is_empty());
         assert!(matches!(known(&rig), Some(Found::Document(_))));
         // Read again, it is gone.
-        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0, None));
         rig.answer_sheet(Answer::Yes);
         rig.read(Reading::Refresh(tab));
         assert_eq!(rig.ids(tab), ["c"]);

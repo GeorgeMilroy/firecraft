@@ -760,13 +760,14 @@ impl AppView {
     // ----- where it is offered ------------------------------------------------------------------
 
     /// The changes of a field in `count` documents, which are at `spots`, in a menu of their own.
-    /// `left_out` says how many were chosen besides that have none. `field` is the one that the menu
-    /// is of. When they are too many, the first alone is enough.
+    /// `left_out` says how many were chosen besides that have none, and `of` in the table of which
+    /// collection. `field` is the one that the menu is of. When they are too many, the first alone
+    /// is enough.
     pub(in crate::app::firestore) fn field_offer(
         &self,
         tab: TabId,
         among: Among,
-        (count, spots, left_out): (usize, &[Spot], usize),
+        (count, spots, left_out, of): (usize, &[Spot], usize, Option<&Spot>),
         field: Option<&str>,
         across: bool,
     ) -> Option<Offer> {
@@ -774,8 +775,8 @@ impl AppView {
         let writing = &self.front.firestore.writing;
         // What stands for everything leaves out no document in silence (SEC-061).
         let not_all = among.is_everything();
-        let not_all = not_all.then(|| self.why_not_all_of(tab, spots)).flatten();
-        let place = self.chosen_in(tab, spots);
+        let not_all = not_all.then(|| self.why_not_all_of(tab, of)).flatten();
+        let place = self.chosen_in(tab, of);
         let too_many = too_many(count);
         // What cannot be chosen names no documents.
         let named = if too_many.is_some() { &[] } else { spots };
@@ -788,6 +789,7 @@ impl AppView {
                 field: field.unwrap_or_default().to_owned(),
                 spots: named.to_vec(),
                 left_out,
+                of: of.cloned(),
             };
             let deed = read(Reading::Write(WriteDeed::ChangeMany(tab, wish)));
             Deed::new(label, Some(icon), vec![deed])
@@ -850,25 +852,29 @@ impl AppView {
 
     /// How many documents are loaded in `tab`, in the panels in the one in use, without the paths at
     /// which there is none, and where they are, in the order they are shown; only the first when
-    /// they are too many to be changed in one step.
-    pub(in crate::app::firestore) fn loaded_spots(&self, tab: TabId) -> (usize, Vec<Spot>) {
+    /// they are too many to be changed in one step. And the collection of their table.
+    pub(in crate::app::firestore) fn loaded_spots(
+        &self,
+        tab: TabId,
+    ) -> (usize, Vec<Spot>, Option<Spot>) {
         let Some(collection) = self.front.firestore.collection(tab) else {
-            return (0, Vec::new());
+            return (0, Vec::new(), None);
         };
         if collection.looks.view == DataView::Panels {
-            let table = collection.table_in_use();
+            let place = collection.place_in_use();
+            let table = place.as_ref().and_then(|place| collection.table_of(place));
             let (mut spots, _) = table.map_or_else(Default::default, |it| it.documents(None));
             let count = spots.len();
             if too_many(count).is_some() {
                 spots.truncate(1);
             }
-            return (count, spots);
+            return (count, spots, place);
         }
         let count = collection.documents_shown();
         let named = if too_many(count).is_some() { 1 } else { count };
         let order = collection.order().iter();
         let there = order.filter(|at| !collection.missing().contains(at));
         let spots = there.filter_map(|at| collection.spot_of(at));
-        (count, spots.take(named).collect())
+        (count, spots.take(named).collect(), None)
     }
 }

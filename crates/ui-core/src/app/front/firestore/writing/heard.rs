@@ -63,7 +63,7 @@ impl Writing {
     /// The question `number`, while it is open.
     fn passing_mut(&mut self, number: u64) -> Option<&mut Passing> {
         self.sheets.iter_mut().find_map(|sheet| match sheet {
-            Sheet::Passing(passing) if passing.number == number => Some(passing),
+            Sheet::Passing(passing) if passing.number == number => Some(&mut **passing),
             _ => None,
         })
     }

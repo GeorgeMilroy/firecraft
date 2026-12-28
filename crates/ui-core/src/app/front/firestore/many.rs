@@ -76,6 +76,10 @@ pub struct Wish {
     pub spots: Vec<Spot>,
     /// How many were chosen besides at which there is no document.
     pub left_out: usize,
+    /// The collection of the panel that they were chosen in, as [`WriteDeed::Delete`] has it.
+    ///
+    /// [`WriteDeed::Delete`]: super::writing::WriteDeed::Delete
+    pub of: Option<Spot>,
 }
 
 /// The name of a field is the project's (SEC-091).

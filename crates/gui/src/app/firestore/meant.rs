@@ -34,6 +34,8 @@ pub(super) struct Meant {
     /// They are of a selection of items under different parents (UX-218): what is offered says that
     /// it is for each of them.
     pub across: Option<Across>,
+    /// The collection of the table that they were chosen in; none where they are of no table.
+    pub of: Option<Spot>,
 }
 
 /// A selection of items under different parents.
@@ -55,6 +57,7 @@ impl Meant {
             among: Among::Picked,
             left_out: 0,
             across: None,
+            of: None,
         }
     }
 
@@ -136,6 +139,7 @@ impl AppView {
             return Some(Meant {
                 one: None,
                 across: Some(across),
+                of: None,
                 all: selected,
                 left_out,
                 among: if all_at_once {
@@ -150,13 +154,14 @@ impl AppView {
         } else {
             (vec![pointed.clone()?], all_at_once && is_in, 0)
         };
+        let of = self.table_place(tab, way);
         // Those that were selected all at once stand for everything (SEC-061). Cards show the rows
         // of the table without what is selected there.
         let among = match way {
             Way::Table | Way::Cards => collection.among(&all),
-            Way::Panel(_) => self
-                .table_place(tab, way)
-                .map_or(Among::Picked, |place| collection.among_in(&place, &all)),
+            Way::Panel(_) => of
+                .as_ref()
+                .map_or(Among::Picked, |place| collection.among_in(place, &all)),
             Way::Tree | Way::Json if all_at_once => Among::AllSelected,
             Way::Tree | Way::Json => Among::Picked,
         };
@@ -174,6 +179,7 @@ impl AppView {
             among,
             left_out,
             across: None,
+            of,
         })
     }
 

@@ -974,6 +974,7 @@ impl AppView {
             all,
             among,
             left_out,
+            of,
             ..
         } = meant;
         let Some(first) = all.first() else {
@@ -989,7 +990,9 @@ impl AppView {
             })
         };
         let not_all = among.is_everything();
-        let not_all = not_all.then(|| self.why_not_all_of(tab, &all)).flatten();
+        let not_all = not_all
+            .then(|| self.why_not_all_of(tab, of.as_ref()))
+            .flatten();
         let mut offers: Vec<Offer> = Vec::new();
         if let Some(spot) = one {
             let document = self.name_away(tab, &spot);
@@ -1025,9 +1028,10 @@ impl AppView {
         }
         let count = all.len();
         if several {
-            offers.extend(self.field_offer(tab, among, (count, &all, left_out), None, false));
+            let chosen = (count, all.as_slice(), left_out, of.as_ref());
+            offers.extend(self.field_offer(tab, among, chosen, None, false));
         }
-        let place = self.chosen_in(tab, &all).filter(|_| several);
+        let place = self.chosen_in(tab, of.as_ref()).filter(|_| several);
         let delete = if let Some(place) = place {
             tr!(
                 one: "Delete {count} document of {collection}…",
@@ -1058,7 +1062,7 @@ impl AppView {
                 delete,
                 Some(Icon::Trash),
                 vec![read(Reading::Write(WriteDeed::Delete(
-                    tab, all, among, left_out,
+                    tab, all, among, left_out, of,
                 )))],
             )
             .doing(Does::Delete)
@@ -1112,14 +1116,15 @@ impl AppView {
         let writing = &self.front.firestore.writing;
         let busy = all.iter().any(|spot| writing.is_changing(spot));
         let not_all = among.is_everything();
-        let not_all = not_all.then(|| self.why_not_all_of(tab, all)).flatten();
-        let deed = WriteDeed::Delete(tab, all.clone(), *among, *left_out);
+        let not_all = not_all.then(|| self.why_not_all_of(tab, None)).flatten();
+        let deed = WriteDeed::Delete(tab, all.clone(), *among, *left_out, None);
         let delete = delete(vec![read(Reading::Write(deed))])
             .unless(self.why_not_written(first))
             .unless(busy.then(|| tr!("A change of them is under way.")))
             .unless(not_all)
             .unless(too_many(count));
-        let fields = self.field_offer(tab, *among, (count, all, *left_out), None, true);
+        let chosen = (count, all.as_slice(), *left_out, None);
+        let fields = self.field_offer(tab, *among, chosen, None, true);
         fields.into_iter().chain([delete.into()]).collect()
     }
 
@@ -1148,21 +1153,25 @@ impl AppView {
         }
     }
 
-    /// The path of the collection that `documents` are of, where they were chosen in a panel: what
-    /// is offered for several of them names it, since other panels have a selection too.
-    pub(super) fn chosen_in(&self, tab: TabId, documents: &[Spot]) -> Option<String> {
+    /// The path of the collection at `of`, where documents were chosen in its panel: what is offered
+    /// for several of them names it, since other panels have a selection too. A collection group is
+    /// named as one: a panel can show the collection of the same name in one document of it.
+    pub(super) fn chosen_in(&self, tab: TabId, of: Option<&Spot>) -> Option<String> {
         let collection = self.front.firestore.collection(tab)?;
-        let place = collection.place_of_all(documents);
-        let beside_others = collection.looks.view == DataView::Panels;
-        let named = beside_others || place != *collection.spot();
-        named.then(|| place.path().map(short_name)).flatten()
+        let of = of.filter(|_| collection.looks.view == DataView::Panels)?;
+        let name = short_name(of.path()?);
+        Some(if collection.is_group() && of == collection.spot() {
+            tr!("the collection group {name}", name = name)
+        } else {
+            name
+        })
     }
 
-    /// Why nothing is done with `documents`, which stand for everything that is loaded where they
-    /// were chosen (SEC-061).
-    pub(super) fn why_not_all_of(&self, tab: TabId, documents: &[Spot]) -> Option<String> {
+    /// Why nothing is done with everything that is loaded of the collection at `of`, or of that of
+    /// the tab (SEC-061).
+    pub(super) fn why_not_all_of(&self, tab: TabId, of: Option<&Spot>) -> Option<String> {
         let collection = self.front.firestore.collection(tab)?;
-        collection.why_not_all_in(&collection.place_of_all(documents))
+        collection.why_not_all_in(of.unwrap_or_else(|| collection.spot()))
     }
 
     /// What the palette offers for the documents of the tab in front, besides what its menus do.
@@ -1185,8 +1194,9 @@ impl AppView {
                 );
                 offers.extend(self.edit_file_offers(edit.number));
             }
-            let (count, loaded) = self.loaded_spots(tab);
-            offers.extend(self.field_offer(tab, Among::Loaded, (count, &loaded, 0), None, false));
+            let (count, loaded, of) = self.loaded_spots(tab);
+            let loaded = (count, loaded.as_slice(), 0, of.as_ref());
+            offers.extend(self.field_offer(tab, Among::Loaded, loaded, None, false));
             let creates = state.collection(tab).is_some_and(|it| !it.is_group());
             if creates && spot.kind() == SpotKind::Collection {
                 offers.push(self.create_offer(tab, &spot).into());

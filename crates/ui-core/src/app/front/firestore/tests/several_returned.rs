@@ -90,7 +90,7 @@ mod a_later_page_of_a_target {
     fn deletes(rig: &mut Rig, id: &str) {
         let tab = beside(rig, id);
         let spot = order(rig, id);
-        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0, None));
         rig.agree();
         assert!(rig.held(&format!("orders/{id}")).is_none(), "{id}");
     }

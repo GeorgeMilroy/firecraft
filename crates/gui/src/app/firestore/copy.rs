@@ -507,19 +507,20 @@ impl AppView {
             // The ID and the times are no fields.
             if let Some(ColumnKey::Field(_)) = documents.key(column) {
                 let selected = self.meant(tab, None, cx);
-                let (count, loaded) = self.loaded_spots(tab);
+                let (count, loaded, loaded_of) = self.loaded_spots(tab);
                 offers.push(Offer::Line);
                 offers.extend(selected.filter(Meant::are_several).and_then(
                     |Meant {
                          all,
                          among,
                          left_out,
+                         of,
                          ..
                      }| {
                         self.field_offer(
                             tab,
                             among,
-                            (all.len(), &all, left_out),
+                            (all.len(), &all, left_out, of.as_ref()),
                             Some(column),
                             false,
                         )
@@ -528,7 +529,7 @@ impl AppView {
                 offers.extend(self.field_offer(
                     tab,
                     Among::Loaded,
-                    (count, &loaded, 0),
+                    (count, &loaded, 0, loaded_of.as_ref()),
                     Some(column),
                     false,
                 ));
@@ -730,6 +731,7 @@ impl AppView {
                 field: path.map(FieldPath::format).unwrap_or_default(),
                 spots: vec![spot.clone()],
                 left_out: 0,
+                of: None,
             };
             vec![Action::Firestore(Reading::Write(WriteDeed::ChangeMany(
                 tab, wish,

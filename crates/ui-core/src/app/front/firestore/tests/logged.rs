@@ -719,7 +719,7 @@ mod the_log {
         let tab = rig.open("users");
         let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
         *rig.network.lost.lock().unwrap() = Some(false);
-        rig.write(WriteDeed::Delete(tab, two.to_vec(), Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, two.to_vec(), Among::Picked, 0, None));
         rig.agree();
         for _ in 0..3 {
             rig.clock.advance(Duration::from_secs(20));
@@ -779,6 +779,7 @@ mod the_log {
             vec![rig.root().at(ALICE)],
             Among::Picked,
             0,
+            None,
         ));
         rig.agree();
         assert_eq!(rig.held(ALICE), None);
@@ -1057,7 +1058,7 @@ mod the_log {
 
         // A deletion.
         let (mut rig, tab, spot) = Rig::with_alice();
-        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0, None));
         between(&rig);
         rig.agree();
         waits(&mut rig);
@@ -1067,7 +1068,7 @@ mod the_log {
         assert!(differs.unsure);
         // One that was refused with an answer was not made.
         let (mut rig, tab, spot) = Rig::with_alice();
-        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0, None));
         rig.other_writes(ALICE, json!({"name": {"stringValue": "Eve"}}));
         rig.agree();
         let Some(Sheet::Differs(differs)) = rig.sheet() else {
@@ -1113,7 +1114,7 @@ mod the_log {
     fn a_change_that_was_looked_up_elsewhere_is_looked_up_once_its_connection_leads_back() {
         covers!("LOC-041", "JOB-260");
         let (mut rig, tab, spot) = Rig::with_alice();
-        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, vec![spot], Among::Picked, 0, None));
         *rig.network.lost.lock().unwrap() = Some(true);
         rig.agree();
         waits(&mut rig);
@@ -1147,7 +1148,7 @@ mod the_log {
         let mut rig = Rig::with_users(3);
         let tab = rig.open("users");
         let two = ["u0000", "u0001"].map(|id| rig.root().at(format!("users/{id}")));
-        rig.write(WriteDeed::Delete(tab, two.to_vec(), Among::Picked, 0));
+        rig.write(WriteDeed::Delete(tab, two.to_vec(), Among::Picked, 0, None));
         lost_between(&rig, "users/u0001", eve());
         rig.agree();
         waits(&mut rig);

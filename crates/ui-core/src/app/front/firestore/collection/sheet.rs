@@ -476,16 +476,9 @@ impl Collection {
             };
             return self.unread().saturating_add(deeper);
         }
-        let (_, _, unread) = self
-            .below
-            .standing(self.path_here(spot).unwrap_or_default());
-        // The rows of a collection group are of this collection too, and it is not known here among
-        // which of both a document was chosen.
-        if self.is_group() {
-            unread.saturating_add(self.unread())
-        } else {
-            unread
-        }
+        let path = self.path_here(spot).unwrap_or_default();
+        let (_, _, unread) = self.below.standing(path);
+        unread
     }
 
     /// Why nothing is done with everything that is loaded of the collection at `spot`, as
@@ -493,24 +486,6 @@ impl Collection {
     #[must_use]
     pub fn why_not_all_in(&self, spot: &Spot) -> Option<String> {
         not_all(self.unread_in(spot))
-    }
-
-    /// The collection that `documents` were chosen in, for something that is done with them: in the
-    /// panels each is of its own, and in another view all are of the tab.
-    #[must_use]
-    pub fn place_of_all(&self, documents: &[Spot]) -> Spot {
-        let above = documents
-            .first()
-            .filter(|_| self.looks.view == DataView::Panels)
-            .and_then(|first| first.trail().into_iter().rev().nth(1))
-            .filter(|above| self.below.sheet(above.path().unwrap_or_default()).is_some());
-        above.unwrap_or_else(|| self.spot.clone())
-    }
-
-    /// The same for documents by their paths.
-    pub(in super::super) fn place_of_paths(&self, documents: &[String]) -> Spot {
-        let first = documents.first().map(|path| self.spot.at(path.as_str()));
-        self.place_of_all(first.as_slice())
     }
 
     /// Whether every document of the collection at `spot` is loaded and was read, so that the rows

@@ -277,3 +277,83 @@ fn the_first_panel_and_the_table_of_the_tab_have_the_same_rows() {
     rig.settle(&mut stage);
     assert_eq!(crate::firestore::ids(&mut stage), table);
 }
+
+/// The documents of the collection group `c` in panels: two of the collection `c`, and one in the
+/// collection `c` of each of them.
+fn group_in_panels(rig: &Rig) -> Stage<AppView> {
+    rig.network.firestore(|firestore| {
+        for path in ["c/a0", "c/a0/c/a0b0", "c/a1", "c/a1/c/a1b0"] {
+            firestore.put(DEFAULT, path, json!({"n": {"integerValue": "1"}}));
+        }
+    });
+    let mut stage = rig.mount(wide());
+    collection(rig, &mut stage, "c");
+    menu_of(rig, &mut stage, "TreeItem", "c");
+    let group = "Query the collection group with this ID";
+    rig.click(&mut stage, "MenuItem", group);
+    stage.change(|view, window, cx| {
+        view.show_panels(window, cx);
+        view.show_as_table(0, window, cx);
+    });
+    rig.settle(&mut stage);
+    stage
+}
+
+#[test]
+fn what_is_chosen_in_a_collection_group_is_said_to_be_of_the_group() {
+    covers!(UI: "UX-105", "FS-216", "FS-218");
+    let rig = deep();
+    let mut stage = group_in_panels(&rig);
+    for goes_deeper in [false, true] {
+        if goes_deeper {
+            // The panel after it shows a collection of the same name.
+            act(&rig, &mut stage, "c/a0", "Show in the next panel");
+            let line = stage.node("GridCell", "c").clone();
+            stage.click(&line);
+            rig.settle(&mut stage);
+            assert_eq!(heads(&mut stage), ["c", "c/a0", "c"]);
+            stage.change(|view, window, cx| view.show_as_table(2, window, cx));
+            rig.settle(&mut stage);
+        }
+        select(&rig, &mut stage, "c/a0/c/a0b0", Modifiers::none());
+        select(&rig, &mut stage, "c/a1/c/a1b0", control());
+        menu_of(&rig, &mut stage, "GridCell", "c/a1/c/a1b0");
+        for name in [
+            "Delete 2 documents of the collection group c…",
+            "In the 2 selected documents of the collection group c",
+        ] {
+            assert!(has(&mut stage, "MenuItem", name), "{goes_deeper}: {name}");
+        }
+        rig.click(
+            &mut stage,
+            "MenuItem",
+            "Delete 2 documents of the collection group c…",
+        );
+        assert_says(
+            &mut stage,
+            "It applies to each of the 2 selected paths, which are of different collections.",
+        );
+        rig.press(&mut stage, "escape");
+    }
+}
+
+#[test]
+fn what_is_loaded_in_a_panel_is_what_a_field_is_changed_in() {
+    covers!(UI: "FS-218", "UX-105");
+    let rig = deep();
+    let mut stage = orders(&rig, wide());
+    menu_of(&rig, &mut stage, "ColumnHeader", "total");
+    let loaded = "In the 10 loaded documents of users/ada/orders";
+    rig.click(&mut stage, "MenuItem", loaded);
+    rig.click(&mut stage, "MenuItem", "Remove this field…");
+    assert_says(&mut stage, "10 documents are changed");
+    assert_says(&mut stage, "All are of the collection users/ada/orders.");
+    stage.enter(PROJECT);
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "escape");
+    // The palette names the same.
+    rig.press(&mut stage, "secondary-k");
+    stage.enter("loaded documents");
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, loaded));
+}

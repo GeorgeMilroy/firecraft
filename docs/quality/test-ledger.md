@@ -52,11 +52,11 @@ the reason, so that it is found where a removal would be.
 focus is on something and that its ring is seen (PRD-010, UX-121). It accepts two cases without a
 ring, so that neither is taken for proven more widely than it is.
 
-Two things it does not prove. What a view does by itself, without an `Action`, has no row in its
+One thing it does not prove. What a view does by itself, without an `Action`, has no row in its
 table: moving in the palette, Go to path and the database picker, editing in a cell, selecting, the
-splitters, and copying. Other tests cover these. And on its way to a control with Tab or the arrow
-keys, in the palette, and while it types, it does not ask after each key: a frame in which nothing
-has the focus is passed over there without a word.
+splitters, and copying. Other tests cover these.
+
+On its way to a control it asks after each Tab and arrow key, in the palette and after typing as well.
 
 | Accepted | Why | What is still asked |
 | --- | --- | --- |

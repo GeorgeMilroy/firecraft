@@ -178,19 +178,23 @@ impl<'a> Walk<'a> {
         self.stage.press("secondary-a");
         self.stage.enter(text);
         self.rig.settle(&mut self.stage);
+        self.sees_the_focus();
     }
 
     /// Goes on with `key` until the focus is on what `is` it.
     fn goes(&mut self, key: &str, what: &str, is: impl Fn(&Node) -> bool) {
         let mut met = Vec::new();
-        for _ in 0..MOST_KEYS {
-            if let Some(now) = self.focused() {
-                if is(&now) {
-                    self.sees_the_focus();
-                    return;
-                }
-                met.push(told(&now));
+        for at in 0..MOST_KEYS {
+            let now = self.focused();
+            let is_there = now.as_ref().is_some_and(&is);
+            // Before the first key it may be on nothing, as in a window that was just opened.
+            if at > 0 || is_there {
+                self.sees_the_focus();
             }
+            if is_there {
+                return;
+            }
+            met.extend(now.as_ref().map(told));
             self.stage.step(key);
         }
         met.sort();
@@ -243,6 +247,7 @@ impl<'a> Walk<'a> {
     fn palette(&mut self, title: &str) {
         let (kind, title) = title.strip_prefix('!').map_or((">", title), |it| ("!", it));
         self.rig.press(&mut self.stage, "secondary-k");
+        self.sees_the_focus();
         self.stage
             .enter(&format!("{kind}{}", title.trim_end_matches('…')));
         self.rig.settle(&mut self.stage);
@@ -257,6 +262,7 @@ impl<'a> Walk<'a> {
             place.unwrap_or_else(|| panic!("{}: {title} is not offered: {options:#?}", self.step));
         for _ in 0..place {
             self.stage.step("down");
+            self.sees_the_focus();
         }
         // The focus stays in the field, and the one that Enter takes has a ring as well.
         let rings = self.stage.rings();

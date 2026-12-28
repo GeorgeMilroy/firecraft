@@ -16,7 +16,7 @@ use crate::menus::{closes, palette_offers, unfold, unfolded, usable};
 use crate::querying::types;
 use crate::rig::{Rig, window};
 
-fn mark(rig: &Rig, read_only: bool) {
+pub fn mark(rig: &Rig, read_only: bool) {
     let mut listed = rig.connections().into_iter();
     let shop = listed.find(|view| view.name == "Shop, live").unwrap();
     let params = SetReadOnlyMarkParams {

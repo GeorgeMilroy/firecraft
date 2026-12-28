@@ -25,8 +25,9 @@ use firecraft_ui_core::tokens::shape::HALF;
 use firecraft_ui_core::tokens::shell::{PANEL, PANEL_MAX, SIDE_MIN};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle, Focusable as _,
-    KeyDownEvent, MouseButton, Role, ScrollHandle, Stateful, Subscription, Window, div, point, px,
+    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Empty, Entity, FocusHandle,
+    Focusable as _, KeyDownEvent, MouseButton, Pixels, Role, ScrollHandle, Stateful, Subscription,
+    Window, div, point, px,
 };
 
 use super::super::AppView;
@@ -529,6 +530,14 @@ impl AppView {
             table.set_busy(busy, cx);
             table.set_description(said, cx);
         });
+    }
+
+    /// Where the panels are in the window while they stand beside each other, for what is drawn over
+    /// one of them.
+    pub(super) fn panels_bounds(&self, tab: TabId, way: Way) -> Option<Bounds<Pixels>> {
+        let several = matches!(way, Way::Panel(_)) && self.class_in(tab) != LayoutClass::Compact;
+        let pane = self.pane(tab).filter(|_| several)?;
+        Some(pane.panels.scroll.bounds())
     }
 
     /// Scrolls sideways to the panel at `level`.

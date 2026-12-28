@@ -1,7 +1,8 @@
-//! A value edited in its cell of the table (FS-095, UX-105) or of the tree (UX-211). It is an edit
-//! of the document as any other: what is typed is in its drafts, and saving it shows first what is sent. The cell is
-//! only another place to type it in, over the cell that shows it and over no other: where that
-//! cell is not in view, a line says what is being edited and leads back to it.
+//! A value edited in its cell of the table (FS-095, UX-105) or of the tree (UX-211), in the tab and
+//! in its panels (UX-214). It is an edit of the document as any other: what is typed is in its
+//! drafts, and saving it shows first what is sent. The cell is only another place to type it in,
+//! over the cell that shows it and over no other: where that cell is not in view, a line says what
+//! is being edited and leads back to it.
 
 use std::cell::Cell;
 
@@ -42,7 +43,7 @@ use crate::theme::{OUTSIDE, Theme};
 /// The cell that is being edited.
 pub(super) struct CellEdit {
     tab: TabId,
-    /// The table or the tree.
+    /// The table or the tree, of the tab or of a panel.
     way: Way,
     spot: Spot,
     path: FieldPath,
@@ -107,9 +108,7 @@ impl AppView {
     /// tree. None for what is in an array, which has no cell, and for what a deleted document still
     /// shows.
     fn in_cell(&self, tab: TabId, way: Way, row: usize, column: &str) -> Option<InCell> {
-        // The panels have no editor in their cells.
-        let held = self.pane(tab)?.held(way);
-        let held = held.filter(|_| !matches!(way, Way::Panel(_)))?;
+        let held = self.pane(tab)?.held(way)?;
         let (value, path) = match held {
             Held::Documents(documents) => {
                 let ColumnKey::Field(path) = documents.key(column)? else {
@@ -171,7 +170,7 @@ impl AppView {
             editor: None,
         };
         // In the tree the name of a value leads to it too.
-        if way == Way::Tree
+        if self.nodes_in(tab, way).is_some()
             && let Some(place) = self.place_of(&cell, cx)
             && let Some(table) = self.table_of(tab, way)
         {
@@ -198,15 +197,17 @@ impl AppView {
 
     /// The cell that shows the value, wherever its row and its column are now.
     fn place_of(&self, cell: &CellEdit, cx: &App) -> Option<Place> {
-        if cell.way == Way::Tree {
+        if self.nodes_in(cell.tab, cell.way).is_some() {
             return self.place_in_tree(cell, cx);
         }
+        let place = self.table_place(cell.tab, cell.way)?;
         let collection = self.front.firestore.collection(cell.tab)?;
         let mut seen = cell.seen.get();
-        let row = collection.place_of(&cell.spot, &mut seen);
+        let row = collection.place_in(&place, &cell.spot, &mut seen);
         cell.seen.set(seen);
         let row = row?;
-        let mut columns = collection.laid().shown_columns().iter();
+        let laid = collection.table_of(&place)?.laid();
+        let mut columns = laid.shown_columns().iter();
         let column = columns.position(|column| column.key.field() == Some(&cell.path))?;
         Some(Place {
             row: Some(row),
@@ -218,7 +219,8 @@ impl AppView {
         let state = &self.front.firestore;
         let documents = if let Some(collection) = state.collection(cell.tab) {
             let mut seen = cell.seen.get();
-            let nodes = collection.nodes_of(&cell.spot, &mut seen);
+            let place = self.place_in_panel(cell.tab, cell.way);
+            let nodes = collection.nodes_in(place.as_ref(), &cell.spot, &mut seen);
             cell.seen.set(seen);
             nodes
         } else {
@@ -226,10 +228,8 @@ impl AppView {
             let is_it = *document.spot() == cell.spot;
             Vec::from_iter(is_it.then(|| NodePath::row(0)))
         };
-        let Held::Nodes(nodes) = self.pane(cell.tab)?.held(Way::Tree)? else {
-            return None;
-        };
-        let table = self.table_of(cell.tab, Way::Tree)?.read(cx);
+        let nodes = self.nodes_in(cell.tab, cell.way)?;
+        let table = self.table_of(cell.tab, cell.way)?.read(cx);
         let places = documents.into_iter().filter_map(|document| {
             let names = cell.path.segments().iter();
             let node = names.fold(document, |node, name| node.with(Step::Field(name.clone())));
@@ -376,9 +376,12 @@ impl AppView {
         let Some(cell) = self.editors.cell.take() else {
             return;
         };
+        // Who went on to another panel has the focus there.
+        let stays = self.is_in_front(&cell) || !matches!(cell.way, Way::Panel(_));
         let front = self.front.firestore_tab().map(|(tab, _)| tab);
         if self.dialog.is_none()
             && front == Some(cell.tab)
+            && stays
             && let Some(table) = self.table_of(cell.tab, cell.way)
         {
             table.focus_handle(cx).focus(window, cx);
@@ -393,6 +396,11 @@ impl AppView {
             return;
         };
         let (tab, way, spot) = (cell.tab, cell.way, cell.spot.clone());
+        if let Way::Panel(level) = way
+            && cell.place().is_some()
+        {
+            self.reveal_panel(tab, level, cx);
+        }
         if let Some(place) = cell.place()
             && let Some((editor, _)) = &cell.editor
             && let Some(table) = self.table_of(tab, way)
@@ -451,7 +459,13 @@ impl AppView {
         let cell = self.editors.cell.as_ref().filter(|cell| cell.tab == tab)?;
         let place = cell.place()?;
         let table = self.table_of(tab, cell.way)?.read(cx);
-        table.cell_bounds(place.row?, place.column)
+        let bounds = table.cell_bounds(place.row?, place.column)?;
+        let Some(panels) = self.panels_bounds(tab, cell.way) else {
+            return Some(bounds);
+        };
+        // A panel can be scrolled out of view with all that is in it.
+        let seen = bounds.intersect(&panels);
+        (seen.size.width > Pixels::ZERO && seen.size.height > Pixels::ZERO).then_some(seen)
     }
 
     /// Says which value is edited while its cell is not in view, and leads back to it.
@@ -471,6 +485,12 @@ impl AppView {
         let said = if cell.place().is_some() {
             tr!(
                 "You are editing {field} of {document}, whose cell is not in view.",
+                field = field,
+                document = document
+            )
+        } else if matches!(cell.way, Way::Panel(_)) {
+            tr!(
+                "You are editing {field} of {document}, which its panel does not show now.",
                 field = field,
                 document = document
             )
@@ -655,7 +675,7 @@ impl AppView {
         way: Way,
         row: usize,
     ) -> Option<String> {
-        let nodes = self.nodes_in(tab, way).filter(|_| way == Way::Tree)?;
+        let nodes = self.nodes_in(tab, way)?;
         nodes.value(row).filter(|_| nodes.open(row).is_none())?;
         let Some(cell) = self.in_cell(tab, way, row, VALUE) else {
             return Some(if nodes.document(row).is_some_and(|it| it.there) {

@@ -103,6 +103,13 @@ struct Received {
     credentials_then: usize,
 }
 
+/// What a renewal gets when Google neither gives a token nor refuses one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoRenewal {
+    TimesOut,
+    Status(u16),
+}
+
 struct GoogleState {
     /// Who signs in on Google's page.
     sub: String,
@@ -124,6 +131,8 @@ struct GoogleState {
     refused_secret: Option<String>,
     /// This many more renewals are answered with a token, and `invalid_grant` after them.
     grant_lasts: Option<u32>,
+    /// How a renewal ends without an answer to it: by the time limit, or with this status.
+    no_renewal: Option<NoRenewal>,
     revoke: Revoke,
     projects: Vec<String>,
     /// The display name of every project, as JSON text.
@@ -217,6 +226,7 @@ impl Google {
                 holds_services: false,
                 refused_secret: None,
                 grant_lasts: None,
+                no_renewal: None,
                 revoke: Revoke::Confirms,
                 projects: vec![String::from("demo-project"), String::from("demo-other")],
                 display_name: String::from("Name"),
@@ -300,6 +310,9 @@ impl Google {
                     ),
                 ));
             }
+            if let Some(NoRenewal::Status(status)) = state.no_renewal {
+                return Some(response(status, "{}"));
+            }
             if let Some(left) = &mut state.grant_lasts {
                 match left.checked_sub(1) {
                     Some(fewer) => *left = fewer,
@@ -373,6 +386,13 @@ impl HttpClient for Google {
             Err(error) => Box::pin(async move { Err(error) }),
             Ok(_) if self.state.lock().unwrap().unreachable => {
                 let code = firecraft_model::error_code!("network.connect");
+                Box::pin(async move { Err(Error::new(Category::Network, code)) })
+            }
+            Ok(_)
+                if self.state.lock().unwrap().no_renewal == Some(NoRenewal::TimesOut)
+                    && request.url().path() == "/token" =>
+            {
+                let code = firecraft_model::error_code!("network.timeout");
                 Box::pin(async move { Err(Error::new(Category::Network, code)) })
             }
             Ok(_) => {
@@ -3026,7 +3046,19 @@ fn a_listing_the_user_asks_for_asks_google_again() {
 #[test]
 fn asking_again_without_an_answer_leaves_the_refusal() {
     covers!("CON-053", "CON-130", "CON-051");
-    for command in ["projects.list", "connections.test"] {
+    let cases = [
+        ("network.connect", None),
+        ("network.timeout", Some(NoRenewal::TimesOut)),
+        (
+            "auth.google.renewal.unavailable",
+            Some(NoRenewal::Status(503)),
+        ),
+    ];
+    let commands = ["projects.list", "connections.test"];
+    for (command, (error, failure)) in commands
+        .into_iter()
+        .flat_map(|command| cases.map(|case| (command, case)))
+    {
         let rig = rig();
         rig.set_client();
         rig.google
@@ -3042,11 +3074,14 @@ fn asking_again_without_an_answer_leaves_the_refusal() {
         let rig = rig.restarted();
         let _ = rig.run(command, &params);
         assert_eq!(standing(&rig).0, "needs_attention", "{command}");
-        rig.google.set(|google| google.unreachable = true);
+        rig.google.set(|google| match failure {
+            None => google.unreachable = true,
+            failure => google.no_renewal = failure,
+        });
         let _ = rig.engine.take_changes();
         let answer = rig.run(command, &params);
         if command == "projects.list" {
-            assert_eq!(code(answer), "network.connect");
+            assert_eq!(code(answer), error);
         }
         assert_eq!(standing(&rig).0, "needs_attention", "{command}");
         let announced = rig.engine.take_changes().connections.accounts;
@@ -3091,7 +3126,7 @@ fn a_test_that_shows_too_little_ends_no_refusal() {
     for case in ["no new token", "one refused", "token not accepted", "good"] {
         let (rig, first, _) = one_refused(case == "no new token");
         rig.google.set(|google| match case {
-            "no new token" => google.holds_renewals = true,
+            "no new token" => google.no_renewal = Some(NoRenewal::Status(503)),
             "one refused" => google.grant_lasts = Some(2),
             "token not accepted" => google.services_answer = 401,
             _ => {}
@@ -3106,6 +3141,31 @@ fn a_test_that_shows_too_little_ends_no_refusal() {
         };
         assert_eq!(other, wanted, "{case}");
     }
+}
+
+/// One of an account's connections was refused, and the user lists the projects of another while the
+/// token endpoint gives no answer: the tokens that one holds, which still work, are used on, for the
+/// listing and for every other request (CON-050, CON-130).
+#[test]
+fn a_listing_gives_up_no_token_before_google_has_answered() {
+    covers!("CON-050", "CON-130");
+    let (rig, first, _) = one_refused(true);
+    let connection = json!({ "connection": first });
+    rig.google
+        .set(|google| google.no_renewal = Some(NoRenewal::Status(503)));
+    let asked = rig.google.to("/token").len();
+    rig.run("projects.list", &connection).unwrap();
+    assert_eq!(rig.google.to("/token").len(), asked + 1);
+    let sent = |rig: &Rig| {
+        let received = rig.google.received();
+        let of = |one: &&Received| one.host == "firestore.googleapis.com";
+        received.iter().filter(of).count()
+    };
+    let before = sent(&rig);
+    let _ = rig.run("firestore.databases.list", &connection);
+    assert_eq!(sent(&rig), before + 1, "it was sent with the token held");
+    assert_eq!(rig.google.to("/token").len(), asked + 1);
+    assert_eq!(standing(&rig).0, "needs_attention");
 }
 
 /// The account holds a token when Google refuses one of its connections: a listing of the user

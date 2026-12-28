@@ -351,8 +351,9 @@ impl Command for List {
             let scopes = scopes_for(ScopeNeed::FirebaseProjects, target.access);
             let in_need = matches!(&account, Some((_, Some(_))));
             if in_need && context.caller().is_interactive() {
-                // A failure here is the listing's to report.
-                let _ = net.driver.renewal_required(&id, scopes);
+                // A failure here is the listing's to report, unless it still holds a token.
+                let _ = net.driver.renewal_requested(&id, scopes);
+                net.driver.renewal_ended(&id, scopes).await;
             }
             let watched = context.clone();
             let gate = match target.concurrency {

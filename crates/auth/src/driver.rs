@@ -488,15 +488,23 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
         }
     }
 
-    /// [`TokenDriver::renewal_requested`], after the tokens held for `connection` are dropped: its
-    /// next request waits for the renewal, and so learns whether the credential is good.
-    ///
-    /// # Errors
-    ///
-    /// As [`TokenDriver::renewal_requested`].
-    pub fn renewal_required(&self, connection: &C, scopes: ScopeSet) -> Result<(), Error> {
-        self.inner.lock().cache.drop_tokens(connection);
-        self.renewal_requested(connection, scopes)
+    /// Waits for the renewal of `connection`'s token for `scopes` that is running, if one is, also
+    /// when a token is held: what it finds out of the credential is then known. The token held is
+    /// kept, and used on when the renewal gets no answer.
+    pub async fn renewal_ended(&self, connection: &C, scopes: ScopeSet) {
+        let running = {
+            let state = self.inner.lock();
+            let key = state
+                .sources
+                .get(connection)
+                .map(|source| slot_scopes(&**source, scopes));
+            key.and_then(|key| state.cache.get(connection, key)?.renewing())
+                .and_then(|ticket| state.waits.get(&ticket).cloned())
+        };
+        if let Some(done) = running {
+            // How it ended is for the request that needs the token to say.
+            let _ = Waiting(done).await;
+        }
     }
 
     /// Calls `use_token` with `connection`'s token for `scopes`, its generation and its source,

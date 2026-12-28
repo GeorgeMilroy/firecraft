@@ -8,6 +8,7 @@ use firecraft_ports::{BoxFuture, MaybeSend, shared};
 use serde_json::Value;
 
 use crate::command::{Command, Context, Ports};
+use crate::connections::standing::StandingWatch;
 use crate::connections::{Net, NetworkPorts};
 use crate::dispatch::{self, Options};
 use crate::given::Given;
@@ -109,6 +110,8 @@ impl Engine {
         net.logger = Some(ports.logger.clone());
         let local = shared(Local::new(store, net, notify.clone()));
         local.known_as(&local);
+        let watch = StandingWatch(Arc::downgrade(&local));
+        local.net().driver.watch(shared(watch));
         Self {
             inner: shared(Inner {
                 registry,

@@ -15,7 +15,7 @@ use firecraft_store::records::{ConnectionRecord, CredentialRecord, Method, Recor
 use super::edit::{NotGiven, SetCredentialOutput, judged};
 use super::{Renew, meant, open, run_test, shown, usable};
 use crate::command::Context;
-use crate::commands::google::{announce_account, say_of_account};
+use crate::commands::google::announce_account;
 use crate::connections::google::{NEXT_SUPPLY_CLIENT, NO_SUCH_ACCOUNT, next_of};
 use crate::connections::view::{
     HAS_CREDENTIAL, LastTest, NOT_READY, Outcome, TestReport, WRONG_KIND, record_access,
@@ -184,8 +184,8 @@ pub(super) async fn give(
     // The entry of the test goes with it: the account and its connections say themselves what it
     // learned of them.
     match &attention {
-        Some(error) => say_of_account(context, account, sources, Err(error)),
-        None if had_token(&tested.test) => say_of_account(context, account, sources, Ok(())),
+        Some(error) => net.account_told(&sources, Err(error)),
+        None if had_token(&tested.test) => net.account_told(&sources, Ok(())),
         None => {}
     }
 

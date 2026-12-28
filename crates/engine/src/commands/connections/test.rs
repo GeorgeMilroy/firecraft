@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::account::had_token;
 use super::{Renew, meant, open, probes_need_attention, run_test, shown, usable};
 use crate::command::{Command, Context};
-use crate::commands::google::{account_standing, announce_if_changed, say_of_account};
+use crate::commands::google::account_standing;
 use crate::connections::view::{ConnectionView, LastTest, NOT_READY, TestReport, parse_id};
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -84,33 +84,27 @@ impl Command for Test {
             if !usable(held.holding) {
                 return Err(Error::new(Category::InvalidInput, NOT_READY));
             }
-            // The test renews a Google account's token, which may change the account's state
-            // (CON-130).
-            let account = match &held.record.credential {
-                Some(credential) if held.record.method == Method::GoogleSignIn => Some((
-                    credential.clone(),
-                    account_standing(&context, credential).await?,
-                )),
-                _ => None,
+            let in_need = match &held.record.credential {
+                Some(account) if sources.is_some() => {
+                    account_standing(&context, account).await?.is_some()
+                }
+                _ => false,
             };
             // Only the user's own test ends the pause after a failed renewal (CON-051).
-            let renew = match &account {
-                _ if !context.caller().is_interactive() => Renew::WhenNeeded,
-                Some((_, Some(_))) => Renew::First,
-                _ => Renew::Now,
+            let renew = match (context.caller().is_interactive(), in_need) {
+                (false, _) => Renew::WhenNeeded,
+                (true, true) => Renew::First,
+                (true, false) => Renew::Now,
             };
             let tested = run_test(net, &held.record, renew).await;
             // A token that Google gave for this test shows that the account is well, whatever was
             // found before of it or of another of its connections (CON-130).
-            if let (Some((credential, _)), Some(sources), Ok(test)) = (&account, sources, &tested)
+            if let (Some(sources), Ok(test)) = (&sources, &tested)
                 && had_token(test)
-                && net.renewed_since(&id, &sources)
+                && net.renewed_since(&id, sources)
                 && !probes_need_attention(net, &held.record)
             {
-                say_of_account(&context, credential, sources, Ok(()));
-            }
-            if let Some((credential, before)) = &account {
-                announce_if_changed(&context, credential, *before).await;
+                net.account_told(sources, Ok(()));
             }
             let test = tested?;
             let ended = net.clock.now_utc();

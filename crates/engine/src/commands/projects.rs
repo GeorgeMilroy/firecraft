@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use crate::command::{Command, Context};
 use crate::commands::connections::{meant, network, open, usable};
-use crate::commands::google::{account_standing, announce_if_changed, say_of_account};
+use crate::commands::google::account_standing;
 use crate::connections::google::{NO_SUCH_ACCOUNT, granted_of, sign_in_of};
 use crate::connections::join::{Joined, Quota};
 use crate::connections::limit::Gate;
@@ -329,13 +329,11 @@ impl Command for List {
                 _ => return Err(Error::new(Category::InvalidInput, SETTING_INVALID)),
             };
             let id = target.entry.clone();
-            // An account's renewal during the listing may change its state (CON-130).
-            let account = match &target.credential {
-                Some(credential) if target.google_sign_in => Some((
-                    credential.clone(),
-                    account_standing(&context, credential).await?,
-                )),
-                _ => None,
+            let in_need = match &target.credential {
+                Some(credential) if target.google_sign_in => {
+                    account_standing(&context, credential).await?.is_some()
+                }
+                _ => false,
             };
             let sources = match &target.credential {
                 Some(credential) if target.google_sign_in => {
@@ -349,7 +347,6 @@ impl Command for List {
             // of its connections before (CON-051), and with a token of now, which shows whether that
             // still stands. A script or an automation client waits as any other.
             let scopes = scopes_for(ScopeNeed::FirebaseProjects, target.access);
-            let in_need = matches!(&account, Some((_, Some(_))));
             if in_need && context.caller().is_interactive() {
                 // A failure here is the listing's to report, unless it still holds a token.
                 let _ = net.driver.renewal_requested(&id, scopes);
@@ -376,13 +373,10 @@ impl Command for List {
             )
             .await;
             // A token that Google gave for this listing shows that the account is well (CON-130).
-            if let (Some((credential, _)), Some(sources), Ok(_)) = (&account, sources, &listed)
-                && net.renewed_since(&id, &sources)
+            if let (Some(sources), Ok(_)) = (&sources, &listed)
+                && net.renewed_since(&id, sources)
             {
-                say_of_account(&context, credential, sources, Ok(()));
-            }
-            if let Some((credential, before)) = &account {
-                announce_if_changed(&context, credential, *before).await;
+                net.account_told(sources, Ok(()));
             }
             let listing = match listed {
                 Ok(listing) => listing,

@@ -32,11 +32,10 @@ use serde::{Deserialize, Serialize};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::open;
 use crate::connections::google::{
-    ANSWER_INVALID, ARRIVES_LATER, AccountSources, AccountView, Asks, CLIENT_IN_USE,
-    CLIENT_MISSING, ClientView, DECISION_LIFETIME, GooglePorts, MANUAL_REVOCATION_PAGE,
-    NO_SUCH_ACCOUNT, NO_SUCH_CLIENT, Pending, ServiceGrant, ServiceName, account_view, address_of,
-    attention_of, client_of, client_record_of, client_view, granted_of, secret_copy, services_of,
-    sign_in_of,
+    ANSWER_INVALID, ARRIVES_LATER, AccountView, Asks, CLIENT_IN_USE, CLIENT_MISSING, ClientView,
+    DECISION_LIFETIME, GooglePorts, MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, NO_SUCH_CLIENT,
+    Pending, ServiceGrant, ServiceName, account_view, address_of, attention_of, client_of,
+    client_record_of, client_view, granted_of, secret_copy, services_of, sign_in_of,
 };
 use crate::connections::view::{SETTING_INVALID, Shown, parse_id, setting_refused, whole_minutes};
 use crate::connections::{Net, NetworkPorts};
@@ -90,8 +89,8 @@ fn in_use(accounts: u64) -> Error {
     Error::new(Category::InvalidInput, CLIENT_IN_USE).with_fact(text!("accounts"), accounts)
 }
 
-/// The state of the account `credential` now, as a change notice compares it: the code that puts
-/// it or one of its connections into "needs attention", or `None`.
+/// The code that puts the account `credential` or one of its connections into "needs attention" now,
+/// or `None`.
 pub(crate) async fn account_standing(
     context: &Context,
     credential: &RecordId,
@@ -103,7 +102,8 @@ pub(crate) async fn account_standing(
     Ok(attention_of(context.local().net(), credential, &users).map(|error| error.code().as_str()))
 }
 
-/// Tells the interface that the account `credential` changed.
+/// Tells the interface that the account `credential` changed. That it came to need attention, or is
+/// well again, is told without this ([`standing`](crate::connections::standing)).
 pub(crate) fn announce_account(context: &Context, credential: &RecordId) {
     context.local().changed(|changes| {
         changes
@@ -111,42 +111,6 @@ pub(crate) fn announce_account(context: &Context, credential: &RecordId) {
             .accounts
             .insert(credential.as_str().to_owned());
     });
-}
-
-/// Tells the account `credential` and its connections, as they were when `sources` were taken, what
-/// was found out since of the account itself, and the interface which of them changed. Only what they
-/// say themselves is what Home and the connections show, with the step it needs (CON-130, CON-133).
-pub(crate) fn say_of_account(
-    context: &Context,
-    credential: &RecordId,
-    sources: AccountSources,
-    told: Result<(), &Error>,
-) {
-    let changed = context.local().net().account_told(sources, told);
-    if changed.is_empty() {
-        return;
-    }
-    announce_account(context, credential);
-    context.local().changed(|changes| {
-        let connections = changed.iter().filter(|id| *id != credential);
-        let connections = connections.map(|id| id.as_str().to_owned());
-        changes.connections.changed.extend(connections);
-    });
-}
-
-/// Tells the interface about the account `credential` if its state is no longer `before`, as a
-/// listing or a test that renewed its token may leave it (CON-130).
-pub(crate) async fn announce_if_changed(
-    context: &Context,
-    credential: &RecordId,
-    before: Option<&'static str>,
-) {
-    // A store that cannot be read now announces nothing: the listing of accounts says why.
-    if let Ok(now) = account_standing(context, credential).await
-        && now != before
-    {
-        announce_account(context, credential);
-    }
 }
 
 /// The view of the account `id`, read now with its connections.

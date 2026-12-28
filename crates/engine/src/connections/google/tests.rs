@@ -3143,6 +3143,59 @@ fn a_test_that_shows_too_little_ends_no_refusal() {
     }
 }
 
+/// What an ordinary request finds out of an account is announced as what a listing or a test does,
+/// also when nobody waits for the renewal any more, and nothing is when all stays as it was
+/// (CON-130, UX-363).
+#[test]
+fn what_an_ordinary_request_finds_of_an_account_is_announced() {
+    covers!("CON-130", "CON-053", "UX-363");
+    let rig = rig();
+    rig.set_client();
+    rig.google
+        .set(|google| google.granted = scopes_of(&SignInService::ALL));
+    let account = rig.keep_account();
+    let id = |added: &Value| added["connection"]["id"].as_str().unwrap().to_owned();
+    let first = id(&rig.add_project(&account, "demo-project"));
+    let second = id(&rig.add_project(&account, "demo-other"));
+    let ask = |connection: &str| {
+        let connection = json!({ "connection": connection });
+        let _ = rig.run("firestore.databases.list", &connection);
+        let changed = rig.engine.take_changes().connections;
+        (changed.changed, changed.accounts)
+    };
+    let none = std::collections::BTreeSet::new;
+    rig.clock.advance(Duration::from_secs(2 * 60 * 60));
+    let _ = rig.engine.take_changes();
+    assert_eq!(ask(&first), (none(), none()), "all is well");
+    rig.clock.advance(Duration::from_secs(2 * 60 * 60));
+
+    rig.google.set(|google| {
+        google.ends_grants = true;
+        google.holds_renewals = true;
+    });
+    let connection = json!({ "connection": first });
+    let running = rig.start("firestore.databases.list", &connection, None);
+    rig.spawner.run_until_stalled();
+    assert!(!running.is_ended(), "it waits for a token");
+    drop(running);
+    rig.google.gate.release();
+    rig.spawner.run_until_stalled();
+    let changed = rig.engine.take_changes().connections;
+    assert_eq!(changed.changed, [first.clone()].into());
+    assert_eq!(changed.accounts, [account.clone()].into());
+
+    assert_eq!(ask(&first), (none(), none()), "it still does");
+    let only_the_second = ([second.clone()].into(), none());
+    assert_eq!(ask(&second), only_the_second, "the account already did");
+
+    rig.google.set(|google| google.ends_grants = false);
+    rig.run("connections.test", &connection).unwrap();
+    let changed = rig.engine.take_changes().connections;
+    assert_eq!(changed.changed, [first.clone(), second].into());
+    assert_eq!(changed.accounts, [account].into());
+    assert_eq!(ask(&first), (none(), none()), "all is well again");
+}
+
 /// One of an account's connections was refused, and the user lists the projects of another while the
 /// token endpoint gives no answer: the tokens that one holds, which still work, are used on, for the
 /// listing and for every other request (CON-050, CON-130).

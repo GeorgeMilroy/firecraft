@@ -28,6 +28,7 @@ pub(crate) mod join;
 pub(crate) mod limit;
 pub mod removal;
 pub(crate) mod resources;
+pub(crate) mod standing;
 pub mod transfer;
 pub(crate) mod uses;
 pub mod view;
@@ -95,7 +96,7 @@ pub struct ConnectionChanges {
     /// `connections.list` again.
     pub emulators: bool,
     /// Signed-in Google accounts, by credential ID, that were kept, signed out, signed in again,
-    /// given their client again, or whose state changed with a listing or a test (they need
+    /// given their client again, or whose state changed, whatever found it out (they need
     /// attention, or are well again): read `connections.google_account.list` again (CON-130,
     /// CON-132, UX-363).
     pub accounts: BTreeSet<String>,
@@ -263,6 +264,8 @@ pub(crate) struct Net {
     pub(crate) meter: Arc<crate::meter::Meter>,
     /// What the Firestore database listings of this session told (CON-111, FS-003).
     pub(crate) firestore: crate::firestore::Session,
+    /// Which connections and accounts were last seen to need attention.
+    pub(crate) standings: standing::Standings,
 }
 
 /// Why a connection cannot be used by this build.
@@ -303,6 +306,7 @@ impl Net {
             logger: None,
             meter: Arc::default(),
             firestore: crate::firestore::Session::default(),
+            standings: standing::Standings::default(),
         }
     }
 

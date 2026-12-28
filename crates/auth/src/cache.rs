@@ -35,7 +35,7 @@
 //!   it shares, so a slot made again for the same connection never repeats an earlier ticket, and
 //!   the result of a renewal started before the removal is never taken.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -576,6 +576,15 @@ impl<C: Clone + Eq + Hash> TokenCache<C> {
     /// The slot of `connection` and `scopes`, if there is one, to be told what happened.
     pub fn get_mut(&mut self, connection: &C, scopes: ScopeSet) -> Option<&mut TokenSlot> {
         self.slots.get_mut(&(connection.clone(), scopes))
+    }
+
+    /// Why slots of `connection` need attention, by their scopes.
+    pub(crate) fn attention(&self, connection: &C) -> BTreeMap<ScopeSet, Error> {
+        self.slots
+            .iter()
+            .filter(|((owner, _), _)| owner == connection)
+            .filter_map(|((_, scopes), slot)| Some((*scopes, slot.attention.clone()?)))
+            .collect()
     }
 
     /// The number of this moment: every renewal that begins from now on has a later one.

@@ -566,6 +566,11 @@ impl Google {
         self.lock().attached.remove(id)
     }
 
+    /// The accounts that have an entry of their own.
+    pub(super) fn attached(&self) -> BTreeSet<RecordId> {
+        self.lock().attached.clone()
+    }
+
     fn take_attached(&self) -> BTreeSet<RecordId> {
         std::mem::take(&mut self.lock().attached)
     }
@@ -659,16 +664,11 @@ impl Net {
     /// What began when `sources` were taken found out that the account is refused, or that it is
     /// good: its own entry and those of its connections say so from now on, unless what began later
     /// has spoken (CON-130). One that has another source than in `sources` is left as it is: the
-    /// account signed in again or its client was supplied meanwhile. The entries that changed.
-    pub(crate) fn account_told(
-        &self,
-        sources: AccountSources,
-        told: Result<(), &Error>,
-    ) -> Vec<RecordId> {
-        let AccountSources { began, sources } = sources;
-        let mut changed = sources;
-        changed.retain(|(id, source)| self.driver.told(id, source, began, told));
-        changed.into_iter().map(|(id, _)| id).collect()
+    /// account signed in again or its client was supplied meanwhile.
+    pub(crate) fn account_told(&self, sources: &AccountSources, told: Result<(), &Error>) {
+        for (id, source) in &sources.sources {
+            self.driver.told(id, source, sources.began, told);
+        }
     }
 
     /// Gives the account `credential` a new entry, with an empty cache, if it has one: after a

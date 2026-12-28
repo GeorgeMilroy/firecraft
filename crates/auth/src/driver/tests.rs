@@ -26,7 +26,8 @@ use firecraft_ports::{
 use firecraft_testkit::covers;
 
 use super::{
-    MAX_RENEWAL_WAIT, NOT_PASTED, RENEW_LATER, TokenDriver, UNKNOWN_CONNECTION, send_following,
+    MAX_RENEWAL_WAIT, NOT_PASTED, RENEW_LATER, TokenDriver, UNKNOWN_CONNECTION, Watcher,
+    send_following,
 };
 use crate::attach::{QuotaProject, USER_PROJECT_HEADER, WRONG_CLASS};
 use crate::cache::{FAILED_RENEWAL_PAUSE, GCLOUD_INTERVAL, Renewal, RenewalFailure, Renewed};
@@ -1281,18 +1282,18 @@ fn what_began_last_decides_whether_a_credential_is_good() {
     let held = rig.driver.source(&"shop").unwrap();
     let attention = || rig.driver.needs_attention(&"shop", scopes());
     let (first, second) = (rig.driver.moment(), rig.driver.moment());
-    assert!(rig.driver.told(&"shop", &held, second, Err(&refused)));
-    assert!(!rig.driver.told(&"shop", &held, first, Ok(())));
+    rig.driver.told(&"shop", &held, second, Err(&refused));
+    rig.driver.told(&"shop", &held, first, Ok(()));
     assert_eq!(attention(), Some(refused.clone()));
     let (first, second) = (rig.driver.moment(), rig.driver.moment());
-    assert!(rig.driver.told(&"shop", &held, second, Ok(())));
-    assert!(!rig.driver.told(&"shop", &held, first, Err(&refused)));
+    rig.driver.told(&"shop", &held, second, Ok(()));
+    rig.driver.told(&"shop", &held, first, Err(&refused));
     assert_eq!(attention(), None);
 
     assert_eq!(drive(&rig.spawner, using(&rig, "shop")).unwrap(), "tok-1");
     assert!(rig.driver.renewed_since(&"shop", second));
     let third = rig.driver.moment();
-    assert!(rig.driver.told(&"shop", &held, third, Err(&refused)));
+    rig.driver.told(&"shop", &held, third, Err(&refused));
     assert!(!rig.driver.renewed_since(&"shop", second));
     // The token held is not used on: the next request asks, and its token ends the refusal.
     assert_eq!(drive(&rig.spawner, using(&rig, "shop")).unwrap(), "tok-2");
@@ -1321,5 +1322,76 @@ fn what_began_last_decides_whether_a_credential_is_good() {
     );
     rig.driver.add("shop", next);
     let fourth = rig.driver.moment();
-    assert!(!rig.driver.told(&"shop", &held, fourth, Err(&refused)));
+    rig.driver.told(&"shop", &held, fourth, Err(&refused));
+    assert_eq!(attention(), None);
+}
+
+/// How often the driver said that what needs attention changed.
+#[derive(Default)]
+struct Told(AtomicUsize);
+
+impl Watcher for Told {
+    fn attention_changed(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Every change of what needs attention is reported, whatever made it, and nothing else is
+/// (CON-053).
+#[test]
+fn each_change_of_what_needs_attention_is_reported_once() {
+    covers!("CON-053");
+    let refused = Error::new(Category::Auth, error_code!("auth.token.credential_refused"));
+    let rig = rig();
+    let watcher = Arc::new(Told::default());
+    rig.driver.watch(watcher.clone());
+    let reports = || watcher.0.swap(0, Ordering::SeqCst);
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::GoogleSignIn,
+        &rig.clock,
+    );
+    let script = Arc::clone(&source);
+    rig.driver.add("shop", source);
+    drive(&rig.spawner, using(&rig, "shop")).unwrap();
+    assert_eq!(reports(), 0, "it was well and is");
+    let failure = |error| Script::Fail(RenewalFailure::NeedsAttention(error));
+    script.then(failure(refused.clone()));
+    rig.driver.renewal_requested(&"shop", scopes()).unwrap();
+    drive(&rig.spawner, rig.driver.renewal_ended(&"shop", scopes()));
+    assert_eq!(reports(), 1, "a renewal nobody waited for was refused");
+    assert!(drive(&rig.spawner, using(&rig, "shop")).is_err());
+    script.then(failure(refused.clone()));
+    rig.driver.renewal_requested(&"shop", scopes()).unwrap();
+    assert!(drive(&rig.spawner, using(&rig, "shop")).is_err());
+    assert_eq!(reports(), 0, "refused again, for the same reason");
+    rig.driver.renewal_requested(&"shop", scopes()).unwrap();
+    drive(&rig.spawner, using(&rig, "shop")).unwrap();
+    assert_eq!(reports(), 1, "well again");
+
+    let held = rig.driver.source(&"shop").unwrap();
+    for (told, wanted) in [
+        (Err(&refused), 1),
+        (Err(&refused), 0),
+        (Ok(()), 1),
+        (Ok(()), 0),
+    ] {
+        rig.driver.told(&"shop", &held, rig.driver.moment(), told);
+        assert_eq!(reports(), wanted, "{told:?}");
+    }
+    rig.driver
+        .told(&"shop", &held, rig.driver.moment(), Err(&refused));
+    rig.driver.remove(&"shop");
+    assert_eq!(reports(), 2, "it was refused, and went");
+
+    rig.driver.add("pasted", Arc::new(PastedSource));
+    let paste = || SecretBytes::new(b"a-token-made-for-this-test".to_vec());
+    rig.driver.supply_pasted(&"pasted", paste()).unwrap();
+    assert_eq!(reports(), 0);
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    http.respond(ScriptedResponse::new(401));
+    assert!(send(&rig, &http, "pasted").is_err());
+    assert_eq!(reports(), 1, "a service refused the pasted token");
+    rig.driver.supply_pasted(&"pasted", paste()).unwrap();
+    assert_eq!(reports(), 1);
 }

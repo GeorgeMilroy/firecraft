@@ -36,11 +36,11 @@
 //! request whose connection was removed or given another source meanwhile does not go on with
 //! what replaced it (CON-054, CON-101).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -167,11 +167,20 @@ struct State<C> {
     waits: HashMap<Ticket, Arc<Done>>,
 }
 
+/// Told when a connection of a [`TokenDriver`] comes to need attention, needs it for another reason,
+/// or needs it no longer (CON-053), whatever found it out. The driver holds none of its locks while
+/// calling it. It must return quickly and must not block.
+pub trait Watcher: MaybeSend + MaybeSync {
+    /// What [`TokenDriver::needs_attention`] says of some connection changed.
+    fn attention_changed(&self);
+}
+
 struct Inner<C> {
     clock: Arc<dyn Clock>,
     spawner: Arc<dyn Spawner>,
     policy: EgressPolicy,
     state: Mutex<State<C>>,
+    watcher: OnceLock<Arc<dyn Watcher>>,
 }
 
 /// Gives each request of a connection its token, renewing it through the connection's
@@ -195,6 +204,13 @@ impl<C> std::fmt::Debug for TokenDriver<C> {
 }
 
 impl<C: Clone + Eq + Hash> State<C> {
+    /// Everything for which `connection` needs attention.
+    fn attention(&self, connection: &C) -> (BTreeMap<ScopeSet, Error>, Option<Error>) {
+        let heard = self.heard.get(connection);
+        let told = heard.and_then(|heard| heard.refused.clone());
+        (self.cache.attention(connection), told)
+    }
+
     /// Whether what last spoke of `connection`'s credential found it good and is later than
     /// `began`: it began after that ticket was given, whichever of the two ended first.
     fn good_since(&self, connection: &C, began: Ticket) -> bool {
@@ -247,6 +263,22 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> Inner<C> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Does `change` under the lock, and reports it once the lock is released if `connection` needs
+    /// attention otherwise than before. Whatever can change that goes through here.
+    fn watched<T>(&self, connection: &C, change: impl FnOnce(&mut State<C>) -> T) -> T {
+        let (done, changed) = {
+            let mut state = self.lock();
+            let before = state.attention(connection);
+            let done = change(&mut state);
+            let changed = state.attention(connection) != before;
+            (done, changed)
+        };
+        if changed && let Some(watcher) = self.watcher.get() {
+            watcher.attention_changed();
+        }
+        done
+    }
+
     /// Whether `connection` still has this very `source`, and its slot for `scopes` still waits
     /// for the renewal of `ticket`: a removal or a new source ends both (CON-054, CON-101).
     fn still_current(
@@ -297,8 +329,7 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> Inner<C> {
             Err(failure) => Err(failure),
         };
         let now = self.clock.monotonic();
-        let outcome = {
-            let mut state = self.lock();
+        let outcome = self.watched(&connection, |state| {
             // What began later found the credential good: this refusal is not of what it is now. The
             // requests that waited get it, and the next one asks again (CON-130).
             let result = match result {
@@ -318,7 +349,7 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> Inner<C> {
                 state.hear(&connection, ticket, None);
             }
             outcome_of(decision)
-        };
+        });
         done.finish(outcome);
     }
 }
@@ -339,27 +370,35 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
                     heard: HashMap::new(),
                     waits: HashMap::new(),
                 }),
+                watcher: OnceLock::new(),
             }),
         }
+    }
+
+    /// Has `watcher` told of each change of what needs attention. The first one given stays.
+    pub fn watch(&self, watcher: Arc<dyn Watcher>) {
+        let _ = self.inner.watcher.set(watcher);
     }
 
     /// Gives `connection` its token source. A connection that had one gets the new one with an
     /// empty cache: its earlier tokens are discarded, and a renewal still running for the old
     /// source is never taken (CON-101).
     pub fn add(&self, connection: C, source: Arc<dyn TokenSource>) {
-        let mut state = self.inner.lock();
-        state.cache.remove_connection(&connection);
-        state.heard.remove(&connection);
-        state.sources.insert(connection, source);
+        self.inner.watched(&connection, |state| {
+            state.cache.remove_connection(&connection);
+            state.heard.remove(&connection);
+            state.sources.insert(connection.clone(), source);
+        });
     }
 
     /// Discards `connection`'s tokens at once and forgets its source (CON-054). A renewal still
     /// running ends unused, and the requests that wait for it fail.
     pub fn remove(&self, connection: &C) {
-        let mut state = self.inner.lock();
-        state.cache.remove_connection(connection);
-        state.heard.remove(connection);
-        state.sources.remove(connection);
+        self.inner.watched(connection, |state| {
+            state.cache.remove_connection(connection);
+            state.heard.remove(connection);
+            state.sources.remove(connection);
+        });
     }
 
     /// The error that put `connection`'s tokens for `scopes` into "needs attention" (CON-053),
@@ -405,30 +444,26 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     /// still stands.
     ///
     /// Nothing changes when `connection` has no longer the `source` it had at `began`: what was told
-    /// is not of the credential it has now (CON-101). Whether anything changed.
+    /// is not of the credential it has now (CON-101).
     pub fn told(
         &self,
         connection: &C,
         source: &Arc<dyn TokenSource>,
         began: Ticket,
         told: Result<(), &Error>,
-    ) -> bool {
-        let mut state = self.inner.lock();
-        let same = |held: &Arc<dyn TokenSource>| Arc::ptr_eq(held, source);
-        if !state.sources.get(connection).is_some_and(same) {
-            return false;
-        }
-        let refused = |state: &State<C>| {
-            let heard = state.heard.get(connection);
-            heard.and_then(|heard| heard.refused.clone())
-        };
-        let before = refused(&state);
-        let kept = state.hear(connection, began, told.err().cloned());
-        let ended = told.is_ok() && state.cache.found_good(connection, began);
-        if kept && told.is_err() {
-            state.cache.drop_tokens(connection);
-        }
-        ended || refused(&state) != before
+    ) {
+        self.inner.watched(connection, |state| {
+            let same = |held: &Arc<dyn TokenSource>| Arc::ptr_eq(held, source);
+            if !state.sources.get(connection).is_some_and(same) {
+                return;
+            }
+            let kept = state.hear(connection, began, told.err().cloned());
+            if told.is_ok() {
+                state.cache.found_good(connection, began);
+            } else if kept {
+                state.cache.drop_tokens(connection);
+            }
+        });
     }
 
     /// Takes the text the user pasted as `connection`'s token (CON-026, CON-028). It is held in
@@ -440,21 +475,22 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     /// for a connection whose source is not a pasted token.
     pub fn supply_pasted(&self, connection: &C, pasted: SecretBytes) -> Result<(), Error> {
         let token = read_pasted_token(pasted).map_err(|refusal| refusal.to_error())?;
-        let mut state = self.inner.lock();
-        let source = state
-            .sources
-            .get(connection)
-            .cloned()
-            .ok_or_else(unknown_connection)?;
-        if source.renewal() != Renewal::Never {
-            return Err(Error::new(Category::InvalidInput, NOT_PASTED));
-        }
-        state
-            .cache
-            .slot(connection, ScopeSet::NONE, Renewal::Never)
-            .supply(token)
-            .map(|_| ())
-            .ok_or_else(|| Error::new(Category::InvalidInput, NOT_PASTED))
+        self.inner.watched(connection, |state| {
+            let source = state
+                .sources
+                .get(connection)
+                .cloned()
+                .ok_or_else(unknown_connection)?;
+            if source.renewal() != Renewal::Never {
+                return Err(Error::new(Category::InvalidInput, NOT_PASTED));
+            }
+            state
+                .cache
+                .slot(connection, ScopeSet::NONE, Renewal::Never)
+                .supply(token)
+                .map(|_| ())
+                .ok_or_else(|| Error::new(Category::InvalidInput, NOT_PASTED))
+        })
     }
 
     /// The user asked for a renewal, with a retry action or the connection test (CON-051): the
@@ -650,8 +686,7 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
         let Some((generation, _)) = rejected else {
             return Err(Error::new(Category::Internal, NO_PROGRESS));
         };
-        let decision = {
-            let mut state = self.inner.lock();
+        let decision = self.inner.watched(connection, |state| {
             let source = state
                 .sources
                 .get(connection)
@@ -659,11 +694,13 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
                 .ok_or_else(unknown_connection)?;
             let key = slot_scopes(&*source, scopes);
             let now = self.inner.clock.monotonic();
-            state
-                .cache
-                .slot(connection, key, source.renewal())
-                .rejected(now, generation, true)
-        };
+            Ok::<_, Error>(
+                state
+                    .cache
+                    .slot(connection, key, source.renewal())
+                    .rejected(now, generation, true),
+            )
+        })?;
         Err(match decision {
             Decision::Fail(error) => error,
             _ => Error::new(Category::Auth, error_code!("auth.token.rejected_twice")),
@@ -682,8 +719,8 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
         let mut use_token = Some(use_token);
         let mut rejected = rejected;
         for _ in 0..MAX_ROUNDS {
-            let next = {
-                let mut state = self.inner.lock();
+            let rejection = rejected.take();
+            let mut ask = |state: &mut State<C>| {
                 let source = state
                     .sources
                     .get(connection)
@@ -692,19 +729,25 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
                 let key = slot_scopes(&*source, scopes);
                 let now = self.inner.clock.monotonic();
                 let slot = state.cache.slot(connection, key, source.renewal());
-                let decision = match rejected.take() {
+                let decision = match rejection {
                     Some((generation, retried)) => slot.rejected(now, generation, retried),
                     None => slot.need_token(now),
                 };
-                self.act(
-                    &mut state,
+                Ok::<_, Error>(self.act(
+                    state,
                     connection,
                     key,
                     now,
                     decision,
                     source,
                     &mut use_token,
-                )
+                ))
+            };
+            // Only a rejection can change what needs attention; to ask for a token cannot.
+            let next = if rejection.is_some() {
+                self.inner.watched(connection, ask)?
+            } else {
+                ask(&mut self.inner.lock())?
             };
             match next {
                 Next::Done(result) => return result,

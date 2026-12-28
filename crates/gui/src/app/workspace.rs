@@ -196,6 +196,21 @@ impl AppView {
             self.workspace.kept.insert(pane, kept);
         }
         let now = self.front.workspace.focused_pane();
+        // A pane alone is not named apart from the workspace, and what has no name keeps no focus
+        // (UX-120): each has it in place of the other when the window becomes too narrow for two, or
+        // wide enough again.
+        let of_pane = self.workspace.kept.get(&now).map(|kept| &kept.focus);
+        let of_all = &self.handles.workspace;
+        if let Some(of_pane) = of_pane {
+            let (from, to) = if self.is_split() {
+                (of_all, of_pane)
+            } else {
+                (of_pane, of_all)
+            };
+            if from.is_focused(window) {
+                window.focus(&to.clone(), cx);
+            }
+        }
         let before = self.workspace.front.replace(now);
         if before == Some(now) || !self.is_split() {
             return;

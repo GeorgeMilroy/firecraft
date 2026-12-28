@@ -929,6 +929,8 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- A tab that was just split keeps the keyboard focus on something with a name when the window becomes
+  too narrow for two panes. Find says that nothing is searched yet before anything is typed.
 - A Google account that needs you to sign in again, or to supply its client, says so at once
   wherever it is shown, also when an ordinary request finds it out, and is shown as well again as
   soon as a test or a listing of its projects succeeds. Listing the projects or testing while

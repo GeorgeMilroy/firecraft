@@ -927,6 +927,12 @@ impl AppView {
             ));
         }
         let position = search.position();
+        // It stands there before anything is searched too, so that the first result is announced.
+        let spoken = if position.is_empty() {
+            tr!("Nothing is searched yet")
+        } else {
+            position.clone()
+        };
         let status = States {
             live: Some(Live::Polite),
             ..States::default()
@@ -961,8 +967,11 @@ impl AppView {
                 .child(
                     div()
                         .id("find-position")
-                        .semantics(Role::Status, position.clone(), status)
-                        .child(say(&position, Type::Small, c.text, theme)),
+                        .semantics(Role::Status, spoken, status)
+                        .children(
+                            (!position.is_empty())
+                                .then(|| say(&position, Type::Small, c.text, theme)),
+                        ),
                 )
                 .child(step(
                     "previous-match",

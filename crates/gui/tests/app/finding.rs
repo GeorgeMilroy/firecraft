@@ -51,6 +51,11 @@ fn the_cells_of_the_table_are_stepped_through_without_a_read() {
     let ada = stage.node("GridCell", "ada");
     stage.click(&ada);
     let before = rig.network.sent().len();
+    // The status has a name before there is anything to say.
+    rig.press(&mut stage, "secondary-f");
+    assert_eq!(position(&mut stage), "Nothing is searched yet");
+    assert_eq!(stage.tree().problems(), Vec::<String>::new());
+    rig.press(&mut stage, "escape");
     find(&rig, &mut stage, " exam");
     assert_eq!(position(&mut stage), "1 of 6");
     assert_says(&mut stage, "Searches loaded content only");

@@ -855,6 +855,33 @@ fn a_narrow_window_shows_one_pane_and_the_split_comes_back() {
 }
 
 #[test]
+fn a_tab_that_was_just_split_keeps_the_focus_in_a_narrow_window() {
+    covers!(UI: "UX-022", "UX-040", "UX-121");
+    let rig = stocked();
+    let mut stage = halves(&rig);
+    let has_focus = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let node = tree.focused().expect("something has the focus");
+        (node.role.clone(), node.name.clone())
+    };
+    let pane = (String::from("Group"), String::from("Pane 2 of 2"));
+    assert_eq!(has_focus(&mut stage), pane);
+    for width in [560.0, 360.0] {
+        stage.resize(width, 800.0);
+        rig.settle(&mut stage);
+        assert_eq!(has_focus(&mut stage).1, "Workspace", "{width}");
+    }
+    stage.resize(1_920.0, 1_000.0);
+    rig.settle(&mut stage);
+    assert_eq!(has_focus(&mut stage), pane);
+    // Tab goes on from there.
+    stage.resize(360.0, 800.0);
+    rig.settle(&mut stage);
+    stage.press("tab");
+    assert_eq!(has_focus(&mut stage), ("Tab".into(), "users".into()));
+}
+
+#[test]
 fn a_tab_keeps_the_focus_in_the_strip_of_all_panes_and_when_the_strips_change() {
     covers!(UI: "UX-022", "UX-040", "UX-121");
     let rig = stocked();

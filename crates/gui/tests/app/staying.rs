@@ -339,3 +339,28 @@ fn a_scrolled_table_stays_where_it_is() {
     rig.press(&mut stage, "secondary-0");
     assert_eq!(ids(&mut stage), there, "another window");
 }
+
+/// The page that the first click loads comes before the second.
+#[test]
+fn a_double_click_on_load_more_loads_one_page() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    rig.network.forget_sent();
+    let at = stage.node("Button", "Load more");
+    for ms in [0, 400] {
+        stage.advance(Duration::from_millis(ms));
+        stage.click(&at);
+        rig.settle(&mut stage);
+        assert_eq!(queries(&rig), 1, "after {ms}");
+    }
+    assert!(
+        has(&mut stage, "Button", "Load more"),
+        "there is a third page"
+    );
+    stage.advance(Duration::from_millis(200));
+    stage.click(&at);
+    rig.settle(&mut stage);
+    assert_eq!(queries(&rig), 2);
+}

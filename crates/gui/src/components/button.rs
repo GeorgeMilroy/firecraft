@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, Hsla, IntoElement, Role, SharedString, Window, div,
-    px, svg,
+    App, ClickEvent, ElementId, FocusHandle, Global, GlobalElementId, Hsla, IntoElement, Role,
+    SharedString, Window, div, px, svg,
 };
 
 use super::dialog;
@@ -40,6 +40,28 @@ pub enum Height {
     Large,
 }
 
+/// Whose turn it is where one button begins something and one with the same ID stops it, or waits
+/// for its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Turn {
+    #[default]
+    Begins,
+    Waits,
+    Stops,
+}
+
+/// The button that took the last press, until the user does something else. One that goes while what
+/// it began is running, and comes back by itself, is known by it.
+#[derive(Default)]
+struct LastPressed(Option<GlobalElementId>);
+
+impl Global for LastPressed {}
+
+/// The user presses a key or a button of the pointer: what comes from now on is an answer to that.
+pub(crate) fn begins_anew(cx: &mut App) {
+    cx.default_global::<LastPressed>().0 = None;
+}
+
 type Clicked = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A button. Enter, Space and a click press it.
@@ -67,7 +89,7 @@ pub struct Button {
     focus: Option<FocusHandle>,
     clicked: Option<Clicked>,
     destroys: bool,
-    stops: Option<bool>,
+    turn: Turn,
 }
 
 impl Button {
@@ -96,7 +118,7 @@ impl Button {
             focus: None,
             clicked: None,
             destroys: false,
-            stops: None,
+            turn: Turn::default(),
         }
     }
 
@@ -149,18 +171,17 @@ impl Button {
     #[must_use]
     pub fn stops(self) -> Self {
         Self {
-            stops: Some(true),
+            turn: Turn::Stops,
             ..self
         }
     }
 
-    /// It begins what a button with the same ID stops, which gives the place back. It takes no
-    /// press in the first moment after that either: the second of two on the other would begin it
-    /// anew, which may cost reads. One that was there first takes a press at once.
+    /// Whether what it begins is running, for one that says why it cannot be used meanwhile. One
+    /// that is [busy](Use::Busy) needs no word of it.
     #[must_use]
-    pub fn begins(self) -> Self {
+    pub fn running(self, running: bool) -> Self {
         Self {
-            stops: Some(false),
+            turn: if running { Turn::Waits } else { self.turn },
             ..self
         }
     }
@@ -419,16 +440,24 @@ impl RenderOnce for Button {
                 .text_color(paint.ink)
         });
         let label = inert(self.shown.as_ref().unwrap_or(&self.name));
-        // When it came, unless it was there from the first. It is forgotten once neither is drawn.
-        let came = self.stops.and_then(|stops| {
-            let id = ElementId::from((self.id.clone(), "came"));
-            let turn = window.use_keyed_state(id, cx, |_, cx| (stops, stops.then(|| from_now(cx))));
-            if turn.read(cx).0 != stops {
-                let came = from_now(cx);
-                turn.update(cx, |turn, _| *turn = (stops, Some(came)));
-            }
-            turn.read(cx).1.clone()
+        // When its turn came. One that begins something and was there first takes a press at once;
+        // when it comes back, the press was the second of two on what was there before, and would
+        // read or write once more. It is forgotten once no button with this ID is drawn, so that one
+        // that went while it ran is known as the one that was pressed last.
+        let turn = if busy { Turn::Waits } else { self.turn };
+        let id = ElementId::from((self.id.clone(), "turn"));
+        let place = window.with_global_id(id.clone(), |place, _| place.clone());
+        let turns = window.use_keyed_state(id, cx, |_, cx| {
+            let last = cx.try_global::<LastPressed>();
+            let is_late =
+                turn != Turn::Begins || last.is_some_and(|last| last.0.as_ref() == Some(&place));
+            (turn, is_late.then(|| from_now(cx)))
         });
+        if turns.read(cx).0 != turn {
+            let came = from_now(cx);
+            turns.update(cx, |turns, _| *turns = (turn, Some(came)));
+        }
+        let came = turns.read(cx).1.clone();
         let mut control = div()
             .id(self.id)
             .semantics(Role::Button, spoken(&self.name), self.usable.states())
@@ -513,6 +542,7 @@ impl RenderOnce for Button {
                         let settles = Theme::of(cx).dialog_settles;
                         let is_new = came.as_ref().is_some_and(|came| came(cx) < settles);
                         if !is_new {
+                            cx.set_global(LastPressed(Some(place.clone())));
                             clicked(event, window, cx);
                         }
                     })

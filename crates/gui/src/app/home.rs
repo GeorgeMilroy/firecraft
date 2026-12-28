@@ -1413,7 +1413,6 @@ impl AppView {
         };
         let part = part.child(
             Button::new("find-emulators", label)
-                .begins()
                 .icon(Icon::RefreshCw)
                 .height(Height::Compact)
                 .on_click(self.on(Action::FindEmulators, cx)),

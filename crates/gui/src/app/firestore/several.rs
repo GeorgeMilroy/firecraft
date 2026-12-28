@@ -1599,6 +1599,7 @@ impl AppView {
             )
             .shown(tr!("Load more"))
             .height(Height::Compact)
+            .running(line.reads_on())
             .on_click(self.on(read(Reading::MoreOf(tab, at)), cx));
             guarded(button, reads.as_deref())
         });

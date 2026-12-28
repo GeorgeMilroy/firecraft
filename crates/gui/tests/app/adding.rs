@@ -157,7 +157,7 @@ fn the_choice_says_what_each_method_needs_and_what_a_browser_cannot_do() {
 
 #[test]
 fn a_key_that_is_chosen_is_checked_added_tested_and_opened() {
-    covers!(UI: "CON-010", "CON-002", "CON-003", "SEC-006", "UX-361");
+    covers!(UI: "CON-010", "CON-002", "CON-003", "SEC-006", "UX-121", "UX-361");
     let rig = Rig::open();
     let mut stage = open(&rig, tall(), "Use a service account key");
     assert_says(&mut stage, "long-lived and powerful");
@@ -184,6 +184,10 @@ fn a_key_that_is_chosen_is_checked_added_tested_and_opened() {
     let saved = rig.connections();
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].environment, Tag::Production);
+    // The second Enter on Add does not close the dialog before it is read.
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, "Connection saved: demo-project.");
+    stage.advance(std::time::Duration::from_millis(600));
     rig.press(&mut stage, "enter");
     assert_opened(&mut stage, "demo-project");
 }
@@ -685,6 +689,7 @@ fn an_account_that_could_not_be_kept_after_the_dialog_closed_is_told() {
     let rig = Rig::open();
     let mut stage = to_decision(&rig, tall());
     rig.saved.kv.cut_after(0);
+    stage.advance(std::time::Duration::from_millis(600));
     stage.click_on("Button", "Keep this account");
     stage.press("escape");
     rig.settle(&mut stage);

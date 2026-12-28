@@ -796,15 +796,21 @@ impl Rig {
     }
 
     /// Lets the time pass in which a button takes no press that stops something, or that begins it
-    /// again, when `name` is one.
+    /// again after it was busy, when `name` is one.
     pub fn comes(stage: &mut Stage<AppView>, name: &str) {
         let swaps = [
             "Stop",
             "Cancel the ",
             "Run",
             "Test again",
+            "Test connection",
             "Find emulators",
             "Load more",
+            "Load from a file",
+            "Undo the change",
+            "Import",
+            "Unlock",
+            "Refresh the project list",
         ];
         if swaps.iter().any(|begins| name.starts_with(begins)) {
             stage.advance(std::time::Duration::from_millis(600));

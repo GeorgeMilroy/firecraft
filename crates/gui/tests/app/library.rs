@@ -895,6 +895,7 @@ fn saved_queries_of_a_file_are_brought_in_with_the_keyboard_after_a_choice() {
     assert!(last(&mut stage, "Button", "Import").disabled);
     rig.click(&mut stage, "RadioButton", "Add as a copy");
     rig.click(&mut stage, "RadioButton", "Shop, second · Staging");
+    Rig::comes(&mut stage, "Import");
     let import = last(&mut stage, "Button", "Import");
     assert!(!import.disabled);
     stage.click(&import);
@@ -952,6 +953,7 @@ fn a_file_asks_about_every_connection_and_says_what_is_added() {
     stage.click(&choice);
     rig.settle(&mut stage);
     assert!(says(&mut stage, "11 databases or connections"));
+    Rig::comes(&mut stage, "Import");
     let import = last(&mut stage, "Button", "Import");
     stage.click(&import);
     rig.settle(&mut stage);

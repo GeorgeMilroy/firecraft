@@ -184,6 +184,7 @@ fn load(rig: &Rig, stage: &mut Stage<AppView>, page: usize) -> Spent {
     let mut spent = Spent::default();
     let button = timed(&mut spent.rig, || {
         serve(rig, page);
+        Rig::comes(stage, "Load more");
         stage.node("Button", "Load more")
     });
     frame(&mut spent, || stage.click(&button));

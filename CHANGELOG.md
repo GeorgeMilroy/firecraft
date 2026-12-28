@@ -1092,6 +1092,9 @@ All notable changes to FireCraft are recorded here. The format follows
   A button that stops something takes no press in its first 600 milliseconds: the same goes for a
   connection test, the search for emulators and loading more. **Run** waits as long after **Stop** gave
   way to it, so that a double press on either does not read again, and so does **Test again**.
+- A double click on **Load more** loads one page, also when the page comes between the two clicks. No
+  button takes a press in the first 600 milliseconds after it was busy, such as one that saves. The
+  same goes for one that was gone while it ran, such as **Test again** where nothing answered.
 - A table brings its current cell into view when Tab comes to it. Where the details had
   opened over that cell, or the table was scrolled, the focus was on a cell that was not seen.
 - Escape in Find gives the focus to the documents when the field it was opened from is not shown any

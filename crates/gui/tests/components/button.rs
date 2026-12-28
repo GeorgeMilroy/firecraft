@@ -208,7 +208,7 @@ fn a_button_that_comes_in_the_place_of_another_takes_no_press_at_first() {
             let button = if state.get() {
                 Button::new("run", "Stop").stops()
             } else {
-                Button::new("run", "Run").begins()
+                Button::new("run", "Run")
             };
             button
                 .on_click(move |_, window, _| {
@@ -237,5 +237,41 @@ fn a_button_that_comes_in_the_place_of_another_takes_no_press_at_first() {
             assert!(log.take().is_empty(), "after {does}");
             stage.advance(Duration::from_millis(1));
         }
+    }
+}
+
+/// The same for one that waits in its own place, busy or with the reason: the second press of two
+/// would begin it once more.
+#[test]
+fn a_button_that_waited_takes_no_press_at_first() {
+    covers!(UI: "UX-121");
+    for says_why in [true, false] {
+        let log = Log::default();
+        let waits = Rc::new(Cell::new(false));
+        let (state, told) = (waits.clone(), log.clone());
+        let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+            let told = told.clone();
+            let button = Button::new("more", "Load more").on_click(move |_, _, _| told.add("more"));
+            let button = match (state.get(), says_why) {
+                (true, true) => button.running(true).disabled("A page is being read."),
+                (true, false) => button.usable(Use::Busy),
+                (false, _) => button,
+            };
+            button.into_any_element()
+        });
+        let at = stage.node("Button", "Load more");
+        stage.click(&at);
+        assert_eq!(log.take(), ["more"], "at once");
+        for now in [true, false] {
+            waits.set(now);
+            stage.change(|_, window, _| window.refresh());
+            stage.click(&at);
+        }
+        stage.advance(Duration::from_millis(599));
+        stage.click(&at);
+        assert!(log.take().is_empty(), "says why: {says_why}");
+        stage.advance(Duration::from_millis(1));
+        stage.click(&at);
+        assert_eq!(log.take(), ["more"]);
     }
 }

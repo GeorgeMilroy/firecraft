@@ -5,14 +5,14 @@ use std::cell::Cell;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, Global, IntoElement, KeyBinding, KeyContext,
-    KeyDownEvent, KeyUpEvent, Modifiers, Window, actions, div,
+    AnyElement, App, DispatchPhase, ElementId, FocusHandle, Global, IntoElement, KeyBinding,
+    KeyContext, KeyDownEvent, KeyUpEvent, Modifiers, MouseDownEvent, Window, actions, canvas, div,
 };
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::keys::{Key, Shortcut};
 
-use crate::components::{kept_focus, tooltip};
+use crate::components::{button, kept_focus, tooltip};
 
 actions!(firecraft, [FocusNext, FocusPrevious]);
 
@@ -272,7 +272,24 @@ impl RenderOnce for Root {
                     cx.stop_propagation();
                 }
             })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    |_, (), window, _| {
+                        window.on_mouse_event(|_: &MouseDownEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                button::begins_anew(cx);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
             .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                if !event.is_held {
+                    button::begins_anew(cx);
+                }
                 let key = event.keystroke.key.as_str();
                 if !held.update(cx, |held, _| held.press(key, event.is_held)) {
                     cx.stop_propagation();

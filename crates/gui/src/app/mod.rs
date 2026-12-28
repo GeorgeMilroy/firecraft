@@ -362,6 +362,20 @@ impl AppView {
         self.settle(window, cx);
     }
 
+    /// Chooses the line at `row` of the panel at `level`, whatever lies over it. For tests alone.
+    #[cfg(feature = "probe")]
+    pub fn choose_in_panel(
+        &mut self,
+        level: usize,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.tab_in_front() {
+            self.choose_line(tab, (level, row), false, window, cx);
+        }
+    }
+
     /// Tells the view what the system asks for now.
     pub fn set_system(&mut self, system: System, cx: &mut Context<Self>) {
         self.system = system;

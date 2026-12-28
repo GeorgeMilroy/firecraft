@@ -8,7 +8,7 @@ mod what_a_panel_shows {
 
     use super::super::super::Reading;
     use super::super::super::collection::{
-        Collection, DataView, Item, PanelTree, PanelView, TreeDeed,
+        Collection, DataView, Item, PanelTree, PanelView, Sighting, TreeDeed,
     };
     use super::super::super::many::Among;
     use super::super::super::spot::Spot;
@@ -182,6 +182,26 @@ mod what_a_panel_shows {
         let first = orders.with(Step::Row(0));
         let spot = of(&mut rig, tab).spot_of_node(Some(&ada), &first);
         assert!(spot.is_some_and(|spot| spot.path() == Some("users/ada/orders/o00")));
+    }
+
+    #[test]
+    fn a_row_is_in_the_table_of_its_own_collection_alone() {
+        covers!("FS-053");
+        let (mut rig, tab) = users();
+        for id in ["ada", "bo"] {
+            goes(&mut rig, tab, &[document(id), group("orders")]);
+        }
+        let place = |rig: &mut Rig, of_table: &str, path: &str| {
+            let (table, spot) = (at(rig, of_table), at(rig, path));
+            of(rig, tab).place_in(&table, &spot, &mut Sighting::default())
+        };
+        let (ada, bo) = ("users/ada/orders", "users/bo/orders");
+        assert_eq!(place(&mut rig, ada, "users/ada/orders/o01"), Some(1));
+        assert_eq!(place(&mut rig, bo, "users/bo/orders/o00"), Some(0));
+        assert_eq!(place(&mut rig, ada, "users/bo/orders/o00"), None);
+        assert_eq!(place(&mut rig, bo, "users/ada/orders/o00"), None);
+        assert_eq!(place(&mut rig, "users", "users/bo"), Some(1));
+        assert_eq!(place(&mut rig, "users", "users/bo/orders/o00"), None);
     }
 
     #[test]

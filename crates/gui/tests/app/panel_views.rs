@@ -487,3 +487,24 @@ fn several_fields_are_not_removed_as_if_one_were_selected() {
     }
     assert_eq!(rig.network.commits(), 0);
 }
+
+/// The menu of a line of a text goes on with the text that it was opened over, and no other.
+#[test]
+fn copy_all_of_a_text_takes_no_text_that_came_in_its_place() {
+    covers!(UI: "UX-111");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada"], PanelView::Json);
+    stage.set_clipboard("before");
+    let line = cells_in(&mut stage, "JSON of ada").remove(1);
+    menu_of_line(&rig, &mut stage, &line);
+    // The second of the users is berto.
+    stage.change(|view, window, cx| {
+        view.choose_in_panel(0, 1, window, cx);
+        view.view_panel(1, PanelView::Json, window, cx);
+    });
+    rig.settle(&mut stage);
+    assert!(!cells_in(&mut stage, "JSON of berto").is_empty());
+    rig.click(&mut stage, "MenuItem", "Copy all");
+    assert_says(&mut stage, "It is not shown any more, so nothing was done.");
+    assert_eq!(stage.clipboard().unwrap(), "before");
+}

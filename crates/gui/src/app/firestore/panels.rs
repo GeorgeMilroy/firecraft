@@ -833,7 +833,7 @@ impl AppView {
 
     /// Chooses the line at `row`, which is what asks for the panel after it, and with `goes_on`
     /// goes there. Where one panel is shown at a time that is the only way to see it.
-    fn choose_line(
+    pub(in crate::app) fn choose_line(
         &mut self,
         tab: TabId,
         (level, row): (usize, usize),

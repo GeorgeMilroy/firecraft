@@ -337,3 +337,47 @@ fn a_cell_in_a_panel_is_sound_and_pictured() {
     assert!(has(&mut stage, "Group", "total of o-03"));
     is_sound("a cell in one panel", window(360.0, 700.0), &mut stage);
 }
+
+#[test]
+fn the_way_back_to_a_cell_scrolls_sideways_to_its_panel() {
+    covers!(UI: "UX-105");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada", "orders"], PanelView::Table);
+    let edge = stage.node("Splitter", "Width of the panel users");
+    stage.click(&edge);
+    rig.press(&mut stage, "end");
+    open(&rig, &mut stage, "3");
+    types(&rig, &mut stage, "7.5");
+    assert!(is_unsaved(&mut stage, "users"));
+    rig.adapt(&mut stage, window(850.0, 900.0));
+    let right = stage.node("ScrollBar", "Panels").bounds.unwrap()[2];
+    // As long as the focus is in the cell, the panels stay with it.
+    rig.press(&mut stage, "secondary-f");
+    stage.scroll((100.0, 400.0), (5_000.0, 0.0));
+    rig.settle(&mut stage);
+    let there =
+        |stage: &mut Stage<AppView>| stage.node("Group", "Panel 3 of 3: orders").bounds.unwrap()[0];
+    assert!(there(&mut stage) > right - 1.0);
+    assert_says(&mut stage, "whose cell is not in view");
+    rig.click(&mut stage, "Button", "Go on editing o-03");
+    assert!(there(&mut stage) <= right - 259.0);
+    assert_eq!(focused(&mut stage), "Value");
+}
+
+#[test]
+fn a_value_of_a_document_that_was_deleted_is_not_edited_in_its_cell() {
+    covers!(UI: "FS-095", "FS-205");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada", "orders"], PanelView::Table);
+    act(&rig, &mut stage, "o-03", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    assert!(held(&rig, ORDER).is_none());
+    open(&rig, &mut stage, "3");
+    rig.press(&mut stage, "f2");
+    assert!(!has(&mut stage, "TextInput", "Value"));
+    shows(&rig, &mut stage, 2, PanelView::Tree);
+    on(&rig, &mut stage, "o-03", "right");
+    on(&rig, &mut stage, "total", "enter");
+    assert!(!has(&mut stage, "Group", "total of o-03"));
+    assert!(!has(&mut stage, "TextInput", "Value"));
+}

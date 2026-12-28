@@ -402,14 +402,15 @@ impl std::fmt::Debug for Discovery {
 }
 
 impl Discovery {
-    /// Reads the rows not read yet. Rows fewer than before mean a new result: it starts over.
-    pub fn scan<'a>(&mut self, rows: impl ExactSizeIterator<Item = &'a Map>) {
-        let count = rows.len();
-        if count < self.scanned {
+    /// Reads the rows not read yet, each through `fields`. Rows fewer than before mean a new
+    /// result: it starts over. A view asks in every frame, so the rows read before are not walked
+    /// past: `skip` on an iterator that maps them would.
+    pub fn scan<T>(&mut self, rows: &[T], fields: impl Fn(&T) -> &Map) {
+        if rows.len() < self.scanned {
             *self = Self::default();
         }
-        for fields in rows.skip(self.scanned) {
-            self.read(fields);
+        for row in rows.get(self.scanned..).unwrap_or_default() {
+            self.read(fields(row));
         }
     }
 

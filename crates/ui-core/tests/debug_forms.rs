@@ -60,7 +60,7 @@ fn no_debug_form_prints_an_identifier_a_name_or_a_value() {
         ..JsonViewState::default()
     };
     let mut discovery = Discovery::default();
-    discovery.scan(std::iter::once(&fields));
+    discovery.scan(&[&fields], |fields| *fields);
     let quoted = format!("`{SECRET}`");
     let template = format!("{SECRET} {{{quoted}}}");
     let rows = [DataRow {

@@ -246,9 +246,7 @@ fn prepare(state: &mut TableState, input: &TableInput<'_>) {
     if state.first_page.is_none() && !input.rows.is_empty() {
         state.first_page = Some(input.rows.len().min(FIRST_PAGE_ROWS));
     }
-    state
-        .discovery
-        .scan(input.rows.iter().map(|row| &row.fields));
+    state.discovery.scan(input.rows, |row| &row.fields);
     state.layout.ensure(ColumnKey::Id, false);
     for name in state.discovery.names() {
         if let Some(path) = FieldPath::of(name) {

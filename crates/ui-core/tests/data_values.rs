@@ -748,17 +748,38 @@ fn columns_are_the_union_of_field_names_in_first_appearance_order() {
         map(&[("a", Value::Null), ("b", Value::Null)]),
     ];
     let mut discovery = Discovery::default();
-    discovery.scan(first.iter());
+    discovery.scan(&first, |fields| fields);
     assert_eq!(discovery.names(), ["b", "d", "a"]);
     // A later page appends its new names without reordering.
     let mut both = first.clone();
     both.push(map(&[("0", Value::Null), ("a", Value::Null)]));
-    discovery.scan(both.iter());
+    discovery.scan(&both, |fields| fields);
     assert_eq!(discovery.names(), ["b", "d", "a", "0"]);
     assert_eq!(discovery.scanned(), 3);
     // Fewer rows are a new result: it starts over.
-    discovery.scan(first[1..].iter());
+    discovery.scan(&first[1..], |fields| fields);
     assert_eq!(discovery.names(), ["a", "b"]);
+}
+
+#[test]
+fn rows_read_before_are_not_asked_for_again() {
+    covers!("FS-022");
+    let mut rows = vec![map(&[("a", Value::Null)]); 1_000];
+    let asked = std::cell::Cell::new(0);
+    let mut discovery = Discovery::default();
+    let mut scan = |rows: &[Map]| {
+        asked.set(0);
+        discovery.scan(rows, |fields| {
+            asked.set(asked.get() + 1);
+            fields
+        });
+        asked.get()
+    };
+    assert_eq!(scan(&rows), 1_000);
+    assert_eq!(scan(&rows), 0, "a frame with no new rows");
+    rows.push(map(&[("b", Value::Null)]));
+    assert_eq!(scan(&rows), 1, "one more row");
+    assert_eq!(scan(&rows[..10]), 10, "a new result");
 }
 
 #[test]
@@ -768,7 +789,7 @@ fn at_most_500_field_columns_are_made() {
         .map(|index| (format!("f{index:03}"), Value::Null))
         .collect();
     let mut discovery = Discovery::default();
-    discovery.scan(std::iter::once(&wide));
+    discovery.scan(&[wide], |fields| fields);
     assert_eq!(discovery.names().len(), 500);
     assert_eq!(discovery.not_shown(), 100);
 }

@@ -1083,8 +1083,10 @@ All notable changes to FireCraft are recorded here. The format follows
   could be answered by it, a switch in Settings was turned off, and a project on Home was opened. A
   key that is held opens a row or a card once. In Find, Enter and Shift+Enter still go from match to
   match for as long as they are held.
-- A button acts when Enter goes down on it before Space is let go, or the other way round. It did
-  nothing then.
+- A button acts when Enter goes down on it before Space is let go, or the other way round, and when
+  Tab or a letter that was still down is let go before Enter. It did nothing then.
+- On Linux with X11 a held key still counts as pressed again and again, as the toolkit does not say
+  which it is.
 
 ### Security
 

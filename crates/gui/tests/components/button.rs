@@ -164,3 +164,30 @@ fn two_keys_that_overlap_press_a_button_once() {
         }
     }
 }
+
+/// Tab, or a letter, may still be down when Enter goes down, and is let go before it.
+#[test]
+fn a_key_that_was_down_before_does_not_cancel_the_press() {
+    covers!(UI: "UX-121");
+    for earlier in ["tab", "a", "escape"] {
+        for key in ["space", "enter"] {
+            let log = Log::default();
+            let mut stage = bar(&log);
+            stage.press("tab");
+            if earlier == "tab" {
+                stage.press("shift-tab");
+            }
+            stage.hold(earlier);
+            stage.hold(key);
+            stage.let_go(earlier);
+            stage.let_go(key);
+            assert_eq!(log.take().len(), 1, "{earlier}, {key}");
+            // One that goes down meanwhile cancels it.
+            stage.hold(key);
+            stage.hold("a");
+            stage.let_go("a");
+            stage.let_go(key);
+            assert!(log.take().is_empty(), "{key}, a");
+        }
+    }
+}

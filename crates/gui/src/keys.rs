@@ -227,10 +227,11 @@ impl Held {
         true
     }
 
-    /// Whether `key` was pressed here, if it makes a control act. Of two that are down at once it is
-    /// the later one that acts, and letting go of the other does not forget it.
+    /// Whether letting go of `key` is for what has the focus: Enter or Space that was pressed here,
+    /// or another key while neither is held. Of two that are down at once it is the later one that
+    /// acts. The toolkit forgets it when it hears that any other key is let go.
     fn let_go(&mut self, key: &str) -> bool {
-        !acts(key) || self.key.take_if(|held| held == key).is_some()
+        self.key.take_if(|held| held == key).is_some() || (!acts(key) && self.key.is_none())
     }
 }
 

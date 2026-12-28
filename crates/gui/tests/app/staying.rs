@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::below::deep;
 use crate::changing::act;
-use crate::editing::held;
+use crate::editing::{self, editing, held};
 use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, select, stocked, tabs};
 use crate::panels::{choose, in_use, panels};
 use crate::pictures::{first, furnished};
@@ -1295,4 +1295,95 @@ fn a_space_is_typed_where_enter_moved_the_focus() {
     rig.settle(&mut stage);
     let id = stage.node("TextInput", "Document ID").value;
     assert!(id.ends_with(' '), "{id:?}");
+}
+
+/// What the editor holds: the names and the values, from top to bottom.
+fn written(stage: &mut Stage<AppView>) -> Vec<String> {
+    let tree = stage.tree();
+    let typed = tree.all("TextInput");
+    let typed = typed.filter(|it| it.name == "Value" || it.name.starts_with("Name of"));
+    typed.map(|it| it.value.clone()).collect()
+}
+
+/// Every button in the row of a field or of a value acts on what the row holds. Where another value
+/// comes to that row by the first of two quick presses, the second one does nothing to it.
+#[test]
+fn two_quick_presses_change_one_value() {
+    covers!(UI: "UX-121");
+    let text = |text: &str| json!({ "stringValue": text });
+    let texts = || ["a", "b", "c", "d", "e"].map(text);
+    let mut wrong = Vec::new();
+    for (name, moved) in [
+        ("Remove list[0]", None),
+        ("Remove list[2]", None),
+        ("Move list[4] up", Some(["a", "b", "e", "c", "d"])),
+        ("Move list[0] down", Some(["b", "c", "a", "d", "e"])),
+        ("Insert a value before list[1]", None),
+        ("Remove map.a", None),
+        ("Remove aa", None),
+    ] {
+        for by_key in [false, true] {
+            let rig = stocked();
+            let [a, b, c, d, e] = texts();
+            let map = json!({ "mapValue": { "fields": { "a": a, "b": b, "c": c, "d": d } } });
+            let list = json!({ "arrayValue": { "values": texts() } });
+            rig.network.firestore(|firestore| {
+                let fields = json!({ "aa": e, "ab": text("f"), "ac": text("g"), "ad": text("i"),
+                    "list": list, "map": map });
+                firestore.put(DEFAULT, "users/ada", fields);
+            });
+            let mut stage = editing(&rig, "ada");
+            // What says how much changed and was removed is there before, so that it moves no row.
+            editing::types(&rig, &mut stage, "ac", "Value", "h");
+            rig.click(&mut stage, "Button", "Remove ad");
+            let at = stage.node("Button", name).middle();
+            if by_key {
+                tab_to(&mut stage, name);
+            }
+            stage.advance(Duration::from_millis(600));
+            let before = written(&mut stage);
+            presses_at(&rig, &mut stage, at, by_key, 1);
+            let once = written(&mut stage);
+            assert_ne!(before, once, "{name}, by key: {by_key}");
+            // The same button of another value is at that place now.
+            let verb = name.split(' ').next().unwrap();
+            let tree = stage.tree();
+            let mut there = tree.all("Button").filter(|it| it.name.starts_with(verb));
+            let is_there = there.any(|it| {
+                let [left, top, right, bottom] = it.bounds.unwrap();
+                (left..right).contains(&at.0) && (top..bottom).contains(&at.1)
+            });
+            assert!(is_there, "{name}, by key: {by_key}");
+            // A run that is longer than the time as well.
+            for (wait, count) in [(0, 2), (300, 3), (300, 4), (300, 5)] {
+                stage.advance(Duration::from_millis(wait));
+                presses_at(&rig, &mut stage, at, by_key, count);
+                let now = written(&mut stage);
+                if now != once {
+                    wrong.push(format!(
+                        "{name}, {by_key}, press {count}: {once:?}, {now:?}"
+                    ));
+                    break;
+                }
+            }
+            // After a moment it is one that is wanted. With the keyboard the focus stays on the
+            // button that moves the same value on, and else went to a value.
+            stage.advance(Duration::from_millis(600));
+            if by_key && moved.is_none() {
+                tab_to(&mut stage, verb);
+            }
+            presses_at(&rig, &mut stage, at, by_key, 1);
+            let slowly = written(&mut stage);
+            if slowly == once {
+                wrong.push(format!("{name}, {by_key}: a later press does nothing"));
+            }
+            if let Some(moved) = moved.filter(|_| by_key) {
+                assert!(
+                    slowly.windows(5).any(|it| it == moved),
+                    "{name}: {slowly:?}"
+                );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -283,9 +283,22 @@ struct Drawn {
     place: Option<Bounds<Pixels>>,
     /// Where it was before it last moved, and how many presses there had been then.
     left: Option<(u64, Option<Bounds<Pixels>>)>,
+    /// See [`Button::about`].
+    about: Option<u64>,
 }
 
 impl Drawn {
+    /// Takes in what it is about now. When that is something else, it is as if another button had
+    /// come in the place of this one.
+    fn is_about(&mut self, about: Option<u64>, cx: &App) {
+        if self.about != about {
+            let presses = cx.try_global::<QuickPresses>().map_or(0, |it| it.count);
+            self.about = about;
+            self.first = None;
+            self.left = Some((presses, None));
+        }
+    }
+
     fn press(&mut self, event: &Pressing, cx: &App) {
         let quick = QuickPresses::of(event, cx);
         self.late = quick.is_some_and(|(number, again)| {
@@ -356,6 +369,7 @@ pub struct Button {
     clicked: Option<Clicked>,
     destroys: bool,
     turn: Turn,
+    about: Option<u64>,
 }
 
 impl Button {
@@ -385,6 +399,7 @@ impl Button {
             clicked: None,
             destroys: false,
             turn: Turn::default(),
+            about: None,
         }
     }
 
@@ -438,6 +453,16 @@ impl Button {
     pub fn stops(self) -> Self {
         Self {
             turn: Turn::Stops,
+            ..self
+        }
+    }
+
+    /// What it acts on, where its ID stays while that changes, as that of a button in the row of a
+    /// value does when the value before it goes. A second quick press was not meant for the other.
+    #[must_use]
+    pub fn about(self, about: u64) -> Self {
+        Self {
+            about: Some(about),
             ..self
         }
     }
@@ -714,8 +739,10 @@ impl RenderOnce for Button {
             late: false,
             place: None,
             left: None,
+            about: self.about,
         });
         drawn.update(cx, |drawn, cx| {
+            drawn.is_about(self.about, cx);
             // One that waited did so for what its press began, when nothing else was pressed since.
             // Otherwise it may be about something else by now, such as another project, and in a form
             // it may be what is typed that makes it ready.

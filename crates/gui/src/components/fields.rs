@@ -84,6 +84,8 @@ pub struct FieldsEditor {
     controls: HashMap<Row, Controls>,
     /// The state of the drafts that the controls were made for.
     shape: u64,
+    /// How often they were made anew. A place can be that of another value each time.
+    made: u64,
     form: Form,
     json: Entity<TextField>,
     tools: Tools,
@@ -249,6 +251,7 @@ impl FieldsEditor {
             known: Known::default(),
             controls: HashMap::new(),
             shape,
+            made: 0,
             form,
             json,
             refused: None,
@@ -391,6 +394,7 @@ impl FieldsEditor {
         self.later = None;
         self.controls.clear();
         self.rows = None;
+        self.made = self.made.wrapping_add(1);
         self.column.update(cx, |column, _| column.forget());
         if form == Form::Json && self.json.read(cx).value() != text {
             self.json.update(cx, |json, cx| json.set(text, cx));
@@ -1118,6 +1122,7 @@ impl FieldsEditor {
                             .gap(theme.space.s)
                             .child(
                                 Button::new("keep", tr!("Keep the type"))
+                                    .about(self.made)
                                     .height(Height::Compact)
                                     .focus(cancel.clone())
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1127,6 +1132,7 @@ impl FieldsEditor {
                             )
                             .child(
                                 confirm
+                                    .about(self.made)
                                     .height(Height::Compact)
                                     .focus(apply.clone())
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1161,6 +1167,7 @@ impl FieldsEditor {
             let (above, below, before) = (at.to_vec(), at.to_vec(), at.to_vec());
             let raise =
                 Button::icon_only("up", Icon::ArrowUp, tr!("Move {field} up", field = label))
+                    .about(self.made)
                     .height(Height::Compact)
                     .focus(up.clone());
             let lower = Button::icon_only(
@@ -1168,6 +1175,7 @@ impl FieldsEditor {
                 Icon::ArrowDown,
                 tr!("Move {field} down", field = label),
             )
+            .about(self.made)
             .height(Height::Compact)
             .focus(down.clone());
             row = row
@@ -1191,6 +1199,7 @@ impl FieldsEditor {
                         Icon::Plus,
                         tr!("Insert a value before {field}", field = label),
                     )
+                    .about(self.made)
                     .height(Height::Compact)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.insert(&before, window, cx);
@@ -1200,6 +1209,7 @@ impl FieldsEditor {
         let gone = at.to_vec();
         row.gap(theme.space.xxs).child(
             Button::icon_only("remove", Icon::X, tr!("Remove {field}", field = label))
+                .about(self.made)
                 .height(Height::Compact)
                 .focus(remove.clone())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1235,11 +1245,11 @@ impl FieldsEditor {
         if open {
             if self.known.has_namesake(&drafts, at) {
                 let place = at.to_vec();
-                let action = Button::new("replace", tr!("Replace the other one")).on_click(
-                    cx.listener(move |this, _, window, cx| {
+                let action = Button::new("replace", tr!("Replace the other one"))
+                    .about(self.made)
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.replace_namesake(&place, window, cx);
-                    }),
-                );
+                    }));
                 let said = tr!("Another field has this name. Nothing is saved while both have it.");
                 notes.push(Self::note(
                     "namesake",
@@ -1300,6 +1310,7 @@ impl FieldsEditor {
                 )
             };
             Button::icon_only("fold", icon, name)
+                .about(self.made)
                 .height(Height::Compact)
                 .expanded(!folded)
                 .on_click(cx.listener(move |this, _, _, cx| this.fold(&place, cx)))
@@ -1378,6 +1389,7 @@ impl FieldsEditor {
                     Icon::ExternalLink,
                     tr!("Open what {field} refers to", field = label.as_str()),
                 )
+                .about(self.made)
                 .height(Height::Compact);
                 let reference = reference.clone();
                 Some(if same {

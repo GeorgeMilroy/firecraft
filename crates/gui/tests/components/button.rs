@@ -497,3 +497,38 @@ fn a_button_beside_a_field_takes_a_quick_press_after_one_in_the_field() {
     stage.click_at((left + 3.0, top + 10.0));
     assert_eq!(log.take(), ["empty"]);
 }
+
+/// Enter or Space on a button that waits was meant for it, so that it does not begin a double press
+/// that the button takes once it is ready.
+#[test]
+fn a_key_on_a_button_that_waits_is_the_first_of_two() {
+    covers!(UI: "UX-121");
+    for key in ["enter", "space"] {
+        for busy in [true, false] {
+            let log = Log::default();
+            let waits = Rc::new(Cell::new(true));
+            let (state, told) = (waits.clone(), log.clone());
+            let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+                let told = told.clone();
+                let button = Button::new("more", "Load more");
+                let button = match (state.get(), busy) {
+                    (true, true) => button.usable(Use::Busy),
+                    (true, false) => button.disabled("A page is being read."),
+                    (false, _) => button.on_click(move |_, _, _| told.add("more")),
+                };
+                button.into_any_element()
+            });
+            stage.press("tab");
+            stage.press(key);
+            waits.set(false);
+            stage.change(|_, window, _| window.refresh());
+            stage.press(key);
+            stage.advance(Duration::from_millis(599));
+            stage.press(key);
+            assert!(log.take().is_empty(), "{key}, busy: {busy}");
+            stage.advance(Duration::from_millis(1));
+            stage.press(key);
+            assert_eq!(log.take(), ["more"], "{key}, busy: {busy}");
+        }
+    }
+}

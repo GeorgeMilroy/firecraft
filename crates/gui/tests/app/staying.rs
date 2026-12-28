@@ -4,10 +4,11 @@
 use std::time::Duration;
 
 use firecraft_gui::app::AppView;
+use firecraft_gui::components::button;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Stage};
-use gpui::{Modifiers, MouseButton};
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
 use serde_json::json;
 
 use crate::changing::act;
@@ -674,6 +675,7 @@ fn two_quick_presses_do_not_answer_the_dialog_that_the_first_opened() {
         "Page size…",
         "Rename tab…",
         "Save",
+        "Remove this field…",
     ] {
         for wait in [0, 150, 400] {
             let rig = stocked();
@@ -692,6 +694,12 @@ fn two_quick_presses_do_not_answer_the_dialog_that_the_first_opened() {
                 }
                 "Page size…" => {
                     rig.click(&mut stage, "Button", "Actions for users");
+                    down_to(&mut stage, name);
+                }
+                "Remove this field…" => {
+                    menu_of(&rig, &mut stage, "ColumnHeader", "age");
+                    let entry = stage.tree().starting("MenuItem", "In the ").clone();
+                    stage.click(&entry);
                     down_to(&mut stage, name);
                 }
                 "Rename tab…" => {
@@ -1014,4 +1022,136 @@ fn a_refresh_is_held_back_only_after_one_that_read() {
     assert!(!refresh(&mut stage), "it was loaded just now");
     stage.advance(Duration::from_millis(600));
     assert!(refresh(&mut stage));
+}
+
+/// The buttons know from the engine that a press began something, also where the answer is there
+/// before the next frame.
+#[test]
+fn the_buttons_are_told_what_the_engine_begins() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    let begun = |stage: &mut Stage<AppView>| stage.change(|_, _, cx| button::begun(cx)).unwrap();
+    let before = begun(&mut stage);
+    // It is there already.
+    select(&rig, &mut stage, "ada", Modifiers::none());
+    assert_eq!(begun(&mut stage), before);
+    stage.press("secondary-r");
+    rig.settle(&mut stage);
+    assert!(begun(&mut stage) > before);
+}
+
+/// The second click comes before the next frame, so that the button is still drawn as it was.
+#[test]
+fn a_press_before_the_next_frame_asks_nothing_again() {
+    covers!(UI: "UX-121");
+    let mut wrong = Vec::new();
+    for name in [
+        "Run",
+        "Calculate",
+        "Load more",
+        "Test connection",
+        "Load",
+        "Test again",
+    ] {
+        let sent = |clicks: usize| {
+            let rig = if name.starts_with("Test") {
+                furnished()
+            } else {
+                stocked()
+            };
+            let mut stage = match name {
+                "Run" | "Calculate" => building(&rig),
+                _ => rig.mount(first()),
+            };
+            match name {
+                "Run" => {}
+                "Calculate" => rig.click(&mut stage, "Button", "Add total"),
+                "Load more" => collection(&rig, &mut stage, "orders"),
+                "Load" => {
+                    collection(&rig, &mut stage, "users");
+                    let orders = stage.node("TreeItem", "orders");
+                    stage.click(&orders);
+                    rig.settle(&mut stage);
+                    rig.click(&mut stage, "Button", "Back");
+                }
+                _ => rig.open_project(&mut stage, "Shop, live"),
+            }
+            stage.advance(Duration::from_millis(600));
+            let (x, y) = stage.node("Button", name).middle();
+            stage.point_at((x, y));
+            rig.network.forget_sent();
+            stage.change(|_, window, cx| {
+                window.defer(cx, move |window, cx| {
+                    let (button, position) = (MouseButton::Left, point(px(x), px(y)));
+                    for click_count in 1..=clicks {
+                        let down = MouseDownEvent {
+                            button,
+                            position,
+                            click_count,
+                            ..MouseDownEvent::default()
+                        };
+                        window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                        let up = MouseUpEvent {
+                            button,
+                            position,
+                            click_count,
+                            ..MouseUpEvent::default()
+                        };
+                        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+                    }
+                });
+            });
+            rig.settle(&mut stage);
+            rig.network.sent().len()
+        };
+        let (once, twice) = (sent(1), sent(2));
+        if once == 0 || twice != once {
+            wrong.push(format!("{name}: {once}, {twice}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// "Try again" in the navigator gives way to what it does and comes back under the same ID.
+#[test]
+fn two_quick_presses_on_try_again_in_the_navigator_ask_once() {
+    covers!(UI: "UX-121");
+    for by_key in [false, true] {
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        browse(&rig, &mut stage, "Shop, live");
+        rig.network
+            .firestore(|firestore| firestore.mood = Mood::Refuses);
+        rig.click(&mut stage, "TreeItem", DEFAULT);
+        let again = stage.node("TreeItem", "Try again").middle();
+        if by_key {
+            let there = (0..40).any(|_| {
+                stage.press("down");
+                focused(&mut stage) == "Try again"
+            });
+            assert!(there);
+        }
+        stage.advance(Duration::from_millis(600));
+        rig.network.forget_sent();
+        rig.network.gate.hold();
+        presses_at(&rig, &mut stage, again, by_key, 1);
+        assert!(!has(&mut stage, "TreeItem", "Try again"));
+        rig.network.gate.release();
+        rig.settle(&mut stage);
+        assert!(has(&mut stage, "TreeItem", "Try again"));
+        let once = rig.network.sent().len();
+        assert!(once > 0);
+        if by_key {
+            // The focus went to the line that says why.
+            stage.press("down");
+            assert_eq!(focused(&mut stage), "Try again");
+        }
+        presses_at(&rig, &mut stage, again, by_key, 2);
+        assert_eq!(rig.network.sent().len(), once, "by key: {by_key}");
+        stage.advance(Duration::from_millis(600));
+        presses_at(&rig, &mut stage, again, by_key, 1);
+        assert!(rig.network.sent().len() > once, "by key: {by_key}");
+    }
 }

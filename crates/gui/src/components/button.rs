@@ -209,7 +209,9 @@ pub fn counts(begun: impl Fn() -> u64 + 'static, cx: &mut App) {
     cx.set_global(Begun(Rc::new(begun)));
 }
 
-fn begun(cx: &App) -> Option<u64> {
+/// How many reads and writes were begun so far, or none where nobody counts them. See [`counts`].
+#[must_use]
+pub fn begun(cx: &App) -> Option<u64> {
     cx.try_global::<Begun>().map(|begun| (begun.0)())
 }
 

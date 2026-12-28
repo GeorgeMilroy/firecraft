@@ -2220,3 +2220,82 @@ fn no_command_reaches_an_emulators_wiping_operations() {
         assert!(!request.path().starts_with("/internal/"), "{request:?}");
     }
 }
+
+/// Declares a command with an effect that does nothing.
+macro_rules! does_nothing {
+    ($name:ident, $id:literal, $effect:expr) => {
+        struct $name;
+
+        impl Command for $name {
+            type Params = ();
+            type Output = ();
+
+            const META: CommandMeta = CommandMeta {
+                id: text!($id),
+                title: key!("Nothing"),
+                summary: key!("Does nothing."),
+                effect: $effect,
+                external: false,
+                scope: Scope::App,
+                runs_as: RunsAs::Call,
+                undo: Undo::None,
+                confirm: Confirm::None,
+                interactive_only: false,
+                store: crate::StoreNeed::None,
+            };
+
+            fn run<'a>(&'a self, (): (), _: Context) -> BoxFuture<'a, Result<(), Error>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+    };
+}
+
+does_nothing!(OfLocal, "test.effects.local", Effect::Local);
+does_nothing!(OfRead, "test.effects.read", Effect::Read);
+does_nothing!(OfWrite, "test.effects.write", Effect::Write);
+does_nothing!(OfDestructive, "test.effects.destroy", Effect::Destructive);
+
+/// What reaches out is counted as it begins, whether it was asked for by its type or by its name.
+/// What stays here is not, nor what was refused.
+#[test]
+fn what_reaches_out_is_counted_for_each_effect() {
+    covers!("ARC-032");
+    let mut registry = Registry::new();
+    registry.register(OfLocal).unwrap();
+    registry.register(OfRead).unwrap();
+    registry.register(OfWrite).unwrap();
+    registry.register(OfDestructive).unwrap();
+    let clock = Arc::new(FakeClock::new(UtcTime::from_millis_since_epoch(0)));
+    let ports = Ports {
+        spawner: Arc::new(FakeSpawner::new()),
+        clock: clock.clone(),
+        logger: Logger::new(Arc::new(FakeLogSink::new()), clock),
+    };
+    let engine = Engine::new(registry, ports, None);
+    let ui = engine.by(Caller::Interface);
+    let counted = |work: &dyn Fn()| {
+        let before = engine.reached_out();
+        work();
+        engine.reached_out().wrapping_sub(before)
+    };
+    let by_type: [(&dyn Fn(), &str, u64); 4] = [
+        (&|| drop(ui.call::<OfLocal>(())), "test.effects.local", 0),
+        (&|| drop(ui.call::<OfRead>(())), "test.effects.read", 1),
+        (&|| drop(ui.call::<OfWrite>(())), "test.effects.write", 1),
+        (
+            &|| drop(ui.call::<OfDestructive>(())),
+            "test.effects.destroy",
+            1,
+        ),
+    ];
+    for (call, id, expected) in by_type {
+        assert_eq!(counted(call), expected, "{id}");
+        let named = || drop(ui.invoke(id, &Value::Null));
+        assert_eq!(counted(&named), expected, "{id} by its name");
+        let refused = || drop(ui.invoke(id, &json!({"unknown": 1})));
+        assert_eq!(counted(&refused), 0, "{id} with wrong parameters");
+    }
+    assert_eq!(counted(&|| drop(ui.call::<Fail>(()))), 0, "not registered");
+    assert_eq!(counted(&|| drop(ui.invoke("test.none", &Value::Null))), 0);
+}

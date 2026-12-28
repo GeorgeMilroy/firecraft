@@ -27,7 +27,6 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use firecraft_auth::ScopeSet;
 use firecraft_auth::cache::{Renewal, RenewalFailure, Renewed, Ticket};
 use firecraft_auth::google::{
     AccountIdentity, ClientId, ClientSecret, GrantedScopes, OAuthClient, PendingToken,
@@ -36,6 +35,7 @@ use firecraft_auth::google::{
 };
 use firecraft_auth::source::{KeepFirst, Obtained, TokenSource};
 use firecraft_auth::token_info::CredentialKind;
+use firecraft_auth::{Access, ScopeSet};
 use firecraft_model::{
     Category, Error, ErrorCode, MonotonicTime, SecretBytes, StaticText, error_code, text,
 };
@@ -896,16 +896,24 @@ pub(crate) fn next_of(error: &Error) -> Option<&'static str> {
 }
 
 /// The error that puts the account `credential` into "needs attention", from its own entry or
-/// any of its `connections`.
+/// any of its `connections`, each asked for the scopes that its own requests use: those of a
+/// read-only connection can be others (CON-013).
 pub(crate) fn attention_of(
     net: &Net,
     credential: &RecordId,
     connections: &[RecordId],
 ) -> Option<Error> {
-    let access = firecraft_auth::Access::ReadWrite;
-    std::iter::once(credential)
-        .chain(connections.iter())
-        .find_map(|id| net.needs_attention(id, access))
+    let of_connection = |id: &RecordId| {
+        let marks = net.marks.get(id.as_str());
+        let access = if marks.is_some_and(|marks| marks.read_only) {
+            Access::ReadOnly
+        } else {
+            Access::ReadWrite
+        };
+        net.needs_attention(id, access)
+    };
+    net.needs_attention(credential, Access::ReadWrite)
+        .or_else(|| connections.iter().find_map(of_connection))
 }
 
 /// The view of the account `sign_in`, among `credentials`, with `connections` and `net`'s state.

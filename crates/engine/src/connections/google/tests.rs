@@ -3221,6 +3221,41 @@ fn a_refusal_after_the_connections_were_cleared_is_announced_again() {
     }
 }
 
+/// A read-only connection reads files with a scope that no other connection asks for. When Google
+/// refuses that renewal, the account says so as the connection does (CON-130, CON-013).
+#[test]
+fn a_refusal_of_a_read_only_scope_is_one_of_the_account() {
+    covers!("CON-130", "CON-013");
+    let rig = rig();
+    rig.set_client();
+    let read_only = firecraft_auth::scopes::DEVSTORAGE_READ_ONLY;
+    let granted = format!("{} {read_only}", scopes_of(&SignInService::ALL));
+    rig.google.set(|google| google.granted = granted);
+    let account = rig.keep_account();
+    let shop = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+    let change = json!({
+        "connection": shop, "name": "Shop", "read_only": true, "colour": null, "notes": "",
+        "request_concurrency": 7,
+    });
+    rig.run_confirmed("connections.update", &change, Some("demo-project"))
+        .unwrap();
+    let _ = rig.engine.take_changes();
+    rig.google.set(|google| google.ends_grants = true);
+    let id = firecraft_store::records::RecordId::parse(shop.as_str().unwrap()).unwrap();
+    let scopes = firecraft_auth::scopes_for(
+        firecraft_auth::ScopeNeed::StorageObjects,
+        firecraft_auth::Access::ReadOnly,
+    );
+    let driver = &rig.engine.local().net().driver;
+    driver.renewal_requested(&id, scopes).unwrap();
+    rig.spawner.run_until_stalled();
+    let (of_account, connections) = standing(&rig);
+    assert_eq!(connections["demo-project"], "needs_attention");
+    assert_eq!(of_account, "needs_attention");
+    let announced = rig.engine.take_changes().connections.accounts;
+    assert_eq!(announced, [account].into());
+}
+
 /// One of an account's connections was refused, and the user lists the projects of another while the
 /// token endpoint gives no answer: the tokens that one holds, which still work, are used on, for the
 /// listing and for every other request (CON-050, CON-130).

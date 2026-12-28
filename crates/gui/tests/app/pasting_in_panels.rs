@@ -273,7 +273,7 @@ fn a_paste_goes_to_no_place_that_came_after_it_was_asked_for() {
     covers!(UI: "UX-206", "UX-214", "FS-218");
     let gone = "The row is not shown any more, so nothing was pasted.";
     let no_table = "The table is not shown there any more, so nothing was pasted.";
-    let cases: [(&str, Meanwhile, &str); 10] = [
+    let cases: [(&str, Meanwhile, &str); 11] = [
         (
             "closed",
             |rig, stage| choose_at(rig, stage, 0, 1),
@@ -324,6 +324,19 @@ fn a_paste_goes_to_no_place_that_came_after_it_was_asked_for() {
                 reads_again(rig, stage, 2);
             },
             gone,
+        ),
+        (
+            "the column is gone",
+            |rig, stage| {
+                rig.network.firestore(|firestore| {
+                    for id in ["ada", "berto"] {
+                        let fields = json!({"size": number("1")});
+                        firestore.put(DEFAULT, &format!("{BELOW}/{id}"), fields);
+                    }
+                });
+                reads_again(rig, stage, 2);
+            },
+            "The column is not shown any more, so nothing was pasted.",
         ),
     ];
     for (case, meanwhile, refused) in cases {

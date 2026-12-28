@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use firecraft_gui::components::toggle::{On, Toggle};
 use firecraft_testkit::covers;
@@ -92,6 +93,7 @@ fn a_key_that_went_down_elsewhere_changes_nothing() {
     stage.repeat("space");
     stage.let_go("space");
     assert_eq!(on.get(), 0);
+    stage.advance(Duration::from_millis(600));
     stage.hold("space");
     stage.repeat("space");
     stage.let_go("space");

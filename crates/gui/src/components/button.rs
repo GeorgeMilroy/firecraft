@@ -5,8 +5,8 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyWeakEntity, App, Bounds, ClickEvent, ElementId, FocusHandle, Global, GlobalElementId, Hsla,
-    IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Role, SharedString, Window, canvas, div,
-    px, svg,
+    IntoElement, KeyDownEvent, MouseButton, Pixels, Point, Role, SharedString, WeakFocusHandle,
+    Window, canvas, div, px, svg,
 };
 
 use super::dialog;
@@ -87,6 +87,8 @@ struct Quick {
     again: bool,
     /// The button or the field that took the first press of the pointer.
     by: Option<AnyWeakEntity>,
+    /// What had the focus when a key was pressed first.
+    focus: Option<WeakFocusHandle>,
 }
 
 /// The last quick presses of the pointer and of the keyboard.
@@ -153,9 +155,31 @@ pub(crate) fn presses(event: &Pressing, cx: &mut App) {
             ago: from_now(cx),
             again: false,
             by: None,
+            focus: None,
         });
     }
     cx.set_global(presses);
+}
+
+/// Notes a press of Enter or Space before anything takes it. Returns whether it is the second one
+/// of two quick presses of which the first moved the focus: what has the focus now came to it by
+/// itself, as after what had it was closed. A run of them is held back however long it is.
+pub(crate) fn key_presses(window: &Window, cx: &mut App) -> bool {
+    presses(&Pressing::Key, cx);
+    let (focus, now) = (window.focused(cx), from_now(cx));
+    let Some(quick) = &mut cx.default_global::<QuickPresses>().keyboard else {
+        return false;
+    };
+    if !quick.again {
+        quick.focus = focus.map(|focus| focus.downgrade());
+        return false;
+    }
+    let first = quick.focus.as_ref();
+    let moved = first.is_some_and(|first| first.upgrade() != focus);
+    if moved {
+        quick.ago = now;
+    }
+    moved
 }
 
 /// The user pressed another key, also one that a field takes: the next Enter is no second press, and

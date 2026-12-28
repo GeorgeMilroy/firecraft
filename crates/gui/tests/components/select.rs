@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use firecraft_gui::components::Use;
 use firecraft_gui::components::select::{Choice, Chosen, Select};
 use firecraft_gui::keys;
@@ -157,7 +159,11 @@ fn an_open_list_closes_when_its_select_changes() {
     });
     assert!(stage.tree().all("ListBox").next().is_none());
     assert_eq!(now(&mut stage), "Location");
+    // Of two quick presses the second one chooses nothing in the list that the first one opened.
     stage.press("enter enter");
+    assert_eq!(chosen(&mut stage), Vec::<usize>::new());
+    stage.advance(Duration::from_millis(600));
+    stage.press("enter");
     assert_eq!(chosen(&mut stage), [0]);
 }
 

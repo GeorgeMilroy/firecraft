@@ -1141,6 +1141,9 @@ All notable changes to FireCraft are recorded here. The format follows
   or erased; and a run of quick presses answers none, however long it is.
 - A double click on **Undo** no longer asks at once whether to make the change again. A button that comes
   where you just pressed something else takes no press of the same double press.
+- A second quick press of Enter does nothing to what gets the focus because the first one closed or opened
+  something. After **Cancel** in the question about a deletion, **Close Find**, or a menu entry that copies,
+  it opened the document of the current row, which is a read.
 - A double click or two quick presses of Enter on an account on Home list its projects once. The other rows
   that are pressed as a whole, such as those of the databases and of past runs, take one of two quick
   presses as well.

@@ -298,9 +298,11 @@ impl RenderOnce for Root {
                     button::begins_anew(false, cx);
                 }
                 let key = event.keystroke.key.as_str();
-                let meant = held.update(cx, |held, _| held.press(key, event.is_held));
+                let mut meant = held.update(cx, |held, _| held.press(key, event.is_held));
                 if button::is_press(event) {
-                    button::presses(&Pressing::Key, cx);
+                    let moved = button::key_presses(window, cx);
+                    // A space in a text is a letter of it.
+                    meant &= !moved || (key == "space" && is_typing(window));
                 } else if !event.is_held {
                     button::another_key(cx);
                 }

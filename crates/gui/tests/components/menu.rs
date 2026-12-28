@@ -132,6 +132,28 @@ fn the_keys_go_through_a_menu_and_its_submenus() {
     assert!(stage.tree().all("Menu").next().is_none());
 }
 
+/// An entry is chosen as quickly as the user finds it: a letter or an arrow key shows that the next
+/// Enter is meant for the menu. The second of two quick presses is not.
+#[test]
+fn an_entry_is_chosen_at_once_after_a_letter_or_an_arrow() {
+    covers!(UI: "UX-086", "UX-121");
+    for (keys, count) in [
+        ("enter", 0),
+        ("space", 0),
+        ("p enter", 1),
+        ("down down enter", 1),
+    ] {
+        for opens in ["enter", "space"] {
+            let mut stage = stage(900.0);
+            stage.press("tab");
+            stage.press(opens);
+            stage.press(keys);
+            let done = chosen(&mut stage).len();
+            assert_eq!(done, count, "{opens}, then {keys}");
+        }
+    }
+}
+
 /// A key that is held was pressed for something else, such as opening the menu.
 #[test]
 fn a_key_that_is_held_chooses_nothing() {
@@ -150,6 +172,8 @@ fn a_key_that_is_held_chooses_nothing() {
     }
     let mut stage = stage(900.0);
     stage.press("tab enter");
+    // The second of two quick presses is not meant for the menu.
+    stage.advance(Duration::from_millis(600));
     stage.hold("enter");
     stage.repeat("enter");
     stage.let_go("enter");

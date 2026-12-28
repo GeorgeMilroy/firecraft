@@ -8,12 +8,16 @@ use firecraft_gui::components::button;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Stage};
-use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
+use gpui::{
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px,
+};
 use serde_json::json;
 
+use crate::below::deep;
 use crate::changing::act;
 use crate::editing::held;
-use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, select, stocked};
+use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, select, stocked, tabs};
+use crate::panels::{choose, in_use, panels};
 use crate::pictures::{first, furnished};
 use crate::querying::{building, last, queries};
 use crate::rig::network::Answer;
@@ -1154,4 +1158,139 @@ fn two_quick_presses_on_try_again_in_the_navigator_ask_once() {
         presses_at(&rig, &mut stage, again, by_key, 1);
         assert!(rig.network.sent().len() > once, "by key: {by_key}");
     }
+}
+
+/// Where Enter closes or opens something and the focus moves by that, the second of two quick
+/// presses does nothing to what has the focus then: it would open the document of the current row,
+/// which is a read and another view.
+#[test]
+fn a_second_enter_does_nothing_where_the_first_one_moved_the_focus() {
+    covers!(UI: "UX-121");
+    let mut wrong = Vec::new();
+    for name in [
+        "Cancel",
+        "Delete the document",
+        "Close",
+        "Close the details",
+        "Close Find",
+        "Copy path",
+        "Load more: orders",
+        "orders",
+    ] {
+        let press = |waits: &[u64]| {
+            let in_panels = matches!(name, "Close Find" | "Load more: orders" | "orders");
+            let rig = if in_panels { deep() } else { stocked() };
+            let mut stage = if in_panels {
+                panels(&rig, window(1_600.0, 900.0))
+            } else {
+                let mut stage = rig.mount(first());
+                collection(&rig, &mut stage, "users");
+                select(&rig, &mut stage, "berto", Modifiers::none());
+                stage
+            };
+            match name {
+                "Cancel" | "Delete the document" => {
+                    rig.press(&mut stage, "delete");
+                    tab_to(&mut stage, name);
+                }
+                "Close" => {
+                    rig.press(&mut stage, "shift-space");
+                    tab_to(&mut stage, name);
+                }
+                "Close the details" => {
+                    rig.click(&mut stage, "Button", "Details");
+                    select(&rig, &mut stage, "berto", Modifiers::none());
+                    tab_to(&mut stage, name);
+                }
+                "Close Find" => {
+                    choose(&rig, &mut stage, "ada");
+                    rig.press(&mut stage, "secondary-f");
+                    tab_to(&mut stage, name);
+                }
+                "Copy path" => {
+                    menu_of(&rig, &mut stage, "GridCell", "berto");
+                    down_to(&mut stage, name);
+                }
+                _ => {
+                    choose(&rig, &mut stage, "ada");
+                    if name == "orders" {
+                        rig.press(&mut stage, "right");
+                        let there = (0..40).any(|_| {
+                            stage.press("down");
+                            focused(&mut stage).starts_with(name)
+                        });
+                        assert!(there);
+                    } else {
+                        choose(&rig, &mut stage, "orders");
+                        tab_to(&mut stage, name);
+                    }
+                }
+            }
+            stage.advance(Duration::from_millis(600));
+            rig.network.forget_sent();
+            for wait in waits {
+                stage.advance(Duration::from_millis(*wait));
+                rig.press_at_once(&mut stage, "enter");
+            }
+            let tree = stage.tree();
+            let shown = tree.nodes.iter().filter(|it| {
+                matches!(it.role.as_str(), "Tab" | "Dialog" | "AlertDialog" | "Group")
+            });
+            let shown: Vec<String> = shown.map(|it| it.name.clone()).collect();
+            (rig.network.sent(), shown, focused(&mut stage))
+        };
+        let once = press(&[0]);
+        // A run that is longer than the time as well.
+        for waits in [&[0, 0][..], &[0, 300, 300, 300]] {
+            let more = press(waits);
+            if once != more {
+                wrong.push(format!("{name}, {waits:?}: {once:?}, {more:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What has the focus takes Enter at once after another key, and after a moment without one.
+#[test]
+fn a_list_is_gone_through_with_enter_and_the_arrows() {
+    covers!(UI: "UX-121");
+    let rig = deep();
+    let mut stage = panels(&rig, window(1_600.0, 900.0));
+    choose(&rig, &mut stage, "ada");
+    rig.press(&mut stage, "right");
+    let there = (0..40).any(|_| {
+        stage.press("down");
+        focused(&mut stage).starts_with("orders")
+    });
+    assert!(there);
+    // Enter leads to the panel of the collection, where a document has the focus.
+    let shown = tabs(&mut stage);
+    rig.press_at_once(&mut stage, "enter");
+    assert_eq!(in_use(&mut stage), "orders");
+    rig.press_at_once(&mut stage, "enter");
+    assert_eq!(tabs(&mut stage), shown, "the second of two quick presses");
+    // A key that moves there makes Enter one for it.
+    rig.press_at_once(&mut stage, "down enter");
+    assert_ne!(tabs(&mut stage), shown, "after an arrow key");
+}
+
+/// A space is a letter of a text, also at once in the field to which Enter moved the focus.
+#[test]
+fn a_space_is_typed_where_enter_moved_the_focus() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    presses(&rig, &mut stage, "Create a document");
+    assert_eq!(focused(&mut stage), "Document ID");
+    stage.change(|_, window, cx| {
+        window.defer(cx, |window, cx| {
+            let space = Keystroke::parse("space").unwrap();
+            window.dispatch_keystroke(space, cx);
+        });
+    });
+    rig.settle(&mut stage);
+    let id = stage.node("TextInput", "Document ID").value;
+    assert!(id.ends_with(' '), "{id:?}");
 }

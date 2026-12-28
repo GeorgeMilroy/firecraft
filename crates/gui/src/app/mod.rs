@@ -459,12 +459,13 @@ impl AppView {
         self.sync_going(window, cx);
         self.sync_chooser(window, cx);
         self.sync_copying(window, cx);
-        self.sync_preview(window, cx);
         self.sync_views(window, cx);
         self.sync_expanded(window, cx);
         self.sync_peek(window, cx);
         self.sync_side(cx);
         self.sync_panes(window, cx);
+        // It is open while the tree that it is for is shown.
+        self.sync_preview(window, cx);
         self.sync_finding(window, cx);
         self.sync_editors(window, cx);
         self.sync_settings_page(window, cx);

@@ -18,6 +18,7 @@ mod what_is_below_a_document {
     use crate::data_views::editors::Draft;
     use crate::data_views::rows::{DataRow, Mark, MetaValue};
     use crate::data_views::tree_nodes::{Lazy, NodePath, Step, Tail};
+    use crate::tokens::data::REMEMBERED_CHANGES;
 
     /// The node at `steps`: a number is a document, and a name a collection.
     fn node(steps: &str) -> NodePath {
@@ -1105,6 +1106,53 @@ mod what_is_below_a_document {
         rig.lands("(default)", "fresh/one", Now::Is(version(5, LATER)));
         rig.settle();
         assert!(there(&rig, &root, "fresh"));
+    }
+
+    /// An older version that is told while the list is on its way does not make its entry older: a
+    /// deletion from before the list was read removes nothing then.
+    #[test]
+    fn that_is_listed_as_it_was_written_last_whatever_older_version_is_told_meanwhile() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, _) = ada(1);
+        rig.other_writes("users/bo", json!({}));
+        let users = rig.root().at("users");
+        let there = |rig: &Rig| {
+            let listed = rig.front.firestore.listed(&rig.root().at("users")).unwrap();
+            listed.entries().iter().any(|entry| entry.spot.id() == "bo")
+        };
+        rig.ask(Reading::List(users, None));
+        rig.spawner.run_until_stalled();
+        rig.lands("(default)", "users/bo", Now::Is(version(5, BEFORE)));
+        rig.settle();
+        assert!(there(&rig));
+        let missed = "2026-12-21T10:00:00.500000Z";
+        rig.lands("(default)", "users/bo", Now::Gone(Some(time(missed))));
+        assert!(there(&rig), "it was written since");
+        rig.lands("(default)", "users/bo", Now::Gone(Some(time(LATER))));
+        assert!(!there(&rig));
+    }
+
+    /// What is told while a list is on its way is remembered up to a limit, and what is told again
+    /// of one of these is taken in beyond it.
+    #[test]
+    fn that_are_told_of_while_they_are_listed_are_remembered_up_to_a_limit() {
+        covers!("FS-205");
+        let (mut rig, _) = ada(1);
+        let users = rig.root().at("users");
+        rig.ask(Reading::List(users.clone(), None));
+        rig.spawner.run_until_stalled();
+        let more = 5;
+        for at in 0..REMEMBERED_CHANGES + more {
+            let path = format!("users/a{at:05}");
+            rig.lands("(default)", &path, Now::Is(version(5, THEN)));
+        }
+        let gone = Now::Gone(Some(time(LATER)));
+        rig.lands("(default)", "users/a00000", gone);
+        rig.settle();
+        let listed = rig.front.firestore.listed(&users).unwrap();
+        let told = listed.entries().iter();
+        let told = told.filter(|entry| entry.spot.id().starts_with("a0"));
+        assert_eq!(told.count(), REMEMBERED_CHANGES - 1);
     }
 
     #[test]

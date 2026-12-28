@@ -239,13 +239,9 @@ impl PanelPath {
         if *self == Self::default() {
             return None;
         }
+        // The widths that are of no panel now are written too: who reads them takes as many as there
+        // are panels.
         let mut kept = self.clone();
-        // No more than the panels that there are.
-        kept.widths.truncate(kept.chosen.len().saturating_add(1));
-        kept.trim_widths();
-        if kept == Self::default() {
-            return None;
-        }
         loop {
             let text = kept.written();
             if text.len() <= PANEL_PATH_BYTES {
@@ -253,7 +249,6 @@ impl PanelPath {
             }
             let last = kept.chosen.len().checked_sub(1)?;
             kept.end_at(last);
-            kept.widths.truncate(last.saturating_add(1));
         }
     }
 

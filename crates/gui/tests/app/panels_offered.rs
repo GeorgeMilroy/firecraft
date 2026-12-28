@@ -157,6 +157,48 @@ fn the_views_of_a_tab_are_chosen_from_its_menu_and_the_palette() {
     assert_eq!(rig.network.sent(), Vec::<String>::new());
 }
 
+/// A menu goes on with the panel that it was opened for, and no other.
+#[test]
+fn a_view_is_chosen_for_no_panel_that_came_in_the_place_of_another() {
+    covers!(UI: "UX-214");
+    let rig = deep();
+    let mut stage = panels(&rig, wide());
+    choose(&rig, &mut stage, "ada");
+    rig.click(&mut stage, "Button", "View the panel ada as, now List");
+    // The second of the users is berto.
+    stage.change(|view, window, cx| view.choose_in_panel(0, 1, window, cx));
+    rig.settle(&mut stage);
+    assert_eq!(heads(&mut stage), ["users", "berto"]);
+    rig.click(&mut stage, "MenuItemRadio", "Tree");
+    assert_says(&mut stage, "It is not shown any more, so nothing was done.");
+    rig.click(&mut stage, "Button", "View the panel berto as, now List");
+    assert_eq!(ways(&mut stage).1, ["List"]);
+}
+
+/// The question about the preview of a tree goes when no panel shows that tree any more.
+#[test]
+fn the_choice_of_a_preview_goes_with_the_tree_that_it_is_for() {
+    covers!(UI: "UX-209");
+    let rig = deep();
+    let asks = |stage: &mut Stage<AppView>| {
+        rig.click(stage, "Button", "Actions for users");
+        rig.click(stage, "MenuItem", "Preview of the documents…");
+        assert!(has(stage, "Dialog", "Preview of the documents"));
+    };
+    let is_asked = |stage: &mut Stage<AppView>| has(stage, "Dialog", "Preview of the documents");
+    let mut stage = along(&rig, &["ada", "orders"], PanelView::Tree);
+    asks(&mut stage);
+    // What changes in another panel leaves it.
+    stage.change(|view, window, cx| view.view_panel(1, PanelView::Json, window, cx));
+    rig.settle(&mut stage);
+    assert!(is_asked(&mut stage));
+    stage.change(|view, window, cx| view.view_panel(2, PanelView::List, window, cx));
+    rig.settle(&mut stage);
+    assert!(!is_asked(&mut stage));
+    let focused = stage.tree().focused().map(|node| node.name.clone());
+    assert_eq!(focused.as_deref(), Some("Actions for users"));
+}
+
 fn width(stage: &mut Stage<AppView>, panel: &str) -> f32 {
     let tree = stage.tree();
     let mut panels = tree.all("Group").filter(|it| it.name.starts_with("Panel "));

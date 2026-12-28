@@ -1084,7 +1084,7 @@ impl AppView {
         Some(deed.inner(self.view_offers(tab, level)).into())
     }
 
-    /// Shows what the panel at `level` holds as `view`, and has it in use.
+    /// Shows what the panel at `level` holds as `view`. It is in use as soon as its menu is opened.
     pub(in crate::app) fn view_panel_as(
         &mut self,
         tab: TabId,
@@ -1095,7 +1095,6 @@ impl AppView {
     ) {
         if let Some(collection) = self.front.firestore.collection_mut(tab) {
             collection.view_panel(level, view);
-            collection.focus_panel(level);
         }
         self.settle(window, cx);
     }

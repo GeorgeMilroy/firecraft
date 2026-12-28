@@ -15,6 +15,7 @@ use crate::querying::{building, queries};
 use crate::rig::Rig;
 use crate::rig::network::Answer;
 use crate::say::{has, says};
+use crate::several::{peopled, result};
 
 fn focused(stage: &mut Stage<AppView>) -> String {
     let tree = stage.tree();
@@ -389,6 +390,7 @@ fn two_quick_presses_ask_once() {
         rig.click(&mut stage, "TreeItem", DEFAULT);
         (rig, stage)
     };
+    let mut wrong = Vec::new();
     for case in [
         "Test again",
         "Test connection",
@@ -396,6 +398,8 @@ fn two_quick_presses_ask_once() {
         "Find emulators again",
         "Load more",
         "List the subcollections again",
+        "Calculate",
+        "Load more from On this machine",
     ] {
         let (rig, mut stage) = match case {
             "Test again" | "Test connection" => test(furnished()),
@@ -417,6 +421,24 @@ fn two_quick_presses_ask_once() {
                 (rig, stage)
             }
             "Load more" => of_collections(),
+            "Calculate" => {
+                let rig = stocked();
+                let mut stage = building(&rig);
+                rig.click(&mut stage, "Button", "Add total");
+                (rig, stage)
+            }
+            of_target if of_target.starts_with("Load more from") => {
+                let rig = peopled();
+                rig.network.emulated(|firestore| {
+                    for age in 50..85 {
+                        let fields = json!({"age": {"integerValue": age.to_string()}});
+                        firestore.put(DEFAULT, &format!("users/more{age}"), fields);
+                    }
+                });
+                rig.set("behavior.firestore_page_size", 10);
+                let stage = result(&rig);
+                (rig, stage)
+            }
             _ => {
                 let rig = stocked();
                 let mut stage = rig.mount(first());
@@ -436,13 +458,20 @@ fn two_quick_presses_ask_once() {
         }
         let tree = stage.tree();
         let name = case.trim_end_matches(" in the banner");
-        let at = tree.all("Button").filter(|it| it.name == name).last();
+        let at = tree
+            .all("Button")
+            .filter(|it| {
+                it.name == name || (it.name.starts_with(name) && name.ends_with("machine"))
+            })
+            .last();
         let at = at
             .unwrap_or_else(|| panic!("{case}: {:?}", tree.nodes))
             .clone();
         rig.network.forget_sent();
+        // The answer to the first comes later than a second press would be held back for it alone.
         let press = |stage: &mut Stage<AppView>, ms: u64| {
             stage.advance(Duration::from_millis(ms));
+            rig.network.gate.hold();
             // The button is further down then, and has the focus.
             if lists && !rig.network.sent().is_empty() {
                 stage.press("enter");
@@ -450,13 +479,20 @@ fn two_quick_presses_ask_once() {
                 stage.click(&at);
             }
             rig.settle(stage);
+            stage.advance(Duration::from_millis(600));
+            rig.network.gate.release();
+            rig.settle(stage);
             rig.network.sent().len()
         };
         let once = press(&mut stage, 0);
         assert!(once > 0, "{case}");
-        assert_eq!(press(&mut stage, 400), once, "{case}");
-        assert!(press(&mut stage, 200) > once, "{case}, on purpose");
+        let twice = press(&mut stage, 0);
+        let on_purpose = press(&mut stage, 0);
+        if twice != once || on_purpose <= twice {
+            wrong.push(format!("{case}: {once}, {twice}, {on_purpose}"));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The shortcut holds back the second run of one tab, and not the first of another.
@@ -477,4 +513,46 @@ fn the_shortcut_runs_at_once_in_another_tab() {
         rig.press(&mut stage, "secondary-enter");
     }
     assert_eq!(queries(&rig), 2);
+}
+
+/// A button that is drawn for another project or another tab is not the one that waited there.
+#[test]
+fn a_button_of_another_place_takes_a_press_at_once() {
+    covers!(UI: "UX-121");
+    let rig = furnished();
+    let mut stage = rig.mount(first());
+    rig.open_project(&mut stage, "Shop, staging");
+    rig.click(&mut stage, "Button", "Home");
+    rig.open_project(&mut stage, "Shop, live");
+    rig.network.gate.hold();
+    let test = stage.node("Button", "Test connection");
+    stage.click(&test);
+    rig.click(&mut stage, "Tab", "Shop, staging");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    rig.network.forget_sent();
+    let test = stage.node("Button", "Test connection");
+    stage.click(&test);
+    rig.settle(&mut stage);
+    assert!(!rig.network.sent().is_empty(), "Test connection");
+
+    let rig = stocked();
+    let mut stage = building(&rig);
+    menu_of(&rig, &mut stage, "TreeItem", "orders");
+    rig.click(&mut stage, "MenuItem", "Open in a new tab");
+    rig.click(&mut stage, "Tab", "orders");
+    if !has(&mut stage, "Button", "Run") {
+        rig.click(&mut stage, "Button", "Query");
+    }
+    rig.network.gate.hold();
+    rig.press(&mut stage, "secondary-enter");
+    assert!(has(&mut stage, "Button", "Stop"));
+    rig.click(&mut stage, "Tab", "users");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    rig.network.forget_sent();
+    let run = stage.node("Button", "Run");
+    stage.click(&run);
+    rig.settle(&mut stage);
+    assert_eq!(queries(&rig), 1, "Run");
 }

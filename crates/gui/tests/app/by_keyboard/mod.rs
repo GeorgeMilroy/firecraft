@@ -218,7 +218,8 @@ impl<'a> Walk<'a> {
     fn button(&mut self, name: &str) {
         self.tab_to("Button", name);
         self.rig.read(&mut self.stage);
-        Rig::comes(&mut self.stage, name);
+        // Nobody presses a button twice on purpose as fast as this walk.
+        self.stage.advance(std::time::Duration::from_millis(600));
         self.press("enter");
     }
 

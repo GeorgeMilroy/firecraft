@@ -253,7 +253,7 @@ fn a_button_that_waited_takes_no_press_at_first() {
             let told = told.clone();
             let button = Button::new("more", "Load more").on_click(move |_, _, _| told.add("more"));
             let button = match (state.get(), says_why) {
-                (true, true) => button.running(true).disabled("A page is being read."),
+                (true, true) => button.disabled("A page is being read."),
                 (true, false) => button.usable(Use::Busy),
                 (false, _) => button,
             };
@@ -273,5 +273,49 @@ fn a_button_that_waited_takes_no_press_at_first() {
         stage.advance(Duration::from_millis(1));
         stage.click(&at);
         assert_eq!(log.take(), ["more"]);
+    }
+}
+
+/// One that comes back, or is ready again, after the user did something else takes a press at once:
+/// that one is no second of two.
+#[test]
+fn a_button_that_returns_after_another_press_takes_one_at_once() {
+    covers!(UI: "UX-121");
+    for meanwhile in ["gone", "disabled", "busy"] {
+        for between in ["nothing", "key", "late key", "pointer"] {
+            let log = Log::default();
+            let there = Rc::new(Cell::new(true));
+            let (state, told) = (there.clone(), log.clone());
+            let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+                let told = told.clone();
+                let button = Button::new("again", "Try again");
+                let button = match (state.get(), meanwhile) {
+                    (true, _) => Some(button.on_click(move |_, _, _| told.add("again"))),
+                    (false, "gone") => None,
+                    (false, "busy") => Some(button.usable(Use::Busy)),
+                    (false, _) => Some(button.disabled("It is not known yet.")),
+                };
+                div().size_full().children(button).into_any_element()
+            });
+            let at = stage.node("Button", "Try again");
+            stage.click(&at);
+            assert_eq!(log.take(), ["again"]);
+            there.set(false);
+            stage.change(|_, window, _| window.refresh());
+            match between {
+                "key" => stage.press("x"),
+                "late key" => {
+                    stage.press("x");
+                    stage.advance(Duration::from_millis(600));
+                }
+                "pointer" => stage.click_at((300.0, 150.0)),
+                _ => {}
+            }
+            there.set(true);
+            stage.change(|_, window, _| window.refresh());
+            stage.click(&at);
+            let expected = usize::from(between == "late key" || between == "pointer");
+            assert_eq!(log.take().len(), expected, "{meanwhile}, {between}");
+        }
     }
 }

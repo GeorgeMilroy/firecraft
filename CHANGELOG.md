@@ -1095,9 +1095,10 @@ All notable changes to FireCraft are recorded here. The format follows
   connection test, the search for emulators and loading more. **Run** waits as long after **Stop** gave
   way to it, so that a double press on either does not read again, and so does **Test again**.
 - A double click on **Load more** loads one page, also when the page comes between the two clicks. No
-  button takes a press in the first 600 milliseconds after it was busy, such as one that saves. The
-  same goes for **Test connection** in the status bar, and for one that was gone while it ran, such as
-  **Test again** where nothing answered.
+  button takes a second press in the first 600 milliseconds after it was busy, such as one that saves. The
+  same goes for one that says why it waits, such as **Test connection** in the status bar and
+  **Calculate** in the totals of a query, and for one that was gone while it ran, such as **Test again**
+  where nothing answered. A button for another project or tab takes a press at once.
 - Turning the wheel over something that does not scroll no longer draws the whole window each time.
 - A table brings its current cell into view when Tab comes to it. Where the details had
   opened over that cell, or the table was scrolled, the focus was on a cell that was not seen.

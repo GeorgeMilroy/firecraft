@@ -4,14 +4,14 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, Global, GlobalElementId, Hsla, IntoElement, Role,
-    SharedString, Window, div, px, svg,
+    App, ClickEvent, ElementId, FocusHandle, Global, GlobalElementId, Hsla, IntoElement,
+    MouseButton, Role, SharedString, Window, div, px, svg,
 };
 
 use super::dialog;
 use super::spinner::spinner;
 use super::tooltip::{self, Tip, attach};
-use super::{Look, Use, focus_of, from_now, is_ringed, ring};
+use super::{Elapsed, Look, Use, focus_of, from_now, is_ringed, ring};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::Describe as _;
 use crate::text::{Type, Typeset as _, inert, spoken};
@@ -53,13 +53,43 @@ enum Turn {
 /// The button that took the last press, until the user does something else. One that goes while what
 /// it began is running, and comes back by itself, is known by it.
 #[derive(Default)]
-struct LastPressed(Option<GlobalElementId>);
+struct LastPressed {
+    now: Option<GlobalElementId>,
+    /// The last press that a button took, and how long ago. A key in between does not end it: two
+    /// quick presses are two of the same with a key between them as well.
+    took: Option<(GlobalElementId, Elapsed)>,
+}
 
 impl Global for LastPressed {}
 
+impl LastPressed {
+    /// Whether the last press was of the button at `place`, or a quick one that no other followed.
+    fn is_of(&self, place: &GlobalElementId, cx: &App) -> bool {
+        let settles = Theme::of(cx).dialog_settles;
+        let mut took = self.took.iter();
+        self.now.as_ref() == Some(place) || took.any(|(of, ago)| of == place && ago(cx) < settles)
+    }
+}
+
 /// The user presses a key or a button of the pointer: what comes from now on is an answer to that.
-pub(crate) fn begins_anew(cx: &mut App) {
-    cx.default_global::<LastPressed>().0 = None;
+pub(crate) fn begins_anew(by_pointer: bool, cx: &mut App) {
+    let last = cx.default_global::<LastPressed>();
+    last.now = None;
+    if by_pointer {
+        last.took = None;
+    }
+}
+
+fn press_on(place: &GlobalElementId, cx: &mut App) {
+    cx.default_global::<LastPressed>().now = Some(place.clone());
+}
+
+/// How a button was drawn last.
+struct Drawn {
+    turn: Turn,
+    ready: bool,
+    /// When its turn came. None for one that takes a press at once.
+    came: Option<Elapsed>,
 }
 
 type Clicked = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -172,16 +202,6 @@ impl Button {
     pub fn stops(self) -> Self {
         Self {
             turn: Turn::Stops,
-            ..self
-        }
-    }
-
-    /// Whether what it begins is running, for one that says why it cannot be used meanwhile. One
-    /// that is [busy](Use::Busy) needs no word of it.
-    #[must_use]
-    pub fn running(self, running: bool) -> Self {
-        Self {
-            turn: if running { Turn::Waits } else { self.turn },
             ..self
         }
     }
@@ -447,17 +467,29 @@ impl RenderOnce for Button {
         let turn = if busy { Turn::Waits } else { self.turn };
         let id = ElementId::from((self.id.clone(), "turn"));
         let place = window.with_global_id(id.clone(), |place, _| place.clone());
-        let turns = window.use_keyed_state(id, cx, |_, cx| {
-            let last = cx.try_global::<LastPressed>();
-            let is_late =
-                turn != Turn::Begins || last.is_some_and(|last| last.0.as_ref() == Some(&place));
-            (turn, is_late.then(|| from_now(cx)))
+        let last = cx.try_global::<LastPressed>();
+        let is_last = last.is_some_and(|last| last.is_of(&place, cx));
+        let drawn = window.use_keyed_state(id, cx, |_, cx| Drawn {
+            turn,
+            ready,
+            came: (is_last || turn == Turn::Stops).then(|| from_now(cx)),
         });
-        if turns.read(cx).0 != turn {
-            let came = from_now(cx);
-            turns.update(cx, |turns, _| *turns = (turn, Some(came)));
-        }
-        let came = turns.read(cx).1.clone();
+        drawn.update(cx, |drawn, cx| {
+            // One that waited did so for what its press began, when nothing else was pressed since.
+            // Otherwise it may be about something else by now, such as another project, and in a form
+            // it may be what is typed that makes it ready.
+            let comes = if drawn.ready || turn == Turn::Stops {
+                drawn.turn != turn
+            } else {
+                ready && is_last
+            };
+            if turn == Turn::Waits {
+                drawn.came = None;
+            } else if comes {
+                drawn.came = Some(from_now(cx));
+            }
+            (drawn.turn, drawn.ready) = (turn, ready);
+        });
         let mut control = div()
             .id(self.id)
             .semantics(Role::Button, spoken(&self.name), self.usable.states())
@@ -540,12 +572,25 @@ impl RenderOnce for Button {
                     })
                     .on_click(move |event, window, cx| {
                         let settles = Theme::of(cx).dialog_settles;
-                        let is_new = came.as_ref().is_some_and(|came| came(cx) < settles);
+                        let came = drawn.read(cx).came.as_ref();
+                        let is_new = came.is_some_and(|came| came(cx) < settles);
+                        press_on(&place, cx);
                         if !is_new {
-                            cx.set_global(LastPressed(Some(place.clone())));
+                            let took = Some((place.clone(), from_now(cx)));
+                            cx.default_global::<LastPressed>().took = took;
                             clicked(event, window, cx);
                         }
                     })
+                });
+        } else {
+            // A press while it waits is meant for it as well.
+            let by_key = place.clone();
+            control = control
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| press_on(&place, cx))
+                .on_key_down(move |event, _, cx| {
+                    if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        press_on(&by_key, cx);
+                    }
                 });
         }
         let tipped =

@@ -810,7 +810,11 @@ impl Rig {
             "Undo the change",
             "Import",
             "Unlock",
-            "Refresh the project list",
+            "Refresh",
+            "Calculate",
+            "Edit the path",
+            "Read the log again",
+            "Try again",
         ];
         if swaps.iter().any(|begins| name.starts_with(begins)) {
             stage.advance(std::time::Duration::from_millis(600));

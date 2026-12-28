@@ -278,7 +278,7 @@ impl RenderOnce for Root {
                     |_, (), window, _| {
                         window.on_mouse_event(|_: &MouseDownEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
-                                button::begins_anew(cx);
+                                button::begins_anew(true, cx);
                             }
                         });
                     },
@@ -288,7 +288,7 @@ impl RenderOnce for Root {
             )
             .capture_key_down(move |event: &KeyDownEvent, window, cx| {
                 if !event.is_held {
-                    button::begins_anew(cx);
+                    button::begins_anew(false, cx);
                 }
                 let key = event.keystroke.key.as_str();
                 if !held.update(cx, |held, _| held.press(key, event.is_held)) {

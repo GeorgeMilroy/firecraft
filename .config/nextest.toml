@@ -38,6 +38,17 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 # ignored tests.
 default-filter = "not ((package(firecraft-testkit) & binary(emulators)) | (package(firecraft-testkit) & binary(web)) | (package(firecraft) & binary(self_test)) | (package(firecraft-platform-native) & binary(keychain)) | (package(firecraft-platform-native) & binary(drives)))"
 
+# The tests that hold one time against another, or against a bound that is not far away, run with no
+# other test beside them: what the others take from the processor and its caches would count as
+# theirs. What other programs do meanwhile still does. The filter is built from TIMED in
+# xtask/src/rules/test_runner.rs, and `cargo xtask rules` refuses any other, and any other
+# override: this one changes when a test runs, and neither its limit nor how often it runs. They run
+# first, one after the other: anywhere else each would wait until all that runs has ended.
+[[profile.ci.overrides]]
+filter = "test(/(^|::)(frame_time_of_|frames_keep_their_time_|a_long_line_that_nearly_matches_everywhere_takes_no_longer$)/)"
+threads-required = "num-cpus"
+priority = 100
+
 [profile.ci.junit]
 path = "junit.xml"
 

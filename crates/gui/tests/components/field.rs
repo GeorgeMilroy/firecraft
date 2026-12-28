@@ -3,6 +3,7 @@ use firecraft_gui::components::field::{Breaks, Event, TextField};
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_ui_core::data_views::list::touched;
 use gpui::prelude::*;
 use gpui::{
     Context, Entity, EntityInputHandler as _, Modifiers, MouseButton, Subscription, Window, div,
@@ -113,19 +114,51 @@ fn frame_time_of_a_caret_in_a_long_line_is_that_of_a_shorter_one() {
     }
 }
 
-/// While assistive technology listens, the whole text is handed over with each frame. It is gone
-/// through once for that: four times the text takes about four times as long, and would take
-/// sixteen times as long if each piece looked at all others. The bound is twice the one and half
-/// the other. Both texts are of megabytes: a copy of one that fits into a near cache of the
-/// processor is quicker for its length, and more so on a busy machine.
+/// What assistive technology is told is worked out once for each text, and not again when the caret
+/// moves, however long the text is.
+#[test]
+fn a_caret_in_a_text_that_is_told_does_not_go_through_the_text() {
+    covers!(UI: "UX-112");
+    let reads = |count: usize| {
+        let text = lines(count);
+        let size = u64::try_from(text.len()).expect("it is short");
+        let before = touched();
+        let mut stage = form_of(Breaks::Kept, Setup::new(320.0, 400.0), |field| {
+            field.code(None, 100_000_000).text(text)
+        });
+        stage.press("tab ctrl-end");
+        assert!(stage.change(|_, window, _| window.is_a11y_active()));
+        let mut since = before;
+        let mut read = || {
+            let now = touched();
+            now.saturating_sub(std::mem::replace(&mut since, now))
+        };
+        assert_eq!(read(), size, "once for the text");
+        let moves = ["left", "up", "ctrl-home", "down"].map(|key| {
+            stage.press(key);
+            read()
+        });
+        stage.enter("1");
+        assert_eq!(read(), size.saturating_add(1), "once for another text");
+        moves
+    };
+    assert_eq!(reads(4_000), reads(1_000));
+    assert_eq!(reads(1_000), [0; 4]);
+}
+
+/// While assistive technology listens, the toolkit is handed the whole text with each frame, and
+/// goes through it: four times the text takes about four times as long, and would take sixteen
+/// times as long if each piece looked at all others. The bound is twice the one and half the
+/// other. Both texts are larger than the caches of a processor: one that fits is quicker for its
+/// length, and two million bytes did or did not, whatever else the machine was doing.
 #[test]
 fn frame_time_of_a_caret_in_a_text_that_is_told_grows_no_faster_than_the_text() {
     covers!(UI: "UX-112");
-    for [short, long] in quickest([200_000, 800_000].map(lines), true, ["left", "up"]) {
-        println!("told: {long:?} in 800,000 lines, {short:?} in 200,000");
+    for [short, long] in quickest([800_000, 3_200_000].map(lines), true, ["left", "up"]) {
+        println!("told: {long:?} in 3,200,000 lines, {short:?} in 800,000");
         assert!(
             long < short.saturating_mul(8),
-            "{long:?} in 800,000 lines, {short:?} in 200,000"
+            "{long:?} in 3,200,000 lines, {short:?} in 800,000"
         );
     }
 }

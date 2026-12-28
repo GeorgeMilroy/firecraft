@@ -7,7 +7,8 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::arithmetic_side_effects,
-    reason = "a failed unwrap or assertion is how a test reports"
+    clippy::print_stdout,
+    reason = "a failed unwrap or assertion is how a test reports, and the figures are its record"
 )]
 
 mod common;
@@ -211,6 +212,7 @@ fn frames_keep_their_time_while_a_command_runs_and_its_result_still_arrives() {
     // past this bound ten times over.
     let (quiet_median, busy_median) = (median(&quiet_times), median(&busy_times));
     let bound = quiet_median * 3 / 2 + Duration::from_millis(2);
+    println!("with a command: {busy_median:?}, {quiet_median:?} without, bound {bound:?}");
     assert!(
         busy_median <= bound,
         "the frames took {busy_median:?} each (median) while the command ran, {quiet_median:?} \
@@ -305,6 +307,7 @@ fn frames_keep_their_time_while_the_window_is_resized_over_the_library_list() {
 
     let (closed_median, open_median) = (median(&closed_times), median(&open_times));
     let bound = closed_median * 3 / 2 + Duration::from_millis(2);
+    println!("with the list open: {open_median:?}, {closed_median:?} closed, bound {bound:?}");
     assert!(
         open_median <= bound,
         "the frames took {open_median:?} each (median) while the window was resized over the \

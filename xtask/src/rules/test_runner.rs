@@ -2,6 +2,7 @@
 //!
 //! No profile retries a test, each ends a test that hangs, and the profiles that run the ordinary tests leave out exactly the
 //! binaries whose every test the trace requires to be ignored ([`trace::CI_EXCLUDED_BINARIES`]).
+//! The tests that measure time run alone in the `ci` profile ([`TIMED`]), by the one override there is.
 //! The file has only the keys used today ([`NEXTEST_TOP_KEYS`], [`NEXTEST_PROFILE_KEYS`]), so that
 //! no setup script, no experimental feature and no other store of the reports comes in unseen.
 
@@ -13,7 +14,22 @@ const CONFIG: &str = ".config/nextest.toml";
 /// The top-level keys of `.config/nextest.toml`: no `scripts`, `experimental` or `store`.
 const NEXTEST_TOP_KEYS: &[&str] = &["profile"];
 
-/// What a nextest profile may set. No `scripts`, no `overrides`.
+/// The tests that hold times against each other or against a bound that is not far away: the
+/// beginnings of their names, or a whole name that ends with `$`. The `ci` profile runs each with no
+/// other test beside it.
+const TIMED: &[&str] = &[
+    "frame_time_of_",
+    "frames_keep_their_time_",
+    "a_long_line_that_nearly_matches_everywhere_takes_no_longer$",
+];
+
+/// The filter of the override that runs the tests of [`TIMED`] alone.
+fn timed_filter() -> String {
+    format!("test(/(^|::)({})/)", TIMED.join("|"))
+}
+
+/// What a nextest profile may set. No `scripts`; `overrides` in `ci` only, and only the one that
+/// [`check_alone`] asks for.
 const NEXTEST_PROFILE_KEYS: &[&str] = &[
     "fail-fast",
     "retries",
@@ -30,7 +46,39 @@ pub fn run() -> Result<Vec<Finding>, String> {
 fn check(display: &str, text: &str) -> Vec<Finding> {
     let mut findings = check_profiles(display, text);
     findings.extend(check_keys(display, text));
+    findings.extend(check_alone(display, text));
     findings
+}
+
+/// The `ci` profile has one override, which runs the tests of [`TIMED`] alone and sets nothing else:
+/// an override could give a test another limit, or run it through another program.
+fn check_alone(display: &str, text: &str) -> Option<Finding> {
+    // `check_profiles` reports a file that does not parse.
+    let table = text.parse::<toml::Table>().ok()?;
+    let filter = timed_filter();
+    let mut alone = toml::Table::new();
+    alone.insert(String::from("filter"), toml::Value::from(filter.as_str()));
+    alone.insert(
+        String::from("threads-required"),
+        toml::Value::from("num-cpus"),
+    );
+    // Before all others, so that the run does not wait for its other tests to end for each of them.
+    alone.insert(String::from("priority"), toml::Value::from(100));
+    let expected = toml::Value::from(vec![toml::Value::from(alone)]);
+    let found = table
+        .get("profile")
+        .and_then(|profiles| profiles.get(trace::CI_PROFILE))
+        .and_then(|profile| profile.get("overrides"));
+    (found != Some(&expected)).then(|| Finding {
+        file: display.to_owned(),
+        line: header_line(text, trace::CI_PROFILE),
+        requirement: "QA-070",
+        message: format!(
+            "the `ci` profile must have one override, with `filter = \"{filter}\"` and \
+             `threads-required = \"num-cpus\"`, `priority = 100` and nothing else, built from \
+             TIMED in xtask/src/rules/test_runner.rs: the tests that measure time run alone, first"
+        ),
+    })
 }
 
 /// Every profile states `retries = 0` and a `slow-timeout` that ends a test, and the profiles that run the ordinary tests leave out
@@ -184,6 +232,10 @@ fn check_keys(display: &str, text: &str) -> Vec<Finding> {
                 continue;
             };
             for (setting, inner) in settings {
+                if setting == "overrides" && profile == trace::CI_PROFILE {
+                    // `check_alone` says what they are.
+                    continue;
+                }
                 if !NEXTEST_PROFILE_KEYS.contains(&setting.as_str()) {
                     add(format!(
                         "the profile `{}` may not set `{}`: NEXTEST_PROFILE_KEYS in \
@@ -228,7 +280,7 @@ fn retries_line(text: &str, from: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{check, check_profiles};
+    use super::{TIMED, check, check_profiles, timed_filter};
     use firecraft_testkit::covers;
 
     #[test]
@@ -414,7 +466,7 @@ mod tests {
                 format!(
                     "{REAL_NEXTEST}\n[[profile.ci.overrides]]\nfilter = \"all()\"\nretries = 0\n"
                 ),
-                "the profile `ci` may not set `overrides`",
+                "the `ci` profile must have one override",
             ),
             (
                 0,
@@ -430,6 +482,62 @@ mod tests {
                 found.iter().any(|message| message.contains(finding)),
                 "change {number}: expected {finding:?}, found {found:#?}"
             );
+        }
+    }
+
+    /// The one override runs the timed tests alone. It is there, it is of these tests, and it does
+    /// nothing else; no other profile has one.
+    #[test]
+    fn the_tests_that_measure_time_run_alone_and_nothing_else_is_overridden() {
+        covers!("QA-070");
+        let threads = "threads-required = \"num-cpus\"\n";
+        let filter = format!("filter = \"{}\"\n", timed_filter());
+        let first = "priority = 100\n";
+        let whole = format!("[[profile.ci.overrides]]\n{filter}{threads}{first}");
+        let changed = [
+            (whole.as_str(), String::new()),
+            (threads, String::new()),
+            (threads, String::from("threads-required = 2\n")),
+            (first, String::new()),
+            (threads, format!("{threads}retries = 0\n")),
+            (
+                threads,
+                format!("{threads}slow-timeout = {{ period = \"600s\" }}\n"),
+            ),
+            (threads, format!("{threads}run-wrapper = \"other\"\n")),
+            (filter.as_str(), String::from("filter = \"all()\"\n")),
+        ];
+        for (old, new) in changed {
+            assert_eq!(REAL_NEXTEST.matches(old).count(), 1, "{old}");
+            let found = every(&REAL_NEXTEST.replace(old, &new));
+            assert_eq!(found.len(), 1, "{old} as {new}: {found:?}");
+            assert!(
+                found[0].contains("the `ci` profile must have one override"),
+                "{found:?}"
+            );
+        }
+        let other = format!("{REAL_NEXTEST}\n[[profile.coverage.overrides]]\n{filter}{threads}");
+        let found = every(&other);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("the profile `coverage` may not set `overrides`"));
+    }
+
+    /// A test that got another name would run beside others again without a word.
+    #[test]
+    fn each_name_of_a_test_that_measures_time_is_there() {
+        covers!("QA-070");
+        let sources = [
+            include_str!("../../../crates/gui/tests/components/field.rs"),
+            include_str!("../../../crates/ui/tests/frame_time.rs"),
+            include_str!("../../../crates/ui-core/src/data_views/find.rs"),
+        ];
+        assert_eq!(sources.len(), TIMED.len());
+        for (source, name) in sources.iter().zip(TIMED) {
+            let start = match name.strip_suffix('$') {
+                Some(whole) => format!("\n    fn {whole}() {{"),
+                None => format!("\nfn {name}"),
+            };
+            assert!(source.contains(&start), "{name}");
         }
     }
 

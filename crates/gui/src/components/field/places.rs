@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use firecraft_model::outside::ELLIPSIS;
 use firecraft_ui_core::data_views::json::Hint;
+use firecraft_ui_core::data_views::list::touch;
 use gpui::SharedString;
 
 use super::rows::{Widths, columns_of, count, parts};
@@ -267,7 +268,10 @@ pub(super) struct Told(OnceCell<SharedString>);
 
 impl Told {
     pub fn of(&self, text: &str) -> SharedString {
-        let told = || crate::text::spoken_lines(text);
+        let told = || {
+            touch(text.len());
+            crate::text::spoken_lines(text)
+        };
         self.0.get_or_init(told).clone()
     }
 

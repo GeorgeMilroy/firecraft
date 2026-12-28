@@ -396,10 +396,21 @@ fn run_trace(inputs: &Inputs) -> Result<Ran, String> {
     }
     // Every report was removed before the tests ran, so whatever exists now is this run's.
     let (results, read) = trace::read_reports(trace::Age::Fresh)?;
-    let ran = trace::report(results.as_ref(), &read, &inputs.unproven, inputs.today)?;
+    let ran = judge(inputs, |unproven, today| {
+        trace::report(results.as_ref(), &read, unproven, today)
+    })?;
     // The parity check ran before the trace; now that the trace exists, show its verified rows.
     parity::run()?;
     Ok(ran)
+}
+
+/// Has `report` judge the requirements, told which reports are absent because their row is not
+/// proven here: those of this run, and no others.
+fn judge(
+    inputs: &Inputs,
+    report: impl Fn(&[&'static str], Date) -> Result<Ran, String>,
+) -> Result<Ran, String> {
+    report(&inputs.unproven, inputs.today)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -513,6 +524,26 @@ pub fn not_applicable(check: &str, os: &str, completed: &[Milestone]) -> Option<
         .map(trace::PlatformBound::describe)
 }
 
+impl Inputs {
+    fn new(options: &Options, today: Date) -> Self {
+        Self {
+            today,
+            strict: options.strict,
+            since: options.since.clone(),
+            unproven: Vec::new(),
+        }
+    }
+}
+
+/// Runs the row `check` and settles its outcome, and notes its report when it is not proven here.
+fn run_row(check: &Check, inputs: &mut Inputs) -> Outcome {
+    let outcome = settle(check.name, run_check(&check.action, inputs), inputs.strict);
+    inputs
+        .unproven
+        .extend(unproven_report(check.name, &outcome));
+    outcome
+}
+
 pub fn run(options: Options, today: Date) -> Result<(), String> {
     // The trace of an earlier run must not stand in for this one.
     trace::remove_reports()?;
@@ -523,12 +554,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
                 .map_err(|error| format!("cannot remove {stale}: {error}"))?;
         }
     }
-    let mut inputs = Inputs {
-        today,
-        strict: options.strict,
-        since: options.since.clone(),
-        unproven: Vec::new(),
-    };
+    let mut inputs = Inputs::new(&options, today);
     // Unreadable milestones exempt nothing: every row then runs (the `specs` row reports why).
     let completed = repo::completed().ok();
     let mut results: Vec<(&Check, Outcome, Duration)> = Vec::new();
@@ -548,19 +574,12 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
                 println!("{}: {reason}", check.name);
                 Outcome::NotApplicable(reason)
             }
-            None => settle(
-                check.name,
-                run_check(&check.action, &inputs),
-                options.strict,
-            ),
+            None => run_row(check, &mut inputs),
         };
         if let Outcome::Failed(message) = &outcome {
             println!("{}: FAILED: {message}", check.name);
             stopped = options.fail_fast;
         }
-        inputs
-            .unproven
-            .extend(unproven_report(check.name, &outcome));
         let elapsed = started.elapsed();
         results.push((check, outcome, elapsed));
     }
@@ -641,8 +660,9 @@ fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, CHECKS, Inputs, NOT_PROVEN_HERE, Outcome, REPORTS, label, not_applicable, options,
-        run_check, settle, tally, unproven, unproven_report, verdict, web_smoke_row,
+        Action, CHECKS, Check, Inputs, NOT_PROVEN_HERE, Options, Outcome, REPORTS, judge, label,
+        not_applicable, options, run_check, run_row, settle, tally, unproven, unproven_report,
+        verdict, web_smoke_row,
     };
     use crate::catalog::Milestone;
     use crate::ci::Ran;
@@ -820,6 +840,53 @@ mod tests {
         ] {
             assert_eq!(unproven_report("web smoke", &outcome), None);
         }
+    }
+
+    #[test]
+    fn a_run_tells_each_row_and_the_trace_what_is_not_proven_here() {
+        covers!("QA-093", "QA-030");
+        let today = crate::date::Date::today().unwrap();
+        let row = |name: &'static str| Check {
+            name,
+            requirement: "QA-093",
+            action: Action::InProcess(|_| Ok(Ran::NotProvenHere(String::from("not asked for")))),
+        };
+        let inputs = |strict: bool| {
+            let options = Options {
+                strict,
+                ..Options::default()
+            };
+            Inputs::new(&options, today)
+        };
+        let told = |inputs: &Inputs| {
+            let told = std::cell::RefCell::new(Vec::new());
+            let ran = judge(inputs, |unproven, _| {
+                told.borrow_mut().extend_from_slice(unproven);
+                Ok(Ran::Passed)
+            });
+            assert_eq!(ran, Ok(Ran::Passed));
+            told.into_inner()
+        };
+        // Only the row that ended so is told to the trace, not every row that could.
+        let mut plain = inputs(false);
+        assert_eq!(told(&plain), Vec::<&str>::new());
+        let outcome = run_row(&row("keychain"), &mut plain);
+        assert!(matches!(outcome, Outcome::NotProvenHere(_)));
+        assert_eq!(told(&plain), ["keychain"]);
+        assert!(matches!(
+            run_row(&row("web smoke"), &mut plain),
+            Outcome::NotProvenHere(_)
+        ));
+        assert_eq!(told(&plain), ["keychain", "web"]);
+        // With --strict both fail, and nothing is excused.
+        let mut strict = inputs(true);
+        for name in ["keychain", "web smoke"] {
+            assert!(matches!(
+                run_row(&row(name), &mut strict),
+                Outcome::Failed(message) if message == "could not run (--strict): not asked for"
+            ));
+        }
+        assert_eq!(told(&strict), Vec::<&str>::new());
     }
 
     #[test]

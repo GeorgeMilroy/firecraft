@@ -208,3 +208,17 @@ fn find_in_the_panels_is_spoken_and_walked_at_every_width() {
     drawn(&rig, &mut stage, "panels-find");
     assert!(has(&mut stage, "Button", "Next match"));
 }
+
+#[test]
+fn a_panel_without_lines_has_the_focus_when_find_closes_over_it() {
+    covers!(UI: "UX-108", "UX-121");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada", "orders"], PanelView::List);
+    uses(&rig, &mut stage, "o-02");
+    find(&rig, &mut stage, "o-0");
+    fill(&rig, &mut stage, "Filter orders", "nothing");
+    fill(&rig, &mut stage, "Find", "o");
+    rig.press(&mut stage, "escape");
+    assert_eq!(stage.tree().all("Search").count(), 0);
+    assert_eq!(in_use(&mut stage), "orders");
+}

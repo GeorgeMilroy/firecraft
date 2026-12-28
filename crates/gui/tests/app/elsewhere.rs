@@ -9,10 +9,13 @@ use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
+use firecraft_ui_core::app::front::firestore::collection::PanelView;
 use serde_json::{Value, json};
 
+use crate::below::{deep, on};
 use crate::editing::{beside, has, is_unsaved, select, types};
-use crate::firestore::{collection, says, stocked};
+use crate::firestore::{DEFAULT, collection, says, stocked};
+use crate::panel_views::along;
 use crate::pictures::{first, pictures};
 use crate::rig::{OTHER_PROJECT, Rig};
 use crate::several::peopled;
@@ -206,4 +209,49 @@ fn pictures_of_a_connection_that_leads_elsewhere() {
     let mut stage = edited(&rig);
     leads_elsewhere(&rig, &mut stage, "Shop, live");
     pictures(&rig, &mut stage, "elsewhere-edit", false);
+}
+
+/// The panels are kept and not drawn: what had the focus in them is not there to take it.
+#[test]
+fn the_focus_is_on_something_when_a_tab_stops_drawing_its_panels() {
+    covers!(UI: "UX-121", "LOC-041");
+    for view in [PanelView::List, PanelView::Table, PanelView::Tree] {
+        for edits in [false, true] {
+            if edits && view == PanelView::List {
+                continue;
+            }
+            for by_itself in [false, true] {
+                let rig = deep();
+                let mut stage = along(&rig, &["ada", "orders"], view);
+                if view == PanelView::Tree {
+                    on(&rig, &mut stage, "o-02", "right");
+                    on(
+                        &rig,
+                        &mut stage,
+                        "total",
+                        if edits { "enter" } else { "up" },
+                    );
+                } else {
+                    let cell = if edits { "2" } else { "o-02" };
+                    on(&rig, &mut stage, cell, if edits { "enter" } else { "down" });
+                }
+                assert_eq!(has(&mut stage, "TextInput", "Value"), edits, "{view:?}");
+                if by_itself {
+                    // Nothing is left of the collection.
+                    rig.network.firestore(|firestore| {
+                        for name in ["ada", "berto", "chidi", "dana", "emil", "fumiko", "ghost"] {
+                            firestore.remove(DEFAULT, &format!("users/{name}"));
+                        }
+                    });
+                    rig.press(&mut stage, "secondary-r");
+                } else {
+                    leads_elsewhere(&rig, &mut stage, "Shop, live");
+                }
+                let said = format!("{view:?} {edits} {by_itself}");
+                assert!(stage.tree().focus_owner().is_some(), "{said}");
+                rig.press(&mut stage, "tab");
+                assert!(stage.tree().focused().is_some(), "{said}");
+            }
+        }
+    }
 }

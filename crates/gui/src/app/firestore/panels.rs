@@ -749,7 +749,7 @@ impl AppView {
             return false;
         }
         let tab = self.front.firestore_tab().map(|(tab, _)| tab);
-        let focus = tab.and_then(|tab| self.focus_in_panels(tab, cx));
+        let focus = tab.and_then(|tab| self.focus_in_panels(tab, window, cx));
         if let Some(focus) = &focus {
             window.focus(focus, cx);
         }
@@ -774,12 +774,16 @@ impl AppView {
         }
     }
 
-    /// What has the focus while `tab` shows panels: something in the panel in use.
-    pub(super) fn focus_in_panels(&self, tab: TabId, cx: &App) -> Option<FocusHandle> {
+    /// What has the focus while `tab` draws panels: something in the panel in use. A tab that is of
+    /// another project now, or that waits for something, keeps its panels and draws none.
+    fn focus_in_panels(&self, tab: TabId, window: &Window, cx: &App) -> Option<FocusHandle> {
         let Way::Panel(level) = self.current_way(tab)? else {
             return None;
         };
-        Self::panel_focus(self.pane(tab)?, level, cx)
+        let pane = self.pane(tab)?;
+        let area = &pane.panels.levels.get(level)?.area;
+        area.is_rendered(window)
+            .then(|| Self::panel_focus(pane, level, cx))?
     }
 
     // ----- what the user does -------------------------------------------------------------------

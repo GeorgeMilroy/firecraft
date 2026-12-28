@@ -458,12 +458,8 @@ impl AppView {
                 _ if open.from_text && is_there => open.opener.give_back(window, cx),
                 // What is being typed goes on where it can be seen.
                 Some(Shown::Table(_)) if tab.is_some_and(|it| self.focus_cell(it, window, cx)) => {}
-                Some(Shown::Table(table)) => {
-                    // A panel without lines has the focus itself.
-                    let of_panel = tab.and_then(|tab| self.focus_in_panels(tab, cx));
-                    let focus = of_panel.unwrap_or_else(|| table.focus_handle(cx));
-                    window.focus(&focus, cx);
-                }
+                // Where a panel draws no lines, it has the focus itself as soon as that is lost.
+                Some(Shown::Table(table)) => window.focus(&table.focus_handle(cx), cx),
                 Some(Shown::Cards(cards)) => window.focus(&cards.focus_handle(cx), cx),
                 Some(Shown::Details(details)) if !is_there => {
                     window.focus(&details.focus_handle(cx), cx);

@@ -592,8 +592,6 @@ pub struct Differs {
     /// are in the versions that were shown. They go with the next answer.
     kept: Vec<Both>,
     tab: Option<TabId>,
-    /// The collection in whose table they were chosen.
-    of: Option<Spot>,
     /// The deletion is of everything that a result holds.
     all_of: Option<Everything>,
     /// How many were selected besides at which there is no document: the next question says so too.
@@ -2633,7 +2631,7 @@ impl Writing {
                     diff: None,
                     undoes: None,
                     decided: Vec::new(),
-                    of: differs.of,
+                    of: None,
                     all: differs.all_of,
                     left_out: differs.left_out,
                     step: 0,
@@ -3696,7 +3694,6 @@ impl Writing {
                 field: None,
                 unsure,
                 tab: None,
-                of: None,
                 all_of: None,
                 left_out: change.left_out,
             }));
@@ -3720,7 +3717,6 @@ impl Writing {
                     this: change.this,
                     undoes: None,
                     tab: change.tab,
-                    of: None,
                     all_of: None,
                     left_out: change.left_out,
                 }));
@@ -3781,7 +3777,6 @@ impl Writing {
                     this: change.this,
                     undoes: None,
                     tab: change.tab,
-                    of: change.of,
                     all_of: change.all,
                     left_out: change.left_out,
                 }));

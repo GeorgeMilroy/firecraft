@@ -178,6 +178,13 @@ mod of_two_rows_of_one_document {
         assert!(stand(&deleted) > stand(&row(20, None)));
         assert!(stand(&deleted) > stand(&row(10, None)));
         assert!(stand(&row(30, None)) > stand(&deleted));
+        // One that was missed after another version was written is gone in that one too.
+        let missed = DataRow {
+            gone: Timestamp::new(25, 0),
+            ..deleted
+        };
+        assert!(stand(&missed) > stand(&row(22, None)));
+        assert!(stand(&row(30, None)) > stand(&missed));
         // One that the query does not find any more is there.
         assert!(stand(&row(20, Some(Mark::Unmatched))) == stand(&row(20, None)));
     }

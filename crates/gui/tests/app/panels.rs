@@ -528,7 +528,7 @@ fn a_line_that_went_while_its_menu_was_open_is_said_to_be_gone() {
 
 #[test]
 fn a_long_name_leaves_room_for_the_value() {
-    covers!(UI: "UX-102", "UX-180");
+    covers!(UI: "UX-102");
     let rig = deep();
     let name = "the_name_of_a_field_that_is_longer_than_the_panel_is_wide";
     rig.network.firestore(|firestore| {

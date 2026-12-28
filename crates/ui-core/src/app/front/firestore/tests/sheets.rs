@@ -408,7 +408,7 @@ mod the_table_of_a_panel {
 
     #[test]
     fn of_a_group_and_of_a_collection_of_it_are_told_apart() {
-        covers!("SEC-061", "FS-216");
+        covers!("SEC-061");
         let (mut rig, tab, [group, below]) = of_a_group();
         let picked = [rig.root().at("c/a0/c/a0b0"), rig.root().at("c/a1/c/a1b0")];
         // The one that cannot be read is of the panel after it.
@@ -424,6 +424,9 @@ mod the_table_of_a_panel {
             )
         };
         rig.write(all(&picked[..1], &below));
+        assert!(rig.sheet().is_none(), "nothing is asked");
+        // Nor of one that the tab has no table of.
+        rig.write(all(&picked[1..], &rig.root().at("c/a1/c")));
         assert!(rig.sheet().is_none(), "nothing is asked");
         rig.write(all(&picked, &group));
         assert!(rig.sheet().is_some());
@@ -453,7 +456,7 @@ mod the_table_of_a_panel {
 
     #[test]
     fn selected_at_once_stands_for_everything_and_one_of_it_does_not() {
-        covers!("SEC-061", "FS-216");
+        covers!("SEC-061");
         let (mut rig, tab, spot) = orders();
         let one = [spot.below("o01")];
         select(&mut rig, tab, &spot, &[0, 1], true);
@@ -467,7 +470,7 @@ mod the_table_of_a_panel {
 
     #[test]
     fn has_no_document_selected_any_more_that_was_deleted() {
-        covers!("FS-205", "FS-216");
+        covers!("FS-205");
         let (mut rig, tab, spot) = orders();
         select(&mut rig, tab, &spot, &[0, 1, 2], false);
         let gone = vec![spot.below("o00"), spot.below("o01")];

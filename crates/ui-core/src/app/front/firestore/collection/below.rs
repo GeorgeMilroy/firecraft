@@ -402,9 +402,11 @@ impl Branch {
         let Listing::Documents(documents) = &self.listing else {
             return;
         };
-        let known = Known::of(documents.find(&patch.id).map(|row| &**row));
-        let old = match (&patch.now, known.written) {
-            (Some(now), Some(held)) => Some(held).max(known.gone) < Some(now.updated),
+        let held = documents
+            .find(&patch.id)
+            .and_then(|row| rows::changed_at(row));
+        let old = match (&patch.now, held) {
+            (Some(now), Some(held)) => held < now.updated,
             // Deleted: what was written since is another document.
             (None, Some(held)) => patch.gone.is_some_and(|gone| held <= gone),
             // It was read before it was created.

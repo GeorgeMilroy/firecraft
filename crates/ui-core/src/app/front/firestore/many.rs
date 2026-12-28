@@ -932,7 +932,7 @@ mod tests {
 
     #[test]
     fn documents_are_said_to_be_of_one_collection_when_all_of_them_are() {
-        covers!("FS-216");
+        covers!("SEC-052");
         let of = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|&path| path.to_owned()).collect();
             below_document(&paths)

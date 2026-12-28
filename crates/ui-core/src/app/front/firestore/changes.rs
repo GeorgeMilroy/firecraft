@@ -252,3 +252,37 @@ pub(super) fn was_read_after(read: Option<&String>, time: Timestamp) -> bool {
     let read = read.and_then(|it| Timestamp::parse_rfc3339(it).ok());
     read.is_some_and(|read| read >= time)
 }
+
+#[cfg(test)]
+mod tests {
+    use firecraft_model::firestore::{Map, Value};
+    use firecraft_testkit::covers;
+
+    use super::*;
+    use crate::data_views::rows::MetaValue;
+
+    #[test]
+    fn a_change_from_before_a_document_was_missed_does_not_bring_it_back() {
+        covers!("FS-205");
+        let at = |seconds| Timestamp::new(seconds, 0).unwrap();
+        let row = |gone: Option<Timestamp>| DataRow {
+            id: "ada".into(),
+            fields: Map::default(),
+            metadata: vec![None, Some(MetaValue::Value(Value::Timestamp(at(10))))],
+            mark: gone.map(|_| Mark::Deleted),
+            gone,
+        };
+        let change = Change {
+            path: DocumentPath::from_text("users/ada").unwrap(),
+            now: Some(Arc::new(Version {
+                fields: Map::default(),
+                created: None,
+                updated: at(20),
+            })),
+            gone: None,
+        };
+        assert!(change.is_after(&row(None)));
+        assert!(change.is_after(&row(Some(at(15)))));
+        assert!(!change.is_after(&row(Some(at(25)))));
+    }
+}

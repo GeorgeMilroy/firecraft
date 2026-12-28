@@ -134,7 +134,8 @@ Commands:
                 is refused. A due requirement that lacks only E, C, W or B proof whose report is
                 absent (E: ci, e2e or desktop; C: e2e or keychain, each test by its binary; W:
                 web, B: bench) is not judged: the check does not run (exit code 3) rather than
-                fail. A proof that cannot be made on this platform (PRD-002's E and LOC-017's C
+                fail. Nor is one with a passing test of every kind while another of its tests
+                waits for an absent report. A proof that cannot be made on this platform (PRD-002's E and LOC-017's C
                 proof on Linux until M11) is not applicable: not held against the requirement,
                 and never counted as verified. Each committed evidence record is compared,
                 through git, with the content the commit that added it gave it; one that differs

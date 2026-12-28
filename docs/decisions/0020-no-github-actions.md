@@ -98,7 +98,9 @@ hand, nothing shows any of these:
   that carry a B marker today run among the ordinary tests as well, and the trace takes their result
   from there: a debug build, in which they do not hold the times of ARC-061. For a benchmark that
   runs nowhere else, the report would be missing, and it is not one of the two proofs that the gate
-  lets be missing. Whether the gate gets a row for the benchmarks, or they become a third such
+  lets be missing. So the first bench target needs a row in the gate, unless the question below is
+  decided before it comes: a requirement with a test in it would otherwise not be judged, and the
+  gate would fail. Whether the gate gets a row for the benchmarks, or they become a third such
   proof, is decided when M0 is closed.
 - The proposals of Dependabot for updates stop. An update that nobody looks for is not made.
 

@@ -674,3 +674,44 @@ fn a_text_that_gets_the_focus_back_is_found_in_the_area_around_its_own() {
     let back = outer(&mut stage);
     assert!(back < -2_000.0, "{back}");
 }
+
+/// Turning the wheel over an area whose content fits draws no frame. Once there is more in it than
+/// fits, the first turn scrolls it.
+#[test]
+fn the_wheel_draws_nothing_where_nothing_scrolls() {
+    covers!(UI: "UX-085");
+    for down_only in [false, true] {
+        let height = Rc::new(Cell::new(100.0));
+        let state = height.clone();
+        let mut stage = scene(Setup::new(232.0, 232.0), move |_, _| {
+            let content = div().w_full().flex_none().h(px(state.get()));
+            let area = ScrollArea::new("area", ["Down".into(), "Across".into()], content);
+            let area = if down_only { area.down_only() } else { area };
+            div()
+                .size(px(200.0))
+                .flex()
+                .flex_col()
+                .child(area)
+                .into_any_element()
+        });
+        stage.point_at((100.0, 100.0));
+        stage.settle();
+        let before = stage.drawn();
+        for _ in 0..10 {
+            stage.wheel((100.0, 100.0), (0.0, -30.0));
+        }
+        assert_eq!(stage.drawn(), before, "down only: {down_only}");
+        height.set(400.0);
+        stage.change(|_, window, _| window.refresh());
+        stage.settle();
+        stage.wheel((100.0, 100.0), (0.0, -30.0));
+        stage.settle();
+        let bar = stage.node("ScrollBar", "Down");
+        assert_eq!(bar.number, Some(30.0), "down only: {down_only}");
+        // It is at its beginning again when everything fits.
+        height.set(100.0);
+        stage.change(|_, window, _| window.refresh());
+        stage.settle();
+        assert!(stage.tree().find("ScrollBar", "Down").is_none());
+    }
+}

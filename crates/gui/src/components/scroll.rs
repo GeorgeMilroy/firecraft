@@ -371,6 +371,11 @@ impl RenderOnce for ScrollArea {
             shown_at: None,
         });
         let handle = self.handle.unwrap_or_else(|| kept.read(cx).handle.clone());
+        // GPUI draws the window for each turn of the wheel over what may scroll, also when there is
+        // nothing to scroll through. When the content outgrows the area, one more frame is drawn,
+        // see [`Kept::settle`].
+        let most = kept.read(cx).most;
+        let scrolls = most.x.abs().max(most.y.abs()) > px(0.0);
         let bars: Vec<AnyElement> = [Axis::Down, Axis::Across]
             .into_iter()
             .zip(self.names)
@@ -404,12 +409,16 @@ impl RenderOnce for ScrollArea {
                     .id(self.id)
                     .map(|el| {
                         if self.down_only {
-                            el.w_full().flex_1().min_h_0().flex().flex_col().when(
-                                !self.fits,
-                                gpui::StatefulInteractiveElement::overflow_y_scroll,
-                            )
-                        } else {
+                            let el = el.w_full().flex_1().min_h_0().flex().flex_col();
+                            match (self.fits, scrolls) {
+                                (true, _) => el,
+                                (false, true) => el.overflow_y_scroll(),
+                                (false, false) => el.overflow_y_hidden(),
+                            }
+                        } else if scrolls {
                             el.size_full().overflow_scroll()
+                        } else {
+                            el.size_full().overflow_hidden()
                         }
                     })
                     .track_scroll(&handle)

@@ -530,3 +530,27 @@ fn testing_from_the_status_bar_keeps_the_focus() {
     rig.settle(&mut stage);
     assert_eq!(stage.tree().focused().unwrap().name, "Test connection");
 }
+
+/// Turning the wheel over a bar, which does not scroll, draws nothing. A window that is narrower
+/// than the narrowest layout is scrolled sideways as a whole.
+#[test]
+fn the_wheel_over_a_bar_draws_nothing() {
+    covers!(UI: "UX-085", "UX-042");
+    let rig = furnished();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    rig.open_project(&mut stage, "Shop, live");
+    let bar = (640.0, 790.0);
+    stage.point_at(bar);
+    stage.settle();
+    let before = stage.drawn();
+    for _ in 0..10 {
+        stage.wheel(bar, (0.0, -30.0));
+    }
+    assert_eq!(stage.drawn(), before);
+    rig.adapt(&mut stage, window(300.0, 700.0));
+    rig.settle(&mut stage);
+    stage.wheel((150.0, 690.0), (-40.0, 0.0));
+    stage.settle();
+    let across = stage.node("ScrollBar", "Window, across");
+    assert_eq!(across.number, Some(40.0));
+}

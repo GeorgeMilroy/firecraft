@@ -608,10 +608,12 @@ mod tests {
             }
             documents_written().saturating_sub(before)
         };
+        // A build without debug assertions does not count.
+        let counted = |written: u64| if cfg!(debug_assertions) { written } else { 0 };
         // More than are kept besides, by their number and by their bytes.
-        assert_eq!(frame(1), 20);
+        assert_eq!(frame(1), counted(20));
         assert_eq!(frame(1), 0);
-        assert_eq!(frame(2), 1, "the first line of one more");
+        assert_eq!(frame(2), counted(1), "the first line of one more");
         assert_eq!(frame(6), 0);
         assert_eq!(frame(1), 0, "those just out of view are there");
         // What is out of view is let go.

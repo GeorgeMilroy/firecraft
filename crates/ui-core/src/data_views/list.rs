@@ -518,6 +518,9 @@ mod tests {
             }
             touched() - before
         };
-        assert!(cost(100_000) < cost(1_000) * 2);
+        let (short, long) = (cost(1_000), cost(100_000));
+        if cfg!(debug_assertions) {
+            assert!(long < short * 2);
+        }
     }
 }

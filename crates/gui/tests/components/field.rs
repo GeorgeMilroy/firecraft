@@ -115,7 +115,7 @@ fn frame_time_of_a_caret_in_a_long_line_is_that_of_a_shorter_one() {
 }
 
 /// What assistive technology is told is worked out once for each text, and not again when the caret
-/// moves, however long the text is.
+/// moves, however long the text is. A build without debug assertions does not count.
 #[test]
 fn a_caret_in_a_text_that_is_told_does_not_go_through_the_text() {
     covers!(UI: "UX-112");
@@ -133,13 +133,15 @@ fn a_caret_in_a_text_that_is_told_does_not_go_through_the_text() {
             let now = touched();
             now.saturating_sub(std::mem::replace(&mut since, now))
         };
-        assert_eq!(read(), size, "once for the text");
+        let once = |size: u64| if cfg!(debug_assertions) { size } else { 0 };
+        assert_eq!(read(), once(size), "once for the text");
         let moves = ["left", "up", "ctrl-home", "down"].map(|key| {
             stage.press(key);
             read()
         });
         stage.enter("1");
-        assert_eq!(read(), size.saturating_add(1), "once for another text");
+        let other = size.saturating_add(1);
+        assert_eq!(read(), once(other), "once for another text");
         moves
     };
     assert_eq!(reads(4_000), reads(1_000));

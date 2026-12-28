@@ -283,5 +283,7 @@ fn a_frame_of_a_large_json_writes_only_the_documents_that_come_into_view() {
         !has(&mut loading.stage, "GridCell", "  \"row00003\": {"),
         "it scrolled"
     );
-    assert!((1..=2).contains(&most), "{most} documents in one frame");
+    // A build without debug assertions does not count.
+    let counted = if cfg!(debug_assertions) { 1..=2 } else { 0..=0 };
+    assert!(counted.contains(&most), "{most} documents in one frame");
 }

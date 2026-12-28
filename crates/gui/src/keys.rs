@@ -227,9 +227,10 @@ impl Held {
         true
     }
 
-    /// Whether `key` was pressed here, if it makes a control act.
+    /// Whether `key` was pressed here, if it makes a control act. Of two that are down at once it is
+    /// the later one that acts, and letting go of the other does not forget it.
     fn let_go(&mut self, key: &str) -> bool {
-        !acts(key) || self.key.take().is_some_and(|held| held == key)
+        !acts(key) || self.key.take_if(|held| held == key).is_some()
     }
 }
 

@@ -144,3 +144,23 @@ fn a_key_that_was_down_before_the_button_had_the_focus_does_not_press_it() {
         assert_eq!(log.take(), ["save"], "{key}");
     }
 }
+
+/// Who types fast has the next key down before the last one is up. The button is pressed once, by
+/// the later of the two, whichever is let go first.
+#[test]
+fn two_keys_that_overlap_press_a_button_once() {
+    covers!(UI: "UX-121");
+    for (first, second) in [("space", "enter"), ("enter", "space")] {
+        for up in [[first, second], [second, first]] {
+            let log = Log::default();
+            let mut stage = bar(&log);
+            stage.press("tab");
+            stage.hold(first);
+            stage.hold(second);
+            for key in up {
+                stage.let_go(key);
+            }
+            assert_eq!(log.take(), ["save"], "{first}, {second}, and up {up:?}");
+        }
+    }
+}

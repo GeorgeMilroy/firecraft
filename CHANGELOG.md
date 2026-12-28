@@ -1079,6 +1079,8 @@ All notable changes to FireCraft are recorded here. The format follows
   could be answered by it, a switch in Settings was turned off, and a project on Home was opened. A
   key that is held opens a row or a card once. In Find, Enter and Shift+Enter still go from match to
   match for as long as they are held.
+- A button acts when Enter goes down on it before Space is let go, or the other way round. It did
+  nothing then.
 
 ### Security
 

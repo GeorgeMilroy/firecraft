@@ -283,8 +283,14 @@ fn a_dialog_takes_enter_after_a_moment_or_once_it_was_used() {
 fn a_dialog_takes_enter_at_once_after_a_command_in_its_field() {
     covers!(UI: "UX-121");
     let mut stage = stage(Setup::new(640.0, 480.0));
+    stage.change(|page, window, cx| {
+        page.first = Some(page.field.focus_handle(cx));
+        page.open(window, cx);
+    });
+    assert_eq!(stage.clipboard(), None);
+    stage.press("ctrl-v enter");
+    assert_eq!(stage.read(|page| page.answered), 1, "nothing to paste");
     stage.set_clipboard("Pasted");
-    stage.change(|page, _, cx| page.first = Some(page.field.focus_handle(cx)));
     let mut ignored = Vec::new();
     for text in ["", "Views"] {
         for used in [

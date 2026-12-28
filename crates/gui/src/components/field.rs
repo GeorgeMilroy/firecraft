@@ -1632,6 +1632,8 @@ impl TextField {
             this.paste_text(text, window, cx);
         }))
         .on_action(cx.listener(|this, _: &Paste, window, cx| {
+            // Also with no text on the clipboard.
+            dialog::was_used(window, cx);
             if let Some(mut text) = clipboard::read(cx) {
                 this.paste_text(&text, window, cx);
                 wipe(&mut text);

@@ -125,9 +125,20 @@ impl Collection {
         }
         let at = self.row_with(spot);
         let held = at.and_then(|at| self.shown.rows.get(at));
-        let held = Known::of(held.map(|row| &**row)).and(self.shown.changes.known(spot));
-        if is_late(held, now.map(|now| &**now), gone) {
+        let mut held = Known::of(held.map(|row| &**row)).and(self.shown.changes.known(spot));
+        if at.is_none() {
+            held = held.and(self.shown.missed.known(spot));
+        }
+        if is_late(held, now.map(|now| &**now), gone) || self.passed_over(at, spot, path, now) {
             return;
+        }
+        if self.may_hold(spot) && now.is_none() {
+            for loaded in [Some(&mut self.shown), self.coming.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                loaded.missed.note(spot.clone(), gone);
+            }
         }
         let change = || Change {
             path: path.clone(),
@@ -149,6 +160,25 @@ impl Collection {
         if self.read && self.put_in_place(at, spot, path, (now.map(|now| &**now), gone)) {
             self.show();
         }
+    }
+
+    /// Whether the document at `spot`, which is not shown, was gone when the page was read that has
+    /// its place, since that was after it was written as `now`.
+    fn passed_over(
+        &self,
+        at: Option<usize>,
+        spot: &Spot,
+        path: &DocumentPath,
+        now: Option<&Arc<Version>>,
+    ) -> bool {
+        // The end of a page that is still coming is not known.
+        if at.is_some() || !self.read || self.shown.is_partly_read() {
+            return false;
+        }
+        let place = self.place_for(spot, path);
+        place
+            .zip(now)
+            .is_some_and(|(place, now)| self.shown.was_read_after(place, now.updated))
     }
 
     /// Whether the document at `spot` can be one of a page of this collection, or of the one that

@@ -923,6 +923,309 @@ mod what_is_below_a_document {
         assert_eq!(there(&rig), [true; 2]);
     }
 
+    /// No page is on its way that would be told of it.
+    #[test]
+    fn that_was_missed_and_never_shown_stays_away_while_nothing_is_read() {
+        covers!("FS-205", "FS-012");
+        for too_many in [false, true] {
+            let (mut rig, tab) = ada(1);
+            rig.load(tab, "0");
+            rig.load(tab, "0/orders");
+            if too_many {
+                // As when more was changed than is remembered for the pages that follow.
+                let path = DocumentPath::from_text("users/bo").unwrap();
+                let spot = rig.root().at("users/bo");
+                let collection = rig.front.firestore.collection_mut(tab).unwrap();
+                collection.lost(&spot, &path);
+            }
+            // The navigator lists the same collection.
+            rig.read(Reading::List(rig.root().at("users"), None));
+            let there = |rig: &Rig| {
+                let rows = rig.shows(tab).rows();
+                let listed = rig.front.firestore.listed(&rig.root().at("users")).unwrap();
+                let mut entries = listed.entries().iter();
+                [
+                    rows.iter().any(|it| it.id == "az"),
+                    rig.listed_at(tab, "0/orders").contains("o011"),
+                    rig.listed_at(tab, "0").contains("extra"),
+                    entries.any(|entry| entry.spot.id() == "az"),
+                ]
+            };
+            let both = ["users/az", "users/ada/orders/o011", "users/ada/extra/e"];
+            for path in both {
+                rig.lands("(default)", path, Now::Gone(Some(time(LATER))));
+                for at in [THEN, LATER] {
+                    rig.lands("(default)", path, Now::Is(version(5, at)));
+                }
+            }
+            assert_eq!(there(&rig), [false; 4], "{too_many}");
+            for path in both {
+                rig.lands("(default)", path, Now::Is(version(6, AFTER)));
+            }
+            assert_eq!(there(&rig), [true; 4], "{too_many}");
+        }
+    }
+
+    #[test]
+    fn that_a_refresh_did_not_find_does_not_appear_when_an_older_version_is_told_late() {
+        covers!("FS-205", "FS-012");
+        let (mut rig, tab) = ada(1);
+        rig.put("users/az", json!({"n": {"integerValue": "5"}}));
+        let documents = std::sync::Arc::clone(&rig.network.documents);
+        documents.lock().unwrap().remove("(default)", "users/az");
+        // From the first change on, a read has the time of the last.
+        rig.other_writes("users/zz", json!({}));
+        rig.read(Reading::Refresh(tab));
+        let there = |rig: &Rig| rig.shows(tab).rows().iter().any(|it| it.id == "az");
+        for at in ["2026-12-19T00:00:00Z", WRITTEN] {
+            rig.lands("(default)", "users/az", Now::Is(version(5, at)));
+            assert!(!there(&rig), "{at}");
+        }
+        rig.lands("(default)", "users/az", Now::Is(version(6, LATER)));
+        assert!(there(&rig));
+    }
+
+    /// A read that is on its way goes on when something older is told, and says how it is.
+    #[test]
+    fn that_is_being_read_is_what_the_read_finds_whatever_is_told_meanwhile() {
+        covers!("FS-205", "FS-012");
+        const NOW: &str = "2026-12-21T10:00:02.000001Z";
+        for (told, n) in [
+            (vec![Now::Is(version(5, BEFORE))], Some(4)),
+            (
+                vec![Now::Is(version(5, BEFORE)), Now::Gone(Some(time(WRITTEN)))],
+                Some(4),
+            ),
+            (vec![Now::Gone(Some(time(NOW)))], None),
+            (vec![Now::Is(version(5, LATER))], Some(5)),
+            (
+                vec![Now::Is(version(5, LATER)), Now::Gone(Some(time(AFTER)))],
+                None,
+            ),
+        ] {
+            let (mut rig, _) = ada(1);
+            rig.read(Reading::OpenInNewTab(rig.root().at("users/bo")));
+            let tab = rig.front.firestore_tab().unwrap().0;
+            for n in ["3", "4"] {
+                rig.other_writes("users/bo", json!({"n": {"integerValue": n}}));
+            }
+            rig.ask(Reading::Refresh(tab));
+            rig.spawner.run_until_stalled();
+            for now in told {
+                rig.lands("(default)", "users/bo", now);
+            }
+            let document = |rig: &Rig| rig.front.firestore.document(tab).unwrap().is_loading();
+            assert!(document(&rig), "the read goes on");
+            rig.settle();
+            assert!(!document(&rig));
+            let row = rig.front.firestore.document(tab).unwrap().row();
+            let found = row.and_then(|row| row.fields.get("n").cloned());
+            assert_eq!(found, n.map(Value::Integer));
+        }
+    }
+
+    /// The clock of an emulator can have been set back since the document was missed or read.
+    #[test]
+    fn that_is_read_anew_is_shown_whatever_was_known_before_the_read() {
+        covers!("FS-205", "FS-012");
+        for known in [Now::Gone(Some(time(AFTER))), Now::Is(version(9, AFTER))] {
+            let (mut rig, _) = ada(1);
+            rig.read(Reading::OpenInNewTab(rig.root().at("users/bo")));
+            let tab = rig.front.firestore_tab().unwrap().0;
+            rig.lands("(default)", "users/bo", known);
+            rig.other_writes("users/bo", json!({"n": {"integerValue": "4"}}));
+            rig.read(Reading::Refresh(tab));
+            let n = |rig: &Rig| {
+                let row = rig.front.firestore.document(tab).unwrap().row();
+                row.and_then(|row| row.fields.get("n").cloned())
+            };
+            assert_eq!(n(&rig), Some(Value::Integer(4)));
+            // Nor is that known any more to what is told later.
+            rig.lands("(default)", "users/bo", Now::Is(version(5, THEN)));
+            assert_eq!(n(&rig), Some(Value::Integer(5)));
+        }
+    }
+
+    /// What is known of one document: when its version was written, with its number, and when it was
+    /// missed last.
+    #[derive(Clone, Copy, Default)]
+    struct Knows {
+        written: Option<(Timestamp, i64)>,
+        gone: Option<Timestamp>,
+    }
+
+    impl Knows {
+        fn hears(&mut self, fact: Fact) {
+            match fact {
+                Ok(written) => self.written = self.written.max(Some(written)),
+                Err(gone) => self.gone = self.gone.max(Some(gone)),
+            }
+        }
+
+        fn shows(self) -> Option<i64> {
+            let (written, n) = self.written?;
+            (Some(written) > self.gone).then_some(n)
+        }
+    }
+
+    /// A document as it was found once: written then, with that number, or missing then.
+    type Fact = Result<(Timestamp, i64), Timestamp>;
+
+    /// Reads, changes, deletions, refusals and late answers in any order: the listing and the tab of
+    /// a document show what is latest of all that they were told or read.
+    #[test]
+    fn is_shown_as_the_latest_that_is_known_of_it_whatever_comes_late() {
+        covers!("FS-205", "FS-012");
+        const PATHS: [&str; 3] = ["users/bo", "users/az", "users/ada/orders/o011"];
+        for seed in 0..60_u32 {
+            let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+            let mut roll = |below: u32| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state % below
+            };
+            let (mut rig, tab) = ada(1);
+            rig.load(tab, "0");
+            rig.load(tab, "0/orders");
+            let alone = PATHS.map(|path| {
+                rig.read(Reading::OpenInNewTab(rig.root().at(path)));
+                rig.front.firestore_tab().unwrap().0
+            });
+            let documents = std::sync::Arc::clone(&rig.network.documents);
+            let first = time("2026-12-19T00:00:00Z");
+            let mut facts: [Vec<Fact>; 3] =
+                [vec![Ok((first, 1))], vec![Err(first)], vec![Err(first)]];
+            // Of the listing, or what is below it, and of the tab of each.
+            let mut known = [[Knows::default(); 2]; 3];
+            for (known, facts) in known.iter_mut().zip(&facts) {
+                for view in known {
+                    view.hears(facts[0]);
+                }
+            }
+            let mut changes = 0;
+            for step in 0..40 {
+                let which = usize::try_from(roll(3)).unwrap();
+                let path = PATHS[which];
+                match roll(8) {
+                    0 | 1 => {
+                        changes += 1;
+                        let fields = json!({"n": {"integerValue": (100 + changes).to_string()}});
+                        documents.lock().unwrap().change("(default)", path, fields);
+                        let at = time(&format!("2026-12-21T10:00:{changes:02}.000001Z"));
+                        facts[which].push(Ok((at, 100 + changes)));
+                    }
+                    2 => {
+                        changes += 1;
+                        let mut documents = documents.lock().unwrap();
+                        documents.remove("(default)", path);
+                        documents.change("(default)", "clock/c", json!({}));
+                        let at = time(&format!("2026-12-21T10:00:{changes:02}.000001Z"));
+                        facts[which].push(Err(at));
+                    }
+                    3..=5 => {
+                        let count = u32::try_from(facts[which].len()).unwrap();
+                        let fact = facts[which][usize::try_from(roll(count)).unwrap()];
+                        let now = match fact {
+                            Ok((at, n)) => {
+                                let mut now = version(n, THEN);
+                                now.updated = at;
+                                Now::Is(now)
+                            }
+                            Err(at) => Now::Gone(Some(at)),
+                        };
+                        rig.lands("(default)", path, now);
+                        for view in &mut known[which] {
+                            view.hears(fact);
+                        }
+                    }
+                    6 => {
+                        // The listing is read anew, or the tab, and something is told meanwhile.
+                        let of_rows = which == 0;
+                        let refused = roll(4) == 0;
+                        if refused {
+                            documents.lock().unwrap().mood = Mood::Refuses;
+                        }
+                        let refreshed = if of_rows { tab } else { alone[which] };
+                        rig.ask(Reading::Refresh(refreshed));
+                        rig.spawner.run_until_stalled();
+                        documents.lock().unwrap().mood = Mood::Answers;
+                        let latest = match changes {
+                            0 => first,
+                            _ => time(&format!("2026-12-21T10:00:{changes:02}.000001Z")),
+                        };
+                        let read = facts.each_ref().map(|facts| match facts[facts.len() - 1] {
+                            Ok(written) => Ok(written),
+                            Err(_) => Err(latest),
+                        });
+                        let told = usize::try_from(roll(3)).unwrap();
+                        let count = u32::try_from(facts[told].len()).unwrap();
+                        let fact = facts[told][usize::try_from(roll(count)).unwrap()];
+                        let now = match fact {
+                            Ok((at, n)) => {
+                                let mut now = version(n, THEN);
+                                now.updated = at;
+                                Now::Is(now)
+                            }
+                            Err(at) => Now::Gone(Some(at)),
+                        };
+                        rig.lands("(default)", PATHS[told], now);
+                        for view in &mut known[told] {
+                            view.hears(fact);
+                        }
+                        rig.settle();
+                        if refused {
+                            continue;
+                        }
+                        if of_rows {
+                            known[0][0].hears(read[0]);
+                            known[1][0].hears(read[1]);
+                            // What is below the documents went with them, and is read again: a page
+                            // of a listing does not say when it was read.
+                            known[2][0] = Knows::default();
+                            if let Ok(written) = read[2] {
+                                known[2][0].hears(Ok(written));
+                            }
+                            rig.load(tab, "0");
+                            rig.load(tab, "0/orders");
+                        } else {
+                            known[which][1].hears(read[which]);
+                        }
+                    }
+                    _ => {}
+                }
+                for (at, path) in PATHS.iter().enumerate() {
+                    let id = path.rsplit('/').next().unwrap();
+                    let of_row = |row: &DataRow| match row.fields.get("n") {
+                        Some(Value::Integer(n)) if !row.is_deleted() => Some(*n),
+                        _ => None,
+                    };
+                    let rows = rig.shows(tab).rows().iter();
+                    let of_rows = rows.filter(|row| row.id == id).find_map(|row| of_row(row));
+                    let children = rig.shows(tab).children();
+                    let below = match children.get(node("0/orders").steps()) {
+                        Some(Lazy::Rows { rows, .. }) => rows
+                            .iter()
+                            .filter(|row| row.id == id)
+                            .find_map(|row| of_row(row)),
+                        _ => None,
+                    };
+                    let shown = [
+                        if at == 2 { below } else { of_rows },
+                        rig.front
+                            .firestore
+                            .document(alone[at])
+                            .unwrap()
+                            .row()
+                            .and_then(of_row),
+                    ];
+                    let expected = known[at].map(Knows::shows);
+                    assert_eq!(shown, expected, "{path}, seed {seed}, step {step}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn that_is_missed_is_gone_in_the_version_that_a_page_on_its_way_has_whatever_was_noted() {
         covers!("FS-205", "FS-012");

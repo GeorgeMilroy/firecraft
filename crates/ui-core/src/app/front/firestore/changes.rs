@@ -6,7 +6,9 @@
 //! for a collection or for all targets together, the pages that follow are read at the current time
 //! instead.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use firecraft_model::firestore::{DocumentPath, Timestamp, document_size};
@@ -67,6 +69,49 @@ pub(super) fn is_late(known: Known, now: Option<&Version>, gone: Option<Timestam
             known.written > written || known.gone >= written
         }
         None => gone.is_some() && known.written.max(known.gone) > gone,
+    }
+}
+
+/// When documents that are not shown were found not to be there: a version from before that, which
+/// is told late, brings none of them.
+pub(super) struct Missed<K>(HashMap<K, Timestamp>);
+
+impl<K> Default for Missed<K> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<K: Eq + Hash + Clone> Missed<K> {
+    pub(super) fn known<Q>(&self, document: &Q) -> Known
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        Known {
+            written: None,
+            gone: self.0.get(document).copied(),
+        }
+    }
+
+    /// The document was not there at `gone`. Of too many the one that was missed first is let go.
+    pub(super) fn note(&mut self, document: K, gone: Option<Timestamp>) {
+        let Some(gone) = gone else {
+            return;
+        };
+        let last = self.0.entry(document).or_insert(gone);
+        *last = gone.max(*last);
+        if self.0.len() > REMEMBERED_CHANGES {
+            let first = self.0.iter().min_by_key(|(_, gone)| **gone);
+            if let Some(first) = first.map(|(document, _)| document.clone()) {
+                self.0.remove(&first);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
     }
 }
 
@@ -260,6 +305,23 @@ mod tests {
 
     use super::*;
     use crate::data_views::rows::MetaValue;
+
+    #[test]
+    fn no_more_documents_are_known_to_be_missed_than_are_remembered() {
+        covers!("FS-205");
+        let time = |seconds: usize| Timestamp::new(i64::try_from(seconds).unwrap(), 0).unwrap();
+        let mut missed = Missed::<usize>::default();
+        for at in 0..REMEMBERED_CHANGES + 5 {
+            missed.note(at, Some(time(at.saturating_add(1))));
+        }
+        missed.note(7, None);
+        assert_eq!(missed.len(), REMEMBERED_CHANGES);
+        // Those that were missed first went.
+        assert!(missed.known(&4).gone.is_none() && missed.known(&5).gone.is_some());
+        // An earlier time than that which is known says nothing.
+        missed.note(9, Some(time(1)));
+        assert_eq!(missed.known(&9).gone, Some(time(10)));
+    }
 
     #[test]
     fn a_change_from_before_a_document_was_missed_does_not_bring_it_back() {

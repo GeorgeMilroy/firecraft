@@ -8,10 +8,13 @@ use firecraft_engine::commands::firestore::{
 };
 use firecraft_i18n::tr;
 use firecraft_model::Error;
+use firecraft_model::firestore::Timestamp;
 
+use super::changes::{Missed, is_late};
 use super::halted::Halted;
 use super::running::{LargeRead, Reader, Running};
 use super::spot::{Spot, SpotKind};
+use super::versions::Version;
 use super::words::Sought;
 use crate::app::workspace::model::TabId;
 use crate::wire;
@@ -38,6 +41,7 @@ struct Pages {
     /// How many documents arrived that this version cannot read (SEC-061).
     unread: u64,
     confirmed: Option<LargeRead>,
+    missed: Missed<Spot>,
 }
 
 impl Pages {
@@ -251,10 +255,26 @@ impl Listed {
         true
     }
 
-    /// The document at `spot` is there now, or not any more: nothing is listed again for it.
-    pub(super) fn landed(&mut self, spot: &Spot, there: bool) {
+    /// The document at `spot` is `now`, or was not there at `gone`: nothing is listed again for it.
+    pub(super) fn landed(&mut self, spot: &Spot, now: Option<&Version>, gone: Option<Timestamp>) {
         if !self.read {
             return;
+        }
+        let there = now.is_some();
+        // It is said late: it was found gone since.
+        if there && is_late(self.shown.missed.known(spot), now, gone) {
+            return;
+        }
+        // It is one of these, or in one of these collections.
+        let trail = spot.trail();
+        let mut above = trail.iter().rev().skip(1);
+        if !there && (above.next() == Some(&self.parent) || above.next() == Some(&self.parent)) {
+            for pages in [Some(&mut self.shown), self.coming.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                pages.missed.note(spot.clone(), gone);
+            }
         }
         if self.parent.kind() != SpotKind::Collection {
             // A collection is there as soon as it holds a document. Whether it is gone with one is

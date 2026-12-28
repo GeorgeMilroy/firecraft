@@ -147,6 +147,7 @@ impl Body {
     /// Takes in the news of a document. Whether that changed a row.
     fn landed(&mut self, news: &News<'_>, judge: &Judge) -> bool {
         let mut changed = false;
+        let missed = self.missed.known(news.spot);
         for at in 0..self.lines.len() {
             let holds = |line: &Line| line.goal.can_hold(news.spot, news.path);
             if !self.lines.get(at).is_some_and(holds) {
@@ -157,11 +158,11 @@ impl Body {
             let held = row.and_then(|row| self.rows.get(row));
             let known = Known::of(held.map(|held| &**held));
             let noted = self.lines.get(at).map(|line| line.changes.known(news.spot));
-            if is_late(
-                known.and(noted.unwrap_or_default()),
-                news.now.map(|now| &**now),
-                news.gone,
-            ) {
+            let mut known = known.and(noted.unwrap_or_default());
+            if row.is_none() {
+                known = known.and(missed);
+            }
+            if is_late(known, news.now.map(|now| &**now), news.gone) {
                 continue;
             }
             let place = match (row, news.now) {
@@ -171,6 +172,15 @@ impl Body {
             let Some(line) = self.lines.get_mut(at) else {
                 continue;
             };
+            // It was gone when the page was read that has its place.
+            if let Some((place, now)) = place.zip(news.now)
+                && line.was_read_after(place, now.updated)
+            {
+                continue;
+            }
+            if news.now.is_none() {
+                self.missed.note(news.spot.clone(), news.gone);
+            }
             line.note(
                 news.spot,
                 Change {

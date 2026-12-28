@@ -815,7 +815,7 @@ impl Firestore {
             peeked.landed(&path, now.as_deref(), gone);
         }
         for listed in self.listed.values_mut() {
-            listed.landed(&spot, now.is_some());
+            listed.landed(&spot, now.as_deref(), gone);
         }
     }
 

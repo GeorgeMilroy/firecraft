@@ -452,15 +452,28 @@ mod a_later_page_of_a_target {
             let of_it = || Now::Gone(Some(version.updated));
             assert_eq!(lands("a0001", of_it()), Some(Some(Mark::Deleted)));
             for at in 0..if too_many { REMEMBERED_CHANGES } else { 0 } {
-                lands(&format!("z{at}"), of_it());
+                lands(
+                    &format!("z{at}"),
+                    Now::Gone(Some(time("2026-12-22T00:00:00Z"))),
+                );
             }
             // Nor does what it was before come back when that is told late.
             assert_eq!(lands("a0001", is()), Some(Some(Mark::Deleted)));
-            if !too_many {
-                // Not even one that was never shown.
-                assert_eq!(lands("a0001-new", of_it()), None);
-                assert_eq!(lands("a0001-new", is()), None);
-            }
+            // Not even one that was never shown.
+            assert_eq!(lands("a0001-new", of_it()), None);
+            assert_eq!(lands("a0001-new", is()), None);
+            // Nor one that the page did not find that was read after it was written.
+            let before = |at: &str| {
+                Now::Is(Version {
+                    updated: time(at),
+                    ..version.clone()
+                })
+            };
+            assert_eq!(lands("a0002-new", before("2026-12-18T00:00:00Z")), None);
+            assert_eq!(
+                lands("a0002-new", before("2026-12-20T00:00:00Z")),
+                Some(None)
+            );
             let updated = time("2026-12-24T00:00:00Z");
             let later = Now::Is(Version {
                 updated,

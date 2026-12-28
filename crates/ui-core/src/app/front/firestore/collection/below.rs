@@ -19,7 +19,7 @@ use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_model::firestore::{DatabaseName, DocumentPath, Timestamp};
 
-use super::super::changes::{Known, deleted, is_late};
+use super::super::changes::{Known, Missed, deleted, is_late};
 use super::super::halted::Halted;
 use super::super::rows;
 use super::super::running::{LargeRead, Reader, Running};
@@ -126,6 +126,8 @@ pub(super) struct Below {
     asking: Vec<String>,
     /// Those whose documents have a table.
     sheets: Vec<String>,
+    /// By their paths.
+    missed: Missed<String>,
 }
 
 impl Documents {
@@ -336,20 +338,22 @@ impl Branch {
         }
     }
 
-    /// The document `id` is `now`, or was not there at `gone`. Whether anything changed.
+    /// The document `id` is `now`, or was not there at `gone`. Whether anything changed. `missed` is
+    /// what is known of it while it is not shown.
     fn landed(
         &mut self,
         id: &str,
         path: &DocumentPath,
-        now: Option<&Version>,
-        gone: Option<Timestamp>,
+        (now, gone): (Option<&Version>, Option<Timestamp>),
+        missed: Known,
     ) -> bool {
         let Listing::Documents(documents) = &self.listing else {
             return false;
         };
         let held = documents.find(id).map(|row| &**row);
+        let known = held.map_or(missed, |held| Known::of(Some(held)));
         let patches = self.patches.iter().filter(|patch| patch.id == id);
-        let known = patches.fold(Known::of(held), |known, patch| known.and(patch.known()));
+        let known = patches.fold(known, |known, patch| known.and(patch.known()));
         if is_late(known, now, gone) {
             return false;
         }
@@ -668,13 +672,21 @@ impl Below {
         let Some((above, id)) = spot.path().and_then(|path| path.rsplit_once('/')) else {
             return false;
         };
+        let name = spot.path().unwrap_or_default();
+        let missed = self.missed.known(name);
         let mut changed = false;
         if let Some(branch) = self.branches.get_mut(above) {
-            changed |= branch.landed(id, path, now, was);
+            changed |= branch.landed(id, path, (now, was), missed);
+        }
+        let document = above.rsplit_once('/').map(|(document, _)| document);
+        let mut near = document.into_iter().chain([above]);
+        if now.is_none() && near.any(|path| self.branches.contains_key(path)) {
+            self.missed.note(name.to_owned(), was);
         }
         // A collection is there as soon as it holds a document. Whether it is gone with one is not
         // known.
         if now.is_some()
+            && !is_late(missed, now, was)
             && let Some((document, group)) = above.rsplit_once('/')
             && let Some(branch) = self.branches.get_mut(document)
             && branch.is_whole()

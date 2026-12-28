@@ -8,7 +8,7 @@ use std::sync::Arc;
 use firecraft_model::firestore::query::Query;
 use firecraft_model::firestore::{DatabaseName, FieldPath, Kind, Value};
 
-use super::super::changes::Changes;
+use super::super::changes::{Changes, Missed};
 use super::super::query::local::LocalFilter;
 use super::super::rows::{PATH, metadata, path_of};
 use super::super::running::LargeRead;
@@ -586,6 +586,8 @@ pub(super) struct Loaded {
     pub confirmed: Option<LargeRead>,
     /// What FireCraft changed since the first page was read.
     pub changes: Changes,
+    /// When documents of its pages that are not shown were not there last.
+    pub missed: Missed<Spot>,
     /// A document was changed while these were read, and what it is now could not be read.
     pub unheard: bool,
 

@@ -68,6 +68,8 @@ pub struct Document {
     running: Option<Running<GetOutput>>,
     /// When it was not there last, as far as that is known.
     gone: Option<Timestamp>,
+    /// What became known of it since the read on its way began.
+    heard: Known,
     /// The read on its way, or the last one, is a refresh.
     refreshed: bool,
     revision: u64,
@@ -134,6 +136,7 @@ impl Document {
             halted: None,
             running: None,
             gone,
+            heard: Known::default(),
             refreshed: false,
             revision: 0,
             loads: 0,
@@ -172,6 +175,7 @@ impl Document {
     pub(super) fn read(&mut self, engine: &Reader) {
         self.halted = None;
         self.refreshed = false;
+        self.heard = Known::default();
         self.running = Some(engine.call::<GetDocument>(GetParams {
             connection: self.spot.connection.clone(),
             database: Some(self.spot.database.clone()),
@@ -214,14 +218,24 @@ impl Document {
         self.revision = self.revision.wrapping_add(1);
         self.loads = self.loads.wrapping_add(1);
         let missed = output.gone_at.as_deref().map(Timestamp::parse_rfc3339);
-        self.gone = missed.and_then(Result::ok).max(self.gone);
+        let missed = missed.and_then(Result::ok);
         let read = output
             .document
             .map(|json| rows::document(&json.to_string(), &self.this));
         let read = read.map(|read| read.map(|document| rows::row(document, false, None)));
-        // What was read before it was found gone is not there any more.
-        let is_gone = |row: &DataRow| rows::changed_at(row).is_some_and(|at| Some(at) <= self.gone);
-        let read = read.filter(|read| !read.as_ref().is_some_and(is_gone));
+        // It is compared with what became known since it was asked for, and with nothing from
+        // before: the clock of an emulator can have been set back.
+        let heard = std::mem::take(&mut self.heard);
+        let is_older = match &read {
+            Some(Some(row)) => rows::changed_at(row)
+                .is_some_and(|at| heard.written > Some(at) || heard.gone >= Some(at)),
+            Some(None) => false,
+            None => heard.written.is_some() && (missed.is_none() || heard.written > missed),
+        };
+        if is_older {
+            return;
+        }
+        self.gone = missed.max(heard.gone);
         match read {
             None => {
                 let gone = matches!(
@@ -255,8 +269,7 @@ impl Document {
     }
 
     /// It is `now`, or was not there at `gone`: FireCraft changed it, or read it for another view.
-    /// A read that began before would bring what it was; whether it was made before a document was
-    /// missed shows once it ends.
+    /// A read that is on its way may be of before or after that, which shows once it ends.
     pub(super) fn landed(
         &mut self,
         path: &DocumentPath,
@@ -270,10 +283,12 @@ impl Document {
         if is_late(known, now, gone) {
             return;
         }
-        if now.is_some() {
-            self.running = None;
-        }
-        self.gone = gone.filter(|_| now.is_none()).max(self.gone);
+        let gone = gone.filter(|_| now.is_none());
+        self.heard = self.heard.and(Known {
+            written: now.map(|now| now.updated),
+            gone,
+        });
+        self.gone = gone.max(self.gone);
         self.halted = None;
         self.revision = self.revision.wrapping_add(1);
         match now {

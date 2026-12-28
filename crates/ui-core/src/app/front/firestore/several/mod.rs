@@ -33,7 +33,7 @@ use firecraft_model::json::{Style, Value as Json, write};
 
 use self::goal::{Goal, Way, kept, read_kept, target_in};
 use self::landing::Judge;
-use super::changes::Changes;
+use super::changes::{Changes, Missed};
 use super::collection::{
     Arranged, Arranges, Column, DataView, Ids, Laid, Outlook, Rows, Tally, beside_unread, not_all,
 };
@@ -420,6 +420,8 @@ struct Body {
     asked: Vec<usize>,
     /// Only the fields that the query asks for are read (FS-045).
     in_part: bool,
+    /// Of all targets.
+    missed: Missed<Spot>,
 }
 
 impl Body {

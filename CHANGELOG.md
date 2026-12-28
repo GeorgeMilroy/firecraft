@@ -1103,6 +1103,11 @@ All notable changes to FireCraft are recorded here. The format follows
   opened over that cell, or the table was scrolled, the focus was on a cell that was not seen.
 - Escape in Find gives the focus to the documents when the field it was opened from is not shown any
   more. The focus was on nothing.
+- A document that was found deleted no longer comes back into a list when an older answer about it
+  arrives late, also when the list never showed it.
+- A document that is being refreshed no longer says that it is missing when an older answer about it
+  arrives meanwhile. The refresh goes on to its end.
+- A document tab shows what a refresh finds also when the clock of the emulator was set back.
 
 ### Security
 

@@ -1,6 +1,7 @@
 //! QA-070 and QA-030: the configuration of the test runner, `.config/nextest.toml`.
 //!
-//! No profile retries a test, each ends a test that hangs, and the profiles that run the ordinary tests leave out exactly the
+//! No profile retries a test, each ends a test that hangs after the time it has today
+//! ([`NEXTEST_LIMITS`]), and the profiles that run the ordinary tests leave out exactly the
 //! binaries whose every test the trace requires to be ignored ([`trace::CI_EXCLUDED_BINARIES`]).
 //! The tests that measure time run alone in the `ci` profile ([`TIMED`]), by the one override there is.
 //! The file has only the keys used today ([`NEXTEST_TOP_KEYS`], [`NEXTEST_PROFILE_KEYS`]), so that
@@ -14,18 +15,91 @@ const CONFIG: &str = ".config/nextest.toml";
 /// The top-level keys of `.config/nextest.toml`: no `scripts`, `experimental` or `store`.
 const NEXTEST_TOP_KEYS: &[&str] = &["profile"];
 
-/// The tests that hold times against each other or against a bound that is not far away: the
-/// beginnings of their names, or a whole name that ends with `$`. The `ci` profile runs each with no
-/// other test beside it.
-const TIMED: &[&str] = &[
-    "frame_time_of_",
-    "frames_keep_their_time_",
-    "a_long_line_that_nearly_matches_everywhere_takes_no_longer$",
+/// The profiles there may be, each with the `slow-timeout` it has: after how many periods of
+/// how long a test is ended. Neither a longer limit nor another key comes in unseen: with
+/// `on-timeout = "pass"` a test that was ended would be reported as one that passed.
+const NEXTEST_LIMITS: &[(&str, &str, i64)] = &[
+    ("ci", "60s", 4),
+    ("coverage", "120s", 8),
+    ("web", "60s", 4),
+    ("bench", "60s", 10),
+    ("e2e", "60s", 5),
+    ("desktop", "60s", 3),
+    ("keychain", "60s", 3),
+];
+
+/// The tests that hold times against each other or against a bound that is not far away, with the
+/// files they are in. The `ci` profile runs each with no other test beside it.
+const TIMED: &[(&str, &[&str])] = &[
+    (
+        "crates/gui/tests/app/frame_time.rs",
+        &[
+            "frame_time_of_json_in_one_long_line_grows_no_faster_than_the_line",
+            "frame_time_of_a_caret_in_the_app_is_less_than_four_times_as_long_in_four_times_the_text",
+        ],
+    ),
+    (
+        "crates/gui/tests/components/field.rs",
+        &[
+            "frame_time_of_a_caret_in_a_long_text_is_that_of_a_short_one",
+            "frame_time_of_a_caret_in_a_long_line_is_that_of_a_shorter_one",
+            "frame_time_of_a_caret_in_a_text_that_is_told_grows_no_faster_than_the_text",
+        ],
+    ),
+    (
+        "crates/ui/tests/frame_time.rs",
+        &[
+            "frames_keep_their_time_while_a_command_runs_and_its_result_still_arrives",
+            "frames_keep_their_time_while_the_window_is_resized_over_the_library_list",
+        ],
+    ),
+    (
+        "crates/ui/tests/table_frame_time.rs",
+        &["scrolling_100000_rows_lays_out_only_what_is_in_view"],
+    ),
+    (
+        "crates/ui/tests/tree_frame_time.rs",
+        &["scrolling_100000_nodes_lays_out_only_what_is_in_view"],
+    ),
+    (
+        "crates/ui-core/src/data_views/find.rs",
+        &["a_long_line_that_nearly_matches_everywhere_takes_no_longer"],
+    ),
 ];
 
 /// The filter of the override that runs the tests of [`TIMED`] alone.
 fn timed_filter() -> String {
-    format!("test(/(^|::)({})/)", TIMED.join("|"))
+    let names: Vec<&str> = TIMED
+        .iter()
+        .flat_map(|(_, names)| *names)
+        .copied()
+        .collect();
+    format!("test(/(^|::)({})$/)", names.join("|"))
+}
+
+/// Each test of [`TIMED`] is in its file: one that got another name would run beside others again
+/// without a word.
+fn check_timed(read: impl Fn(&str) -> Result<String, String>) -> Result<Vec<Finding>, String> {
+    let mut findings = Vec::new();
+    for (file, names) in TIMED {
+        let text = read(file)?;
+        for name in *names {
+            let start = format!("fn {name}() {{");
+            if !text.lines().any(|line| line.trim() == start) {
+                findings.push(Finding {
+                    file: (*file).to_owned(),
+                    line: 1,
+                    requirement: "QA-070",
+                    message: format!(
+                        "there is no test `{name}`, which TIMED in \
+                         xtask/src/rules/test_runner.rs names as one that measures time; change \
+                         both together, and the override in {CONFIG}"
+                    ),
+                });
+            }
+        }
+    }
+    Ok(findings)
 }
 
 /// What a nextest profile may set. No `scripts`; `overrides` in `ci` only, and only the one that
@@ -40,7 +114,9 @@ const NEXTEST_PROFILE_KEYS: &[&str] = &[
 ];
 
 pub fn run() -> Result<Vec<Finding>, String> {
-    Ok(check(CONFIG, &repo::read(CONFIG)?))
+    let mut findings = check(CONFIG, &repo::read(CONFIG)?);
+    findings.extend(check_timed(repo::read)?);
+    Ok(findings)
 }
 
 fn check(display: &str, text: &str) -> Vec<Finding> {
@@ -81,7 +157,8 @@ fn check_alone(display: &str, text: &str) -> Option<Finding> {
     })
 }
 
-/// Every profile states `retries = 0` and a `slow-timeout` that ends a test, and the profiles that run the ordinary tests leave out
+/// Every profile is one of [`NEXTEST_LIMITS`] and states `retries = 0` and the `slow-timeout` it has
+/// there, and the profiles that run the ordinary tests leave out
 /// exactly the binaries of [`trace::CI_EXCLUDED_BINARIES`].
 fn check_profiles(display: &str, text: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
@@ -129,17 +206,28 @@ fn check_profiles(display: &str, text: &str) -> Vec<Finding> {
         }
         // Without `terminate-after` nextest only says that a test is slow, and one that hangs holds
         // the gate for ever.
-        let ends = profile
-            .get("slow-timeout")
-            .and_then(|limit| limit.get("terminate-after"))
-            .and_then(toml::Value::as_integer)
-            .is_some_and(|periods| periods > 0);
-        if !ends {
+        let limit = NEXTEST_LIMITS.iter().find(|(known, ..)| known == name);
+        if let Some((_, period, periods)) = limit {
+            let mut expected = toml::Table::new();
+            expected.insert(String::from("period"), toml::Value::from(*period));
+            expected.insert(String::from("terminate-after"), toml::Value::from(*periods));
+            if profile.get("slow-timeout") != Some(&toml::Value::from(expected)) {
+                add(
+                    header,
+                    format!(
+                        "the profile `{name}` does not end a test that hangs as it must: it needs \
+                         `slow-timeout = {{ period = \"{period}\", terminate-after = {periods} }}` \
+                         and no other key in it, as NEXTEST_LIMITS in \
+                         xtask/src/rules/test_runner.rs has it"
+                    ),
+                );
+            }
+        } else {
             add(
                 header,
                 format!(
-                    "the profile `{}` does not end a test that hangs: it needs `slow-timeout` with \
-                     a `period` and `terminate-after`",
+                    "the profile `{}` is not known: NEXTEST_LIMITS in \
+                     xtask/src/rules/test_runner.rs lists the profiles there may be",
                     printable(name)
                 ),
             );
@@ -280,7 +368,8 @@ fn retries_line(text: &str, from: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{TIMED, check, check_profiles, timed_filter};
+    use super::{NEXTEST_LIMITS, TIMED, check, check_profiles, check_timed, timed_filter};
+    use crate::repo;
     use firecraft_testkit::covers;
 
     #[test]
@@ -318,8 +407,9 @@ mod tests {
         assert_eq!(check_profiles("nextest.toml", &overridden).len(), 1);
     }
 
-    /// A limit that ends a test, as every profile must have.
+    /// The limit of the `ci` and the `web` profile.
     const LIMIT: &str = "slow-timeout = { period = \"60s\", terminate-after = 4 }\n";
+    const COVERAGE_LIMIT: &str = "slow-timeout = { period = \"120s\", terminate-after = 8 }\n";
 
     #[test]
     fn every_profile_ends_a_test_that_hangs() {
@@ -353,6 +443,13 @@ mod tests {
             "\"60s\"",
             "{ period = \"60s\" }",
             "{ period = \"60s\", terminate-after = 0 }",
+            // One that reports the test it ended as passed.
+            "{ period = \"60s\", terminate-after = 4, on-timeout = \"pass\" }",
+            "{ period = \"60s\", terminate-after = 4, on-timeout = \"fail\" }",
+            "{ period = \"60s\", terminate-after = 4, grace-period = \"6000h\" }",
+            // One that ends it after months.
+            "{ period = \"6000h\", terminate-after = 4 }",
+            "{ period = \"60s\", terminate-after = 4000 }",
         ] {
             let text = REAL_NEXTEST.replacen(
                 "slow-timeout = { period = \"60s\", terminate-after = 4 }",
@@ -361,6 +458,31 @@ mod tests {
             );
             assert_ne!(text, REAL_NEXTEST);
             assert_eq!(every(&text).len(), 1, "{weak}");
+        }
+        // Every profile has its own limit, and not that of another one.
+        for (name, period, periods) in NEXTEST_LIMITS {
+            let limit =
+                format!("slow-timeout = {{ period = \"{period}\", terminate-after = {periods} }}");
+            let (before, own) = REAL_NEXTEST
+                .split_once(&format!("[profile.{name}]\n"))
+                .expect("the profile is there");
+            assert!(own.contains(&limit), "{name}");
+            let own = own.replacen(&limit, &limit.replace(&format!("{periods} }}"), "7 }"), 1);
+            let found = every(&format!("{before}[profile.{name}]\n{own}"));
+            assert_eq!(found.len(), 1, "{name}: {found:?}");
+            assert!(found[0].contains(&format!("the profile `{name}` does not end")));
+        }
+    }
+
+    /// The settings of `default` hold for every profile that does not state its own.
+    #[test]
+    fn a_profile_that_is_not_known_is_refused() {
+        covers!("QA-070", "QA-030");
+        for name in ["default", "quick", "default-miri"] {
+            let text = format!("{REAL_NEXTEST}\n[profile.{name}]\nretries = 0\n{LIMIT}");
+            let found = every(&text);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains(&format!("the profile `{name}` is not known")));
         }
     }
 
@@ -404,13 +526,17 @@ mod tests {
         assert_eq!(check_profiles("nextest.toml", &unfiltered).len(), 1);
         // The profile that coverage is measured with runs the same tests.
         let measured = format!(
-            "{good}\n[profile.coverage]\nretries = 0\n{LIMIT}default-filter = \"{CI_FILTER}\"\n"
+            "{good}\n[profile.coverage]\nretries = 0\n{COVERAGE_LIMIT}default-filter = \
+             \"{CI_FILTER}\"\n"
         );
         assert_eq!(check_profiles("nextest.toml", &measured), Vec::new());
         let narrowed = measured.replace(
-            &format!("[profile.coverage]\nretries = 0\n{LIMIT}default-filter = \"{CI_FILTER}\""),
             &format!(
-                "[profile.coverage]\nretries = 0\n{LIMIT}default-filter = \"package(firecraft-model)\""
+                "[profile.coverage]\nretries = 0\n{COVERAGE_LIMIT}default-filter = \"{CI_FILTER}\""
+            ),
+            &format!(
+                "[profile.coverage]\nretries = 0\n{COVERAGE_LIMIT}default-filter = \
+                 \"package(firecraft-model)\""
             ),
         );
         let found: Vec<String> = check_profiles("nextest.toml", &narrowed)
@@ -522,23 +648,21 @@ mod tests {
         assert!(found[0].contains("the profile `coverage` may not set `overrides`"));
     }
 
-    /// A test that got another name would run beside others again without a word.
+    /// Each name is looked for by itself: with any one of them changed in its file, the rule names it.
     #[test]
-    fn each_name_of_a_test_that_measures_time_is_there() {
+    fn each_test_that_measures_time_is_there_by_its_whole_name() {
         covers!("QA-070");
-        let sources = [
-            include_str!("../../../crates/gui/tests/components/field.rs"),
-            include_str!("../../../crates/ui/tests/frame_time.rs"),
-            include_str!("../../../crates/ui-core/src/data_views/find.rs"),
-        ];
-        assert_eq!(sources.len(), TIMED.len());
-        for (source, name) in sources.iter().zip(TIMED) {
-            let start = match name.strip_suffix('$') {
-                Some(whole) => format!("\n    fn {whole}() {{"),
-                None => format!("\nfn {name}"),
+        assert_eq!(check_timed(repo::read), Ok(Vec::new()));
+        for name in TIMED.iter().flat_map(|(_, names)| *names) {
+            let renamed = |file: &str| {
+                let text = repo::read(file)?;
+                Ok(text.replace(&format!("fn {name}("), &format!("fn {name}_now(")))
             };
-            assert!(source.contains(&start), "{name}");
+            let found = check_timed(renamed).expect("the files are there");
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].message.contains(&format!("no test `{name}`")));
         }
+        assert!(check_timed(|_| Err(String::from("no such file"))).is_err());
     }
 
     #[test]

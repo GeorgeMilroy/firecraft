@@ -1387,3 +1387,76 @@ fn two_quick_presses_change_one_value() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// The next tab comes in the place of the one that is closed by its cross. A double click closes
+/// one tab, and asks nothing about the changes of the other.
+#[test]
+fn a_double_click_on_the_cross_of_a_tab_closes_one() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(&rig, &mut stage, "orders");
+    let users = stage.node("TreeItem", "users").middle();
+    stage.click_with(users, MouseButton::Middle, Modifiers::none());
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Details");
+    editing::select(&rig, &mut stage, "ada");
+    rig.click(&mut stage, "Button", "Edit");
+    editing::types(&rig, &mut stage, "age", "Value", "37");
+    let teams = stage.node("TreeItem", "teams").middle();
+    stage.click_with(teams, MouseButton::Middle, Modifiers::none());
+    rig.settle(&mut stage);
+    assert_eq!(tabs(&mut stage), ["Shop, live", "orders", "users", "teams"]);
+    let cross = |stage: &mut Stage<AppView>, tab: &str| {
+        let [_, top, right, bottom] = stage.node("Tab", tab).bounds.unwrap();
+        (right - 16.0, (top + bottom) / 2.0)
+    };
+    let asks = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        tree.nodes.iter().any(|it| it.role.ends_with("Dialog"))
+    };
+    let at = cross(&mut stage, "orders");
+    stage.advance(Duration::from_millis(600));
+    // A run that is longer than the time as well.
+    for count in 1..=5 {
+        presses_at(&rig, &mut stage, at, false, count);
+        assert_eq!(
+            tabs(&mut stage),
+            ["Shop, live", "users", "teams"],
+            "{count}"
+        );
+        assert!(!asks(&mut stage), "{count}");
+        stage.advance(Duration::from_millis(300));
+    }
+    let there = cross(&mut stage, "users");
+    assert!((there.0 - at.0).abs() < 12.0, "{there:?}, {at:?}");
+    assert!(editing::is_unsaved(&mut stage, "users"));
+    // That tab is closed after a question alone, which a double click does not answer.
+    stage.advance(Duration::from_millis(600));
+    for count in 1..=2 {
+        presses_at(&rig, &mut stage, at, false, count);
+        assert!(asks(&mut stage), "{count}");
+    }
+    assert!(editing::is_unsaved(&mut stage, "users"));
+    // Where nothing is asked, the next one stays as well.
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "orders");
+    for name in ["users", "teams"] {
+        let item = stage.node("TreeItem", name).middle();
+        stage.click_with(item, MouseButton::Middle, Modifiers::none());
+        rig.settle(&mut stage);
+    }
+    let at = cross(&mut stage, "orders");
+    stage.advance(Duration::from_millis(600));
+    for (wait, count) in [(0, 1), (0, 2), (600, 1)] {
+        stage.advance(Duration::from_millis(wait));
+        presses_at(&rig, &mut stage, at, false, count);
+        let expected: &[&str] = if wait == 0 {
+            &["Shop, live", "users", "teams"]
+        } else {
+            &["Shop, live", "teams"]
+        };
+        assert_eq!(tabs(&mut stage), expected);
+    }
+}

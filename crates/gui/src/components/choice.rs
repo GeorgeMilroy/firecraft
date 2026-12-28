@@ -11,6 +11,7 @@ use gpui::{
     MouseDownEvent, Pixels, Point, Role, ScrollHandle, SharedString, Stateful, Window, div, px,
 };
 
+use super::button;
 use super::tag::Tone;
 use super::toggle::Paint;
 use super::tooltip::{self, Tip, attach};
@@ -570,6 +571,8 @@ impl Group {
                 .rounded(theme.radius_row)
                 .hover(move |style| style.bg(c.pressed))
                 .child(Icon::X.draw(theme.icon_xs, c.text_muted))
+                // The next tab comes in the place of the one that is closed.
+                .capture_any_mouse_down(button::takes_no_second)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     close(at, window, cx);

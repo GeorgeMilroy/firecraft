@@ -1131,6 +1131,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - A document tab shows what a refresh finds also when the clock of the emulator was set back.
 - A document that was written while the navigator lists its collection is in the list that comes, and
   one that was found gone does not come back with a list from before that.
+- Delete no longer asks to remove one field of the tree while several are selected; it says that they
+  are removed one at a time.
 
 ### Security
 

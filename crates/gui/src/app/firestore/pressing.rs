@@ -55,7 +55,11 @@ impl AppView {
                 self.say_briefly(said, window, cx);
                 return true;
             }
-            return self.carries_out(offers, does, event, window, cx);
+            match does {
+                Ok(does) => return self.carries_out(offers, does, event, window, cx),
+                Err(said) if !event.is_held => self.say_briefly(said, window, cx),
+                Err(_) => {}
+            }
         } else if keys::is(shortcuts::COPY, event) || keys::is(shortcuts::PASTE, event) {
             let copies = keys::is(shortcuts::COPY, event);
             let Some(tab) = self.tab_with_focused_query(window, cx) else {
@@ -168,10 +172,14 @@ impl AppView {
     }
 
     /// What is offered for the item of the navigator or the rows that have the focus, and which of
-    /// it deletes that.
-    fn offers_to_delete(&self, window: &Window, cx: &Context<Self>) -> Option<(Vec<Offer>, Does)> {
+    /// it deletes that, or why nothing does.
+    fn offers_to_delete(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<(Vec<Offer>, Result<Does, String>)> {
         if let Some(offers) = self.offers_of_the_item(window, cx) {
-            return Some((offers, Does::Delete));
+            return Some((offers, Ok(Does::Delete)));
         }
         let (tab, _) = self.front.firestore_tab()?;
         let way = self.current_way(tab)?;
@@ -184,23 +192,48 @@ impl AppView {
         }
         let meant = self.meant(tab, None, cx);
         let does = match row {
-            Some(row) => self.deletes(tab, way, row, meant.as_ref()),
-            None => Does::Delete,
+            Some(row) => self.deletes(tab, way, row, meant.as_ref(), cx),
+            None => Ok(Does::Delete),
         };
         Some((self.pointed_offers(tab, cx), does))
     }
 
-    /// What the key that deletes means in `row`: the field that a line of the tree or of a panel shows, or the
-    /// document.
-    pub(super) fn deletes(&self, tab: TabId, way: Way, row: usize, meant: Option<&Meant>) -> Does {
-        let held = self.pane(tab).and_then(|pane| pane.held(way));
-        let is_value = held.is_some_and(|held| held.value_of(row).is_some());
-        let of_many = |meant: &Meant| meant.are_several() || meant.across.is_some();
-        if is_value && !meant.is_some_and(of_many) {
-            Does::RemoveField
-        } else {
-            Does::Delete
+    /// What the key that deletes means in `row`: the field that a line of the tree or of a panel
+    /// shows, or the document; or else why it does nothing there.
+    pub(super) fn deletes(
+        &self,
+        tab: TabId,
+        way: Way,
+        row: usize,
+        meant: Option<&Meant>,
+        cx: &App,
+    ) -> Result<Does, String> {
+        let of_value = self.panel_of(tab, way);
+        let of_value = of_value.is_some_and(|(_, steps)| !steps.is_empty());
+        if of_value && self.lines_in(tab, way).is_some() {
+            return Err(tr!(
+                "This is the text of one value, of which nothing is deleted here. Show the panel \
+                 as a tree to remove a field."
+            ));
         }
+        let held = self.pane(tab).and_then(|pane| pane.held(way));
+        let is_value = |row: usize| held.is_some_and(|held| held.value_of(row).is_some());
+        let of_many = |meant: &Meant| meant.are_several() || meant.across.is_some();
+        if !is_value(row) || meant.is_some_and(of_many) {
+            return Ok(Does::Delete);
+        }
+        let of_several = self.table_of(tab, way).is_some_and(|table| {
+            let selected = table.read(cx).selected();
+            let fields = selected.iter().filter(|row| is_value(**row));
+            selected.contains(&row) && fields.take(2).count() > 1
+        });
+        if of_several {
+            return Err(tr!(
+                "Several fields are selected, and they are removed one at a time. Select one of \
+                 them."
+            ));
+        }
+        Ok(Does::RemoveField)
     }
 
     /// The tab whose query is being written, while the focus is in the builder and in no text.

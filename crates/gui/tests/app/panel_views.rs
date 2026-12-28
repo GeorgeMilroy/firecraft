@@ -438,3 +438,52 @@ fn pictures_of_trees_and_texts_in_panels() {
     rig.settle(&mut stage);
     drawn(&rig, &mut stage, "panels-json");
 }
+
+#[test]
+fn the_key_that_deletes_takes_no_more_than_the_panel_shows() {
+    covers!(UI: "UX-105", "SEC-061");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada", "address"], PanelView::Json);
+    let line = cells_in(&mut stage, "JSON of address").remove(1);
+    let cell = stage.tree().starting("GridCell", &line);
+    stage.click(&cell);
+    rig.press(&mut stage, "delete");
+    assert_says(&mut stage, "Show the panel as a tree to remove a field.");
+    let asks = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        tree.all("Dialog").chain(tree.all("AlertDialog")).count()
+    };
+    assert_eq!(asks(&mut stage), 0);
+    menu_of_line(&rig, &mut stage, &line);
+    assert!(!has(&mut stage, "MenuItem", "Delete the document…"));
+    closes(&rig, &mut stage);
+    // As a tree, the field that is active goes, after its question.
+    shows(&rig, &mut stage, 2, PanelView::Tree);
+    on(&rig, &mut stage, "city", "delete");
+    assert_says(&mut stage, "city");
+    assert_eq!(asks(&mut stage), 1);
+    rig.press(&mut stage, "escape");
+    assert_eq!(asks(&mut stage), 0);
+}
+
+/// In the tree of a panel and in that of the tab alike.
+#[test]
+fn several_fields_are_not_removed_as_if_one_were_selected() {
+    covers!(UI: "UX-104", "UX-105");
+    let rig = deep();
+    let of_panel = along(&rig, &["ada"], PanelView::Tree);
+    let mut of_tab = crate::below::tree(&rig);
+    on(&rig, &mut of_tab, "ada", "right");
+    for mut stage in [of_panel, of_tab] {
+        on(&rig, &mut stage, "age", "secondary-a delete");
+        let said = "Several fields are selected, and they are removed one at a time.";
+        assert_says(&mut stage, said);
+        assert!(!has(&mut stage, "Dialog", "Remove a field"));
+        on(&rig, &mut stage, "age", "delete");
+        assert_says(&mut stage, "Remove");
+        let tree = stage.tree();
+        let asked = tree.all("Dialog").chain(tree.all("AlertDialog")).count();
+        assert_eq!(asked, 1);
+    }
+    assert_eq!(rig.network.commits(), 0);
+}

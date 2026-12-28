@@ -331,7 +331,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let meant = row.and_then(|row| self.meant(tab, Some(row), cx));
-        let deletes = row.map(|row| self.deletes(tab, way, row, meant.as_ref()));
+        let deletes = row.and_then(|row| self.deletes(tab, way, row, meant.as_ref(), cx).ok());
         let offers = match row {
             Some(row) => self.row_offers(tab, way, (row, column), meant, cx),
             None if matches!(way, Way::Table | Way::Panel(_)) => {
@@ -396,8 +396,8 @@ impl AppView {
             None => (None, String::new()),
         };
         let deletes = match (way, row) {
-            (Some(way), Some(row)) => self.deletes(tab, way, row, meant.as_ref()),
-            _ => Does::Delete,
+            (Some(way), Some(row)) => self.deletes(tab, way, row, meant.as_ref(), cx).ok(),
+            _ => Some(Does::Delete),
         };
         let mut offers = match (way, row) {
             (Some(way), Some(row)) => self.row_offers(tab, way, (row, &column), meant.clone(), cx),
@@ -428,7 +428,7 @@ impl AppView {
             let header = self.header_offers(tab, &column, cx);
             offers.extend(self.column_offer(tab, &column, header));
         }
-        with_keys(offers, &[deletes], self.is_web())
+        with_keys(offers, deletes.as_slice(), self.is_web())
     }
 
     /// The menu of the header `column`, by its name.

@@ -13,7 +13,7 @@ use firecraft_model::{Category, Error};
 use firecraft_store::records::{ConnectionRecord, CredentialRecord, Method, RecordId};
 
 use super::edit::{NotGiven, SetCredentialOutput, judged};
-use super::{meant, open, run_test, shown, usable};
+use super::{Renew, meant, open, run_test, shown, usable};
 use crate::command::Context;
 use crate::commands::google::{announce_account, say_of_account};
 use crate::connections::google::{NEXT_SUPPLY_CLIENT, NO_SUCH_ACCOUNT, next_of};
@@ -111,7 +111,7 @@ async fn tested(
     if !usable(net.attach(&tried.record, Some(credential))) {
         return Err(Error::new(Category::InvalidInput, NOT_READY));
     }
-    let test = run_test(net, &tried.record, false).await?;
+    let test = run_test(net, &tried.record, Renew::WhenNeeded).await?;
     // Read before the entry goes: only the driver tells a refused renewal from no answer.
     let access = record_access(&tried.record);
     let attention = net.needs_attention(&tried.record.id, access);

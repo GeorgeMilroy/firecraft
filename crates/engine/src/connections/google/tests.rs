@@ -3168,6 +3168,30 @@ fn a_listing_gives_up_no_token_before_google_has_answered() {
     assert_eq!(standing(&rig).0, "needs_attention");
 }
 
+/// The user's test of a connection that holds tokens waits for the new ones when its account needs
+/// attention, since they show whether that still stands. It asks for no more of them than the test
+/// of an account that is well (CON-130).
+#[test]
+fn a_good_test_with_tokens_held_ends_a_refusal() {
+    covers!("CON-130", "CON-051");
+    let (rig, first, _) = one_refused(true);
+    let connection = json!({ "connection": first });
+    rig.google.set(|google| google.holds_renewals = true);
+    let asked = rig.google.to("/token").len();
+    let mut testing = rig.start("connections.test", &connection, None);
+    rig.spawner.run_until_stalled();
+    assert!(!testing.is_ended(), "it waits for Google's answer");
+    rig.google.gate.release();
+    rig.spawner.run_until_stalled();
+    block_on(testing.outcome()).unwrap().unwrap();
+    assert_eq!(standing(&rig).0, "ready");
+    assert_eq!(standing(&rig).1["demo-other"], "ready");
+    let marked = rig.google.to("/token").len() - asked;
+    rig.run("connections.test", &connection).unwrap();
+    let well = rig.google.to("/token").len() - asked - marked;
+    assert_eq!(marked, well);
+}
+
 /// The account holds a token when Google refuses one of its connections: a listing of the user
 /// asks for a new one, which ends the refusal, and a script's uses the one held, which says nothing
 /// (CON-130).

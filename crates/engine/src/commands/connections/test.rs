@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::account::had_token;
-use super::{meant, open, probes_need_attention, run_test, shown, usable};
+use super::{Renew, meant, open, probes_need_attention, run_test, shown, usable};
 use crate::command::{Command, Context};
 use crate::commands::google::{account_standing, announce_if_changed, say_of_account};
 use crate::connections::view::{ConnectionView, LastTest, NOT_READY, TestReport, parse_id};
@@ -94,7 +94,11 @@ impl Command for Test {
                 _ => None,
             };
             // Only the user's own test ends the pause after a failed renewal (CON-051).
-            let renew = context.caller().is_interactive();
+            let renew = match &account {
+                _ if !context.caller().is_interactive() => Renew::WhenNeeded,
+                Some((_, Some(_))) => Renew::First,
+                _ => Renew::Now,
+            };
             let tested = run_test(net, &held.record, renew).await;
             // A token that Google gave for this test shows that the account is well, whatever was
             // found before of it or of another of its connections (CON-130).

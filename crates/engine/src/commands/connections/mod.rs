@@ -131,6 +131,19 @@ const PROBED: [ScopeNeed; 5] = [
     ScopeNeed::RealtimeDatabaseInstances,
 ];
 
+/// How a connection test comes by its tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Renew {
+    /// As any request does.
+    WhenNeeded,
+    /// The user's own test: the pause after a failed renewal ends, "needs attention" holds no probe
+    /// back, and new tokens are asked for while the ones held are used (CON-051).
+    Now,
+    /// The same, and the probes wait for the answers: whether the credential is good is what the
+    /// test is to find out, and probes with the tokens held would end before it is known (CON-130).
+    First,
+}
+
 /// Whether the credential of `record` was refused for a request of the connection test.
 fn probes_need_attention(net: &Net, record: &ConnectionRecord) -> bool {
     PROBED.iter().any(|need| {
@@ -140,12 +153,10 @@ fn probes_need_attention(net: &Net, record: &ConnectionRecord) -> bool {
 }
 
 /// Runs the connection test of `record` (CON-002), whose source is in the driver under its ID.
-/// With `renew`, the pause after a failed renewal and "needs attention" end first, as the user's
-/// own retry does (CON-051).
 pub(crate) async fn run_test(
     net: &Net,
     record: &ConnectionRecord,
-    renew: bool,
+    renew: Renew,
 ) -> Result<TestReport, Error> {
     if record.method == Method::Emulator {
         return crate::connections::emulators::test(net, record).await;
@@ -155,12 +166,16 @@ pub(crate) async fn run_test(
     let kind = view::client_kind(record.method)
         .ok_or_else(|| Error::new(Category::InvalidInput, WRONG_KIND))?;
     let quota = Quota::of(record);
-    if renew {
-        for need in PROBED {
+    let scopes = PROBED.map(|need| scopes_for(need, access(record)));
+    if renew != Renew::WhenNeeded {
+        for scopes in scopes {
             // A failure here is the probe's to report.
-            let _ = net
-                .driver
-                .renewal_requested(&record.id, scopes_for(need, access(record)));
+            let _ = net.driver.renewal_requested(&record.id, scopes);
+        }
+    }
+    if renew == Renew::First {
+        for scopes in scopes {
+            net.driver.renewal_ended(&record.id, scopes).await;
         }
     }
     let joined = Joined {

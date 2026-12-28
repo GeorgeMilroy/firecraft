@@ -22,7 +22,7 @@ use firecraft_store::records::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{meant, open, real_project_tag, run_test, shown, usable};
+use super::{Renew, meant, open, real_project_tag, run_test, shown, usable};
 use crate::command::{Command, Context};
 use crate::connections::view::{
     ConnectionView, LastTest, NOT_READY, SETTING_INVALID, Shown, Tag, TestReport, setting_refused,
@@ -130,7 +130,7 @@ pub(crate) async fn test_and_save(
                 key: settings.key.clone(),
             });
         };
-        let test = run_test(net, &record, false).await?;
+        let test = run_test(net, &record, Renew::WhenNeeded).await?;
         // The overview shows this test as the connection's last one (UX-361).
         let ended = net.clock.now_utc();
         if test.project_unknown {

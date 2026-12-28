@@ -442,6 +442,41 @@ mod the_table_of_a_panel {
         assert!(rig.front.firestore.hidden_note(rig.question()).is_some());
     }
 
+    /// Also when the documents changed meanwhile, and the user is asked again about each version.
+    #[test]
+    fn says_in_every_question_what_the_table_hides_that_they_were_chosen_in() {
+        covers!("SEC-052");
+        for hidden_below in [false, true] {
+            for chosen_below in [false, true] {
+                let (mut rig, tab, [group, below]) = of_a_group();
+                let hidden = if hidden_below { &below } else { &group };
+                let hide = Arrange::Hide(key("n"), true);
+                rig.read(Reading::Arrange(tab, Some(hidden.clone()), hide));
+                let (path, chosen) = if chosen_below {
+                    ("c/a0/c/a0b0", below)
+                } else {
+                    ("c/a1", group)
+                };
+                let spots = vec![rig.root().at(path)];
+                let deed = WriteDeed::Delete(tab, spots, Among::Picked, 0, Some(chosen));
+                rig.other_writes(path, json!({"n": number(2)}));
+                rig.write(deed);
+                let says = |rig: &Rig| {
+                    let note = rig.front.firestore.hidden_note(rig.question());
+                    assert_eq!(note.is_some(), hidden_below == chosen_below, "{path}");
+                };
+                says(&rig);
+                for n in [3, 4] {
+                    rig.answer_sheet(Answer::Yes);
+                    rig.answer_sheet(Answer::Yes);
+                    says(&rig);
+                    rig.other_writes(path, json!({"n": number(n)}));
+                }
+                assert!(rig.held(path).is_some());
+            }
+        }
+    }
+
     #[test]
     fn counts_what_a_group_could_not_read_for_the_group_alone() {
         covers!("SEC-061");

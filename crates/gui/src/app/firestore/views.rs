@@ -56,11 +56,13 @@ impl AppView {
         let laid = self.front.firestore.laid(tab);
         let several = laid.is_some_and(|laid| laid.is_of_several());
         let unread = self.is_result(tab) && laid.is_none_or(|laid| laid.columns().is_empty());
-        Deed::does(
-            tr!("Saved views…"),
-            Some(Icon::Star),
-            |this, window, cx| this.open_views(window, cx),
-        )
+        let label = match self.named_beside_panels(tab) {
+            Some(name) => tr!("Saved views of {collection}…", collection = name),
+            None => tr!("Saved views…"),
+        };
+        Deed::does(label, Some(Icon::Star), |this, window, cx| {
+            this.open_views(window, cx)
+        })
         .unless(unread.then(|| tr!("No document is loaded.")))
         .unless(
             several.then(|| {

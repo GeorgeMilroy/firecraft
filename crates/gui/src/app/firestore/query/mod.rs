@@ -84,7 +84,12 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = collection.builder.open;
-        Button::new("query", tr!("Query"))
+        let label = match self.named_beside_panels(tab) {
+            Some(name) => tr!("Query of {collection}", collection = name),
+            None => tr!("Query"),
+        };
+        Button::new("query", label)
+            .shown(tr!("Query"))
             .tip(tr!(
                 "Conditions, order and fields for the documents to read"
             ))

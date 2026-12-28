@@ -657,11 +657,17 @@ impl Firestore {
             Content::Document(_) => return None,
             Content::Collection(collection) => {
                 let held = newest_in(collection, spot);
-                if held.is_none() && collection.spot() != spot {
+                // Its panels lead to collections below its documents, in the same database.
+                let is_collection = spot.kind() == SpotKind::Collection
+                    && spot
+                        .path()
+                        .is_some_and(|path| collection.spot().at(path) == *spot);
+                if held.is_none() && !is_collection {
                     return None;
                 }
-                // What the tree has loaded below a document is whole.
-                let is_below = held.is_some_and(|(at, _)| at.is_none());
+                // What is loaded below a document is whole.
+                let is_below = held.is_some_and(|(at, _)| at.is_none())
+                    || (is_collection && collection.spot() != spot);
                 (
                     held.and_then(|(_, row)| Version::of_row(row)),
                     collection.is_partial() && !is_below,

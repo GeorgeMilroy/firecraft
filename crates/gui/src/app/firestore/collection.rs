@@ -536,7 +536,18 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = theme.colors;
-        let mut said = vec![collection.count()];
+        let name = self.named_beside_panels(tab);
+        let count = collection.count();
+        let count = match &name {
+            Some(_) if collection.is_group() => tr!(
+                "Collection group {name}: {said}",
+                name = short(collection.spot().id()),
+                said = count
+            ),
+            Some(name) => tr!("{name}: {said}", name = name, said = count),
+            None => count,
+        };
+        let mut said = vec![count];
         said.extend(self.counted_by_itself(tab, collection));
         said.extend(collection.marks().said());
         // Another view does not show what is selected in the table, and nothing is done with it there.
@@ -617,7 +628,12 @@ impl AppView {
             }
         });
         let previous = collection.has_previous().then(|| {
-            let button = Button::new("previous-page", tr!("Previous"))
+            let label = match &name {
+                Some(name) => tr!("Previous page of {collection}", collection = name),
+                None => tr!("Previous"),
+            };
+            let button = Button::new("previous-page", label)
+                .fits()
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
                 .tip(tr!(
@@ -631,7 +647,12 @@ impl AppView {
             }
         });
         let stop = loading.then(|| {
-            Button::new("stop", tr!("Stop"))
+            let label = match &name {
+                Some(name) => tr!("Stop reading {collection}", collection = name),
+                None => tr!("Stop"),
+            };
+            Button::new("stop", label)
+                .fits()
                 .stops()
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
@@ -657,12 +678,12 @@ impl AppView {
                 say(&said, Type::Caption, ink, theme)
             }))
             .child(div().flex_1())
-            .children((!collection.is_group()).then(|| {
-                self.create_button(tab, collection.spot(), cx)
-                    .kind(Kind::Quiet)
-            }))
+            .children(
+                self.create_here_button(tab, cx)
+                    .map(|button| button.kind(Kind::Quiet).fits()),
+            )
             // It is about what is loaded, unlike the query over the documents.
-            .child(Self::filter_button(tab, collection.filter(), cx))
+            .child(Self::filter_button(tab, collection.filter(), name.as_deref(), cx))
             .children(stop_below)
             .children(stop)
             .children(previous)
@@ -680,13 +701,26 @@ impl AppView {
             offers.push(Self::view_as_offer(tab, collection.looks.view));
             offers.extend(self.panel_views_offer(tab));
             offers.push(Offer::Line);
+            // Beside the panels it is said what is of the tab, and not of the one in use.
+            let name = self.named_beside_panels(tab);
             let shows = collection.shows_missing();
             offers.push(
                 Deed::new(
-                    if shows {
-                        tr!("Hide paths without documents")
-                    } else {
-                        tr!("Show paths without documents")
+                    match (shows, &name) {
+                        (true, None) => tr!("Hide paths without documents"),
+                        (false, None) => tr!("Show paths without documents"),
+                        (true, Some(name)) => {
+                            tr!(
+                                "Hide paths without documents in {collection}",
+                                collection = name
+                            )
+                        }
+                        (false, Some(name)) => {
+                            tr!(
+                                "Show paths without documents in {collection}",
+                                collection = name
+                            )
+                        }
                     },
                     Some(if shows { Icon::EyeOff } else { Icon::Eye }),
                     vec![read(Reading::ShowMissing(tab, !shows))],
@@ -714,21 +748,32 @@ impl AppView {
             offers.extend(self.preview_offer(tab));
             offers.push(self.views_offer(tab));
             offers.extend(self.count_shown_offer(tab).map(Offer::from));
-            if !collection.is_group() {
+            if let Some((spot, name)) = self.collection_in_use(tab) {
+                let place = spot.clone();
                 offers.push(
                     Deed::does(
-                        tr!("Go to a document"),
+                        match &name {
+                            Some(name) => {
+                                tr!("Go to a document in {collection}", collection = name)
+                            }
+                            None => tr!("Go to a document"),
+                        },
                         Some(Icon::ChevronRight),
-                        move |this, window, cx| this.open_going_to_document(tab, window, cx),
+                        move |this, window, cx| {
+                            this.open_going_to_document(place.clone(), window, cx);
+                        },
                     )
                     .into(),
                 );
-                offers.push(self.create_offer(tab, collection.spot()).into());
+                offers.extend(self.create_here_offer(tab).map(Offer::from));
                 offers.push(
                     Deed::new(
-                        tr!("Query the collection group with this ID"),
+                        match name {
+                            Some(name) => tr!("Query the collection group {name}", name = name),
+                            None => tr!("Query the collection group with this ID"),
+                        },
                         Some(Icon::Search),
-                        vec![read(Reading::OpenGroup(collection.spot().clone()))],
+                        vec![read(Reading::OpenGroup(spot))],
                     )
                     .into(),
                 );

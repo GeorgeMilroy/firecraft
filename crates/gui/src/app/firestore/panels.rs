@@ -32,7 +32,7 @@ use gpui::{
 
 use super::super::AppView;
 use super::super::offers::{Deed, Offer, about};
-use super::super::parts::{loading, say, short_name, told, words};
+use super::super::parts::{loading, say, short, short_name, told, words};
 use super::inspector::{edge, width_with};
 use super::meant::Meant;
 use super::navigator::icon_of;
@@ -714,6 +714,45 @@ impl AppView {
     /// The collection or the document that the panel `way` is of or is in.
     pub(super) fn place_in_panel(&self, tab: TabId, way: Way) -> Option<Spot> {
         self.panel_of(tab, way).map(|(spot, _)| spot)
+    }
+
+    /// The collection in which `tab` creates a document and goes to one: its own, or while it shows
+    /// panels that of the one in use, or that which the document of that is in. With its name where
+    /// it is not the tab's own; none for a collection group, which is no place.
+    pub(super) fn collection_in_use(&self, tab: TabId) -> Option<(Spot, Option<String>)> {
+        let collection = self.front.firestore.collection(tab)?;
+        let own = (!collection.is_group()).then(|| collection.spot());
+        let of = |level: usize| match &self.items_at(tab, level)?.panel.of {
+            // What the first one lists can be a group.
+            PanelOf::Documents(_) if level == 0 => None,
+            PanelOf::Documents(spot) => Some(spot.clone()),
+            PanelOf::Document { spot, .. } | PanelOf::Value { spot, .. } => {
+                let (above, _) = spot.path()?.rsplit_once('/')?;
+                Some(spot.at(above))
+            }
+            PanelOf::Absent => None,
+        };
+        let in_panel = match self.way_of(tab, collection) {
+            // One that shows nothing is after one that does.
+            Way::Panel(level) => (0..=level).rev().find_map(of),
+            _ => None,
+        };
+        let spot = in_panel.or_else(|| own.cloned())?;
+        let name = (Some(&spot) != own).then(|| short(spot.id()));
+        Some((spot, name))
+    }
+
+    /// What `tab` shows, by its name, while it shows panels: what is of the first of them or of its
+    /// query says so, since another one can be in use.
+    pub(super) fn named_beside_panels(&self, tab: TabId) -> Option<String> {
+        let collection = self.front.firestore.collection(tab)?;
+        let of_panels = collection.looks.view == DataView::Panels;
+        let name = of_panels.then(|| short(collection.spot().id()))?;
+        Some(if collection.is_group() {
+            tr!("the collection group {name}", name = name)
+        } else {
+            name
+        })
     }
 
     /// The line of the panel at `level` that `row` of what it shows stands for, by its place among

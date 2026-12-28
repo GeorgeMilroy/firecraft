@@ -824,6 +824,9 @@ All notable changes to FireCraft are recorded here. The format follows
   - Values are edited in the tables and the trees of the panels, documents that are selected in one
     are changed, copied or deleted together, and Find searches the panel that is in use.
   - The path, the view and the width of each panel come back after a restart, and with a saved view.
+  - A document is created in the collection of the panel in use, by the key, the button, the menu and
+    the palette, and what is of the tab alone, as its count, its query and its filter, names the
+    collection it is of.
   - Taking a block of cells and pasting are done in the table of the collection itself, which a
     panel says when it is asked for one of them.
 

@@ -276,7 +276,7 @@ fn the_first_panel_and_the_table_of_the_tab_have_the_same_rows() {
 
 /// The documents of the collection group `c` in panels: two of the collection `c`, and one in the
 /// collection `c` of each of them.
-fn group_in_panels(rig: &Rig) -> Stage<AppView> {
+pub fn group_in_panels(rig: &Rig) -> Stage<AppView> {
     rig.network.firestore(|firestore| {
         for path in ["c/a0", "c/a0/c/a0b0", "c/a1", "c/a1/c/a1b0"] {
             firestore.put(DEFAULT, path, json!({"n": {"integerValue": "1"}}));

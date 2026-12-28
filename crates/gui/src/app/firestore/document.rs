@@ -204,7 +204,9 @@ impl AppView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let create = self.create_button(tab, spot, cx).into_any_element();
+        let create = self
+            .create_button(tab, spot, tr!("Create a document"), cx)
+            .into_any_element();
         let (title, text) = if gone {
             (
                 tr!("The document is gone"),

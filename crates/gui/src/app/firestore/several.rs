@@ -1794,7 +1794,7 @@ impl AppView {
                 .on_click(self.on(read(Reading::StopCalculating(tab)), cx))
         });
         let filter = several.filter().filter(|_| !several.rows().is_empty());
-        let filter = filter.map(|filter| Self::filter_button(tab, filter, cx));
+        let filter = filter.map(|filter| Self::filter_button(tab, filter, None, cx));
         let stop = several.is_loading().then(|| {
             Button::new("stop", tr!("Stop"))
                 .stops()

@@ -19,7 +19,7 @@ use firecraft_ui_core::app::front::firestore::collection::{DataView, Sighting};
 use firecraft_ui_core::app::front::firestore::drafts::{Form, Verdict};
 use firecraft_ui_core::app::front::firestore::edit::Edit;
 use firecraft_ui_core::app::front::firestore::many::{Among, too_many};
-use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
+use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::way::Way as Back;
 use firecraft_ui_core::app::front::firestore::writing::{Next, WriteDeed, in_numbers, why_not};
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -1139,8 +1139,12 @@ impl AppView {
     /// Creating a document where `spot` is: in a collection, or at the path of a document that is
     /// not there.
     pub(super) fn create_offer(&self, tab: TabId, spot: &Spot) -> Deed {
+        self.creating(tab, spot, tr!("Create a document…"))
+    }
+
+    fn creating(&self, tab: TabId, spot: &Spot, label: String) -> Deed {
         Deed::new(
-            tr!("Create a document…"),
+            label,
             Some(Icon::Plus),
             vec![read(Reading::Write(WriteDeed::Create(tab, spot.clone())))],
         )
@@ -1148,8 +1152,37 @@ impl AppView {
         .unless(self.why_not_written(spot))
     }
 
-    pub(super) fn create_button(&self, tab: TabId, spot: &Spot, cx: &mut Context<Self>) -> Button {
-        let button = Button::new("create-document", tr!("Create a document"))
+    /// Creating a document in the collection that is in use in `tab`, which is named where that is
+    /// not the one of the tab.
+    pub(super) fn create_here_offer(&self, tab: TabId) -> Option<Deed> {
+        let (spot, name) = self.collection_in_use(tab)?;
+        let Some(name) = name else {
+            return Some(self.create_offer(tab, &spot));
+        };
+        let path = short_name(spot.path()?);
+        let label = tr!("Create a document in {collection}…", collection = name);
+        let away = tr!("Create a document in {collection}…", collection = path);
+        Some(self.creating(tab, &spot, label).away(away))
+    }
+
+    /// The same as a button.
+    pub(super) fn create_here_button(&self, tab: TabId, cx: &mut Context<Self>) -> Option<Button> {
+        let (spot, name) = self.collection_in_use(tab)?;
+        let label = match name {
+            Some(name) => tr!("Create a document in {collection}", collection = name),
+            None => tr!("Create a document"),
+        };
+        Some(self.create_button(tab, &spot, label, cx))
+    }
+
+    pub(super) fn create_button(
+        &self,
+        tab: TabId,
+        spot: &Spot,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let button = Button::new("create-document", label)
             .icon(Icon::Plus)
             .height(Height::Compact);
         match self.why_not_written(spot) {
@@ -1185,8 +1218,7 @@ impl AppView {
     /// What the palette offers for the documents of the tab in front, besides what its menus do.
     pub(in crate::app) fn writing_offers(&self) -> Vec<Offer> {
         let mut offers = Vec::new();
-        if let Some((tab, spot)) = self.front.firestore_tab() {
-            let state = &self.front.firestore;
+        if let Some((tab, _)) = self.front.firestore_tab() {
             if let Some(edit) = self.edit_in(tab) {
                 let document = self.name_away(tab, edit.spot());
                 offers.push(
@@ -1205,10 +1237,7 @@ impl AppView {
             let (count, loaded, of) = self.loaded_spots(tab);
             let loaded = (count, loaded.as_slice(), 0, of.as_ref());
             offers.extend(self.field_offer(tab, Among::Loaded, loaded, None, false));
-            let creates = state.collection(tab).is_some_and(|it| !it.is_group());
-            if creates && spot.kind() == SpotKind::Collection {
-                offers.push(self.create_offer(tab, &spot).into());
-            }
+            offers.extend(self.create_here_offer(tab).map(Offer::from));
         }
         offers
     }

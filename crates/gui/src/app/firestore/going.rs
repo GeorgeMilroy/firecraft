@@ -11,7 +11,6 @@ use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::front::going::Typed;
-use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::value::inert;
 use gpui::prelude::*;
 use gpui::{
@@ -69,18 +68,13 @@ impl AppView {
         self.show_going(opener, window, cx);
     }
 
-    /// Asks for the ID of a document in the collection that `tab` shows.
+    /// Asks for the ID of a document in the collection at `spot`.
     pub(in crate::app) fn open_going_to_document(
         &mut self,
-        tab: TabId,
+        spot: Spot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let collection = self.front.firestore.collection(tab);
-        let spot = collection.filter(|collection| !collection.is_group());
-        let Some(spot) = spot.map(|collection| collection.spot().clone()) else {
-            return;
-        };
         if self.is_covered() {
             return;
         }

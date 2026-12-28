@@ -230,9 +230,13 @@ impl AppView {
     pub(super) fn count_shown_offer(&self, tab: TabId) -> Option<Deed> {
         let collection = self.front.firestore.collection(tab)?;
         let running = collection.totals().is_running();
+        let label = match self.named_beside_panels(tab) {
+            Some(name) => tr!("Count the documents of {collection}", collection = name),
+            None => tr!("Count the documents"),
+        };
         Some(
             Deed::new(
-                tr!("Count the documents"),
+                label,
                 Some(Icon::Info),
                 vec![read(Reading::CountShown(tab))],
             )

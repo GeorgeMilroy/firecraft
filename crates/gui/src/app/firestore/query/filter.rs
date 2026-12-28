@@ -25,11 +25,18 @@ impl AppView {
     pub(in crate::app::firestore) fn filter_button(
         tab: TabId,
         filter: &LocalFilter,
+        of: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = filter.open;
-        Button::new("filter", tr!("Filter loaded rows"))
-            .shown(tr!("Filter loaded"))
+        // Beside other lists it says what it is of.
+        let button = match of {
+            Some(of) => {
+                Button::new("filter", tr!("Filter loaded rows of {name}", name = of)).fits()
+            }
+            None => Button::new("filter", tr!("Filter loaded rows")).shown(tr!("Filter loaded")),
+        };
+        button
             .tip(tr!("Shows some of the loaded rows only. Nothing is sent."))
             .kind(Kind::Quiet)
             .height(Height::Compact)

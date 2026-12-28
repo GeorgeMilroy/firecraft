@@ -24,6 +24,7 @@ mod changing;
 mod columns;
 mod comparing;
 mod copying;
+mod creating_in_panels;
 mod deciding;
 mod document_files;
 mod editing;

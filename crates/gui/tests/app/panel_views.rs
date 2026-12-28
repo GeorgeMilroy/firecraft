@@ -398,7 +398,11 @@ fn a_place_without_a_document_has_no_text() {
     });
     let mut stage = panels(&rig, wide());
     rig.click(&mut stage, "Button", "Actions for users");
-    rig.click(&mut stage, "MenuItem", "Show paths without documents");
+    rig.click(
+        &mut stage,
+        "MenuItem",
+        "Show paths without documents in users",
+    );
     choose(&rig, &mut stage, "zoe");
     shows(&rig, &mut stage, 1, PanelView::Json);
     assert_says(&mut stage, "There is no document at this path.");

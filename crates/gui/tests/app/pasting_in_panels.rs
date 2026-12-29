@@ -19,6 +19,7 @@ use crate::panel_views::{along, cells_in, shows, wide};
 use crate::panels::{choose, drawn, heads, panels};
 use crate::pictures::first;
 use crate::pressing::in_a_browser;
+use crate::querying::last;
 use crate::rig::{PROJECT, Rig, window};
 use crate::say::{assert_says, has, says};
 use crate::sheets::group_in_panels;
@@ -318,7 +319,18 @@ fn a_paste_goes_to_no_place_that_came_after_it_was_asked_for() {
             |rig, stage| reads_again(rig, stage, 0),
             no_table,
         ),
-        ("read again", |rig, stage| reads_again(rig, stage, 2), ""),
+        (
+            "read again, with one before it",
+            |rig, stage| {
+                rig.network.firestore(|firestore| {
+                    let fields = json!({"age": number("700")});
+                    firestore.put(DEFAULT, &format!("{BELOW}/aaa"), fields);
+                });
+                reads_again(rig, stage, 2);
+                assert!(has(stage, "GridCell", "aaa"));
+            },
+            "",
+        ),
         (
             "the row is gone",
             |rig, stage| {
@@ -354,6 +366,7 @@ fn a_paste_goes_to_no_place_that_came_after_it_was_asked_for() {
         if refused.is_empty() {
             into(&mut stage, BELOW);
             assert_says(&mut stage, &format!("{BELOW}/ada"));
+            assert!(!says(&mut stage, &format!("{BELOW}/aaa")));
             rig.press(&mut stage, "escape");
         } else {
             assert_says(&mut stage, refused);
@@ -367,6 +380,137 @@ fn a_paste_goes_to_no_place_that_came_after_it_was_asked_for() {
         );
         assert_eq!(rig.network.commits(), 0, "{case}");
     }
+}
+
+#[test]
+fn the_menu_over_any_cell_of_a_block_pastes_from_its_first_one() {
+    covers!(UI: "UX-206", "UX-105");
+    let rig = twins();
+    rig.network.firestore(|firestore| {
+        for (id, age, size) in [("ada", "701", "801"), ("berto", "702", "802")] {
+            let fields = json!({"age": number(age), "size": number(size)});
+            firestore.put(DEFAULT, &format!("{BELOW}/{id}"), fields);
+        }
+    });
+    let mut stage = along(&rig, &["ada", "users"], PanelView::Table);
+    drag(&rig, &mut stage, "701", "802");
+    assert_says(&mut stage, "2 × 2 cells");
+    stage.set_clipboard("9");
+    menu_of(&rig, &mut stage, "GridCell", "802");
+    rig.click(&mut stage, "MenuItem", "Paste here…");
+    into(&mut stage, BELOW);
+    rig.click(&mut stage, "Button", "Paste into 1 document");
+    let now =
+        |id: &str| ["age", "size"].map(|name| field(&rig, &format!("{BELOW}/{id}"), name).unwrap());
+    assert_eq!(now("ada"), ["9", "801"].map(number));
+    assert_eq!(now("berto"), ["702", "802"].map(number));
+}
+
+/// Types into the filter of the last panel, which has the name of the first one.
+fn filters(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+    let filter = last(stage, "SearchInput", "Filter users");
+    stage.click(&filter);
+    stage.press("secondary-a");
+    stage.press("backspace");
+    stage.enter(text);
+    rig.settle(stage);
+}
+
+#[test]
+fn a_block_in_a_panel_ends_when_its_cells_stand_elsewhere() {
+    covers!(UI: "UX-105", "UX-207");
+    let rig = twins();
+    let mut stage = along(&rig, &["ada", "users"], PanelView::Table);
+    let changes: [(&str, Meanwhile); 3] = [
+        ("sorted", |rig, stage| {
+            let tree = stage.tree();
+            // The last one is of the panel in use.
+            let header = tree.all("ColumnHeader").filter(|it| it.name == "age");
+            let at = header.last().unwrap().middle();
+            drop(tree);
+            stage.click_with(at, MouseButton::Right, Modifiers::none());
+            rig.settle(stage);
+            let offers = stage.tree();
+            let falling = offers
+                .all("MenuItem")
+                .find(|it| it.name.starts_with("Sort") && it.name.ends_with("falling"));
+            let falling = falling.unwrap().clone();
+            drop(offers);
+            stage.click(&falling);
+            rig.settle(stage);
+        }),
+        ("filtered", |rig, stage| {
+            filters(rig, stage, "berto");
+        }),
+        ("read again", |rig, stage| {
+            filters(rig, stage, "");
+            drag(rig, stage, "702", "701");
+            assert_says(stage, "2 × 1 cells");
+            rig.click(stage, "Button", "Refresh");
+            assert!(!says(stage, "2 × 1 cells"));
+            rig.click(stage, "Button", "Load: users");
+        }),
+    ];
+    for (case, change) in changes {
+        if case != "read again" {
+            drag(&rig, &mut stage, "701", "702");
+            assert_says(&mut stage, "2 × 1 cells");
+        }
+        change(&rig, &mut stage);
+        assert!(!says(&mut stage, "2 × 1 cells"), "{case}");
+        if case == "filtered" {
+            // What is pasted falls on what is shown now, and on the panel's own.
+            paste(&rig, &mut stage, "702", "9");
+            into(&mut stage, BELOW);
+            assert_says(&mut stage, &format!("{BELOW}/berto"));
+            assert!(!says(&mut stage, &format!("{BELOW}/ada")));
+            rig.press(&mut stage, "escape");
+        }
+    }
+    assert_eq!(rig.network.commits(), 0);
+}
+
+#[test]
+fn the_columns_of_a_block_in_a_panel_are_copied_from_its_own_rows() {
+    covers!(UI: "UX-217", "UX-105");
+    let rig = twins();
+    let mut stage = along(&rig, &["ada", "users"], PanelView::Table);
+    drag(&rig, &mut stage, "701", "702");
+    menu_of(&rig, &mut stage, "GridCell", "702");
+    rig.click(&mut stage, "MenuItem", "Copy columns of 2 rows…");
+    rig.click(&mut stage, "Button", "Copy");
+    assert_eq!(stage.clipboard().unwrap(), "age\r\n701\r\n702\r\n");
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+}
+
+#[test]
+fn a_paste_over_a_row_without_a_document_is_refused_whole() {
+    covers!(UI: "UX-206", "FS-008");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "users/ada2/notes/n", json!({}));
+    });
+    let mut stage = panels(&rig, wide());
+    shows(&rig, &mut stage, 0, PanelView::Table);
+    rig.click(&mut stage, "Button", "Actions for users");
+    let offer = stage
+        .tree()
+        .starting("MenuItem", "Show paths without documents")
+        .clone();
+    stage.click(&offer);
+    rig.settle(&mut stage);
+    assert!(says(&mut stage, "ada2"));
+    // From the document before it, over both.
+    select(&rig, &mut stage, "ada", Modifiers::none());
+    rig.press(&mut stage, "right");
+    stage.set_clipboard("false\nfalse");
+    rig.press(&mut stage, "secondary-v");
+    assert_says(
+        &mut stage,
+        "1 of the rows it falls on holds no document. Nothing was pasted.",
+    );
+    assert!(!has(&mut stage, "Dialog", DIALOG));
+    assert_eq!(rig.network.commits(), 0);
 }
 
 #[test]

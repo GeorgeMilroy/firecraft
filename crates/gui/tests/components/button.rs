@@ -582,6 +582,45 @@ fn steady_clicks_repeat_what_only_changes_the_screen() {
     }
 }
 
+/// They do so only where the first of them was on such a button. After a press of anything else, as
+/// **Save it** is where **Dismiss** comes, no click of the run is for what stands there now.
+#[test]
+fn clicks_that_began_on_another_button_repeat_nothing() {
+    covers!(UI: "UX-369");
+    for (wait, counts) in [(100, vec![1, 2, 3, 4]), (550, vec![1, 1, 1])] {
+        let log = Log::default();
+        let saved = Rc::new(Cell::new(false));
+        let told = log.clone();
+        let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+            let (state, told) = (saved.clone(), told.clone());
+            if state.get() {
+                let dismiss = Button::new("dismiss", "Dismiss").repeats();
+                return dismiss
+                    .on_click(move |_, _, _| told.add("dismissed"))
+                    .into_any_element();
+            }
+            Button::new("save", "Save it")
+                .on_click(move |_, window, _| {
+                    told.add("saved");
+                    state.set(true);
+                    window.refresh();
+                })
+                .into_any_element()
+        });
+        let at = stage.node("Button", "Save it").middle();
+        for count in counts {
+            stage.push(at, MouseButton::Left, Modifiers::none(), count);
+            stage.release(at, MouseButton::Left, Modifiers::none());
+            stage.advance(Duration::from_millis(wait));
+        }
+        assert_eq!(log.take(), ["saved"], "every {wait} ms");
+        // After a rest it is pressed as any other.
+        stage.advance(Duration::from_millis(600));
+        stage.click_at(at);
+        assert_eq!(log.take(), ["dismissed"], "every {wait} ms");
+    }
+}
+
 /// So does a button beside a field, such as the one that empties it.
 #[test]
 fn a_button_beside_a_field_takes_a_quick_press_after_one_in_the_field() {

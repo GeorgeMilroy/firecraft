@@ -705,7 +705,7 @@ fn the_time_of_a_toast_runs_only_while_it_is_shown() {
 /// user works.
 #[test]
 fn a_toast_is_reached_by_tab_and_takes_no_focus_from_the_pointer() {
-    covers!(UI: "UX-373");
+    covers!(UI: "UX-121", "UX-373");
     let mut stage = stage(Setup::new(640.0, 480.0));
     show(
         &mut stage,

@@ -1025,7 +1025,7 @@ impl TextField {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        button::taken_by(cx.entity().downgrade().into(), cx);
+        button::taken_by(cx.entity().downgrade().into(), false, cx);
         self.dragging = true;
         window.focus(&self.focus, cx);
         window.request_virtual_keyboard();

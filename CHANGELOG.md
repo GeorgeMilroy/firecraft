@@ -1156,7 +1156,8 @@ All notable changes to FireCraft are recorded here. The format follows
   below it.
 - A double click on the cross of a tab closes one tab, not the next one too. Steady clicks in one place
   close one tab after the other, with the middle button as well, and so do those on **Dismiss** and on
-  the buttons that take away a part of a query.
+  the buttons that take away a part of a query. Clicks that began on another button, such as the one that
+  saves, do not press the **Dismiss** that comes in its place.
 - Quick presses on the shortcut of **Refresh** read a tab once, also when a document holds a value of a
   kind that FireCraft does not know, or the answer is too large.
 - The scroll bar of the fields editor lies beside **Remove** and not over it; a click on the middle of

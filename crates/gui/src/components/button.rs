@@ -87,6 +87,8 @@ struct Quick {
     again: bool,
     /// The button or the field that took the first press of the pointer.
     by: Option<AnyWeakEntity>,
+    /// Whether that was a button whose press may be done again at once ([`Button::repeats`]).
+    repeats: bool,
     /// What had the focus when a key was pressed first.
     focus: Option<WeakFocusHandle>,
 }
@@ -157,6 +159,7 @@ pub(crate) fn presses(event: &Pressing, cx: &mut App) {
             ago: from_now(cx),
             again: false,
             by: None,
+            repeats: false,
             focus: None,
         });
     }
@@ -191,11 +194,13 @@ pub(crate) fn another_key(cx: &mut App) {
 }
 
 /// Tells that `control` took the press of the pointer that goes on. While it is there, a quick press
-/// close to it is one that is meant for what stands there.
-pub(crate) fn taken_by(control: AnyWeakEntity, cx: &mut App) {
+/// close to it is one that is meant for what stands there. `repeats` says that it is a button whose
+/// press may be done again at once.
+pub(crate) fn taken_by(control: AnyWeakEntity, repeats: bool, cx: &mut App) {
     let last = cx.default_global::<QuickPresses>().pointer.as_mut();
     if let Some(quick) = last.filter(|quick| !quick.again) {
         quick.by = Some(control);
+        quick.repeats = repeats;
     }
 }
 
@@ -211,6 +216,14 @@ pub(crate) fn goes_on(event: &Pressing, cx: &mut App) {
     if let Some(quick) = last.as_mut().filter(|quick| quick.again) {
         quick.ago = now;
     }
+}
+
+/// Whether the quick presses of the pointer that go on began on a button whose press may be done again
+/// at once.
+fn began_on_one_that_repeats(cx: &App) -> bool {
+    let presses = cx.try_global::<QuickPresses>();
+    let first = presses.and_then(|presses| presses.pointer.as_ref());
+    first.is_some_and(|quick| quick.repeats)
 }
 
 /// How often any button of the pointer was pressed so far, the press that goes on included.
@@ -494,8 +507,8 @@ impl Button {
     }
 
     /// Its press changes only what is on the screen, and the next of its kind comes in its place, such
-    /// as the one that takes a notice away. Of clicks that follow each other quickly, that one leaves
-    /// out the second click of a double click alone.
+    /// as the one that takes a notice away. Of clicks that follow each other quickly and began on a
+    /// button of this kind, that one leaves out the second click of a double click alone.
     #[must_use]
     pub fn repeats(self) -> Self {
         Self {
@@ -863,11 +876,11 @@ impl RenderOnce for Button {
         );
         control = control
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-                let is_free = repeats && event.click_count != 2;
+                let is_free = repeats && event.click_count != 2 && began_on_one_that_repeats(cx);
                 let event = Pressing::Pointer(event.position);
                 by_pointer.update(cx, |drawn, cx| drawn.press(&event, is_free, cx));
                 goes_on(&event, cx);
-                taken_by(by_pointer.downgrade().into(), cx);
+                taken_by(by_pointer.downgrade().into(), repeats, cx);
             })
             .on_key_down(move |event, _, cx| {
                 if is_press(event) {

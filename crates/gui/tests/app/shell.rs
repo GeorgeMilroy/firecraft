@@ -446,7 +446,7 @@ fn what_the_navigator_covers_is_not_reached_with_tab() {
         let covered = stops.iter().find(|stop| tree.is_inside(stop, workspace));
         assert!(covered.is_none(), "{covered:?}");
         // It is no trap either: the bar stays in reach.
-        for name in ["Close navigator", "Home"] {
+        for name in ["Close navigator", "Navigator width", "Home"] {
             assert!(stops.iter().any(|stop| stop.name == name), "{name}");
         }
         assert!(stops.iter().any(|stop| tree.is_inside(stop, &navigator)));
@@ -488,6 +488,38 @@ fn a_layout_that_hides_the_navigator_hands_its_focus_to_the_toggle() {
     rig.settle(&mut stage);
     assert!(navigator_shown(&mut stage));
     assert_eq!(in_focus(&mut stage), "Shop, live");
+}
+
+#[test]
+fn the_navigator_over_the_workspace_is_resized_within_what_the_window_holds() {
+    covers!(UI: "UX-002", "UX-121");
+    let rig = furnished();
+    let mut stage = rig.mount(window(800.0, 800.0));
+    rig.open_project(&mut stage, "Shop, live");
+    rig.press(&mut stage, "secondary-b");
+    let width = |stage: &mut Stage<AppView>| stage.node("Navigation", "Navigator").width();
+    let before = width(&mut stage);
+    let (x, y) = stage.node("Splitter", "Navigator width").middle();
+    stage.drag((x, y), (x + 30.0, y));
+    assert!(navigator_shown(&mut stage), "dragging it does not close it");
+    let dragged = width(&mut stage);
+    assert!(
+        (dragged - before - 30.0).abs() < 2.0,
+        "{before} to {dragged}"
+    );
+    // However far it is dragged, some of the workspace is left to press.
+    stage.drag((x + 30.0, y), (790.0, y));
+    let widest = width(&mut stage);
+    assert!(widest > dragged && widest < 700.0, "{widest}");
+    // It is one of the stops while the navigator is open.
+    tab_to(&mut stage, "Navigator width");
+    stage.press("left");
+    let kept = width(&mut stage);
+    assert!(kept < widest, "{widest} to {kept}");
+    stage.press("escape");
+    assert!(!navigator_shown(&mut stage));
+    rig.press(&mut stage, "secondary-b");
+    assert!((width(&mut stage) - kept).abs() < 1.0, "it is kept");
 }
 
 fn left(node: &firecraft_testkit::gui::Node) -> f32 {

@@ -518,8 +518,13 @@ impl AppView {
             .occlude()
             .bg(c.backdrop)
             .child(
-                self.navigator(view, theme, px(self.side_width(theme, window)), cx)
-                    .shadow(theme.dialog_shadow()),
+                div()
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .shadow(theme.dialog_shadow())
+                    .child(self.navigator(view, theme, px(self.side_width(theme, window)), cx))
+                    .child(self.splitter(theme, window, cx)),
             )
             .child(
                 div()

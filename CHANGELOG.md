@@ -1205,6 +1205,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - A comparison tells a screen reader which difference a step leads to and when nothing differs, and
   says when one of the two versions does not exist. A node of the tree tells its place among those
   beside it.
+- A name that a field cannot have, and a name that two fields share, is marked at its own field, with the
+  reason, in the form of a document and in its details. Only **Save** said it for a name against the rules.
 
 ### Security
 

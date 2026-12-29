@@ -218,6 +218,100 @@ fn a_field_is_removed_by_a_click_with_a_bar_beside_it() {
     }
 }
 
+/// The one that is kept is the one whose note was pressed, with its own value.
+#[test]
+fn the_other_field_of_a_name_is_replaced_when_the_user_says_so() {
+    covers!(UI: "FS-084");
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    let before = held(&rig, "users/ada").unwrap();
+    types(&rig, &mut stage, "name", "Name of name", "age");
+    let tree = stage.tree();
+    let named: Vec<&Node> = tree
+        .all("TextInput")
+        .filter(|field| field.name == "Name of age")
+        .collect();
+    assert_eq!(named.len(), 2);
+    for field in named {
+        assert!(field.invalid && field.description.starts_with("Another field"));
+    }
+    // Both say it; the one that was renamed holds the text.
+    let renamed = tree
+        .all("TextInput")
+        .find(|field| field.value == "Ada Example")
+        .unwrap()
+        .middle();
+    let replace = tree
+        .all("Button")
+        .filter(|button| button.name == "Replace the other one")
+        .min_by(|a, b| {
+            let far = |it: &Node| (it.middle().1 - renamed.1).abs();
+            far(a).total_cmp(&far(b))
+        })
+        .unwrap()
+        .clone();
+    stage.click(&replace);
+    rig.settle(&mut stage);
+    assert!(!says(&mut stage, "Another field has this name"));
+    rig.press(&mut stage, "ctrl-s");
+    for item in ["Changed: age", "Removed: name"] {
+        assert!(has(&mut stage, "ListItem", item), "{item}");
+    }
+    assert_eq!(rig.network.commits(), 0);
+    rig.click(&mut stage, "Button", "Save");
+    let mut after = before;
+    let name = after.as_object_mut().unwrap().remove("name").unwrap();
+    after["age"] = name;
+    assert_eq!(held(&rig, "users/ada"), Some(after));
+}
+
+#[test]
+fn a_name_against_the_rules_is_marked_at_its_field() {
+    covers!(UI: "UX-113", "UX-129");
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    let save = stage.node("Button", "Save…");
+    assert!(
+        save.disabled && save.description == "Nothing is changed.",
+        "{save}"
+    );
+    types(&rig, &mut stage, "score", "Name of score", "__secret__");
+    let wrong = part(&mut stage, "__secret__", "TextInput", "Name of __secret__");
+    assert!(wrong.invalid, "{wrong}");
+    let rule = "A field name cannot begin and end with two underscores";
+    assert!(wrong.description.starts_with(rule), "{}", wrong.description);
+    // It is said in its own row, and Save says it as well.
+    let save = stage.node("Button", "Save…");
+    assert!(save.disabled && save.description.contains(rule), "{save}");
+    let tree = stage.tree();
+    let row = tree.get("Group", "__secret__");
+    let mut inside = tree.nodes.iter().filter(|node| tree.is_inside(node, row));
+    assert!(
+        inside.any(|node| node.role == "Label" && node.name.starts_with(rule)),
+        "the row says nothing"
+    );
+    let age = part(&mut stage, "age", "TextInput", "Name of age");
+    assert!(!age.invalid);
+    rig.press(&mut stage, "ctrl-s");
+    assert!(!has(&mut stage, "Dialog", "Save ada?"));
+    assert_eq!(rig.network.commits(), 0);
+}
+
+#[test]
+fn pictures_of_names_that_cannot_be_saved() {
+    covers!(UI: "UX-129", "UX-046");
+    let rig = stocked();
+    let one = json!({"integerValue": "1"});
+    rig.network.firestore(|firestore| {
+        let fields = json!({"a": one, "b": one, "c": one});
+        firestore.put(DEFAULT, "users/ada", fields);
+    });
+    let mut stage = in_its_tab(&rig);
+    types(&rig, &mut stage, "a", "Name of a", "__secret__");
+    types(&rig, &mut stage, "c", "Name of c", "b");
+    pictures(&rig, &mut stage, "edit-wrong-name", true);
+}
+
 #[test]
 fn two_fields_of_one_name_are_not_saved() {
     covers!(UI: "FS-084");

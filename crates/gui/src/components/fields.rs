@@ -11,15 +11,15 @@ mod typed;
 use std::collections::HashMap;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{Kind, Reference, Value};
+use firecraft_model::firestore::{Kind, Reference, Value, WriteRule, check_field_name};
 use firecraft_model::must_escape;
-use firecraft_ui_core::app::front::firestore::drafts::{Form, Shared};
+use firecraft_ui_core::app::front::firestore::drafts::{Drafts, Form, Shared};
 use firecraft_ui_core::data_views::editor_ops::{Changing, Op, record_path};
 use firecraft_ui_core::data_views::editors::{
     Draft, Entry, Outcome, TypeChange, may_add, type_changes,
 };
 use firecraft_ui_core::data_views::glyphs::{DataIcon, type_name};
-use firecraft_ui_core::data_views::json::{Markers, max_text_bytes, value_text};
+use firecraft_ui_core::data_views::json::{Markers, max_text_bytes, rule_text, value_text};
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::dates::size;
 use firecraft_ui_core::status::Status;
@@ -608,13 +608,18 @@ impl FieldsEditor {
                 .mono()
                 .placeholder(tr!("Name"))
                 .text(name)
+                // The row says it below, with what can be done about it.
+                .error_apart()
             });
+            let wrong = self.wrong_name(&drafts, at, name);
+            field.update(cx, |field, cx| field.set_error(wrong.map(Into::into), cx));
             let place = at.to_vec();
             events.push(cx.subscribe(&field, move |this, field, event, cx| {
                 if *event == field::Event::Changed {
                     let name = field.read(cx).value().to_owned();
                     this.drafts.borrow_mut().set_name(&place, name);
                     this.rename(cx);
+                    this.mark_names(cx);
                     this.typed(cx);
                 }
             }));
@@ -706,6 +711,30 @@ impl FieldsEditor {
             }
             if let Some(select) = &controls.kind {
                 select.update(cx, |select, cx| select.set_label(kind, cx));
+            }
+        }
+    }
+
+    /// Why the field at `at` cannot be called `name`.
+    fn wrong_name(&self, drafts: &Drafts, at: &[usize], name: &str) -> Option<String> {
+        if self.known.has_namesake(drafts, at) {
+            return Some(tr!(
+                "Another field has this name. Nothing is saved while both have it."
+            ));
+        }
+        let rule = check_field_name(name).err()?;
+        Some(rule_text(WriteRule::FieldName(rule)))
+    }
+
+    /// Marks the names that cannot be saved. One that is typed may be that of another field, or may
+    /// have been.
+    fn mark_names(&self, cx: &mut Context<Self>) {
+        let drafts = self.drafts.borrow();
+        for (row, controls) in &self.controls {
+            if let (Row::Value(at), Some(field)) = (row, &controls.name) {
+                let named = find(drafts.entries(), at).and_then(|(name, _)| name);
+                let wrong = named.and_then(|name| self.wrong_name(&drafts, at, name));
+                field.update(cx, |field, cx| field.set_error(wrong.map(Into::into), cx));
             }
         }
     }
@@ -1245,21 +1274,25 @@ impl FieldsEditor {
 
         let mut notes = Vec::new();
         if open {
-            if self.known.has_namesake(&drafts, at) {
+            let wrong = name.and_then(|name| self.wrong_name(&drafts, at, name));
+            if let Some(said) = &wrong
+                && self.known.has_namesake(&drafts, at)
+            {
                 let place = at.to_vec();
                 let action = Button::new("replace", tr!("Replace the other one"))
                     .about(self.made)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.replace_namesake(&place, window, cx);
                     }));
-                let said = tr!("Another field has this name. Nothing is saved while both have it.");
                 notes.push(Self::note(
                     "namesake",
                     Status::Danger,
-                    &said,
+                    said,
                     Some(action),
                     theme,
                 ));
+            } else if let Some(said) = &wrong {
+                notes.push(Self::note("name", Status::Danger, said, None, theme));
             } else if let Some(fault) = &verdict.fault
                 && fault.at.as_ref() == Some(&record_path(drafts.entries(), at))
                 && self.known.is_readable(&drafts, at, draft)

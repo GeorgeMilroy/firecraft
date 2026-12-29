@@ -446,6 +446,31 @@ fn a_refused_key_says_why_and_never_what_it_holds() {
     assert_says(&mut stage, "What you pasted was not taken");
 }
 
+/// The keyboard was used last, and the pointer comes back with the file from another program.
+#[test]
+fn a_file_is_dropped_right_after_a_key_was_pressed() {
+    covers!(UI: "UX-362");
+    let rig = Rig::open();
+    let path = "/home/someone/key.json";
+    let place = |account: &str| {
+        let file = FakeFileSource::new("key.json", key_file(account, 1).into_bytes());
+        rig.picker.place_dropped(path, file);
+    };
+    let mut stage = open(&rig, tall(), "");
+    rig.press(&mut stage, "escape");
+    assert_closed(&mut stage);
+    place(ACCOUNT);
+    stage.drag_files(&[path], (640.0, 500.0), true);
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "The key was accepted.");
+    // The same over the open dialog.
+    rig.press(&mut stage, "tab");
+    place(OTHER_ACCOUNT);
+    stage.drag_files(&[path], (640.0, 500.0), true);
+    rig.settle(&mut stage);
+    assert_says(&mut stage, OTHER_ACCOUNT);
+}
+
 #[test]
 fn a_dropped_key_begins_adding_and_other_files_do_not() {
     covers!(UI: "UX-362", "SEC-061");

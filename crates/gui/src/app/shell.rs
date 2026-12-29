@@ -18,7 +18,10 @@ use firecraft_ui_core::app::vault::state_words;
 use firecraft_ui_core::status::Status;
 use firecraft_ui_core::tokens::breakpoint;
 use gpui::prelude::*;
-use gpui::{Context, Div, ExternalPaths, Role, SharedString, Stateful, Window, div, px};
+use gpui::{
+    App, Canvas, Context, DispatchPhase, Div, ExternalPaths, MouseMoveEvent, PlatformInput, Role,
+    SharedString, Stateful, Window, canvas, div, px,
+};
 
 use super::home::guarded;
 use super::offers::{Deed, Offer};
@@ -115,6 +118,7 @@ impl AppView {
                 this.take_drop(paths, window, cx);
             }))
             .map(|el| self.side_keys(el, cx))
+            .child(wakes_the_pointer())
             .child(layout)
             // An edge that shows, while a file is dragged over the window, that it takes one.
             .child(
@@ -613,4 +617,23 @@ impl AppView {
                 div().flex_none().p(theme.space.s).child(notice)
             }))
     }
+}
+
+/// Lets a file be dropped whose drag began after a key was pressed. Nothing is under the pointer
+/// for GPUI while a key was the last thing it heard, and it does not count the moves of a drag from
+/// another program as the pointer's. Such a move is sent once more as one that it counts.
+fn wakes_the_pointer() -> Canvas<()> {
+    let on_move = |event: &MouseMoveEvent, phase, window: &mut Window, cx: &mut App| {
+        let is_unheard = cx.has_active_drag() && window.last_input_was_keyboard();
+        if phase == DispatchPhase::Capture && is_unheard {
+            let event = PlatformInput::MouseMove(event.clone());
+            window.defer(cx, move |window, cx| {
+                window.dispatch_event(event, cx);
+            });
+        }
+    };
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| window.on_mouse_event(on_move),
+    )
 }

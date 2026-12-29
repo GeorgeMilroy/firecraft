@@ -523,7 +523,9 @@ impl AppView {
             let button = small(id("column-removed"), Icon::X, label);
             match laid.why_not_removed(key) {
                 Some(why) => button.disabled(why),
-                None => button.on_click(self.on(arrange(Arrange::Remove(key.clone())), cx)),
+                None => button
+                    .repeats()
+                    .on_click(self.on(arrange(Arrange::Remove(key.clone())), cx)),
             }
         });
         let kind = column.kind.filter(|_| *key != ColumnKey::Id);

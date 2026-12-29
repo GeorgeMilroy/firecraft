@@ -457,6 +457,7 @@ impl Toasts {
             )
             .child(
                 Button::icon_only("dismiss", Icon::X, self.dismiss.clone())
+                    .repeats()
                     .height(Height::Compact)
                     .on_click(cx.listener(move |this, _, _, cx| this.dismiss(id, cx))),
             )

@@ -869,6 +869,7 @@ impl AppView {
             )
             .into_any_element(),
             Button::icon_only(("remove", id), Icon::X, remove)
+                .repeats()
                 .height(Height::Compact)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.change_parts(which, |form| form.remove(id), window, cx);
@@ -1177,6 +1178,7 @@ impl AppView {
             .children(moves.into_iter().flatten())
             .child(
                 Button::icon_only(("remove", id), Icon::X, tr!("Remove the order"))
+                    .repeats()
                     .height(Height::Compact)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.change_parts(tab, |form| form.remove_field(id), window, cx);
@@ -1347,6 +1349,9 @@ impl AppView {
                 Icon::Minus,
                 tr!("Remove the last value"),
             )
+            // The last one is another value each time.
+            .about(u64::try_from(cursor.values.len()).unwrap_or(u64::MAX))
+            .repeats()
             .height(Height::Compact)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.change_parts(tab, |form| form.drop_cursor_value(end), window, cx);
@@ -1433,6 +1438,7 @@ impl AppView {
                                 Icon::X,
                                 tr!("Return this field no more"),
                             )
+                            .repeats()
                             .height(Height::Compact)
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {

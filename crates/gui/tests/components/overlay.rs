@@ -441,6 +441,30 @@ fn show(stage: &mut Stage<Page>, toast: Toast) {
     });
 }
 
+/// Notices are taken away one after the other by steady clicks on one place, and one of them by a
+/// double click.
+#[test]
+fn steady_clicks_dismiss_one_notice_after_the_other() {
+    covers!(UI: "UX-121");
+    for (counts, left) in [(vec![1, 1, 1], 1), (vec![1, 2, 3], 2), (vec![1, 2], 3)] {
+        let mut stage = stage(Setup::new(640.0, 480.0));
+        for text in ["One.", "Two.", "Three.", "Four."] {
+            show(&mut stage, Toast::new(Tone::Danger, text));
+        }
+        stage.advance(Duration::from_millis(600));
+        // The first one is taken away, and those above it come down.
+        let tree = stage.tree();
+        let lowest = tree.all("Button").filter(|node| node.name == "Dismiss");
+        let at = lowest.last().unwrap().middle();
+        for count in &counts {
+            stage.push(at, MouseButton::Left, Modifiers::default(), *count);
+            stage.release(at, MouseButton::Left, Modifiers::default());
+            stage.advance(Duration::from_millis(300));
+        }
+        assert_eq!(stage.tree().all("Alert").count(), left, "{counts:?}");
+    }
+}
+
 /// While a dialog is open the focus is never outside it: not after a press on a toast above it,
 /// finished or not, with any button, and not when something else moves it.
 #[test]

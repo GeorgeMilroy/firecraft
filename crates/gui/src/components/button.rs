@@ -228,6 +228,20 @@ pub(crate) fn takes_no_second(event: &MouseDownEvent, window: &mut Window, cx: &
     }
 }
 
+/// Lets nothing below take the second click of a double click. Each later one is taken, so that a run
+/// of steady clicks does what it is about again and again.
+pub(crate) fn takes_no_double(event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+    let press = Pressing::Pointer(event.position);
+    if event.button != MouseButton::Left {
+        return;
+    }
+    goes_on(&press, cx);
+    if event.click_count == 2 && is_second(&press, cx) {
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+}
+
 /// Whether the press that is taken now follows another one quickly in the same place.
 pub(crate) fn is_second(event: &Pressing, cx: &App) -> bool {
     QuickPresses::of(event, cx).is_some_and(|(_, again)| again)
@@ -308,10 +322,11 @@ impl Drawn {
         }
     }
 
-    fn press(&mut self, event: &Pressing, cx: &App) {
+    /// Takes in a press. `is_free` says that it is for this button whatever was pressed before.
+    fn press(&mut self, event: &Pressing, is_free: bool, cx: &App) {
         let quick = QuickPresses::of(event, cx);
         self.late = quick.is_some_and(|(number, again)| {
-            again && self.first != Some(number) && !self.was_beside(event, number, cx)
+            again && !is_free && self.first != Some(number) && !self.was_beside(event, number, cx)
         });
         if !self.late {
             self.first = quick.map(|(number, _)| number);
@@ -379,6 +394,7 @@ pub struct Button {
     destroys: bool,
     turn: Turn,
     about: Option<u64>,
+    repeats: bool,
 }
 
 impl Button {
@@ -409,6 +425,7 @@ impl Button {
             destroys: false,
             turn: Turn::default(),
             about: None,
+            repeats: false,
         }
     }
 
@@ -472,6 +489,17 @@ impl Button {
     pub fn about(self, about: u64) -> Self {
         Self {
             about: Some(about),
+            ..self
+        }
+    }
+
+    /// Its press changes only what is on the screen, and the next of its kind comes in its place, such
+    /// as the one that takes a notice away. Of clicks that follow each other quickly, that one leaves
+    /// out the second click of a double click alone.
+    #[must_use]
+    pub fn repeats(self) -> Self {
+        Self {
+            repeats: true,
             ..self
         }
     }
@@ -823,6 +851,7 @@ impl RenderOnce for Button {
             .when_some(self.pressed, |el, on| el.aria_toggled(on.into()))
             .when(ringed, |el| el.child(ring(&theme, theme.radius_control)));
         let (by_pointer, by_key) = (drawn.clone(), drawn.clone());
+        let repeats = self.repeats;
         let placed = drawn.clone();
         control = control.child(
             canvas(
@@ -834,14 +863,15 @@ impl RenderOnce for Button {
         );
         control = control
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                let is_free = repeats && event.click_count != 2;
                 let event = Pressing::Pointer(event.position);
-                by_pointer.update(cx, |drawn, cx| drawn.press(&event, cx));
+                by_pointer.update(cx, |drawn, cx| drawn.press(&event, is_free, cx));
                 goes_on(&event, cx);
                 taken_by(by_pointer.downgrade().into(), cx);
             })
             .on_key_down(move |event, _, cx| {
                 if is_press(event) {
-                    by_key.update(cx, |drawn, cx| drawn.press(&Pressing::Key, cx));
+                    by_key.update(cx, |drawn, cx| drawn.press(&Pressing::Key, false, cx));
                     goes_on(&Pressing::Key, cx);
                 }
             });

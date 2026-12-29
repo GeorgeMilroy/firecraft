@@ -1516,8 +1516,7 @@ fn a_double_click_on_the_cross_of_a_tab_closes_one() {
     };
     let at = cross(&mut stage, "orders");
     stage.advance(Duration::from_millis(600));
-    // A run that is longer than the time as well.
-    for count in 1..=5 {
+    for count in 1..=2 {
         presses_at(&rig, &mut stage, at, false, count);
         assert_eq!(
             tabs(&mut stage),
@@ -1525,7 +1524,6 @@ fn a_double_click_on_the_cross_of_a_tab_closes_one() {
             "{count}"
         );
         assert!(!asks(&mut stage), "{count}");
-        stage.advance(Duration::from_millis(300));
     }
     let there = cross(&mut stage, "users");
     assert!((there.0 - at.0).abs() < 12.0, "{there:?}, {at:?}");
@@ -1557,5 +1555,137 @@ fn a_double_click_on_the_cross_of_a_tab_closes_one() {
             &["Shop, live", "teams"]
         };
         assert_eq!(tabs(&mut stage), expected);
+    }
+}
+
+/// Clicks `times` times at `at`, `wait` milliseconds apart, as a system counts them that takes two
+/// clicks within half a second for a double click.
+fn steadily(
+    rig: &Rig,
+    stage: &mut Stage<AppView>,
+    at: (f32, f32),
+    button: MouseButton,
+    (wait, times): (u64, usize),
+) {
+    stage.advance(Duration::from_millis(600));
+    for number in 1..=times {
+        let count = if wait < 500 { number } else { 1 };
+        stage.push(at, button, Modifiers::none(), count);
+        stage.release(at, button, Modifiers::none());
+        rig.settle(stage);
+        stage.advance(Duration::from_millis(wait));
+    }
+}
+
+/// Steady clicks on one place close one tab after the other, by the cross and by the middle button.
+/// Of a double click the first one counts alone.
+#[test]
+fn steady_clicks_close_one_tab_after_the_other() {
+    covers!(UI: "UX-121");
+    for button in [MouseButton::Left, MouseButton::Middle] {
+        for (wait, times, left) in [(100, 2, 4), (250, 4, 2), (590, 4, 1)] {
+            let rig = stocked();
+            rig.network.firestore(|firestore| {
+                for name in ["ta", "tb", "tc", "td", "te"] {
+                    firestore.put(DEFAULT, &format!("{name}/one"), json!({}));
+                }
+            });
+            let mut stage = rig.mount(first());
+            collection(&rig, &mut stage, "ta");
+            for name in ["tb", "tc", "td", "te"] {
+                let item = stage.node("TreeItem", name).middle();
+                stage.click_with(item, MouseButton::Middle, Modifiers::none());
+                rig.settle(&mut stage);
+            }
+            let [_, top, right, bottom] = stage.node("Tab", "ta").bounds.unwrap();
+            let at = (right - 16.0, f32::midpoint(top, bottom));
+            steadily(&rig, &mut stage, at, button, (wait, times));
+            let open = tabs(&mut stage);
+            let open = open.iter().filter(|name| name.starts_with('t')).count();
+            assert_eq!(open, left, "{button:?}, every {wait} ms");
+        }
+    }
+}
+
+/// The same goes for the parts of a query, which are only written, and for the values of its start.
+#[test]
+fn steady_clicks_remove_one_part_of_a_query_after_the_other() {
+    covers!(UI: "UX-121");
+    let buttons = |stage: &mut Stage<AppView>, name: &str| {
+        let tree = stage.tree();
+        let all = tree.all("Button").filter(|it| it.name.starts_with(name));
+        all.map(Node::middle).collect::<Vec<_>>()
+    };
+    let goes = |rig: &Rig, stage: &mut Stage<AppView>, name: &str| {
+        for (wait, times, gone) in [(100, 2, 1), (250, 3, 2)] {
+            let there = buttons(stage, name);
+            steadily(rig, stage, there[0], MouseButton::Left, (wait, times));
+            let left = buttons(stage, name);
+            let went = there.len().checked_sub(left.len());
+            assert_eq!(went, Some(gone), "{name}, every {wait} ms");
+        }
+    };
+    let rig = stocked();
+    for (add, remove) in [
+        ("Add condition", "Remove the condition"),
+        ("Add group", "Remove the group"),
+        ("Add order", "Remove the order"),
+        ("Add field", "Return this field no more"),
+        ("Add total", "Remove the total"),
+    ] {
+        let mut stage = building(&rig);
+        rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+        for _ in 0..4 {
+            // A group has the button too, above that of the query.
+            let at = *buttons(&mut stage, add).last().unwrap();
+            stage.click_with(at, MouseButton::Left, Modifiers::none());
+            rig.settle(&mut stage);
+        }
+        goes(&rig, &mut stage, remove);
+    }
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Columns");
+    for name in ["aa", "ab", "ac", "ad"] {
+        let field = stage.node("TextInput", "Add a column");
+        stage.click(&field);
+        stage.enter(&format!("address.{name}"));
+        rig.press(&mut stage, "enter");
+    }
+    goes(&rig, &mut stage, "Remove address.");
+}
+
+/// The button stays where it is while the other values of a start grow into the room of the one that
+/// went. Two quick presses take one value.
+#[test]
+fn two_quick_presses_remove_one_value_of_a_start() {
+    covers!(UI: "UX-121");
+    for by_key in [true, false] {
+        let rig = stocked();
+        let mut stage = building(&rig);
+        rig.adapt(&mut stage, window(1_500.0, 1_600.0));
+        for _ in 0..4 {
+            rig.click(&mut stage, "Button", "Add order");
+        }
+        rig.click(&mut stage, "Button", "Add a start");
+        for _ in 0..2 {
+            rig.click(&mut stage, "Button", "Value of the next order");
+        }
+        let name = "Remove the last value";
+        let fields = |stage: &mut Stage<AppView>| stage.tree().all("TextInput").count();
+        let before = fields(&mut stage);
+        let at = stage.node("Button", name).middle();
+        if by_key {
+            tab_to(&mut stage, name);
+        }
+        stage.advance(Duration::from_millis(600));
+        for count in 1..=2 {
+            presses_at(&rig, &mut stage, at, by_key, count);
+            let gone = before.checked_sub(fields(&mut stage));
+            assert_eq!(gone, Some(1), "by key: {by_key}, {count}");
+            let now = stage.node("Button", name).middle();
+            assert!((now.0 - at.0).abs() < 1.0, "{now:?}, {at:?}");
+            assert!((now.1 - at.1).abs() < 1.0, "{now:?}, {at:?}");
+        }
     }
 }

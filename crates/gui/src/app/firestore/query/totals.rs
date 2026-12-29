@@ -122,6 +122,7 @@ impl AppView {
             }))
             .child(
                 Button::icon_only(("remove", id), Icon::X, tr!("Remove the total"))
+                    .repeats()
                     .height(Height::Compact)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.change_parts(tab, |form| form.remove_field(id), window, cx);

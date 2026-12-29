@@ -9,7 +9,7 @@ use firecraft_gui::icons::Icon;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
-use gpui::{div, px};
+use gpui::{Modifiers, MouseButton, div, px};
 
 use crate::{Log, Scene, scene};
 
@@ -544,6 +544,41 @@ fn a_run_of_presses_is_for_the_first_button_however_long_it_is() {
         stage.advance(Duration::from_millis(450));
         press(&mut stage);
         assert_eq!(log.take(), ["Redo"], "{wanted}, {by_key}");
+    }
+}
+
+/// Steady clicks on what only shows something, such as the cross of a notice, take one after the other
+/// away. Only the second click of a double click is left out.
+#[test]
+fn steady_clicks_repeat_what_only_changes_the_screen() {
+    covers!(UI: "UX-121");
+    // The system counts the clicks that follow each other within its own time.
+    for (wait, counts, expected) in [
+        (250, vec![1, 2, 3, 4, 5, 6, 7, 8], 7),
+        (590, vec![1; 8], 8),
+        (100, vec![1, 2], 1),
+    ] {
+        let log = Log::default();
+        let gone = Rc::new(Cell::new(0_usize));
+        let told = log.clone();
+        let mut stage = scene(Setup::new(400.0, 200.0), move |_, _| {
+            let (state, told) = (gone.clone(), told.clone());
+            Button::new(("dismiss", state.get()), "Dismiss")
+                .repeats()
+                .on_click(move |_, window, _| {
+                    told.add("gone");
+                    state.set(state.get().saturating_add(1));
+                    window.refresh();
+                })
+                .into_any_element()
+        });
+        let at = stage.node("Button", "Dismiss").middle();
+        for count in counts {
+            stage.push(at, MouseButton::Left, Modifiers::none(), count);
+            stage.release(at, MouseButton::Left, Modifiers::none());
+            stage.advance(Duration::from_millis(wait));
+        }
+        assert_eq!(log.take().len(), expected, "every {wait} ms");
     }
 }
 

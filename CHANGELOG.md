@@ -1154,7 +1154,9 @@ All notable changes to FireCraft are recorded here. The format follows
   beside a field, changes one value. The second click removed or moved the value that had come to that place.
 - A double click that closes something which lies over a table no longer opens the document or the cell
   below it.
-- A double click on the cross of a tab closes one tab, not the next one too.
+- A double click on the cross of a tab closes one tab, not the next one too. Steady clicks in one place
+  close one tab after the other, with the middle button as well, and so do those on **Dismiss** and on
+  the buttons that take away a part of a query.
 - The scroll bar of the fields editor lies beside **Remove** and not over it; a click on the middle of
   the button did nothing. The same goes for the other lists with buttons at their edge.
 - Quick clicks that go on for longer than 600 milliseconds after **Undo** is gone do not press **Redo**.

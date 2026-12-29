@@ -128,6 +128,19 @@ fn a_tab_closes_with_delete_the_middle_button_and_its_cross() {
     let right = tab.bounds.unwrap()[2];
     stage.click_at((right - 14.0, tab.middle().1));
     assert_eq!(log.take(), ["close 1"], "closing a tab does not choose it");
+    // The second click of a double click is left out, and a third one is not.
+    let none = gpui::Modifiers::default();
+    for (at, button) in [
+        (tab.middle(), gpui::MouseButton::Middle),
+        ((right - 14.0, tab.middle().1), gpui::MouseButton::Left),
+    ] {
+        stage.advance(std::time::Duration::from_millis(600));
+        for count in 1..=3 {
+            stage.push(at, button, none, count);
+            stage.release(at, button, none);
+        }
+        assert_eq!(log.take(), ["close 1", "close 1"], "{button:?}");
+    }
 }
 
 #[test]

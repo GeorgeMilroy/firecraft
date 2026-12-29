@@ -572,7 +572,7 @@ impl Group {
                 .hover(move |style| style.bg(c.pressed))
                 .child(Icon::X.draw(theme.icon_xs, c.text_muted))
                 // The next tab comes in the place of the one that is closed.
-                .capture_any_mouse_down(button::takes_no_second)
+                .capture_any_mouse_down(button::takes_no_double)
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     close(at, window, cx);
@@ -607,10 +607,15 @@ impl Group {
                     .active(move |style| style.bg(c.pressed))
             })
             .when_some(close, |el, close| {
-                el.with_shortcut("Delete")
-                    .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-                        close(at, window, cx)
-                    })
+                el.with_shortcut("Delete").on_mouse_down(
+                    MouseButton::Middle,
+                    move |event, window, cx| {
+                        // As its cross does.
+                        if event.click_count != 2 {
+                            close(at, window, cx);
+                        }
+                    },
+                )
             })
             .children(item.icon.map(|icon| {
                 icon.draw(

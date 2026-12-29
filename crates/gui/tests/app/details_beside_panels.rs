@@ -20,6 +20,7 @@ use crate::inspecting::drawn;
 use crate::meaning::peeks;
 use crate::panel_views::{along, shows, wide};
 use crate::panels::{choose, heads, in_use, panels};
+use crate::querying::{building, run};
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, has, says};
 use crate::shell::{is_sound, is_walked};
@@ -342,6 +343,25 @@ fn they_open_and_close_with_the_keyboard_and_the_panel_has_the_focus_again() {
     rig.press(&mut stage, "secondary-i");
     assert!(has(&mut stage, "Button", "Edit"), "{:?}", tabs(&mut stage));
     assert_says(&mut stage, "o-03");
+}
+
+#[test]
+fn a_document_that_was_read_in_part_is_called_so() {
+    covers!(UI: "FS-045", "UX-044");
+    let rig = deep();
+    let mut stage = building(&rig);
+    rig.click(&mut stage, "Button", "Add field");
+    stage.enter("name");
+    rig.settle(&mut stage);
+    run(&rig, &mut stage);
+    rig.click(&mut stage, "RadioButton", "Panels");
+    choose(&rig, &mut stage, "ada");
+    rig.press(&mut stage, "secondary-i");
+    // The panel of the document reads all of it, the one of the query only what was asked for.
+    assert_eq!(shown(&mut stage).as_deref(), Some("users/ada (partial)"));
+    assert_says(&mut stage, "ada (partial)");
+    // The path that can be seen has no mark: it is the path.
+    assert!(has(&mut stage, "Label", "users/ada"));
 }
 
 #[test]

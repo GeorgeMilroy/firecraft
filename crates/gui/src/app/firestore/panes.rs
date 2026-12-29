@@ -1301,14 +1301,14 @@ impl AppView {
                 } else {
                     panel.set(title, fields, cx);
                 }
-                panel.set_path(path, cx);
+                panel.set_path(path, partial, cx);
             });
             rest(beside, window, cx);
             return;
         }
         let panel =
             cx.new(|cx| Details::new(title, fields, window, cx).opens(tr!("Open the document")));
-        panel.update(cx, |panel, cx| panel.set_path(path, cx));
+        panel.update(cx, |panel, cx| panel.set_path(path, partial, cx));
         offer(&panel, cx);
         let shut = cx.subscribe_in(&panel, window, move |this, _, _: &Dismissed, window, cx| {
             this.show_details(tab, false, window, cx);

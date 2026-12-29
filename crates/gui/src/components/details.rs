@@ -317,6 +317,8 @@ pub struct Details {
     title: SharedString,
     /// Where the row is, when it can be of more than one place.
     path: Option<SharedString>,
+    /// Not all of its fields were asked for, which the title says itself.
+    in_part: bool,
     fields: Vec<Field>,
     /// The name of the button that opens the row itself.
     open: Option<SharedString>,
@@ -370,6 +372,7 @@ impl Details {
         Self {
             place: cx.focus_handle(),
             title: title.into(),
+            in_part: false,
             path: None,
             fits: (0..fields.len()).collect(),
             fields,
@@ -561,12 +564,23 @@ impl Details {
         }
     }
 
-    /// Says below the title that the row is at `path`, which then names the panel.
-    pub fn set_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+    /// Says below the title that the row is at `path`, which then names the panel, with the same
+    /// mark as the title where the row is shown `in_part`.
+    pub fn set_path(&mut self, path: Option<String>, in_part: bool, cx: &mut Context<Self>) {
         let path = path.map(SharedString::from);
-        if self.path != path {
+        if (&self.path, self.in_part) != (&path, in_part) {
             self.path = path;
+            self.in_part = in_part;
             cx.notify();
+        }
+    }
+
+    /// What the panel is called.
+    fn name(&self) -> SharedString {
+        match &self.path {
+            Some(path) if self.in_part => tr!("{id} (partial)", id = path.as_ref()).into(),
+            Some(path) => path.clone(),
+            None => self.title.clone(),
         }
     }
 
@@ -747,11 +761,7 @@ impl Render for Details {
         let panel = div()
             .id("details")
             .track_focus(&self.place)
-            .semantics(
-                Role::Complementary,
-                self.path.clone().unwrap_or_else(|| self.title.clone()),
-                States::default(),
-            )
+            .semantics(Role::Complementary, self.name(), States::default())
             .size_full()
             .flex()
             .flex_col()

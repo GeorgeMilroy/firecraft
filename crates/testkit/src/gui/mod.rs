@@ -750,12 +750,15 @@ impl<V: Render + 'static> Stage<V> {
     ///
     /// # Panics
     /// The view draws something the renderer does not know, or something that cannot be told from
-    /// what lies under it (UX-064).
+    /// what lies under it (UX-064), or something that the check does not measure and does not know.
     pub fn picture(&mut self) -> RgbaImage {
         let picture = self.drawn_picture();
         let contrast = self.judged();
         let faint: Vec<String> = contrast.faint.iter().map(ToString::to_string).collect();
         assert!(faint.is_empty(), "{contrast}:\n{}", faint.join("\n"));
+        let unknown = contrast.unmeasured.iter().map(ToString::to_string);
+        let unknown: Vec<String> = unknown.collect();
+        assert!(unknown.is_empty(), "{contrast}:\n{}", unknown.join("\n"));
         picture
     }
 
@@ -776,17 +779,27 @@ impl<V: Render + 'static> Stage<V> {
     }
 
     fn judged(&mut self) -> Contrast {
-        // What is weak is looked up in what the interface says of itself; most of the time that
-        // tree need not be read.
-        let tree = if self.seen.borrow().is_any_faint() {
-            self.tree()
-        } else {
-            Tree::default()
-        };
+        // What is weak, and what is not measured, is looked up in what the interface says of itself.
+        let tree = self.tree();
+        let later = self.seen_later();
+        self.seen.borrow().judged(&tree, self.scale, later.as_ref())
+    }
+
+    /// What is seen a moment later, when something weak is drawn in part and may be fading: that
+    /// looks different then. The clock of the stage goes on by that moment.
+    fn seen_later(&mut self) -> Option<Seen> {
+        const MOMENT: Duration = Duration::from_millis(5);
         // Only a stage that moves is asked, since its window then goes on by a frame.
-        let is_moving =
-            self.moves && self.cx.update(|window, cx| window.simulate_next_frame(cx)) > 0;
-        self.seen.borrow().judged(&tree, self.scale, is_moving)
+        if !self.moves || !self.seen.borrow().is_any_faint_in_part() {
+            return None;
+        }
+        if self.cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            return None;
+        }
+        let now = self.seen.borrow().clone();
+        self.advance(MOMENT);
+        self.drawn_picture();
+        Some(self.seen.replace(now))
     }
 
     /// Compares the view with the committed picture `name`. See [`crate::snapshot`].

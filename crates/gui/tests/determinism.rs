@@ -32,6 +32,7 @@ impl Render for Sample {
             .gap_2()
             .p_4()
             .bg(theme.colors.surface)
+            .text_color(theme.colors.text)
             .child(
                 Button::new("a", "Save changes")
                     .kind(Kind::Primary)
@@ -42,6 +43,8 @@ impl Render for Sample {
                 &Tip::new("A shadow under it").shortcut(Some("Ctrl+S".into())),
                 &theme,
             ))
+            // A letter on the shadow has no one ground to be measured on.
+            .child(div().h_8())
             .child(
                 div()
                     .w_12()

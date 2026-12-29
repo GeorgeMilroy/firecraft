@@ -35,7 +35,7 @@ use gpui::{
 };
 use image::RgbaImage;
 
-use super::contrast::{Kind, Seen, Sort};
+use super::contrast::{Blind, Kind, Seen, Sort};
 
 /// The most physical pixels that a line is wide.
 const THICKEST: f32 = 8.0;
@@ -510,7 +510,7 @@ impl Canvas {
                 }
             }
         }
-        let is_partial = ink.a < 1.0;
+        let alpha = ink.a;
         let ink = premultiplied(ink);
         let worst = grounds
             .iter()
@@ -521,7 +521,9 @@ impl Canvas {
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((ratio, ink, ground)) = worst {
-            seen.note(kind, (ink, ground), ratio, is_partial, frame.edges());
+            seen.note(kind, (ink, ground), ratio, alpha, frame.edges());
+        } else if all > 0 {
+            seen.skip(Blind::Grounds, frame.edges());
         }
     }
 
@@ -549,13 +551,31 @@ impl Canvas {
         let is_large = (frame.right - frame.left).min(frame.bottom - frame.top) > THICKEST;
         let is_round = quad.corner_radii != Corners::default();
         let is_fill = !is_whole && is_large && (is_round || !is_thin);
+        let is_in_sight = || {
+            let (columns, rows) = self.region(frame, 0.0, quad.content_mask.bounds);
+            !columns.is_empty() && !rows.is_empty()
+        };
         let (line, width, sides) = if is_whole {
             (quad.border_color, widths, touches)
         } else {
             let Some(fill) = quad.background.as_solid() else {
                 return;
             };
-            if widths.iter().any(|width| *width > 0.0) || !(is_fill || (is_thin && !is_round)) {
+            if widths.iter().any(|width| *width > 0.0) {
+                if quad.border_color.a > 0.0 && is_in_sight() {
+                    seen.skip(Blind::Side, frame.edges());
+                }
+                return;
+            }
+            // A dot, or a bar that is no strip of anything larger.
+            let is_mark = !is_large && (is_round || touches == [true; 4]);
+            if is_mark {
+                if fill.a > 0.0 && is_in_sight() {
+                    seen.skip(Blind::Mark, frame.edges());
+                }
+                return;
+            }
+            if !(is_fill || (is_thin && !is_round)) {
                 return;
             }
             if is_fill {
@@ -586,7 +606,7 @@ impl Canvas {
             ((frame.right + 1.5, y), (frame.right - width[2] - 1.5, y)),
             ((x, frame.bottom + 1.5), (x, frame.bottom - width[3] - 1.5)),
         ];
-        let is_partial = line.a < 1.0;
+        let alpha = line.a;
         let line = premultiplied(line);
         for (side, (outside, inside)) in points.into_iter().enumerate() {
             if sides.get(side) != Some(&true) {
@@ -605,7 +625,7 @@ impl Canvas {
                 (false, false) => Sort::Sides,
             };
             let place = frame.edges();
-            seen.outline(side, sort, (line, ground), ratio, is_partial, place);
+            seen.outline(side, sort, (line, ground), ratio, alpha, place);
         }
     }
 

@@ -1,9 +1,13 @@
 //! Whether what a view draws can be told from what lies under it (UX-064, UX-122).
 //!
-//! The renderer hands over every glyph, every icon, every closed outline and every small mark
-//! with the color that is on the canvas where it is about to be drawn, so what is measured is
-//! what is seen: a wash, a selection, a backdrop and a tint are all in it. The ratio is the one
-//! of [`contrast_ratio`], of colors rounded as a screen is given them.
+//! The renderer hands over every glyph, every icon, every closed outline and every fill of more
+//! than 8 pixels with the color that is on the canvas where it is about to be drawn, so what is
+//! measured is what is seen: a wash, a selection, a backdrop and a tint are all in it. The ratio is
+//! the one of [`contrast_ratio`], of colors rounded as a screen is given them.
+//!
+//! What it draws and cannot measure is a [`Blind`]: a smaller mark, a line that does not go all
+//! around, a letter on many colors, and a field without anything around it. Those that are known,
+//! by [`KNOWN`], are counted in [`Contrast::known`]; a picture with another one is refused.
 //!
 //! Nothing is left out by its place or its color. What is too weak and yet allowed is so by one
 //! of the [`Rule`]s, which [`Contrast::exempt`] counts:
@@ -13,10 +17,14 @@
 //! - the fill of a control that has no line around it and that its words or its icon tell apart
 //!   (WCAG 1.4.11 asks for what is needed to identify a control); a box to tick, a switch and a
 //!   field are known by their shape alone, so this is not for them;
-//! - a part of a control that cannot be used now (WCAG 1.4.3 and 1.4.11, "inactive");
-//! - what a fade draws with a part of its strength, in a stage that moves. A fade is no longer than
-//!   the motion of spec 006, which `tests/source_rules.rs` of `firecraft-gui` holds each to; what
-//!   turns for longer, such as a spinner, lets nothing else be weaker.
+//! - the line around a card, a row, a cell or an item that the words in it identify, but not the
+//!   ring around the one that has the focus;
+//! - a part of a control that itself cannot be used now (WCAG 1.4.3 and 1.4.11, "inactive"),
+//!   whatever lies near or over it;
+//! - what is fading: it is drawn with a part of its strength, and with another part a moment later.
+//!   A fade is no longer than the motion of spec 006, which `tests/source_rules.rs` of
+//!   `firecraft-gui` holds each to. What stands still beside something that moves is held to the
+//!   rule.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -58,6 +66,52 @@ pub enum Rule {
     Moving,
     /// The control cannot be used now, which WCAG 1.4.3 and 1.4.11 leave out.
     Inactive,
+    /// The line around a card, a row, a cell or an item, which the words in it identify. The ring
+    /// around the one that has the focus is held to the rule.
+    Content,
+}
+
+/// What is drawn and not measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Blind {
+    /// A filled mark of up to 8 pixels each way, such as a dot or a small box to tick.
+    Mark,
+    /// A filled bar of up to 8 pixels, such as the handle of a scroll bar.
+    Bar,
+    /// A bar no thicker than [`THIN`], such as a line between two parts or the caret.
+    Line,
+    /// A line along some of the sides of something, and not all around it.
+    Side,
+    /// A letter or an icon over so many colors that none lies under a quarter of its ink.
+    Grounds,
+    /// A field, a box to tick, a switch or a list to choose from, around which nothing was found
+    /// that shows where it is.
+    Shape,
+}
+
+/// Something that is drawn and not measured.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unmeasured {
+    pub blind: Blind,
+    /// Left, top, right and bottom, in points.
+    pub place: [f32; 4],
+    /// The role and the name of the control it is a part of.
+    pub control: Option<(String, String)>,
+}
+
+impl fmt::Display for Unmeasured {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [left, top, right, bottom] = self.place;
+        let blind = self.blind;
+        write!(
+            f,
+            "{blind:?} is not measured, at {left:.0}, {top:.0} to {right:.0}, {bottom:.0}"
+        )?;
+        match &self.control {
+            Some((role, name)) => write!(f, ", of {role} {name}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Something drawn with one color over another.
@@ -71,8 +125,8 @@ pub struct Drawn {
     pub place: [f32; 4],
     /// The role and the name of the control whose edge it is.
     pub control: Option<String>,
-    /// It was drawn with a part of its strength, as a fade does.
-    pub is_partial: bool,
+    /// The part of its strength that it was drawn with: less than 1 in a fade.
+    pub alpha: f32,
 }
 
 impl Drawn {
@@ -110,36 +164,60 @@ pub struct Contrast {
     pub exempt: BTreeMap<Rule, usize>,
     /// What is too weak, once for each pair of colors.
     pub faint: Vec<Drawn>,
+    /// How many are not measured and known to be so.
+    pub known: BTreeMap<Blind, usize>,
+    /// What is not measured and not known, once for each kind and role.
+    pub unmeasured: Vec<Unmeasured>,
 }
 
 impl fmt::Display for Contrast {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "contrast: measured {:?}, exempt {:?}, too weak {}",
+            "contrast: measured {:?}, exempt {:?}, not measured {:?}, too weak {}, unknown {}",
             self.measured,
             self.exempt,
-            self.faint.len()
+            self.known,
+            self.faint.len(),
+            self.unmeasured.len()
         )
     }
 }
 
 /// The roles of what is operated by hand, whose edge has to be seen.
-const CONTROLS: [&str; 14] = [
+const CONTROLS: [&str; 22] = [
     "Button",
     "CheckBox",
+    "ColumnHeader",
     "ComboBox",
+    "GridCell",
     "Link",
+    "ListBoxOption",
+    "ListItem",
     "MenuItem",
     "MenuItemCheckBox",
     "MenuItemRadio",
     "MultilineTextInput",
     "PasswordInput",
     "RadioButton",
+    "Row",
+    "ScrollBar",
     "SearchInput",
+    "Splitter",
     "Switch",
     "Tab",
     "TextInput",
+    "TreeItem",
+];
+
+/// Those of them that hold content, and are known by it: see [`Rule::Content`].
+const CONTENT: [&str; 6] = [
+    "ColumnHeader",
+    "GridCell",
+    "ListBoxOption",
+    "ListItem",
+    "Row",
+    "TreeItem",
 ];
 
 /// What may have the focus as a whole while it opens, and shows that by being there.
@@ -157,6 +235,81 @@ const SHAPES: [&str; 8] = [
     "TextInput",
 ];
 
+/// What is known not to be measured, by the role of the control it is a part of. Each of them says
+/// what something else says as well, or parts what space parts already:
+///
+/// - lines: the guides of a tree, what parts two regions or two rows, the edge to drag, the caret,
+///   and the dash of a box that is ticked in part, whose own edge is measured;
+/// - bars: the handle of a scroll bar, the bar beside a row that is selected, whose ground says so
+///   too, and the ground of selected text;
+/// - marks: a dot beside its word, the dot in the circle of a choice, whose own edge is measured,
+///   the dot of a tab, and those of a spinner;
+/// - sides: the line below or beside a row, a cell or a bar;
+/// - shapes: a segment of a choice, which its words name.
+const KNOWN: [(Blind, &[Option<&str>]); 5] = [
+    (
+        Blind::Line,
+        &[
+            None,
+            Some("CheckBox"),
+            Some("GridCell"),
+            Some("ListItem"),
+            Some("MultilineTextInput"),
+            Some("PasswordInput"),
+            Some("Row"),
+            Some("SearchInput"),
+            Some("Splitter"),
+            Some("TextInput"),
+            Some("TreeItem"),
+        ],
+    ),
+    (
+        Blind::Bar,
+        &[
+            None,
+            Some("GridCell"),
+            Some("ListItem"),
+            Some("MultilineTextInput"),
+            Some("Row"),
+            Some("ScrollBar"),
+            Some("TextInput"),
+        ],
+    ),
+    (
+        Blind::Mark,
+        &[
+            None,
+            Some("Button"),
+            Some("ColumnHeader"),
+            Some("ComboBox"),
+            Some("RadioButton"),
+            Some("Tab"),
+            Some("TextInput"),
+        ],
+    ),
+    (
+        Blind::Side,
+        &[
+            None,
+            Some("ColumnHeader"),
+            Some("GridCell"),
+            Some("ListItem"),
+            Some("Row"),
+        ],
+    ),
+    (Blind::Shape, &[Some("RadioButton")]),
+];
+
+/// Whether a part of `control` is known not to be measured.
+fn is_known(blind: Blind, control: Option<&Node>) -> bool {
+    let role = control.map(|node| node.role.as_str());
+    let mut known = KNOWN.iter();
+    known.any(|(kind, roles)| *kind == blind && roles.contains(&role))
+}
+
+/// The most that a line is thick, in points.
+const THIN: f32 = 2.0;
+
 /// How far a focus ring lies outside of what it is around, in points, at the most.
 const AROUND: f32 = 6.0;
 
@@ -164,7 +317,7 @@ const AROUND: f32 = 6.0;
 const FRAME: f32 = 14.0;
 
 /// What the renderer saw in the frame it drew last, in physical pixels.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Seen {
     /// The font whose glyphs are icons.
     icons: Option<FontId>,
@@ -174,6 +327,10 @@ pub(super) struct Seen {
     outlines: Vec<Outline>,
     /// Where texts and icons were drawn.
     marks: Vec<[f32; 4]>,
+    /// What was drawn in part, with the part.
+    partial: Vec<(Kind, [f32; 4], f32)>,
+    /// What was not measured.
+    skipped: Vec<(Blind, [f32; 4])>,
 }
 
 /// What the renderer has of an outline.
@@ -188,7 +345,7 @@ pub(super) enum Sort {
 }
 
 /// An outline, of which the renderer sees one side after the other.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Outline {
     /// On the ground that it is told from worst.
     drawn: Drawn,
@@ -217,6 +374,13 @@ impl Seen {
         self.faint.clear();
         self.outlines.clear();
         self.marks.clear();
+        self.partial.clear();
+        self.skipped.clear();
+    }
+
+    /// Notes something that is drawn and cannot be measured.
+    pub(super) fn skip(&mut self, blind: Blind, place: [f32; 4]) {
+        self.skipped.push((blind, place));
     }
 
     /// The ratio of two colors, computed once for each pair.
@@ -234,12 +398,17 @@ impl Seen {
         kind: Kind,
         (ink, ground): (Color, Color),
         ratio: f64,
-        is_partial: bool,
+        alpha: f32,
         place: [f32; 4],
     ) {
+        if alpha < 1.0 {
+            self.partial.push((kind, place, alpha));
+        }
         let count = self.measured.entry(kind).or_default();
         *count = count.saturating_add(1);
-        self.marks.push(place);
+        if alpha > 0.0 {
+            self.marks.push(place);
+        }
         if ratio < kind.minimum() {
             self.faint.push(Drawn {
                 kind,
@@ -248,7 +417,7 @@ impl Seen {
                 ratio,
                 place,
                 control: None,
-                is_partial,
+                alpha,
             });
         }
     }
@@ -260,9 +429,12 @@ impl Seen {
         sort: Sort,
         (ink, ground): (Color, Color),
         ratio: f64,
-        is_partial: bool,
+        alpha: f32,
         place: [f32; 4],
     ) {
+        if alpha < 1.0 {
+            self.partial.push((Kind::Edge, place, alpha));
+        }
         // Its fill was drawn before the focus ring that may lie close to it by now.
         let filled = self.outlines.iter().rev().find(|known| {
             sort != Sort::Fill && known.sort == Sort::Fill && known.drawn.place == place
@@ -276,7 +448,7 @@ impl Seen {
             ratio,
             place,
             control: None,
-            is_partial,
+            alpha,
         };
         // The sides come soon after one another, with others in between.
         let same = |known: &Outline| {
@@ -329,13 +501,22 @@ impl Seen {
         })
     }
 
-    /// Whether anything is weak, so that it matters what it belongs to.
-    pub(super) fn is_any_faint(&self) -> bool {
-        !self.faint.is_empty() || self.faint_edges().next().is_some()
+    /// Whether anything weak is drawn in part, so that it matters whether it is fading.
+    pub(super) fn is_any_faint_in_part(&self) -> bool {
+        let mut faint = self.faint.iter();
+        faint.any(|drawn| drawn.alpha < 1.0) || self.faint_edges().any(|it| it.drawn.alpha < 1.0)
     }
 
-    /// Judges the frame by what the interface says of itself in `tree`.
-    pub(super) fn judged(&self, tree: &Tree, scale: f32, is_moving: bool) -> Contrast {
+    /// Whether `drawn` is fading: it is drawn in part, and a moment later in another part of its
+    /// strength or not at all.
+    fn is_fading(drawn: &Drawn, later: Option<&Self>) -> bool {
+        let now = (drawn.kind, drawn.place, drawn.alpha);
+        drawn.alpha < 1.0 && later.is_some_and(|later| !later.partial.contains(&now))
+    }
+
+    /// Judges the frame by what the interface says of itself in `tree`, and by what is seen `later`
+    /// when something moves.
+    pub(super) fn judged(&self, tree: &Tree, scale: f32, later: Option<&Self>) -> Contrast {
         let mut found = Contrast {
             measured: self.measured.clone(),
             ..Contrast::default()
@@ -348,17 +529,31 @@ impl Seen {
             .faint_edges()
             .map(|it| (&it.drawn, it.sort == Sort::Fill));
         for (drawn, is_fill) in texts.chain(edges) {
+            let is_fading = Self::is_fading(drawn, later);
             let mut drawn = drawn.clone();
-            let is_named = is_fill && self.marks.iter().any(|at| lies_in(*at, drawn.place, 1.0));
+            let has_words = self.marks.iter().any(|at| lies_in(*at, drawn.place, 1.0));
             drawn.place = points(drawn.place);
             let owner = (drawn.kind == Kind::Edge)
                 .then(|| owner(drawn.place, is_fill, tree, &all))
                 .flatten();
             drawn.control = owner.map(|node| format!("{} {}", node.role, node.name));
-            let rule = if is_moving && drawn.is_partial {
+            let is_content = || {
+                let is_ringed = |node: &Node| {
+                    self.edges().any(|it| {
+                        !it.drawn.is_faint() && outlines(points(it.drawn.place), false, node, &all)
+                    })
+                };
+                owner.is_some_and(|node| {
+                    let is_focused = tree.focused().is_some_and(|it| it.id == node.id);
+                    CONTENT.contains(&node.role.as_str()) && (!is_focused || is_ringed(node))
+                })
+            };
+            let rule = if is_fading {
                 Some(Rule::Moving)
+            } else if has_words && !is_fill && is_content() {
+                Some(Rule::Content)
             } else {
-                allowed(&drawn, is_named, owner, tree)
+                allowed(&drawn, is_fill && has_words, owner, tree)
             };
             if is_fill && rule == Some(Rule::NoControl) {
                 // The ground of something, such as of a bar: there is no edge to it.
@@ -375,8 +570,141 @@ impl Seen {
         if count > 0 {
             found.measured.insert(Kind::Edge, count);
         }
+        let open = |it: &&Outline| it.sort == Sort::Sides && it.sides != [true; 4];
+        let sides = self.outlines.iter().filter(open);
+        let sides = sides.map(|it| (Blind::Side, it.drawn.place));
+        for (blind, place) in self.skipped.iter().copied().chain(sides) {
+            let place = points(place);
+            let [across, down] = [place[2] - place[0], place[3] - place[1]];
+            let is_long = (across - down).abs() > THIN;
+            let blind = match blind {
+                Blind::Mark | Blind::Side if is_long && across.min(down) <= THIN => Blind::Line,
+                Blind::Mark if is_long => Blind::Bar,
+                other => other,
+            };
+            let control = holder(place, tree).and_then(|node| control_of(node, tree));
+            // What lies under a menu or a dialog may be drawn there as well, and be what the mark
+            // belongs to. A box to tick is held to its own marks.
+            let is_box = control.is_some_and(|it| it.role == "CheckBox");
+            let is_known = is_known(blind, control)
+                || (!is_box
+                    && holders(place, tree).any(|node| is_known(blind, control_of(node, tree))));
+            found.skip(blind, place, control, is_known);
+        }
+        let marks: Vec<[f32; 4]> = self.marks.iter().map(|at| points(*at)).collect();
+        let shapes: Vec<([f32; 4], bool)> = self
+            .edges()
+            .map(|it| (points(it.drawn.place), it.sort == Sort::Fill))
+            .collect();
+        for node in shapeless(tree, &all, &shapes, &marks) {
+            let place = node.bounds.unwrap_or_default();
+            let is_known = is_known(Blind::Shape, Some(node));
+            found.skip(Blind::Shape, place, Some(node), is_known);
+        }
         found
     }
+}
+
+impl Contrast {
+    /// Counts something that is not measured, a part of `control`.
+    fn skip(&mut self, blind: Blind, place: [f32; 4], control: Option<&Node>, is_known: bool) {
+        let role = control.map(|node| node.role.as_str());
+        if is_known {
+            let count = self.known.entry(blind).or_default();
+            *count = count.saturating_add(1);
+            return;
+        }
+        let known = |it: &Unmeasured| {
+            it.blind == blind && it.control.as_ref().map(|(role, _)| role.as_str()) == role
+        };
+        if !self.unmeasured.iter().any(known) {
+            self.unmeasured.push(Unmeasured {
+                blind,
+                place,
+                control: control.map(|node| (node.role.clone(), node.name.clone())),
+            });
+        }
+    }
+}
+
+/// The nodes that `node` lies in, the nearest first, after itself.
+fn around<'a>(node: &'a Node, tree: &'a Tree) -> impl Iterator<Item = &'a Node> {
+    let outer = node.inside.iter().rev();
+    let outer = outer.filter_map(|id| tree.nodes.iter().find(|other| other.id == *id));
+    std::iter::once(node).chain(outer)
+}
+
+/// The control that `node` is or is a part of.
+fn control_of<'a>(node: &'a Node, tree: &'a Tree) -> Option<&'a Node> {
+    around(node, tree).find(|node| CONTROLS.contains(&node.role.as_str()))
+}
+
+/// The nodes that what lies at `place` is in, without those that another of them lies in.
+fn holders(place: [f32; 4], tree: &Tree) -> impl Iterator<Item = &Node> {
+    let holds = move |node: &&Node| {
+        node.bounds
+            .is_some_and(|bounds| lies_in(place, bounds, 1.0))
+    };
+    let all: Vec<&Node> = tree.nodes.iter().filter(holds).collect();
+    let is_inner = {
+        let all = all.clone();
+        move |node: &&Node| !all.iter().any(|other| other.inside.contains(&node.id))
+    };
+    all.into_iter().filter(is_inner)
+}
+
+/// The smallest node that what lies at `place` is in. What is open over the rest covers it: only
+/// what is in the topmost menu, list or dialog there counts.
+fn holder(place: [f32; 4], tree: &Tree) -> Option<&Node> {
+    let holds = |node: &&Node| {
+        node.bounds
+            .is_some_and(|bounds| lies_in(place, bounds, 1.0))
+    };
+    let is_over = |node: &&Node| {
+        node.modal
+            || matches!(
+                node.role.as_str(),
+                "AlertDialog" | "Dialog" | "ListBox" | "Menu"
+            )
+    };
+    let cover = tree.nodes.iter().filter(is_over).rfind(holds);
+    let size = |node: &Node| node.width() * node.height();
+    let inner = holders(place, tree).filter(|node| {
+        cover.is_none_or(|cover| cover.id == node.id || node.inside.contains(&cover.id))
+    });
+    let inner = inner.min_by(|a, b| size(a).total_cmp(&size(b)));
+    inner.or(cover)
+}
+
+/// The fields, boxes and switches that nothing shows the place of, though they are known by their
+/// shape alone. One is in sight when some words are among `marks` where it is, and no scroll bar
+/// ends before it does: what is scrolled away is still in the tree.
+fn shapeless<'a>(
+    tree: &'a Tree,
+    all: &'a [[f32; 4]],
+    shapes: &'a [([f32; 4], bool)],
+    marks: &'a [[f32; 4]],
+) -> impl Iterator<Item = &'a Node> {
+    let bars = tree.nodes.iter().filter(|node| node.role == "ScrollBar");
+    let bars: Vec<[f32; 4]> = bars
+        .filter(|bar| !bar.name.ends_with(", across"))
+        .filter_map(|bar| bar.bounds)
+        .collect();
+    tree.nodes.iter().filter(move |node| {
+        let Some(bounds) = node.bounds else {
+            return false;
+        };
+        let is_shown = |(place, is_fill): &([f32; 4], bool)| outlines(*place, *is_fill, node, all);
+        let is_whole = |bar: &[f32; 4]| {
+            let is_beside = bounds[2] <= bar[2];
+            !is_beside || (bounds[1] >= bar[1] && bounds[3] <= bar[3])
+        };
+        SHAPES.contains(&node.role.as_str())
+            && !node.disabled
+            && marks.iter().any(|mark| lies_in(*mark, bounds, 1.0))
+            && bars.iter().all(is_whole)
+            && !shapes.iter().any(is_shown)
+    })
 }
 
 /// Whether `inner` lies in `outer`, which is `more` points wider on each side.
@@ -449,11 +777,10 @@ fn allowed(drawn: &Drawn, is_named: bool, owner: Option<&Node>, tree: &Tree) -> 
             }
         };
     }
-    let is_in = |bounds| lies_in(drawn.place, bounds, 1.0);
-    let mut inactive = tree.nodes.iter().filter(|node| node.disabled);
-    inactive
-        .any(|node| node.bounds.is_some_and(is_in))
-        .then_some(Rule::Inactive)
+    // Words may lie in a node of their own in the control that they are the words of.
+    let node = holder(drawn.place, tree)?;
+    let is_off = node.disabled || control_of(node, tree).is_some_and(|control| control.disabled);
+    is_off.then_some(Rule::Inactive)
 }
 
 #[cfg(test)]
@@ -465,7 +792,7 @@ mod tests {
         rgb, rgba,
     };
 
-    use super::{Contrast, Kind, Rule};
+    use super::{Blind, Contrast, Kind, Rule};
     use crate::gui::Setup;
 
     /// Draws one thing on the canvas of the theme.
@@ -697,7 +1024,7 @@ mod tests {
             let setup = Setup::new(200.0, 100.0).mode(Mode::Light).moving();
             setup.mount(move |_, _| Fading { still, turns })
         };
-        let black = rgb(0x0010_1116).into();
+        let black: Hsla = rgb(0x0010_1116).into();
         for turns in [false, true] {
             let mut well = stage(black, turns);
             let found = well.contrast();
@@ -708,9 +1035,12 @@ mod tests {
             well.advance(firecraft_ui_core::tokens::motion::PANEL);
             let found = well.contrast();
             assert!(found.exempt.is_empty() && found.faint.is_empty(), "{found}");
-            // What stands still beside it is held to the rule all the time.
-            let found = stage(gold(), turns).contrast();
-            assert_eq!(found.faint.len(), 1, "{:?}", found.faint);
+            // What stands still beside it is held to the rule all the time, also when it is drawn
+            // in part itself.
+            for still in [gold(), black.opacity(0.4)] {
+                let found = stage(still, turns).contrast();
+                assert_eq!(found.faint.len(), 1, "{:?}", found.faint);
+            }
         }
     }
 
@@ -786,6 +1116,149 @@ mod tests {
         let found = seen(Mode::Dark, inside);
         assert_eq!(found.exempt.get(&Rule::NoControl), Some(&1), "{found}");
         assert!(found.faint.is_empty(), "{:?}", found.faint);
+    }
+
+    /// A letter over two grounds is as hard to read as on the worse one.
+    #[test]
+    fn a_text_over_two_grounds_counts_on_the_worse() {
+        covers!(UI: "UX-064", "UX-122");
+        fails_in(Mode::Dark, Kind::Text, |theme| {
+            let half = div().absolute().top_0().left(px(18.0)).size(px(60.0));
+            div()
+                .relative()
+                .text_size(px(40.0))
+                .text_color(theme.colors.text)
+                .child(half.bg(rgb(0x00FF_FFFF)))
+                .child("W")
+        });
+    }
+
+    fn blinds(found: &Contrast) -> Vec<Blind> {
+        found.unmeasured.iter().map(|it| it.blind).collect()
+    }
+
+    /// Something that is not measured does not pass for something that is well.
+    #[test]
+    fn what_cannot_be_measured_is_told() {
+        covers!(UI: "UX-064", "UX-122");
+        use gpui::Role;
+        let stripes = |theme: &Theme| {
+            let stripe = |at: u8| {
+                let grey = u32::from(at).saturating_mul(0x0011_1111);
+                let left = f32::from(at) * 5.0;
+                let stripe = div().absolute().top_0().left(px(left));
+                stripe.w(px(5.0)).h(px(60.0)).bg(rgb(grey))
+            };
+            div()
+                .relative()
+                .text_size(px(40.0))
+                .text_color(theme.colors.text)
+                .children((0..9).map(stripe))
+                .child("W")
+        };
+        let small = |_: &Theme| {
+            let mark = div().size(px(8.0)).rounded_full().bg(gold());
+            boxed(Role::CheckBox, div().flex().child(mark).child(words()))
+        };
+        let far = |_: &Theme| {
+            let field = boxed(Role::TextInput, words());
+            div().p(px(8.0)).bg(gold()).child(field)
+        };
+        let underlined = |theme: &Theme| {
+            let line = div().w(px(120.0)).h(px(20.0)).border_b(px(1.0));
+            let line = line.border_color(theme.colors.text);
+            boxed(
+                Role::TextInput,
+                line.text_color(theme.colors.text).child("Ada"),
+            )
+        };
+        for mode in [Mode::Dark, Mode::Light] {
+            for (draw, wanted) in [
+                (stripes as fn(&Theme) -> Div, vec![Blind::Grounds]),
+                (small, vec![Blind::Mark, Blind::Shape]),
+                (far, vec![Blind::Shape]),
+                (underlined, vec![Blind::Side, Blind::Shape]),
+            ] {
+                let found = seen(mode, draw);
+                assert_eq!(blinds(&found), wanted, "{mode:?}: {:?}", found.unmeasured);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "Mark is not measured, at 20, 20 to 28, 28, of CheckBox Read-only")]
+    fn a_picture_of_what_is_not_measured_is_refused() {
+        covers!(UI: "UX-064", "QA-066");
+        let draw = |_: &Theme| {
+            let mark = div().size(px(8.0)).rounded_full().bg(gold());
+            boxed(gpui::Role::CheckBox, mark)
+        };
+        let setup = Setup::new(200.0, 100.0).mode(Mode::Light);
+        setup.mount(|_, _| Sample(draw)).picture();
+    }
+
+    /// Only the words of the control that cannot be used may be weak, not what lies near or over
+    /// it.
+    #[test]
+    fn a_weak_text_is_inactive_by_its_own_control() {
+        covers!(UI: "UX-064", "UX-122");
+        use gpui::Role;
+        let off = |_: &Theme| div().child(named(Role::Button, true).child(words()));
+        let on = |_: &Theme| div().child(named(Role::Button, false).child(words()));
+        let inside = |_: &Theme| {
+            let button = named(Role::Button, false).child(words());
+            div().child(named(Role::Group, true).child(button))
+        };
+        // An item of a menu that is open over a button that cannot be used.
+        let over = |_: &Theme| {
+            let item = named(Role::MenuItem, false).p(px(10.0)).child(words());
+            let menu = named(Role::Menu, false).absolute().top_0().left_0();
+            let under = named(Role::Button, true).size(px(60.0));
+            div().relative().child(under).child(menu.child(item))
+        };
+        for (draw, is_off) in [
+            (off as fn(&Theme) -> Div, true),
+            (on, false),
+            (inside, false),
+            (over, false),
+        ] {
+            let found = seen(Mode::Light, draw);
+            let inactive = found.exempt.get(&Rule::Inactive);
+            assert_eq!(inactive.is_some(), is_off, "{found}");
+            assert_eq!(found.faint.is_empty(), is_off, "{:?}", found.faint);
+        }
+    }
+
+    /// Something that says that it has this role.
+    fn named(role: gpui::Role, disabled: bool) -> gpui::Stateful<Div> {
+        use firecraft_gui::semantics::{Describe as _, States};
+        use gpui::InteractiveElement as _;
+        let id = gpui::SharedString::from(format!("{role:?}"));
+        div()
+            .id(id)
+            .semantics(role, "Do it", States::disabled(disabled))
+    }
+
+    fn words() -> Div {
+        div().text_color(gold()).child("Save")
+    }
+
+    /// The words in a card identify it, and its line may be as quiet as that of any other box. One
+    /// without words has only its line.
+    #[test]
+    fn the_line_around_content_may_be_weak_when_words_identify_it() {
+        covers!(UI: "UX-064", "UX-122");
+        fn card(theme: &Theme, words: &'static str) -> Div {
+            let card = named(gpui::Role::ListItem, false).size(px(60.0));
+            let card = card.border(px(1.0)).border_color(theme.colors.border);
+            div().child(card.text_color(theme.colors.text).child(words))
+        }
+        for mode in [Mode::Dark, Mode::Light] {
+            let found = seen(mode, |theme| card(theme, "ada"));
+            assert_eq!(found.exempt.get(&Rule::Content), Some(&1), "{found}");
+            assert!(found.faint.is_empty(), "{:?}", found.faint);
+            assert_eq!(seen(mode, |theme| card(theme, "")).faint.len(), 1);
+        }
     }
 
     /// The line of a frame that a letter touches is not what the letter lies on.

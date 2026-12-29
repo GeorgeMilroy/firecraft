@@ -265,6 +265,8 @@ fn one_of_several_entries_is_the_one_that_is_chosen() {
     let on = |name: &str| tree.get("MenuItemRadio", name).toggled.clone();
     assert_eq!(on("table").as_deref(), Some("False"));
     assert_eq!(on("tree").as_deref(), Some("True"));
+    // The second of two quick presses is not meant for the menu.
+    stage.advance(Duration::from_millis(600));
     stage.press("enter");
     assert_eq!(chosen(&mut stage), ["table"]);
 }

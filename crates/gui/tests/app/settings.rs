@@ -960,6 +960,78 @@ fn a_keychain_that_refuses_is_named_and_can_be_tried_again() {
     assert_eq!(rig.setting("appearance.density"), "compact");
 }
 
+/// Saved data with a setting in it, whose key is not in the keychain any more.
+fn without_its_key() -> Saved {
+    let saved = Saved::new();
+    {
+        let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+        let mut stage = rig.mount(first());
+        rig.click(&mut stage, "Button", "Skip");
+        rig.set("appearance.density", "compact");
+    }
+    let mut saved = saved.after_restart();
+    saved.keys = FakeKeyProtector::new().deriving();
+    saved
+}
+
+#[test]
+fn saved_data_whose_key_is_gone_is_left_as_it_is() {
+    covers!(UI: "LOC-016");
+    let saved = without_its_key();
+    let before = saved.kv.entries(RECORDS);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(tall());
+    let why = "the key that protects it is not in this device's keychain. Nothing was changed. \
+               There is no way to read it without that key.";
+    assert_says(&mut stage, why);
+    // Erasing is an action of its own, never the answer to this.
+    assert!(!has(&mut stage, "Button", "Erase all data"));
+    rig.click(&mut stage, "Button", "Try again");
+    assert_says(&mut stage, why);
+    assert_eq!(saved.kv.entries(RECORDS), before, "nothing was changed");
+    assert_eq!(saved.keys.created(), 0, "no key was made in its place");
+
+    rig.click(&mut stage, "Button", "Open Settings, Data");
+    assert_says(&mut stage, why);
+    assert!(enabled(&mut stage, "Erase all data"));
+    assert_says(
+        &mut stage,
+        "Changes to settings last until FireCraft closes, because your saved data cannot be read.",
+    );
+    // An empty list would say that there is nothing to lose.
+    assert!(!says(&mut stage, "Nothing is saved yet"));
+    assert_eq!(saved.kv.entries(RECORDS), before, "nothing was changed");
+    assert_eq!(saved.keys.created(), 0);
+}
+
+#[test]
+fn erasing_data_that_cannot_be_read_says_where_sign_ins_are_revoked() {
+    covers!(UI: "LOC-016");
+    covers!("SEC-092");
+    let saved = without_its_key();
+    let before = saved.kv.entries(RECORDS);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(tall());
+    rig.click(&mut stage, "Button", "Open Settings, Data");
+    rig.click(&mut stage, "Button", "Erase all data");
+    // The credentials cannot be counted, so sign-ins may be among them.
+    assert_says(&mut stage, "not revoked at Google");
+    assert_says(&mut stage, "myaccount.google.com");
+    fill(&rig, &mut stage, "Type erase to confirm", "Erase");
+    rig.confirm(&mut stage);
+    assert_eq!(saved.kv.entries(RECORDS), before, "the word was wrong");
+    fill(&rig, &mut stage, "Type erase to confirm", "erase");
+    rig.confirm(&mut stage);
+    assert!(has(&mut stage, "Heading", "Welcome to FireCraft"));
+    assert!(rig.engine.store_state().is_open());
+    let after = saved.kv.entries(RECORDS);
+    assert!(before.iter().all(|old| !after.contains(old)), "it is gone");
+    // The place to revoke them stays until it was read.
+    assert_says(&mut stage, "myaccount.google.com");
+    rig.click(&mut stage, "Button", "Dismiss");
+    assert!(!says(&mut stage, "myaccount.google.com"));
+}
+
 /// An erasure whose keychain did not answer in time says that the key may or may not be gone and
 /// what to do in either case; the notice of the closed store offers to try again (LOC-062).
 #[test]

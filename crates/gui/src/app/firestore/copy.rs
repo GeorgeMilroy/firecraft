@@ -304,7 +304,11 @@ impl AppView {
                 }
                 let text = match items.value(*row) {
                     Some(value) => copied(Some(value), &self.showing(&this)),
-                    None => items.raw_name(*row),
+                    // The line of a collection group shows the path, by which it is told from others.
+                    None => match self.document_at(tab, way, *row) {
+                        Some(spot) if items.is_document(*row) => spot.id().to_owned(),
+                        _ => items.raw_name(*row),
+                    },
                 };
                 clipboard::write(text, cx).detach();
             }

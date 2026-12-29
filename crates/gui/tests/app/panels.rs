@@ -223,6 +223,43 @@ fn a_line_of_a_list_is_copied_with_the_key_that_its_menu_names() {
 }
 
 #[test]
+fn the_key_copies_the_id_in_a_list_of_a_collection_group_too() {
+    covers!(UI: "UX-105", "UX-214", "FS-046");
+    let rig = deep();
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "users/zoe/orders/o-01", json!({}));
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    menu_of(&rig, &mut stage, "TreeItem", "orders");
+    let group = "Query the collection group with this ID";
+    rig.click(&mut stage, "MenuItem", group);
+    rig.click(&mut stage, "TextInput", "Below the document");
+    stage.enter("users/ada");
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Run");
+    let line = "users/ada/orders/o-01";
+    // A table gives what its cell shows.
+    let row = stage.tree().starting("GridCell", line);
+    stage.click(&row);
+    rig.press(&mut stage, "right left ctrl-c");
+    assert!(stage.clipboard().unwrap().starts_with(line));
+    rig.click(&mut stage, "RadioButton", "Panels");
+    // The line shows the path, which tells it from others with the same ID.
+    choose(&rig, &mut stage, line);
+    stage.set_clipboard("nothing");
+    rig.press(&mut stage, "ctrl-c");
+    assert_eq!(stage.clipboard().unwrap(), "o-01");
+    for (entry, text) in [("Copy ID", "o-01"), ("Copy path", line)] {
+        menu_of(&rig, &mut stage, "GridCell", line);
+        let keys = if entry == "Copy ID" { "Ctrl+C" } else { "" };
+        assert_eq!(stage.node("MenuItem", entry).shortcut, keys);
+        rig.click(&mut stage, "MenuItem", entry);
+        assert_eq!(stage.clipboard().unwrap(), text);
+    }
+}
+
+#[test]
 fn a_second_press_opens_the_line_that_was_pressed_first() {
     covers!(UI: "UX-041");
     let rig = deep();

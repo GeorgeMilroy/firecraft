@@ -1426,8 +1426,8 @@ impl AppView {
                 }
             }
             Event::Block => cx.notify(),
-            // Only the lists of the panels have it, which took it above.
-            Event::Chosen(_) | Event::Turned(_) => {}
+            // Only the lists of the panels have them, which took them above.
+            Event::Chosen(_) | Event::Turned(_) | Event::Edit(_) => {}
             Event::Opened { row, column } => {
                 let cell = (*row, column.as_ref());
                 // On the name of a reference, what it refers to is opened.
@@ -1439,7 +1439,7 @@ impl AppView {
                     );
                 if follows || !self.edit_cell(tab, way, cell, window, cx) {
                     let why = (in_tree && !follows)
-                        .then(|| self.why_not_in_tree(tab, way, *row))
+                        .then(|| self.why_not_in_place(tab, way, *row))
                         .flatten();
                     match why {
                         Some(why) => self.say_briefly(why, window, cx),
@@ -1475,6 +1475,14 @@ impl AppView {
     pub(super) fn lines_in(&self, tab: TabId, way: Way) -> Option<&Rc<Lines>> {
         match self.pane(tab)?.held(way)? {
             Held::Lines(lines) => Some(lines),
+            _ => None,
+        }
+    }
+
+    /// The same where it is the list of a panel.
+    pub(super) fn list_in(&self, tab: TabId, way: Way) -> Option<&Rc<Items>> {
+        match self.pane(tab)?.held(way)? {
+            Held::Items(items) => Some(items),
             _ => None,
         }
     }

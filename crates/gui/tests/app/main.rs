@@ -18,6 +18,7 @@ mod blocks;
 mod by_itself;
 mod by_keyboard;
 mod cells;
+mod cells_in_the_lists;
 mod cells_in_the_panels;
 mod cells_in_the_tree;
 mod changing;

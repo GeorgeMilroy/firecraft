@@ -524,6 +524,8 @@ pub enum Event {
     Chosen(usize),
     /// Space on this row of a list, or a press with Ctrl or Command: choose it, or not any more.
     Turned(usize),
+    /// F2 or a double click on this row of a list: edit it where it can be, or open it.
+    Edit(usize),
     /// The mark at the end of a value that does not fit was pressed: show it whole.
     Expand { row: usize, column: SharedString },
     /// Shift+Space on this cell, or a press on it with Alt (Option on macOS): show the row, or
@@ -1927,6 +1929,7 @@ impl Table {
             ("space", Some(row)) if self.list => cx.emit(Event::Turned(row)),
             ("space", Some(row)) if shift => self.select_range(row, cx),
             ("space", Some(row)) => self.toggle(row, cx),
+            ("f2", Some(row)) if self.list => cx.emit(Event::Edit(row)),
             ("enter" | "f2", Some(row)) => cx.emit(Event::Opened { row, column: id }),
             _ if menu => {
                 let at = self.below_active();
@@ -2040,10 +2043,7 @@ impl Table {
         let twice = event.click_count > 1 && first == Some((row, press.wrapping_sub(1)));
         if self.list {
             if twice {
-                cx.emit(Event::Opened {
-                    row,
-                    column: self.column_id(column),
-                });
+                cx.emit(Event::Edit(row));
             } else if event.click_count == 1 {
                 cx.emit(if keys::command(held) {
                     Event::Turned(row)

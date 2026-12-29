@@ -1,8 +1,8 @@
 //! A value edited in its cell of the table (FS-095, UX-105) or of the tree (UX-211), in the tab and
-//! in its panels (UX-214). It is an edit of the document as any other: what is typed is in its
-//! drafts, and saving it shows first what is sent. The cell is only another place to type it in,
-//! over the cell that shows it and over no other: where that cell is not in view, a line says what
-//! is being edited and leads back to it.
+//! in its panels, or in its line of a panel that lists it (UX-214). It is an edit of the document as
+//! any other: what is typed is in its drafts, and saving it shows first what is sent. The cell is
+//! only another place to type it in, over the cell that shows it and over no other: where that cell
+//! is not in view, a line says what is being edited and leads back to it.
 
 use std::cell::Cell;
 
@@ -43,7 +43,7 @@ use crate::theme::{OUTSIDE, Theme};
 /// The cell that is being edited.
 pub(super) struct CellEdit {
     tab: TabId,
-    /// The table or the tree, of the tab or of a panel.
+    /// The table or the tree, of the tab or of a panel, or the list of a panel.
     way: Way,
     spot: Spot,
     path: FieldPath,
@@ -105,8 +105,8 @@ impl AppView {
     }
 
     /// The field whose value the cell at `row` and `column` of the table shows, or `row` of the
-    /// tree. None for what is in an array, which has no cell, and for what a deleted document still
-    /// shows.
+    /// tree or of a list. None for what is in an array, which has no cell, and for what a deleted
+    /// document still shows.
     fn in_cell(&self, tab: TabId, way: Way, row: usize, column: &str) -> Option<InCell> {
         let held = self.pane(tab)?.held(way)?;
         let (value, path) = match held {
@@ -117,8 +117,8 @@ impl AppView {
                 (documents.value(row, column)?, path.clone())
             }
             Held::Nodes(nodes) => (nodes.value(row)?.clone(), nodes.path(row)?.cell()?.2?),
-            // A panel has one cell for the name and the value.
-            Held::Lines(_) | Held::Items(_) => return None,
+            Held::Items(items) => (items.value(row)?.clone(), items.path(row)?),
+            Held::Lines(_) => return None,
         };
         held.document(row).filter(|(_, there)| *there)?;
         let this = self.this_of(tab)?;
@@ -131,8 +131,8 @@ impl AppView {
         })
     }
 
-    /// Edits the value at `row` and `column` of the table or the tree in its cell. Whether it can
-    /// be edited there.
+    /// Edits the value at `row` and `column` of the table, the tree or the list in its cell. Whether
+    /// it can be edited there.
     pub(in crate::app::firestore) fn edit_cell(
         &mut self,
         tab: TabId,
@@ -169,8 +169,8 @@ impl AppView {
             placed: None,
             editor: None,
         };
-        // In the tree the name of a value leads to it too.
-        if self.nodes_in(tab, way).is_some()
+        // In a tree the name of a value leads to it too, and in a list its menu does.
+        if self.table_place(tab, way).is_none()
             && let Some(place) = self.place_of(&cell, cx)
             && let Some(table) = self.table_of(tab, way)
         {
@@ -189,7 +189,7 @@ impl AppView {
             .is_some_and(|cell| cell.spot == *spot)
     }
 
-    /// Whether the table or the tree of the cell is the one in front.
+    /// Whether what shows the cell is in front.
     fn is_in_front(&self, cell: &CellEdit) -> bool {
         let front = self.front.firestore_tab().map(|(tab, _)| tab);
         front == Some(cell.tab) && self.current_way(cell.tab) == Some(cell.way)
@@ -197,6 +197,13 @@ impl AppView {
 
     /// The cell that shows the value, wherever its row and its column are now.
     fn place_of(&self, cell: &CellEdit, cx: &App) -> Option<Place> {
+        if let Some(items) = self.list_in(cell.tab, cell.way) {
+            return Some(Place {
+                row: Some(items.place_of_field(&cell.spot, &cell.path)?),
+                // A list has one cell for the name and the value.
+                column: 0,
+            });
+        }
         if self.nodes_in(cell.tab, cell.way).is_some() {
             return self.place_in_tree(cell, cx);
         }
@@ -583,6 +590,9 @@ impl AppView {
             .height(Height::Compact)
             .on_click(cx.listener(|this, _, window, cx| this.cancel_cell(window, cx)));
         let is_truth = matches!(editor.read(cx).draft(), Draft::Boolean(_));
+        // Its cell in a list, which it lies over, says the name too.
+        let named = self.list_in(tab, cell.way).and(cell.path.segments().last());
+        let named = named.map(|name| short_name(name));
         let body = popup::panel(theme)
             .id("cell-editor")
             .semantics(Role::Group, name, States::default())
@@ -603,6 +613,7 @@ impl AppView {
                     this.cancel_cell(window, cx);
                 }
             }))
+            .children(named.map(|name| say(&name, Type::Caption, c.text_secondary, theme)))
             .child(
                 div()
                     .w_full()
@@ -667,18 +678,25 @@ impl AppView {
         )
     }
 
-    /// Why Enter on the value at `row` of the tree does not edit it there; none where it does, or
-    /// where the value is one that is opened and closed.
-    pub(in crate::app::firestore) fn why_not_in_tree(
+    /// Why the value at `row` of a tree or of a list is not edited there; none where it is, or where
+    /// the value is one that holds others.
+    pub(in crate::app::firestore) fn why_not_in_place(
         &self,
         tab: TabId,
         way: Way,
         row: usize,
     ) -> Option<String> {
-        let nodes = self.nodes_in(tab, way)?;
-        nodes.value(row).filter(|_| nodes.open(row).is_none())?;
+        let held = self.pane(tab)?.held(way)?;
+        let holds = match held {
+            Held::Nodes(nodes) => nodes.value(row).is_none() || nodes.open(row).is_some(),
+            Held::Items(items) => items.value(row).is_none() || items.leads(row),
+            Held::Documents(_) | Held::Lines(_) => true,
+        };
+        if holds {
+            return None;
+        }
         let Some(cell) = self.in_cell(tab, way, row, VALUE) else {
-            return Some(if nodes.document(row).is_some_and(|it| it.there) {
+            return Some(if held.document(row).is_some_and(|(_, there)| there) {
                 tr!("It is in an array. Edit the document to change it, or the array as a whole.")
             } else {
                 tr!("The document was deleted, so its values cannot be edited.")

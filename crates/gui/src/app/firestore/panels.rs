@@ -943,8 +943,8 @@ impl AppView {
         items.is_some_and(|it| it.panel.chosen.is_some() && it.item(row) == it.panel.chosen)
     }
 
-    /// Enter or a double click: opens a document or what a reference refers to, goes into what
-    /// holds others, and shows another value whole.
+    /// Enter: opens a document or what a reference refers to, goes into what holds others, and
+    /// shows another value whole.
     fn open_line(
         &mut self,
         tab: TabId,
@@ -965,6 +965,25 @@ impl AppView {
             self.choose_line(tab, (level, row), true, window, cx);
         } else {
             self.expand(tab, row, VALUE, window, cx);
+        }
+    }
+
+    /// F2 or a double click: edits the value in its place. What holds others, a document and a
+    /// collection are opened as by Enter.
+    fn edit_line(
+        &mut self,
+        tab: TabId,
+        (level, row): (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let way = Way::Panel(level);
+        if self.items_at(tab, level).is_some_and(|it| it.leads(row)) {
+            self.open_line(tab, (level, row), window, cx);
+        } else if !self.edit_cell(tab, way, (row, NAME), window, cx)
+            && let Some(why) = self.why_not_in_place(tab, way, row)
+        {
+            self.say_briefly(why, window, cx);
         }
     }
 
@@ -996,6 +1015,7 @@ impl AppView {
             }
             Event::Turned(row) => self.choose_line(tab, (level, *row), false, window, cx),
             Event::Opened { row, .. } if is_list => self.open_line(tab, (level, *row), window, cx),
+            Event::Edit(row) => self.edit_line(tab, (level, *row), window, cx),
             _ => return false,
         }
         true

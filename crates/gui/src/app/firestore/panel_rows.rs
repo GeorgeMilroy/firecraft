@@ -79,6 +79,22 @@ impl Items {
         self.panel.items.iter().position(|it| is_called(it, item))
     }
 
+    /// Where the field at `path` of the document at `spot` is; none where the panel is of something
+    /// else, or does not list it now.
+    pub(super) fn place_of_field(&self, spot: &Spot, path: &FieldPath) -> Option<usize> {
+        let (last, above) = path.segments().split_last()?;
+        let (of, steps): (_, &[Item]) = match &self.panel.of {
+            PanelOf::Document { spot, .. } => (spot, &[]),
+            PanelOf::Value { spot, steps, .. } => (spot, steps),
+            PanelOf::Documents(_) | PanelOf::Absent => return None,
+        };
+        let is_step =
+            |(step, name): (&Item, &String)| matches!(step, Item::Field(it) if it == name);
+        let is_there =
+            of == spot && steps.len() == above.len() && steps.iter().zip(above).all(is_step);
+        is_there.then(|| self.place(&Item::Field(last.clone())))?
+    }
+
     /// Where the lines that `before` has at `rows` are now. A document that was deleted since is
     /// not there any more, though its line still is.
     pub(super) fn places_from(
@@ -350,5 +366,31 @@ mod tests {
         assert_eq!(path.as_deref(), Some("map.deep.in"));
         assert_eq!(of(vec![field("list")], PanelItem::Index(0)), None);
         assert_eq!(of(vec![field("list"), Item::Index(0)], name()), None);
+    }
+
+    #[test]
+    fn a_field_is_found_only_where_its_own_document_and_map_are_listed() {
+        covers!(UI: "UX-105");
+        let field = |name: &str| Item::Field(name.to_owned());
+        let spot = |id: &str| Spot::database("one", "(default)").at(format!("c/{id}"));
+        let names = || ["a", "b"].map(|name| PanelItem::Field(name.to_owned()));
+        let of = |steps: Vec<Item>| {
+            let (spot, row) = (spot("ada"), Arc::new(row("ada")));
+            items(PanelOf::Value { spot, row, steps }, names().into())
+        };
+        let at = |items: &Items, id: &str, path: &[&str]| {
+            let path = FieldPath::new(path.iter().map(ToString::to_string).collect()).unwrap();
+            items.place_of_field(&spot(id), &path)
+        };
+        let map = of(vec![field("map")]);
+        assert_eq!(at(&map, "ada", &["map", "b"]), Some(1));
+        assert_eq!(at(&map, "ada", &["map", "c"]), None, "not listed");
+        assert_eq!(at(&map, "bo", &["map", "b"]), None, "another document");
+        assert_eq!(at(&map, "ada", &["other", "b"]), None, "another map");
+        assert_eq!(at(&map, "ada", &["b"]), None, "the document itself");
+        assert_eq!(at(&map, "ada", &["map", "map", "b"]), None, "deeper");
+        let list = of(vec![Item::Index(0)]);
+        assert_eq!(at(&list, "ada", &["0", "b"]), None, "an array");
+        assert_eq!(at(&documents(vec![row("b")]), "ada", &["b"]), None);
     }
 }

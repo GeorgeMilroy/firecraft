@@ -622,23 +622,19 @@ fn alpha(color: Rgba, a: f32) -> Rgba {
 mod tests {
     use super::{Appearance, Density, Mode, Pointer, Theme, px};
     use firecraft_testkit::covers;
+    use firecraft_ui_core::tokens::color::Color;
+    use firecraft_ui_core::tokens::contrast::contrast_ratio;
     use gpui::Rgba;
 
-    fn luminance(color: Rgba) -> f64 {
-        let channel = |value: f32| {
-            let value = f64::from(value);
-            if value <= 0.040_45 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
-    }
-
+    /// The ratio by the formula of the interface core, of the colors a screen is given.
     fn contrast(a: Rgba, b: Rgba) -> f64 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        let [a, b] = [a, b].map(|color| {
+            assert!(color.a >= 1.0, "{color:?} is translucent");
+            // The cast saturates.
+            let [r, g, b] = [color.r, color.g, color.b].map(|share| (share * 255.0).round() as u8);
+            Color::rgb(r, g, b)
+        });
+        contrast_ratio(a, b)
     }
 
     /// The pairs the components draw: text at 4.5:1, edges, icons and rings at 3:1.

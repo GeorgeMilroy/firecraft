@@ -167,3 +167,68 @@ pub fn contrast_ratio(a: Color, b: Color) -> f64 {
     let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
     (lighter + 0.05) / (darker + 0.05)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::color::{Color, DARK, LIGHT, Palette};
+    use super::{PAIRS, contrast_ratio};
+    use firecraft_testkit::covers;
+
+    #[test]
+    fn every_pair_of_the_rules_passes_in_both_themes() {
+        covers!("UX-064", "UX-122");
+        let mut faults = Vec::new();
+        let mut checked = 0_usize;
+        for (theme, palette) in [("dark", &DARK), ("light", &LIGHT)] {
+            for ink in PAIRS {
+                assert!(!ink.backgrounds.is_empty(), "{:?} on nothing", ink);
+                for ground in ink.backgrounds {
+                    checked = checked.saturating_add(1);
+                    let ratio = contrast_ratio(palette.get(ink.foreground), palette.get(*ground));
+                    if ratio < ink.usage.minimum() {
+                        faults.push(format!(
+                            "{theme}: {} on {} as {} is {ratio:.2}:1",
+                            ink.foreground.name(),
+                            ground.name(),
+                            ink.usage.name()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(checked > 150, "only {checked} pairs checked");
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    #[test]
+    fn the_contrast_ratio_follows_wcag() {
+        covers!("UX-064");
+        let close = |a: Color, b: Color, wanted: f64| {
+            let ratio = contrast_ratio(a, b);
+            assert!((ratio - wanted).abs() < 0.005, "{ratio}, not {wanted}");
+        };
+        close(Color::BLACK, Color::WHITE, 21.0);
+        close(Color::WHITE, Color::BLACK, 21.0);
+        close(DARK.text, DARK.text, 1.0);
+        // A known value.
+        close(Color::rgb(0x77, 0x77, 0x77), Color::WHITE, 4.478);
+    }
+
+    /// The ratio is that of opaque colors: a translucent one would be measured as another color
+    /// than the one that is seen.
+    #[test]
+    fn the_palettes_are_opaque_where_contrast_is_measured() {
+        covers!("UX-064");
+        for palette in [&DARK, &LIGHT] {
+            for ink in PAIRS {
+                let grounds = ink.backgrounds.iter().copied();
+                for token in core::iter::once(ink.foreground).chain(grounds) {
+                    let alpha = palette.get(token).a();
+                    assert_eq!(alpha, u8::MAX, "{} is translucent", token.name());
+                }
+            }
+        }
+        assert_eq!(Palette::of(true).text, DARK.text);
+        assert_eq!(Palette::of(false).text, LIGHT.text);
+    }
+}

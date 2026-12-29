@@ -4,16 +4,21 @@
 use std::time::Duration;
 
 use firecraft_engine::commands::activity::{List as Log, ListParams as LogParams};
-use firecraft_engine::commands::connections::{Duplicate, RemoveConnection, Update};
+use firecraft_engine::commands::connections::{
+    Duplicate, RemoveConnection, Test, TestParams, Update,
+};
+use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily};
 use firecraft_engine::commands::google::{
     AddGoogle, AddGoogleParams, Answer as Keep, AnswerParams, AnswerSignIn, SignInOutput,
 };
+use firecraft_engine::commands::store::{Open, OpenParams};
 use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
+use gpui::{Modifiers, MouseButton};
 use serde_json::json;
 
 use crate::activity::creates;
@@ -23,6 +28,8 @@ use crate::pictures::{first, furnished, pictures};
 use crate::querying::last;
 use crate::rig::network::Answer;
 use crate::rig::{ACCOUNT, ADDRESS, OTHER_PROJECT, PROJECT, Rig, Saved, window};
+use crate::shell::switches;
+use crate::vault::web;
 
 /// The names of the connections listed, in their order.
 fn listed(stage: &mut Stage<AppView>) -> Vec<String> {
@@ -759,10 +766,8 @@ fn a_row_says_why_it_needs_attention_and_what_to_do_to_a_screen_reader_too() {
     rig.sign_in();
     let mut stage = rig.mount(window(1_280.0, 1_600.0));
     let row = |stage: &mut Stage<AppView>, name| stage.tree().starting("Button", name).description;
-    assert_eq!(
-        row(&mut stage, "Shop, project "),
-        format!("{ACCOUNT}, Used just now")
-    );
+    let ready = format!("{ACCOUNT}, Used just now");
+    assert_eq!(row(&mut stage, "Shop, project "), ready);
     assert_eq!(row(&mut stage, "someone@example.com, "), "");
     rig.network.answer(Answer::RefuseTokens);
     rig.clock.advance(std::time::Duration::from_secs(7_200));
@@ -782,4 +787,204 @@ fn a_row_says_why_it_needs_attention_and_what_to_do_to_a_screen_reader_too() {
     let why = account.description;
     assert!(why.starts_with("Google ended its sign-in"), "{why}");
     assert!(why.ends_with("sign in again to use them."), "{why}");
+}
+
+/// Alpha and Beta with a key each, in the group Team, and Gamma with a token, before them.
+fn three() -> Rig {
+    let rig = Rig::open();
+    let alpha = rig.add_key("Alpha", Tag::Production, PROJECT);
+    let beta = rig.add_key("Beta", Tag::Development, PROJECT);
+    let gamma = rig.add_token("Gamma");
+    let team = Some("Team");
+    rig.arrange(&[(&gamma, None), (&beta, team), (&alpha, team)]);
+    rig
+}
+
+/// The same after a restart: Alpha is ready, the key of Beta was refused, and the token of Gamma
+/// went with the last run.
+pub fn varied() -> Rig {
+    let before = three();
+    let rig = Rig::over(PlatformKind::Desktop, Some(&before.saved.after_restart()));
+    rig.call::<Open>(OpenParams {}).unwrap();
+    let mut listed = rig.connections().into_iter();
+    let connection = listed.find(|view| view.name == "Beta").unwrap().id;
+    rig.network.answer(Answer::RefuseTokens);
+    rig.call::<Test>(TestParams { connection }).unwrap();
+    rig.network.answer(Answer::Reachable);
+    rig.network.forget_sent();
+    rig
+}
+
+/// Whether the row that is named `name` says `text` after its name.
+fn row_says(stage: &mut Stage<AppView>, name: &str, text: &str) -> bool {
+    let row = stage.node("Button", name);
+    row.description.contains(text)
+}
+
+const ALPHA: &str = "Alpha, project demo-project, Production";
+const GAMMA: &str = "Gamma, project demo-project, Staging, read-only";
+
+/// A row is one control: what is drawn in it is in its name or read after it.
+#[test]
+fn home_lists_the_connections_in_the_users_order_with_all_that_a_row_shows() {
+    covers!(UI: "UX-360", "UX-120");
+    let rig = three();
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    assert_eq!(listed(&mut stage), ["Gamma", "Beta", "Alpha"]);
+    let tree = stage.tree();
+    let at = |name: &str| tree.nodes.iter().position(|it| it.name == name).unwrap();
+    assert!(at(GAMMA) < at("Team") && at("Team") < at(ALPHA));
+    assert_eq!(tree.nodes[at("Team")].role, "Heading");
+    assert!(row_says(&mut stage, ALPHA, ACCOUNT));
+    assert!(row_says(&mut stage, GAMMA, "Unknown (pasted token)"));
+    assert!(!stage.node("Button", "Add project").disabled);
+}
+
+#[test]
+fn each_row_that_is_not_ready_says_its_state_and_the_next_step() {
+    covers!(UI: "UX-360", "UX-006", "CON-053");
+    let rig = varied();
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    let beta = "Beta, project demo-project, Development, Needs attention";
+    let why = "Its credential stopped working";
+    assert!(row_says(&mut stage, beta, why));
+    let gamma = format!("{GAMMA}, Credential needed");
+    let why = "A pasted token is kept only while FireCraft runs. Paste the \
+               token again, from its menu.";
+    assert!(row_says(&mut stage, &gamma, why));
+    for state in ["Needs attention", "Credential needed", "Unavailable"] {
+        assert!(!row_says(&mut stage, ALPHA, state), "{state}");
+    }
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+}
+
+#[test]
+fn a_credential_that_is_not_here_and_a_missing_network_are_said_on_the_row() {
+    covers!(UI: "UX-360", "UX-006", "LOC-041");
+    let rig = Rig::open();
+    rig.add_key("Alpha", Tag::Production, PROJECT);
+    let family = DataFamily::Credentials;
+    rig.call_confirming::<Clear>(ClearParams { family }, "credentials")
+        .unwrap();
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    let row = format!("{ALPHA}, Credential needed");
+    let why = "Its credential is not on this device. Give it with Replace \
+               credential, from its menu.";
+    assert!(row_says(&mut stage, &row, why));
+    rig.open_project(&mut stage, "Alpha");
+    assert!(says(&mut stage, "Its credential is not on this device."));
+    rig.click(&mut stage, "Button", "Replace credential");
+    assert!(stage.tree().find("Button", "Choose a key file").is_some());
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+}
+
+#[test]
+fn a_copy_without_a_network_says_so_on_the_row() {
+    covers!(UI: "UX-360", "UX-006");
+    let before = Rig::open();
+    before.add_key("Alpha", Tag::Production, PROJECT);
+    let rig = Rig::without_network(&before.saved.after_restart());
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    let row = format!("{ALPHA}, Unavailable");
+    let why = "This copy of FireCraft cannot reach the network, so it cannot use it.";
+    assert!(row_says(&mut stage, &row, why));
+}
+
+#[test]
+fn a_connection_is_found_by_its_account() {
+    covers!(UI: "UX-364");
+    let rig = three();
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    stage.click_on("SearchInput", "Search projects");
+    stage.enter("fc-test@");
+    assert_eq!(listed(&mut stage), ["Beta", "Alpha"]);
+    stage.press("secondary-a");
+    stage.enter("pasted token");
+    assert_eq!(listed(&mut stage), ["Gamma"]);
+}
+
+#[test]
+fn a_rows_menu_opens_from_its_button_the_keyboard_and_the_right_button() {
+    covers!(UI: "UX-364");
+    let rig = varied();
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    let offered = |stage: &mut Stage<AppView>| -> Vec<String> {
+        let tree = stage.tree();
+        tree.all("MenuItem").map(|it| it.name.clone()).collect()
+    };
+    rig.click(&mut stage, "Button", "Actions for Alpha");
+    let expected = [
+        "Open",
+        "Test connection",
+        "Add another project",
+        "Replace credential",
+        "Duplicate",
+        "Settings",
+        "Move up",
+        "Move down",
+        "Move to group…",
+        "Remove from group",
+        "Remove key and its connections",
+        "Remove",
+    ];
+    assert_eq!(offered(&mut stage), expected);
+    rig.press(&mut stage, "escape");
+    assert_eq!(offered(&mut stage), Vec::<String>::new());
+
+    while !(stage.tree().focused()).is_some_and(|it| it.name.starts_with(GAMMA)) {
+        stage.press("tab");
+    }
+    rig.press(&mut stage, "shift-f10");
+    assert!(offered(&mut stage).contains(&String::from("Paste token")));
+    // A token is tested only once it is pasted again.
+    let test = stage.node("MenuItem", "Test connection");
+    assert!(test.disabled, "{test}");
+    let why = "It cannot be tested until its state allows";
+    assert!(test.description.contains(why), "{test}");
+    rig.press(&mut stage, "escape");
+
+    let beta = stage.tree().starting("Button", "Beta, project ");
+    stage.click_with(beta.middle(), MouseButton::Right, Modifiers::none());
+    rig.settle(&mut stage);
+    assert!(offered(&mut stage).contains(&String::from("Duplicate")));
+    rig.click(&mut stage, "MenuItem", "Open");
+    assert!(stage.tree().find("Heading", "Beta").is_some());
+}
+
+#[test]
+fn a_page_loaded_again_says_that_every_connection_needs_its_credential() {
+    covers!(UI: "CON-127");
+    let before = web(&Saved::in_browser());
+    let mut stage = before.mount(first());
+    before.click(&mut stage, "Button", "Skip");
+    before.add_key("Alpha", Tag::Production, PROJECT);
+    before.add_key("Beta", Tag::Development, PROJECT);
+    drop(stage);
+    let rig = web(&before.saved.after_restart());
+    let mut stage = rig.mount(first());
+    let whole = "Every connection needs its credential again. Their credentials were kept for the \
+                 session only";
+    assert!(says(&mut stage, whole));
+    switches(&rig, &mut stage, "Alpha");
+    assert!(crate::questions::in_dialog(&mut stage, whole));
+}
+
+#[test]
+fn a_list_of_which_nothing_can_be_used_says_so_on_home_and_in_the_switcher() {
+    covers!(UI: "CON-127");
+    let rig = varied();
+    let whole = "No connection can be used as it is. Every connection needs attention or its \
+                 credential.";
+    let mut stage = rig.mount(first());
+    assert!(!says(&mut stage, whole), "Alpha can be used");
+    drop(stage);
+    let mut listed = rig.connections().into_iter();
+    let connection = listed.find(|view| view.name == "Alpha").unwrap().id;
+    let remove = json!({ "connection": connection });
+    rig.call_confirming::<RemoveConnection>(serde_json::from_value(remove).unwrap(), "Alpha")
+        .unwrap();
+    let mut stage = rig.mount(first());
+    assert!(says(&mut stage, whole));
+    switches(&rig, &mut stage, "Beta");
+    assert!(crate::questions::in_dialog(&mut stage, whole));
 }

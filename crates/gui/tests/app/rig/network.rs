@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::{
-    BodyStream, BoxFuture, ConditionalHosts, EgressPolicy, HttpClient, HttpRequest, HttpResponse,
+    BodyStream, BoxFuture, ConditionalHosts, EgressPolicy, Header, HttpClient, HttpRequest,
+    HttpResponse,
 };
 use firecraft_testkit::documents::{Documents, Mood};
 
@@ -30,13 +31,31 @@ pub enum Answer {
     Unreachable,
     /// The token endpoint refuses the key or the renewal (`invalid_grant`).
     RefuseTokens,
+    /// The token endpoint refuses the key since its service account is disabled
+    /// (`disabled_client`).
+    DisabledAccount,
     /// The token endpoint refuses the OAuth client while it comes with the secret of
     /// `client_file` (`invalid_client`).
     RefuseClient,
 }
 
+/// What the Emulator Hub does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hub {
+    /// Nothing answers at its port.
+    Stopped,
+    /// It lists the Firestore emulator, and the Emulator UI names the project.
+    ListsFirestore,
+    /// It lists an emulator of a kind that is of no use here, and no other.
+    ListsHosting,
+    /// It takes the question and never answers.
+    Hangs,
+}
+
 struct State {
     answer: Answer,
+    /// The `Date` of the token endpoint's refusals, when a page can read it.
+    date: Option<String>,
     /// Whether the revocation endpoint confirms, or `None` when it never answers.
     revokes: Option<bool>,
     /// Whether the listing of the projects is refused.
@@ -50,8 +69,7 @@ struct State {
     projects: Vec<(String, String)>,
     /// The emulators that run, as `host:port`, with what they answer at their root.
     emulators: Vec<(String, &'static str)>,
-    /// Whether the Emulator Hub answers and lists the Firestore emulator.
-    hub: bool,
+    hub: Hub,
     /// The project's Firestore, and the emulator's.
     documents: [Documents; 2],
     /// What becomes of the next commit, whose answer is lost with everything after it: whether it
@@ -133,6 +151,7 @@ impl Network {
         Self {
             state: Arc::new(Mutex::new(State {
                 answer: Answer::default(),
+                date: None,
                 revokes: Some(true),
                 listing_refused: false,
                 listing_goes_on: false,
@@ -144,7 +163,7 @@ impl Network {
                     (OTHER_PROJECT.to_owned(), String::from("Other demo")),
                 ],
                 emulators: Vec::new(),
-                hub: false,
+                hub: Hub::Stopped,
                 documents: [Documents::new(), Documents::new()],
                 lost: None,
                 between: None,
@@ -227,7 +246,29 @@ impl Network {
     pub fn emulator_runs(&self, at: &str, hub: bool) {
         let mut state = self.state.lock().unwrap();
         state.emulators.push((at.to_owned(), "Ok"));
-        state.hub = hub;
+        state.hub = if hub {
+            Hub::ListsFirestore
+        } else {
+            Hub::Stopped
+        };
+    }
+
+    /// What is no emulator answers at `at`.
+    pub fn something_else_runs(&self, at: &str) {
+        let web_server = "<html>a web server</html>";
+        let mut state = self.state.lock().unwrap();
+        state.emulators.push((at.to_owned(), web_server));
+    }
+
+    /// From now on the Emulator Hub does `hub`.
+    pub fn hub(&self, hub: Hub) {
+        self.state.lock().unwrap().hub = hub;
+    }
+
+    /// From now on the token endpoint's refusals carry `date`, as a `Date` header is written, or
+    /// none, as a web page finds it.
+    pub fn dated(&self, date: Option<&str>) {
+        self.state.lock().unwrap().date = date.map(str::to_owned);
     }
 
     /// Changes what the project's Firestore holds and how it answers.
@@ -292,13 +333,19 @@ impl Network {
             return Ok(response(200, body));
         }
         if host == "127.0.0.1" {
-            if state.hub && at == "127.0.0.1:4400" && path == "/emulators" {
-                return Ok(response(
-                    200,
-                    r#"{"firestore":{"name":"firestore","host":"127.0.0.1","port":8080}}"#,
-                ));
+            if at == "127.0.0.1:4400" && path == "/emulators" {
+                let listed = match state.hub {
+                    Hub::Stopped | Hub::Hangs => return unreachable(),
+                    Hub::ListsFirestore => {
+                        r#"{"firestore":{"name":"firestore","host":"127.0.0.1","port":8080}}"#
+                    }
+                    Hub::ListsHosting => {
+                        r#"{"hosting":{"name":"hosting","host":"127.0.0.1","port":5000}}"#
+                    }
+                };
+                return Ok(response(200, listed));
             }
-            if state.hub && at == "127.0.0.1:4000" && path == "/api/config" {
+            if state.hub == Hub::ListsFirestore && at == "127.0.0.1:4000" && path == "/api/config" {
                 return Ok(response(
                     200,
                     &format!(
@@ -343,7 +390,10 @@ impl Network {
             Answer::Refused => Ok(response(403, DENIED)),
             Answer::Disabled => Ok(response(403, &disabled(&host))),
             Answer::Unreachable => unreachable(),
-            Answer::Reachable | Answer::RefuseTokens | Answer::RefuseClient => {
+            Answer::Reachable
+            | Answer::RefuseTokens
+            | Answer::DisabledAccount
+            | Answer::RefuseClient => {
                 let known: BTreeSet<&str> =
                     state.projects.iter().map(|(id, _)| id.as_str()).collect();
                 // The path's segment after `projects/`: an ID, or the number of a known project.
@@ -419,8 +469,18 @@ impl Network {
                 &format!(r#"{{"expires_in":3599,"email":"{}"}}"#, state.address),
             );
         }
-        if state.answer == Answer::RefuseTokens {
-            return response(400, r#"{"error":"invalid_grant"}"#);
+        let refusal = match state.answer {
+            Answer::RefuseTokens => Some(r#"{"error":"invalid_grant"}"#),
+            Answer::DisabledAccount => Some(r#"{"error":"disabled_client"}"#),
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
+            let mut refused = response(400, refusal);
+            let date = state.date.as_ref();
+            refused
+                .headers
+                .extend(date.map(|date| Header::new("date", date.as_bytes()).unwrap()));
+            return refused;
         }
         let body = String::from_utf8_lossy(request.body()).into_owned();
         if state.answer == Answer::RefuseClient
@@ -463,7 +523,15 @@ impl HttpClient for Network {
             gate.await;
             admitted?;
             let reply = self.reply(&request);
-            if request.url().path() == "/revoke" && self.state.lock().unwrap().revokes.is_none() {
+            let is_left = {
+                let state = self.state.lock().unwrap();
+                match request.url().path() {
+                    "/revoke" => state.revokes.is_none(),
+                    "/emulators" => state.hub == Hub::Hangs,
+                    _ => false,
+                }
+            };
+            if is_left {
                 std::future::pending::<()>().await;
             }
             reply

@@ -4,6 +4,7 @@ use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 
+use crate::home::varied;
 use crate::pictures::furnished;
 use crate::rig::network::Answer;
 use crate::rig::{PROJECT, Rig, window};
@@ -198,5 +199,41 @@ fn a_connection_that_cannot_be_read_offers_nothing_and_says_why() {
             assert!(button.disabled, "{name}");
             assert!(button.description.contains(why), "{name}: {button}");
         }
+    }
+}
+
+/// Nothing is asked of a project whose connection cannot be used, and what would mend it is
+/// offered where the results would stand.
+#[test]
+fn a_connection_that_cannot_be_used_opens_with_the_reason_and_what_mends_it() {
+    covers!(UI: "UX-361", "UX-006");
+    let rig = varied();
+    let mut stage = open(&rig, "Gamma");
+    let why = "Credential needed. A pasted token is kept only while FireCraft runs.";
+    assert!(says(&mut stage, why));
+    let test = stage.node("Button", "Test again");
+    assert!(test.disabled, "{test}");
+    let until = "It cannot be tested until it has a credential it can use.";
+    assert!(test.description.contains(until), "{test}");
+    rig.click(&mut stage, "Button", "Paste token");
+    assert!(
+        stage
+            .tree()
+            .find("Dialog", "New credential for Gamma")
+            .is_some()
+    );
+    assert!(stage.tree().find("Button", "Use this token").is_some());
+
+    let offline = Rig::without_network(&rig.saved.after_restart());
+    // It opens where the last run was left.
+    let mut stage = offline.mount(window(1_280.0, 1_000.0));
+    offline.click(&mut stage, "Button", "Home");
+    offline.open_project(&mut stage, "Beta");
+    let why = "Unavailable. This copy of FireCraft cannot reach the network";
+    assert!(says(&mut stage, why));
+    assert!(stage.node("Button", "Test again").disabled);
+    assert!(stage.tree().find("Button", "Replace credential").is_none());
+    for rig in [&rig, &offline] {
+        assert_eq!(rig.network.sent(), Vec::<String>::new());
     }
 }

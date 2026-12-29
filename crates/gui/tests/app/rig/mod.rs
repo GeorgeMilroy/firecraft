@@ -60,6 +60,7 @@ use firecraft_ports::{
 };
 use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::app::System;
+use firecraft_ui_core::app::capability;
 use firecraft_ui_core::app::front::{Action, Host};
 use firecraft_ui_core::appearance::Motion;
 
@@ -247,6 +248,14 @@ fn capabilities(platform: PlatformKind) -> CapabilityReport {
         })
 }
 
+/// What a build can do beyond its store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Build {
+    Whole,
+    /// No network, no programs and no other programs' connections.
+    WithoutNetwork,
+}
+
 /// The secret of [`client_file`].
 pub const CLIENT_SECRET: &str = "synthetic-client-secret";
 
@@ -270,6 +279,9 @@ pub struct Rig {
     pub picker: FakeFilePicker,
     pub opener: FakeOpener,
     pub clock: FakeClock,
+    /// The time zone and the clock that the system reports.
+    pub time_format: FakeTimeFormat,
+    capabilities: CapabilityReport,
     /// What the engine wrote to its log since [`Rig::settle`] looked at it last.
     log: FakeLogSink,
     /// The parts of it that belong to the commands of the test itself.
@@ -282,6 +294,8 @@ pub struct Rig {
     pub system: System,
     /// Where the page was served from, in a browser.
     pub origin: Option<String>,
+    /// Which browser this is, and whether the page came over HTTPS, in a browser that says so.
+    pub page: Option<(capability::Browser, bool)>,
     /// The lock of another tab, which lets go of it when the saved data is taken over.
     pub other_tab: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
     wake: Wake,
@@ -295,6 +309,22 @@ impl Rig {
 
     /// The application on `platform` over `saved`, or without a store.
     pub fn over(platform: PlatformKind, saved: Option<&Saved>) -> Self {
+        Self::built(platform, saved, Build::Whole)
+    }
+
+    /// A desktop build that cannot reach the network, over `saved`.
+    pub fn without_network(saved: &Saved) -> Self {
+        Self::built(PlatformKind::Desktop, Some(saved), Build::WithoutNetwork)
+    }
+
+    fn built(platform: PlatformKind, saved: Option<&Saved>, build: Build) -> Self {
+        let mut capabilities = capabilities(platform);
+        if build != Build::Whole {
+            for port in [PortKind::Process, PortKind::LocalListener] {
+                let missing = Support::Unsupported(reasons::NOT_BUILT_YET);
+                capabilities = capabilities.with(port, None, missing);
+            }
+        }
         let spawner = FakeSpawner::new();
         let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
         let log = FakeLogSink::new();
@@ -309,7 +339,7 @@ impl Rig {
                 date: "2026-12-19",
             },
             platform,
-            capabilities: capabilities(platform),
+            capabilities: capabilities.clone(),
         })
         .unwrap();
         let ports = Ports {
@@ -318,6 +348,7 @@ impl Rig {
             logger: Logger::new(Arc::new(log.clone()), Arc::new(clock.clone())),
         };
         let desktop = platform == PlatformKind::Desktop;
+        let signs_in = desktop && build == Build::Whole;
         let signer = FakeSigner::new();
         let saved = saved.map(|saved| saved.loaded(&signer));
         let engine = Engine::with_network(
@@ -327,15 +358,15 @@ impl Rig {
                 clock: Arc::new(clock.clone()),
                 ..saved.ports()
             }),
-            Some(NetworkPorts {
+            (build != Build::WithoutNetwork).then(|| NetworkPorts {
                 http: Arc::new(network.clone()),
                 signer: Arc::new(signer),
                 policy: network.policy.clone(),
-                google: desktop.then(|| GooglePorts {
+                google: signs_in.then(|| GooglePorts {
                     listener: Arc::new(browser.clone()),
                     opener: Arc::new(browser.clone()),
                 }),
-                gcloud: desktop.then(|| GcloudPorts {
+                gcloud: signs_in.then(|| GcloudPorts {
                     process: Arc::new(process.clone()),
                     system: HostSystem::Linux,
                 }),
@@ -357,6 +388,8 @@ impl Rig {
             picker: FakeFilePicker::new(),
             opener: FakeOpener::new(),
             clock,
+            time_format: FakeTimeFormat::default(),
+            capabilities,
             log,
             own: RefCell::default(),
             of_dialogs: RefCell::default(),
@@ -367,6 +400,7 @@ impl Rig {
                 ..System::default()
             },
             origin: None,
+            page: None,
             other_tab: Arc::default(),
             wake,
         }
@@ -640,15 +674,15 @@ impl Rig {
         let web = self.platform == PlatformKind::Web;
         let host = Host {
             platform: self.platform,
-            capabilities: capabilities(self.platform),
+            capabilities: self.capabilities.clone(),
             engine: self.engine.by(Caller::Interface),
             spawner: Arc::new(self.spawner.clone()),
             files: Some(Arc::new(self.picker.clone())),
             opener: Some(Arc::new(self.opener.clone())),
             storage: None,
             clock: Arc::new(self.clock.clone()),
-            time_format: Arc::new(FakeTimeFormat::default()),
-            browser: None,
+            time_format: Arc::new(self.time_format.clone()),
+            browser: self.page,
             not_canonical: None,
             origin: self.origin.clone(),
             take_over: web.then(|| Arc::new(take_over) as Arc<dyn firecraft_engine::Notify>),

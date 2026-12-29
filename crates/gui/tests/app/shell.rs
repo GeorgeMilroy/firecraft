@@ -7,6 +7,7 @@ use firecraft_engine::commands::connections::SetReadOnlyMark;
 use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
+use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Setup, Stage, Tree};
 
@@ -789,6 +790,64 @@ fn the_switcher_goes_to_another_project_and_groups_by_credential() {
     rig.settle(&mut stage);
     assert_eq!(tabs(&mut stage).len(), 2);
     assert!(stage.tree().find("Dialog", "Connections").is_none());
+}
+
+/// Opens the switcher from the tab of the connection `name`.
+pub fn switches(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    rig.open_project(stage, name);
+    let button = stage.tree().starting("Button", &format!("{name} · "));
+    stage.click(&button);
+    rig.settle(stage);
+    assert!(stage.tree().find("Dialog", "Connections").is_some());
+}
+
+#[test]
+fn the_switcher_offers_a_search_above_eight_connections() {
+    covers!(UI: "UX-003");
+    let rig = Rig::open();
+    for at in 0..8 {
+        rig.add_key(&format!("Project {at}"), Tag::Development, PROJECT);
+    }
+    let search = "Search connections";
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    switches(&rig, &mut stage, "Project 0");
+    assert!(stage.tree().find("SearchInput", search).is_none());
+    rig.add_key("Orders", Tag::Production, PROJECT);
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    switches(&rig, &mut stage, "Project 0");
+    // It has the focus.
+    assert_eq!(stage.tree().focused().unwrap().name, search);
+    stage.enter("orders");
+    rig.settle(&mut stage);
+    let tree = stage.tree();
+    let dialog = tree.get("Dialog", "Connections");
+    let listed: Vec<&str> = tree
+        .all("Button")
+        .filter(|it| tree.is_inside(it, dialog) && it.name.contains(" · "))
+        .map(|it| it.name.as_str())
+        .collect();
+    assert_eq!(listed, ["Orders · Production"]);
+}
+
+#[test]
+fn the_switchers_grouping_is_read_again_at_the_next_start() {
+    covers!(UI: "CON-108");
+    let groups_by = |stage: &mut Stage<AppView>| {
+        ["Your groups", "Credential"]
+            .map(|it| stage.node("RadioButton", it).toggled.as_deref() == Some("True"))
+    };
+    let rig = furnished();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    switches(&rig, &mut stage, "Analytics");
+    assert_eq!(groups_by(&mut stage), [true, false]);
+    rig.click(&mut stage, "RadioButton", "Credential");
+    drop(stage);
+    let later = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    let mut stage = later.mount(window(1_280.0, 800.0));
+    // The tabs of the last time are open again.
+    later.click(&mut stage, "Button", "Home");
+    switches(&later, &mut stage, "Analytics");
+    assert_eq!(groups_by(&mut stage), [false, true]);
 }
 
 #[test]

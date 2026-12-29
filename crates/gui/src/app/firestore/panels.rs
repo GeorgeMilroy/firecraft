@@ -783,6 +783,26 @@ impl AppView {
         }
     }
 
+    /// Why the panel at `level` shows no table though it is viewed as one: it has no row. None where
+    /// it shows one, and in another view.
+    pub(super) fn why_no_table(&self, tab: TabId, level: usize) -> Option<String> {
+        let panel = &self.items_at(tab, level)?.panel;
+        let is_empty = shown_as(panel) == PanelView::Table && drawn_as(panel).is_none();
+        is_empty.then(|| {
+            if panel.loaded > 0 {
+                nothing(panel)
+            } else {
+                tr!("No document is loaded.")
+            }
+        })
+    }
+
+    /// Whether the panel at `level`, or anything in it, has the focus.
+    pub(super) fn is_in_panel(&self, tab: TabId, level: usize, window: &Window, cx: &App) -> bool {
+        let there = self.pane(tab).and_then(|it| it.panels.levels.get(level));
+        there.is_some_and(|it| it.area.contains_focused(window, cx))
+    }
+
     /// What has the focus when the panel at `level` is gone to: its lines, if it has any.
     fn panel_focus(pane: &Pane, level: usize, cx: &App) -> Option<FocusHandle> {
         let there = pane.panels.levels.get(level)?;

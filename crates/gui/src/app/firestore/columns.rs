@@ -281,15 +281,19 @@ impl AppView {
             .height(Height::Compact)
             .expanded(self.chooser.is_some());
         let Some(laid) = laid else {
-            let listed = match self.current_way(tab) {
-                Some(Way::Panel(level)) => self.listed_in(tab, level),
-                _ => None,
+            let (listed, empty) = match self.current_way(tab) {
+                Some(Way::Panel(level)) => {
+                    (self.listed_in(tab, level), self.why_no_table(tab, level))
+                }
+                _ => (None, None),
             };
             return button
-                .disabled(if listed.is_some() {
-                    tr!("View the panel as a table to choose its columns.")
-                } else {
-                    tr!("Only a panel of documents has columns.")
+                .disabled(match empty {
+                    Some(why) => why,
+                    None if listed.is_some() => {
+                        tr!("View the panel as a table to choose its columns.")
+                    }
+                    None => tr!("Only a panel of documents has columns."),
                 })
                 .into_any_element();
         };

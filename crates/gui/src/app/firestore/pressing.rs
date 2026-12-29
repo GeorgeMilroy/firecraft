@@ -97,6 +97,13 @@ impl AppView {
     fn why_no_paste_here(&self, window: &Window, cx: &App) -> Option<String> {
         let (tab, _) = self.front.firestore_tab()?;
         let way = self.current_way(tab)?;
+        // A table without a row is not drawn, and the panel has the focus in its place.
+        if let Way::Panel(level) = way
+            && let Some(said) = self.why_no_table(tab, level)
+        {
+            let is_here = self.is_in_panel(tab, level, window, cx) && !is_typing(window);
+            return is_here.then_some(said);
+        }
         let focus = match self.pane(tab)?.surface(way)? {
             Surface::Grid(table) => table.focus_handle(cx),
             Surface::Cards(cards) => cards.focus_handle(cx),

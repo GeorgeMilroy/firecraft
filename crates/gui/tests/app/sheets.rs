@@ -551,6 +551,43 @@ fn the_columns_button_says_why_a_panel_has_none() {
 }
 
 #[test]
+fn a_table_without_a_row_says_so_for_its_columns_and_for_a_paste() {
+    covers!(UI: "UX-101", "UX-206", "UX-160");
+    let rig = deep();
+    let mut stage = orders(&rig, wide());
+    stage.set_clipboard("9");
+    let said = "No document is loaded.";
+    let why = |stage: &mut Stage<AppView>| stage.node("Button", "Columns").description;
+    // The button says it as a description, and what is said of the key has a name.
+    let told = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        tree.nodes.iter().filter(|it| it.name == said).count()
+    };
+    fill(&rig, &mut stage, "Filter orders", "nothing like it");
+    assert!(why(&mut stage).contains("None of what is loaded passes the filter."));
+    fill(&rig, &mut stage, "Filter orders", "o-");
+    // Refreshed, and not read again yet.
+    select(&rig, &mut stage, "o-02", Modifiers::none());
+    rig.press(&mut stage, "secondary-r");
+    assert!(why(&mut stage).contains(said));
+    assert_eq!(told(&mut stage), 0);
+    rig.press(&mut stage, "secondary-v");
+    assert_eq!(told(&mut stage), 1);
+    // The last document went.
+    rig.network.firestore(|firestore| {
+        for at in 1..=12 {
+            firestore.remove(DEFAULT, &format!("{ORDERS}/o-{at:02}"));
+        }
+    });
+    rig.click(&mut stage, "Button", "Load: orders");
+    assert_says(&mut stage, "No documents");
+    assert!(why(&mut stage).contains(said));
+    rig.press(&mut stage, "secondary-v");
+    assert_eq!(told(&mut stage), 2);
+    assert!(!has(&mut stage, "Dialog", "Paste into the table"));
+}
+
+#[test]
 fn a_narrow_window_offers_the_columns_of_the_panel_in_the_menu() {
     covers!(UI: "UX-101", "UX-028", "UX-046");
     let rig = deep();

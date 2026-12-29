@@ -88,6 +88,31 @@ fn a_change_that_is_declined_goes_back_to_the_form_as_it_was_left() {
     assert_eq!((now.environment, now.colour), (Tag::Development, Some(2)));
 }
 
+/// The colour chosen here is said with the connection on Home and in the switcher, and is drawn
+/// beside the tag of its environment, which stays.
+#[test]
+fn a_colour_is_chosen_and_stands_beside_the_tag() {
+    covers!(UI: "CON-112", "SEC-051", "UX-120");
+    let (rig, mut stage) = alpha(false);
+    rig.click(&mut stage, "ComboBox", "Colour");
+    rig.click(&mut stage, "ListBoxOption", "Violet");
+    rig.click(&mut stage, "Button", "Save");
+    assert_eq!(rig.connections()[0].colour, Some(2));
+    let entry = stage.tree().starting("Button", "Alpha, project ");
+    assert!(entry.name.contains("Production"), "{entry}");
+    assert!(entry.name.ends_with(", colour Violet"), "{entry}");
+    rig.adapt(&mut stage, window(1_280.0, 800.0));
+    stage.matches("home-with-colour-light-1280");
+    rig.open_project(&mut stage, "Alpha");
+    let button = stage.tree().starting("Button", "Alpha · ");
+    stage.click(&button);
+    rig.settle(&mut stage);
+    let tree = stage.tree();
+    let mut said = tree.nodes.iter().map(|it| it.name.as_str());
+    assert!(said.any(|it| it == "Alpha · Production, colour Violet"));
+    stage.matches("switcher-with-colour-light-1280");
+}
+
 /// The connection changes while the question is open: the form is there again as it was typed. So it
 /// is when the window is asked to close over the question and stays.
 #[test]

@@ -417,13 +417,13 @@ impl AppView {
                             .items_center()
                             .gap(theme.space.s)
                             .child(words(&view.name, Type::Button, c.text, theme).truncate())
-                            .children(colour_dot(view, theme))
                             .when(connections::lock(view) != Lock::None, |el| {
                                 el.child(Icon::Lock.draw(theme.icon_xs, c.text_secondary))
                             }),
                     )
                     .child(words(&detail, Type::MonoSmall, c.text_secondary, theme).truncate()),
             )
+            .children(colour_dot(view, theme))
             .child(words(&environment.name(), Type::Caption, c.text_secondary, theme).flex_none())
             .when(here, |el| {
                 el.child(Icon::Check.draw(theme.icon_s, c.accent))

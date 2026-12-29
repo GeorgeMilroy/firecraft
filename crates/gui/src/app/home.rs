@@ -513,7 +513,6 @@ impl AppView {
             .items_center()
             .gap(theme.space.s)
             .child(words(&view.name, Type::Button, c.text, theme).truncate())
-            .children(colour_dot(view, theme))
             .when(view.read_only, |el| {
                 el.child(
                     div()
@@ -538,7 +537,14 @@ impl AppView {
         let when = used
             .as_ref()
             .map(|used| words(used, Type::Caption, c.text_muted, theme));
-        let tag = environment_tag(environment);
+        // The colour is beside the tag and never replaces it (CON-112).
+        let tag = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme.space.s)
+            .child(environment_tag(environment))
+            .children(colour_dot(view, theme));
         let line = div()
             .w_full()
             .flex()

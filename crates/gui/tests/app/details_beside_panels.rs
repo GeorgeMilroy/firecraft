@@ -129,7 +129,10 @@ fn the_panel_in_use_stays_in_view_when_there_is_less_room() {
         assert!(now <= before, "{now} was {before}");
         before = now;
     }
-    // Also from one panel at a time.
+    // Also from one panel at a time, before which all of them had room.
+    rig.adapt(&mut stage, wide());
+    stage.scroll((700.0, 500.0), (4_000.0, 0.0));
+    rig.settle(&mut stage);
     rig.adapt(&mut stage, window(360.0, 900.0));
     rig.settle(&mut stage);
     assert_eq!(heads(&mut stage), ["orders"]);

@@ -131,9 +131,6 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_covered() {
-            return;
-        }
         let action = if forward {
             Action::NextArea
         } else {

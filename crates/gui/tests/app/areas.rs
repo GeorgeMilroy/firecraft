@@ -112,6 +112,54 @@ fn the_panel_in_use_is_one_stop_and_stays_in_use() {
 }
 
 #[test]
+fn it_leads_to_the_panel_in_use_and_not_to_one_that_was() {
+    covers!(UI: "UX-390", "UX-214");
+    let rig = deep();
+    let mut stage = beside_panels(&rig);
+    shows(&rig, &mut stage, 0, PanelView::Table);
+    select(&rig, &mut stage, "berto");
+    assert_eq!(led(&rig, &mut stage, "f6", 1), ["details"]);
+    // Another comes into use while the focus is in the details.
+    stage.change(|view, window, cx| view.use_in_panels(2, window, cx));
+    assert_eq!(area(&mut stage), "details");
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["view"]);
+    assert_eq!(in_use(&mut stage), "orders");
+    // What had the focus is not drawn any more: not the first panel, but the one in use has it.
+    rig.click(&mut stage, "RadioButton", "Tree");
+    rig.click(&mut stage, "RadioButton", "Panels");
+    assert_eq!(led(&rig, &mut stage, "f6", 1), ["view"]);
+    assert_eq!(in_use(&mut stage), "orders");
+}
+
+#[test]
+fn a_place_without_a_table_has_its_first_control() {
+    covers!(UI: "UX-390");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    rig.open_project(&mut stage, "Shop, live");
+    let round = led(&rig, &mut stage, "f6", 6);
+    assert!(
+        round.contains(&"tabs") && round.contains(&"view"),
+        "{round:?}"
+    );
+}
+
+#[test]
+fn a_text_that_it_leads_to_is_selected_as_after_tab() {
+    covers!(UI: "UX-390", "UX-121");
+    let rig = deep();
+    let mut stage = beside_panels(&rig);
+    rig.click(&mut stage, "SearchInput", "Filter orders");
+    stage.enter("o-0");
+    rig.settle(&mut stage);
+    assert_eq!(led(&rig, &mut stage, "f6", 1), ["details"]);
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["view"]);
+    stage.enter("o-1");
+    rig.settle(&mut stage);
+    assert_eq!(stage.node("SearchInput", "Filter orders").value, "o-1");
+}
+
+#[test]
 fn each_area_has_the_focus_again_where_it_was() {
     covers!(UI: "UX-390");
     let rig = deep();
@@ -289,8 +337,9 @@ fn what_it_leads_to_says_what_it_says_after_tab() {
     // There is nothing to go forward to.
     rig.press(&mut stage, "shift-f6");
     rig.press(&mut stage, "tab");
-    rig.press(&mut stage, "f6");
-    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["toolbar"]);
+    // Round to it from the tabs, which have something to say too.
+    let round = ["view", "status bar", "navigator", "tabs", "toolbar"];
+    assert_eq!(led(&rig, &mut stage, "f6", 5), round);
     let owner = stage.tree().focus_owner().cloned().unwrap();
     assert!(owner.disabled && !owner.description.is_empty(), "{owner}");
     let shown = stage.picture();

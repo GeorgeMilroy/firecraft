@@ -1690,6 +1690,52 @@ fn two_quick_presses_remove_one_value_of_a_start() {
     }
 }
 
+/// "Replace the other one" takes a field away. Where three have one name, a double click takes one of
+/// them, and a later press the next.
+#[test]
+fn two_quick_presses_replace_one_field_of_the_same_name() {
+    covers!(UI: "UX-121", "FS-084");
+    for by_key in [false, true] {
+        let rig = stocked();
+        let text = |text: &str| json!({ "stringValue": text });
+        rig.network.firestore(|firestore| {
+            let fields = json!({ "aa": text("a"), "ab": text("b"), "ac": text("c"),
+                "ad": text("d") });
+            firestore.put(DEFAULT, "users/ada", fields);
+        });
+        let mut stage = editing(&rig, "ada");
+        for name in ["ab", "ac"] {
+            editing::types(&rig, &mut stage, name, &format!("Name of {name}"), "aa");
+        }
+        rig.click(&mut stage, "Button", "Remove ad");
+        let name = "Replace the other one";
+        let at = |stage: &mut Stage<AppView>| {
+            let tree = stage.tree();
+            let button = tree.all("Button").find(|it| it.name == name).unwrap();
+            button.middle()
+        };
+        let place = at(&mut stage);
+        if by_key {
+            tab_to(&mut stage, name);
+        }
+        stage.advance(Duration::from_millis(600));
+        assert_eq!(written(&mut stage), ["aa", "a", "aa", "b", "aa", "c"]);
+        for (wait, count) in [(0, 1), (0, 2), (300, 3), (300, 4), (300, 5)] {
+            stage.advance(Duration::from_millis(wait));
+            presses_at(&rig, &mut stage, place, by_key, count);
+            let now = written(&mut stage);
+            assert_eq!(now.len(), 4, "{by_key}, press {count}: {now:?}");
+        }
+        stage.advance(Duration::from_millis(600));
+        if by_key {
+            tab_to(&mut stage, name);
+        }
+        let place = at(&mut stage);
+        presses_at(&rig, &mut stage, place, by_key, 1);
+        assert_eq!(written(&mut stage).len(), 2, "by key: {by_key}");
+    }
+}
+
 /// What came in answer has arrived, also where it is not what was asked for or too large to be taken:
 /// quick presses of the shortcut read a collection, a list and a document once.
 #[test]

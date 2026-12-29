@@ -29,8 +29,8 @@ use crate::text::Type;
 use crate::theme::Theme;
 
 /// The cells of some columns as they are now, with the database that they are written for, or why
-/// there are none.
-type Source = Rc<dyn Fn(&AppView, &[String]) -> Result<(Copied, DatabaseName), String>>;
+/// there are none, or none that can be written with their types when that is wanted.
+type Source = Rc<dyn Fn(&AppView, &[String], bool) -> Result<(Copied, DatabaseName), String>>;
 
 /// What the sheet is opened for.
 #[derive(Clone)]
@@ -94,6 +94,10 @@ impl Open {
 
     fn is_typed(&self) -> bool {
         self.typed && self.wanted.untyped.is_none()
+    }
+
+    fn writes_types(&self) -> bool {
+        self.kind != Kind::Csv && self.is_typed()
     }
 
     /// The text, of how many rows it holds the values, and how many rows it leaves out because they
@@ -178,7 +182,7 @@ impl AppView {
             return;
         };
         let (tab, everything) = (open.wanted.tab, open.wanted.everything);
-        let made = (open.wanted.source)(self, &open.columns());
+        let made = (open.wanted.source)(self, &open.columns(), open.writes_types());
         let made = made.map(|(copied, this)| open.write(copied, &this));
         // Judged now, since a page may have come after the sheet was opened.
         if everything && self.front.firestore.refuses_all(tab) {

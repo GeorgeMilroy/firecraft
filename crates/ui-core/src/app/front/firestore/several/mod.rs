@@ -1825,6 +1825,12 @@ impl Several {
         plan.is_some_and(|plan| plan.query.projected_fields().is_some())
     }
 
+    /// The query whose result it shows; none while it is not known yet.
+    #[must_use]
+    pub fn query(&self) -> Option<&Query> {
+        self.plan.as_ref().map(|plan| &plan.query)
+    }
+
     /// What the query asks, in a few words; none when it asks for everything or is not known yet.
     #[must_use]
     pub fn in_short(&self) -> Option<String> {

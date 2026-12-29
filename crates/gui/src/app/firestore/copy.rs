@@ -31,7 +31,7 @@ use super::copying::{Cells, Form};
 use super::meant::Meant;
 use super::panes::{Held, Pointed, Surface, Way, copied_name};
 use super::show::{Nodes, VALUE, copied};
-use super::tree_copied::{in_part_words, value_in_part_words};
+use super::tree_copied::{column_in_part_words, in_part_words, value_in_part_words};
 use crate::clipboard;
 use crate::components::menu::Place;
 use crate::components::table::Rows as _;
@@ -109,6 +109,47 @@ impl AppView {
         self.front.platform == firecraft_ports::PlatformKind::Web
     }
 
+    /// The names of the `columns` that are copied, or of all that are shown.
+    fn names_copied(&self, tab: TabId, columns: Option<&[String]>) -> Option<Vec<String>> {
+        if let Some(columns) = columns {
+            return Some(columns.to_vec());
+        }
+        let shown = self.front.firestore.laid_in_use(tab)?.shown_columns();
+        Some(shown.iter().map(|column| column.name()).collect())
+    }
+
+    /// Why the cells at `rows` in `columns`, or in all that are shown, are not copied as Typed
+    /// JSON: in one of them stands a field of which only a part was read. One of a field that was
+    /// asked for itself is whole, wherever that field is.
+    fn why_not_typed(
+        &self,
+        tab: TabId,
+        way: Way,
+        rows: impl IntoIterator<Item = usize> + Clone,
+        columns: Option<&[String]>,
+    ) -> Option<String> {
+        let Held::Documents(documents) = self.pane(tab)?.held(way)? else {
+            return None;
+        };
+        let state = &self.front.firestore;
+        let is_in_part = |name: &String| {
+            let Some(ColumnKey::Field(path)) = documents.key(name) else {
+                return false;
+            };
+            // The rows of a table were all read by one query.
+            let has_it = |row: &usize| documents.value(*row, name).is_some();
+            state.asks_below(tab, path)
+                && rows
+                    .clone()
+                    .into_iter()
+                    .find(has_it)
+                    .is_some_and(|row| self.is_in_part(tab, way, row))
+        };
+        let names = self.names_copied(tab, columns)?;
+        let name = names.iter().find(|name| is_in_part(name))?;
+        Some(column_in_part_words(&self.called(tab, name)))
+    }
+
     /// The cells of the documents at `rows`, in the columns in view order; in `columns` alone
     /// when they are given.
     fn cells(
@@ -121,17 +162,7 @@ impl AppView {
         let Held::Documents(documents) = self.pane(tab)?.held(way)? else {
             return None;
         };
-        let names: Vec<String> = match columns {
-            Some(columns) => columns.to_vec(),
-            None => self
-                .front
-                .firestore
-                .laid_in_use(tab)?
-                .shown_columns()
-                .iter()
-                .map(|column| column.name())
-                .collect(),
-        };
+        let names = self.names_copied(tab, columns)?;
         Some(Copied {
             headers: names
                 .iter()
@@ -165,13 +196,15 @@ impl AppView {
         if everything && self.front.firestore.refuses_all(tab) {
             self.settle(window, cx);
         } else if let Some(rows) = self.places_now(pointed, rows) {
-            self.write_block(tab, way, &rows, None, form, cx);
+            self.write_block(tab, way, &rows, None, form, window, cx);
         } else {
             let said = tr!("Not all of these rows are shown any more, so nothing was copied.");
             self.say_briefly(said, window, cx);
         }
     }
 
+    /// Whether it copied them.
+    #[allow(clippy::too_many_arguments, reason = "what is copied, and where it is")]
     fn write_block(
         &self,
         tab: TabId,
@@ -179,15 +212,24 @@ impl AppView {
         rows: &[usize],
         columns: Option<&[String]>,
         form: Form,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
+        let part = form
+            .is_typed()
+            .then(|| self.why_not_typed(tab, way, rows.iter().copied(), columns));
+        if let Some(why) = part.flatten() {
+            self.say_briefly(why, window, cx);
+            return false;
+        }
         let (Some(cells), Some(collection)) = (
             self.cells(tab, way, rows, columns),
             self.front.firestore.collection(tab),
         ) else {
-            return;
+            return false;
         };
         clipboard::write(form.write(&cells, collection.this()), cx).detach();
+        true
     }
 
     /// The copy of the keyboard: the block of cells, the active cell, or every column of the
@@ -209,7 +251,7 @@ impl AppView {
         {
             let form = if typed { Form::Typed } else { Form::Tabs };
             let rows: Vec<usize> = rows.into_iter().collect();
-            self.write_block(tab, way, &rows, Some(&columns), form, cx);
+            self.write_block(tab, way, &rows, Some(&columns), form, window, cx);
             return;
         }
         let Some((way, pane)) = self.current_way(tab).zip(self.pane(tab)) else {
@@ -239,15 +281,11 @@ impl AppView {
             Held::Documents(_) => {
                 let form = if typed { Form::Typed } else { Form::Tabs };
                 let column = (!several).then_some(column);
-                self.write_block(
-                    tab,
-                    way,
-                    &rows,
-                    column.as_ref().map(std::slice::from_ref),
-                    form,
-                    cx,
-                );
-                if several && let Some(note) = self.hidden_from_copy(tab) {
+                let column = column.as_ref().map(std::slice::from_ref);
+                if self.write_block(tab, way, &rows, column, form, window, cx)
+                    && several
+                    && let Some(note) = self.hidden_from_copy(tab)
+                {
                     self.say_briefly(note, window, cx);
                 }
             }
@@ -451,9 +489,16 @@ impl AppView {
             all: self.named_columns(pointed.tab),
             chosen,
             untyped: None,
-            source: Rc::new(move |this, columns| {
+            source: Rc::new(move |this, columns, typed| {
                 let (tab, way) = (pointed.tab, pointed.way);
-                let found = this.places_now(&pointed, &rows).and_then(|rows| {
+                let rows = this.places_now(&pointed, &rows);
+                let part = rows.as_ref().filter(|_| typed).and_then(|rows| {
+                    this.why_not_typed(tab, way, rows.iter().copied(), Some(columns))
+                });
+                if let Some(why) = part {
+                    return Err(why);
+                }
+                let found = rows.and_then(|rows| {
                     let cells = this.cells(tab, way, &rows, Some(columns))?;
                     Some((cells, this.this_of(tab)?))
                 });
@@ -842,7 +887,7 @@ impl AppView {
             let pointed = pointed.clone();
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if let Some(rows) = this.places_now(&pointed, &rows) {
-                    this.write_block(tab, way, &rows, Some(&columns), form, cx);
+                    this.write_block(tab, way, &rows, Some(&columns), form, window, cx);
                 } else {
                     let said =
                         tr!("Not all of these rows are shown any more, so nothing was copied.");
@@ -850,7 +895,10 @@ impl AppView {
                 }
             }
         };
-        let mut offers = self.block_offers(tab, row, of_block, cx);
+        let part = |Cells { rows, columns }: &Cells| {
+            self.why_not_typed(tab, way, rows.iter().copied(), Some(columns))
+        };
+        let mut offers = self.block_offers(tab, row, of_block, part, cx);
         // The keys that copy mean the block then.
         let in_block = !offers.is_empty();
         offers.extend(self.opening_offers(tab, &spot, !refers));
@@ -903,12 +951,15 @@ impl AppView {
                             &[row],
                             Some(std::slice::from_ref(&column)),
                             form,
+                            window,
                             cx,
                         );
                     }
                 }
             };
             let absent = value.is_none().then(|| self.no_value(tab, column));
+            let named = column.to_owned();
+            let part = self.why_not_typed(tab, way, [row], Some(std::slice::from_ref(&named)));
             cell.push(self.expand_offer(tab, row, column));
             cell.push(
                 Deed::does(tr!("Copy the value"), Some(Icon::Copy), copies(Form::Tabs))
@@ -923,6 +974,7 @@ impl AppView {
                 )
                 .shortcut((!in_block).then(|| self.copy_json_keys()))
                 .unless(absent)
+                .unless(part)
                 .into(),
             );
             let begins = self.begins_over(tab, (row, column), cx);
@@ -979,6 +1031,7 @@ impl AppView {
         let not_all = everything.as_ref();
         let not_all = not_all.and_then(|(collection, place)| collection.why_not_all_in(place));
         let everything = everything.is_some();
+        let part = self.why_not_typed(tab, way, rows.iter().copied(), None);
         let copies = [
             (tr!("Tab-separated text"), Form::Tabs),
             (tr!("Typed JSON"), Form::Typed),
@@ -990,6 +1043,7 @@ impl AppView {
             Deed::does(label, None, move |this, window, cx| {
                 this.write_rows(&pointed, &rows, everything, form, window, cx);
             })
+            .unless(part.clone().filter(|_| form.is_typed()))
             .into()
         });
         let mut copy = Deed::new(

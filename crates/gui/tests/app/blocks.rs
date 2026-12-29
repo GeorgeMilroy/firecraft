@@ -9,15 +9,17 @@ use serde_json::{Value, json};
 
 use crate::across::selected;
 use crate::changing::{act, select_to, undo};
+use crate::columns::{headers, of_header};
 use crate::editing::select as pick;
 use crate::firestore::{collection, menu_of, says, select, stocked};
 use crate::menus::{palette_offers, usable};
 use crate::panels::{panels, view_as};
 use crate::pictures::{first, pictures};
-use crate::rig::Rig;
+use crate::querying::{building, run, types};
+use crate::rig::{Rig, window};
 use crate::say::{assert_says, has};
-use crate::several::{peopled, result};
-use crate::tree_copied::adds;
+use crate::several::{LOCAL, asks_where, confirm, peopled, result};
+use crate::tree_copied::{TYPED, adds};
 
 /// Drags from the first cell that begins with `from` to the first one that begins with `to`.
 pub fn drag(rig: &Rig, stage: &mut Stage<AppView>, from: &str, to: &str) {
@@ -291,4 +293,155 @@ fn escape_after_a_drag_during_which_a_change_was_answered_in_the_table_of_a_pane
     covers!(UI: "UX-207", "UX-121");
     a_change_is_answered_during_a_drag(true, true, adds());
     a_change_is_answered_during_a_drag(false, true, Modifiers::none());
+}
+
+const CUT: &str = "Only a part of the field address was read";
+
+/// The query for the cities and the names of the people, which was run.
+fn in_part(rig: &Rig) -> Stage<AppView> {
+    let mut stage = asked_in_part(rig);
+    run(rig, &mut stage);
+    rig.adapt(&mut stage, window(1_280.0, 1_200.0));
+    stage
+}
+
+fn asked_in_part(rig: &Rig) -> Stage<AppView> {
+    let mut stage = building(rig);
+    for field in ["address.city", "name"] {
+        rig.click(&mut stage, "Button", "Add field");
+        types(rig, &mut stage, field);
+    }
+    stage
+}
+
+/// Has `copy` copy, which is refused with the reason: of the address only the city was read.
+fn is_refused(rig: &Rig, stage: &mut Stage<AppView>, copy: impl Fn(&mut Stage<AppView>)) {
+    stage.set_clipboard("before");
+    copy(stage);
+    assert_says(stage, CUT);
+    assert_eq!(copied(stage), "before");
+    rig.click(stage, "Button", "Dismiss");
+    assert!(!says(stage, CUT));
+}
+
+/// The entry `name` of the menu that is open says the reason and copies nothing.
+fn is_not_offered(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+    let entry = stage.node("MenuItem", name);
+    assert!(
+        entry.disabled && entry.description.starts_with(CUT),
+        "{entry}"
+    );
+    stage.click(&entry);
+    rig.settle(stage);
+    assert_eq!(copied(stage), "before");
+}
+
+#[test]
+fn cells_of_a_field_known_in_part_are_not_copied_with_their_types() {
+    covers!(UI: "UX-105", "FS-045", "UX-217");
+    let rig = stocked();
+    let mut stage = in_part(&rig);
+    let press = |stage: &mut Stage<AppView>| rig.press(stage, TYPED);
+    // A cell, a block of cells and whole rows.
+    pick(&rig, &mut stage, "ada");
+    rig.press(&mut stage, "right");
+    is_refused(&rig, &mut stage, press);
+    rig.press(&mut stage, "secondary-c");
+    assert!(copied(&mut stage).contains("Lisbon"));
+    rig.press(&mut stage, "shift-right shift-down");
+    assert_says(&mut stage, "2 × 2 cells");
+    is_refused(&rig, &mut stage, press);
+    menu_of(&rig, &mut stage, "GridCell", "Ada Example");
+    is_not_offered(&rig, &mut stage, "Copy 2 × 2 cells as Typed JSON");
+    rig.press(&mut stage, "escape escape");
+    select_to(&rig, &mut stage, "ada", "berto");
+    is_refused(&rig, &mut stage, press);
+    menu_of(&rig, &mut stage, "GridCell", "ada");
+    rig.click(&mut stage, "MenuItem", "Copy 2 rows as");
+    is_not_offered(&rig, &mut stage, "Typed JSON");
+    rig.press(&mut stage, "escape escape");
+    let lisbon = stage.tree().starting("GridCell", "{").name.clone();
+    menu_of(&rig, &mut stage, "GridCell", &lisbon);
+    is_not_offered(&rig, &mut stage, "Copy the value as Typed JSON");
+    // The sheet that copies columns.
+    rig.click(&mut stage, "MenuItem", "Copy columns of 2 rows…");
+    rig.click(&mut stage, "RadioButton", "JSON Lines");
+    let copy = |stage: &mut Stage<AppView>| rig.click(stage, "Button", "Copy");
+    is_refused(&rig, &mut stage, copy);
+    // What is beside it was read whole, and so was a row that has no address.
+    pick(&rig, &mut stage, "Ada Example");
+    let typed = |stage: &mut Stage<AppView>| -> Value {
+        rig.press(stage, TYPED);
+        serde_json::from_str(&copied(stage)).unwrap()
+    };
+    assert_eq!(typed(&mut stage), json!([{"name": "Ada Example"}]));
+    pick(&rig, &mut stage, "ghost");
+    rig.press(&mut stage, "right");
+    assert_eq!(typed(&mut stage), json!([{}]));
+}
+
+/// The city was asked for itself, so that a column of it is all there is of it.
+#[test]
+fn a_column_of_what_was_asked_for_inside_a_map_is_copied_with_its_types() {
+    covers!(UI: "UX-105", "UX-106", "FS-045");
+    let rig = stocked();
+    let mut stage = in_part(&rig);
+    of_header(
+        &rig,
+        &mut stage,
+        "address",
+        "Split into a column for each field",
+    );
+    assert_eq!(headers(&mut stage)[1..3], ["address.city", "name"]);
+    pick(&rig, &mut stage, "ada");
+    rig.press(&mut stage, "right shift-right");
+    assert_says(&mut stage, "1 × 2 cells");
+    rig.press(&mut stage, TYPED);
+    let typed: Value = serde_json::from_str(&copied(&mut stage)).unwrap();
+    let ada = json!({"address": {"city": "Lisbon"}, "name": "Ada Example"});
+    assert_eq!(typed, json!([ada]));
+}
+
+#[test]
+fn a_result_of_several_targets_does_not_copy_a_part_as_if_it_were_whole() {
+    covers!(UI: "UX-105", "FS-045", "FS-211", "UX-217");
+    let rig = peopled();
+    let mut stage = asked_in_part(&rig);
+    asks_where(&rig, &mut stage);
+    rig.click(&mut stage, "CheckBox", LOCAL);
+    confirm(&rig, &mut stage);
+    rig.adapt(&mut stage, window(1_280.0, 1_200.0));
+    let press = |stage: &mut Stage<AppView>| rig.press(stage, TYPED);
+    pick(&rig, &mut stage, "berto");
+    rig.press(&mut stage, "right");
+    is_refused(&rig, &mut stage, press);
+    rig.press(&mut stage, "shift-right");
+    is_refused(&rig, &mut stage, press);
+    menu_of(&rig, &mut stage, "GridCell", "Berto Example");
+    is_not_offered(&rig, &mut stage, "Copy 1 × 2 cells as Typed JSON");
+    is_not_offered(&rig, &mut stage, "Copy the rows as Typed JSON");
+    // Not even the document itself is one.
+    let refused = "Only some fields of the document were read, so it was not copied.";
+    for copy in [
+        "Copy the document as Typed JSON",
+        "Copy as plain JSON, which loses types",
+    ] {
+        let entry = stage.node("MenuItem", copy);
+        assert!(entry.disabled, "{entry}");
+        assert!(entry.description.starts_with(refused), "{entry}");
+    }
+    rig.click(&mut stage, "MenuItem", "Copy columns of 1 row…");
+    rig.click(&mut stage, "RadioButton", "JSON Lines");
+    let copy = |stage: &mut Stage<AppView>| rig.click(stage, "Button", "Copy");
+    is_refused(&rig, &mut stage, copy);
+    let lisbon = stage.tree().starting("GridCell", "{").name.clone();
+    rig.press(&mut stage, "escape");
+    menu_of(&rig, &mut stage, "GridCell", &lisbon);
+    is_not_offered(&rig, &mut stage, "Copy the value as Typed JSON");
+    rig.press(&mut stage, "escape");
+    // The names were asked for themselves.
+    pick(&rig, &mut stage, "Berto Example");
+    rig.press(&mut stage, TYPED);
+    let typed: Value = serde_json::from_str(&copied(&mut stage)).unwrap();
+    assert_eq!(typed, json!([{"name": "Berto Example"}]));
 }

@@ -10,6 +10,7 @@ use firecraft_ui_core::data_views::picked::picked_text;
 use gpui::{Context, Window};
 
 use super::super::AppView;
+use super::super::parts::short;
 use super::panes::{Held, Way};
 use super::show::{NAME, Nodes, copied};
 use crate::clipboard;
@@ -31,6 +32,15 @@ pub(super) fn value_in_part_words() -> String {
     tr!(
         "Only a part of the field was read, so nothing was copied. Open the document, and copy it \
          from there."
+    )
+}
+
+/// Why the cells of a table are not copied when only a part was read of the field `name`.
+pub(super) fn column_in_part_words(name: &str) -> String {
+    tr!(
+        "Only a part of the field {field} was read, so nothing is copied as Typed JSON. Open the \
+         document, and copy it from there.",
+        field = short(name)
     )
 }
 

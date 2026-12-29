@@ -698,13 +698,23 @@ impl Firestore {
     /// since a field below it was asked for (FS-045).
     #[must_use]
     pub fn is_field_in_part(&self, tab: TabId, spot: &Spot, path: &FieldPath) -> bool {
-        let query = self.collection(tab).and_then(Collection::query);
+        self.asks_below(tab, path) && self.is_in_part(tab, spot)
+    }
+
+    /// Whether the query that `tab` shows the result of asked for a field below the one at `path`,
+    /// so that of this one only a part may have come (FS-045).
+    #[must_use]
+    pub fn asks_below(&self, tab: TabId, path: &FieldPath) -> bool {
+        let query = match self.several(tab) {
+            Some(several) => several.query(),
+            None => self.collection(tab).and_then(Collection::query),
+        };
         let asked = query.and_then(Query::projected_fields).unwrap_or_default();
         let goes_into = |asked: &FieldPath| {
             asked.segments().len() > path.segments().len()
                 && asked.segments().starts_with(path.segments())
         };
-        asked.iter().any(goes_into) && self.is_in_part(tab, spot)
+        asked.iter().any(goes_into)
     }
 
     /// What is shown over the tab in front, to be read only (UX-312).

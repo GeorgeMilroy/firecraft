@@ -54,6 +54,7 @@ use super::placed::count_costs;
 use super::query::{Inputs, with_unread};
 use super::show::{Showing, cell_of, id_cell, meta_shown, meta_value, of_row, text_in, went};
 use super::tab::{foot_strip, middle, read};
+use super::tree_copied::{column_in_part_words, in_part_words};
 use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::menu;
@@ -795,7 +796,11 @@ impl AppView {
             all,
             chosen,
             untyped: (!of_one_database(&documents, &rows)).then(of_several_databases),
-            source: Rc::new(move |_, columns| {
+            source: Rc::new(move |view, columns, typed| {
+                let part = || view.why_not_typed_of(tab, &documents, &rows, Some(columns));
+                if let Some(why) = typed.then(part).flatten() {
+                    return Err(why);
+                }
                 // References to other databases than the first are written with their names.
                 let this = rows.first().and_then(|row| documents.this(*row));
                 let this = this.ok_or_else(|| tr!("No row is selected."))?;
@@ -898,10 +903,13 @@ impl AppView {
         let of_block = |Cells { rows, columns }: Cells, form: Form| {
             let documents = documents.clone();
             move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.write_cells(&documents, &rows, Some(&columns), form, window, cx);
+                this.write_cells(tab, &documents, &rows, Some(&columns), form, window, cx);
             }
         };
-        let mut offers = self.block_offers(tab, row, of_block, cx);
+        let part = |Cells { rows, columns }: &Cells| {
+            self.why_not_typed_of(tab, documents, rows, Some(columns))
+        };
+        let mut offers = self.block_offers(tab, row, of_block, part, cx);
         // The keys that copy mean the block then.
         let in_block = !offers.is_empty();
         let opening: Vec<Offer> = vec![
@@ -976,6 +984,7 @@ impl AppView {
             )
             .shortcut((!in_block).then(|| self.copy_json_keys()))
             .unless(absent)
+            .unless(self.why_not_typed_of(tab, documents, &one, Some(&[column.to_owned()])))
             .into(),
         );
         let field = short(&self.called(tab, column));
@@ -987,6 +996,9 @@ impl AppView {
         offers.extend(about(&of, cell));
         offers.push(Offer::Line);
         offers.extend(Self::name_copies(&spot));
+        let in_part = self.front.firestore.several(tab);
+        let in_part = in_part.is_some_and(Several::is_partial);
+        let in_part = in_part.then(|| in_part_words(1));
         let whole = [
             (tr!("Copy the document as Typed JSON"), true),
             (tr!("Copy as plain JSON, which loses types"), false),
@@ -1001,6 +1013,7 @@ impl AppView {
                     plain_fields_text(row, this)
                 })
             })
+            .unless(in_part.clone())
             .into()
         });
         if documents.there(row).is_some() {
@@ -1019,6 +1032,7 @@ impl AppView {
             .and_then(Several::why_not_all)
             .filter(|_| everything);
         let mixed = (!of_one_database(documents, &rows)).then(of_several_databases);
+        let mixed = mixed.or_else(|| self.why_not_typed_of(tab, documents, &rows, None));
         for (label, form, reason) in [
             (tr!("Copy the rows with their target"), Form::Tabs, None),
             (tr!("Copy the rows as CSV with a header"), Form::Csv, None),
@@ -1049,10 +1063,34 @@ impl AppView {
         offers
     }
 
+    /// Why the cells at `rows` in `columns`, or in all that are shown, are not copied as Typed
+    /// JSON: in one of them stands a field of which only a part was read (FS-045).
+    fn why_not_typed_of(
+        &self,
+        tab: TabId,
+        documents: &Documents,
+        rows: &BTreeSet<usize>,
+        columns: Option<&[String]>,
+    ) -> Option<String> {
+        let state = &self.front.firestore;
+        let is_in_part = |name: &String| match documents.columns.get(name) {
+            Some((ColumnKey::Field(path), _)) => {
+                let mut rows = rows.iter();
+                state.asks_below(tab, path) && rows.any(|row| documents.value(*row, name).is_some())
+            }
+            _ => false,
+        };
+        let names = columns.unwrap_or(&documents.names);
+        let name = names.iter().find(|name| is_in_part(name))?;
+        Some(column_in_part_words(&self.called(tab, name)))
+    }
+
     /// Copies the cells of `documents` at `rows` in `columns`, or in all that are shown. Whether it
     /// did: in Typed JSON a row would not say of which database it is.
+    #[allow(clippy::too_many_arguments, reason = "what is copied, and where it is")]
     fn write_cells(
         &self,
+        tab: TabId,
         documents: &Documents,
         rows: &BTreeSet<usize>,
         columns: Option<&[String]>,
@@ -1064,6 +1102,11 @@ impl AppView {
             let said =
                 tr!("Nothing was copied: rows of several databases cannot be one Typed JSON text.");
             self.say_briefly(said, window, cx);
+            return false;
+        }
+        let part = || self.why_not_typed_of(tab, documents, rows, columns);
+        if let Some(why) = form.is_typed().then(part).flatten() {
+            self.say_briefly(why, window, cx);
             return false;
         }
         let text = written(documents, rows, columns, form);
@@ -1102,12 +1145,12 @@ impl AppView {
         };
         let form = if typed { Form::Typed } else { Form::Tabs };
         if let Some((_, Cells { rows, columns })) = self.block_in(tab, cx) {
-            self.write_cells(&documents, &rows, Some(&columns), form, window, cx);
+            self.write_cells(tab, &documents, &rows, Some(&columns), form, window, cx);
             return;
         }
         let column = (!several).then_some(column);
         let columns = column.as_ref().map(std::slice::from_ref);
-        if self.write_cells(&documents, &rows, columns, form, window, cx)
+        if self.write_cells(tab, &documents, &rows, columns, form, window, cx)
             && several
             && let Some(note) = self.hidden_from_copy(tab)
         {

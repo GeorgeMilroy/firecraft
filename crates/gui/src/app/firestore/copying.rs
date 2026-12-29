@@ -217,12 +217,13 @@ impl AppView {
     }
 
     /// What the menus offer for the block of cells in `tab` where `row` is one of its rows. `copy`
-    /// makes what copies it.
+    /// makes what copies it, and `part` says why it is not copied with its types.
     pub(super) fn block_offers<A>(
         &self,
         tab: TabId,
         row: usize,
         copy: impl Fn(Cells, Form) -> A,
+        part: impl Fn(&Cells) -> Option<String>,
         cx: &App,
     ) -> Vec<Offer>
     where
@@ -232,6 +233,7 @@ impl AppView {
             return Vec::new();
         };
         let size = cells_words(block);
+        let part = part(&cells);
         let tabs = Deed::does(
             tr!("Copy {cells}", cells = size.as_str()),
             Some(Icon::Copy),
@@ -241,7 +243,8 @@ impl AppView {
             tr!("Copy {cells} as Typed JSON", cells = size),
             Some(Icon::Braces),
             copy(cells, Form::Typed),
-        );
+        )
+        .unless(part);
         vec![
             tabs.shortcut(Some(keys::shown(shortcuts::COPY))).into(),
             typed.shortcut(Some(self.copy_json_keys())).into(),

@@ -1186,6 +1186,7 @@ All notable changes to FireCraft are recorded here. The format follows
 - Copying from the tree as Typed JSON gives JSON that can be read back: a document's fields instead of
   its ID, and each selected value under its name. A document of which only some fields were read is
   not copied as if it were whole, nor is a field of which only a part was read, and the menu says so.
+  The same holds for the cells, blocks, rows and columns of a table and of a result of several targets.
   A copy of items of different documents says what was copied.
 - Escape while rows or nodes are dragged over selects again what was selected before, also when
   others were loaded in between, or a document was deleted or came back.

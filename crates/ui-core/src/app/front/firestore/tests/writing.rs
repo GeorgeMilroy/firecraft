@@ -926,7 +926,7 @@ mod a_change {
 
     #[test]
     fn a_field_of_which_only_what_is_below_was_asked_for_is_known_in_part() {
-        covers!("FS-045");
+        covers!("PRD-014");
         let mut rig = Rig::new();
         let home = json!({"mapValue": {"fields": {
             "city": {"stringValue": "Oslo"}, "floor": {"integerValue": "2"},

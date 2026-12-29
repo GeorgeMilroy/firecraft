@@ -16,8 +16,8 @@ use firecraft_ui_core::tokens::shape::{HALF, SPLITTER_STEP, SPLITTER_STEP_LARGE}
 use firecraft_ui_core::tokens::shell::SIDE_MAX_SHARE;
 use gpui::prelude::*;
 use gpui::{
-    Context, Div, DragMoveEvent, Empty, KeyDownEvent, MouseButton, Orientation, Role, ScrollHandle,
-    Stateful, Window, div, px,
+    Context, Div, DragMoveEvent, Empty, FocusHandle, KeyDownEvent, MouseButton, Orientation, Role,
+    ScrollHandle, Stateful, Window, div, px,
 };
 
 use super::AppView;
@@ -119,6 +119,8 @@ pub(super) struct Leaving {
     drawn: Option<LayoutClass>,
     /// It has the focus, or had it when something was opened over it that gives the focus back.
     held: bool,
+    /// Something lay over the view when it was drawn last.
+    covered: bool,
     /// It had the focus, and is now drawn in another way or not at all.
     leaves: bool,
 }
@@ -226,15 +228,23 @@ impl AppView {
         let drawn = (shown && open).then_some(self.class);
         let covered = self.is_covered();
         let handles = &self.handles;
-        let has = handles.side.contains_focused(window, cx) || handles.splitter.is_focused(window);
+        let is_in = |focus: &FocusHandle| {
+            handles.side.contains(focus, window) || *focus == handles.splitter
+        };
+        let has = window.focused(cx).is_some_and(|focus| is_in(&focus));
+        // The last frame does not tell what had the focus when something was opened since.
+        let opener = Opener::remembered_last(window, cx).map(|focus| is_in(&focus));
         // What lies over it gives the focus back later, to a control that is not drawn any more.
-        let owed = self.leaving.leaves
-            && (covered
-                || window
-                    .focused(cx)
-                    .is_some_and(|focus| !focus.is_rendered(window)));
+        let is_lost = |focus: FocusHandle| !focus.is_rendered(window);
+        let owed = self.leaving.leaves && (covered || window.focused(cx).is_some_and(is_lost));
         let leaving = &mut self.leaving;
-        leaving.held = if covered { leaving.held } else { has };
+        leaving.held = match opener {
+            _ if !covered => has,
+            // What opens over something else gives the focus back to that.
+            Some(is_in) => is_in || (leaving.covered && leaving.held),
+            None => leaving.held,
+        };
+        leaving.covered = covered;
         leaving.leaves = shown && (owed || (leaving.held && drawn != leaving.drawn));
         leaving.drawn = drawn;
         if !leaving.leaves && !drawn.is_some_and(overlays) {
@@ -249,7 +259,7 @@ impl AppView {
         if self.is_covered() {
             return false;
         }
-        let leaves = std::mem::take(&mut self.leaving.leaves);
+        let leaves = self.leaving.leaves;
         let is_page = self.leaving.drawn == Some(LayoutClass::Compact);
         if !(leaves || is_page) {
             return false;
@@ -486,6 +496,7 @@ impl AppView {
             )
             .scrolled_by(side.scroll.clone())
             .tells(side.focused.clone())
+            .kept_in(self.handles.items.clone())
             .described(if side.more {
                 tr!("More may exist than is loaded here.")
             } else {

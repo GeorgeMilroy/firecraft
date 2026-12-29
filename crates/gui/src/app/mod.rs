@@ -60,7 +60,7 @@ use self::rows::Rows;
 pub use self::wake::Wake;
 use crate::components::field::{Breaks, TextField};
 use crate::components::menu::{self, Menu};
-use crate::components::{Elapsed, button, from_now};
+use crate::components::{Elapsed, button, from_now, tree};
 use crate::keys;
 use crate::theme::{Mode, Theme};
 
@@ -161,6 +161,8 @@ struct Handles {
     /// The button of Home that adds a project.
     add: FocusHandle,
     splitter: FocusHandle,
+    /// The items of the sidebar, also while it is not drawn.
+    items: Entity<tree::Kept>,
     /// The workspace as a whole, which has the focus while no control has it: a key pressed then
     /// must reach the view (UX-121).
     workspace: FocusHandle,
@@ -298,6 +300,7 @@ impl AppView {
                 home: cx.focus_handle(),
                 add: cx.focus_handle(),
                 splitter: cx.focus_handle(),
+                items: cx.new(|_| tree::Kept::default()),
                 workspace: cx.focus_handle(),
             },
             areas: areas::Areas::new(cx),

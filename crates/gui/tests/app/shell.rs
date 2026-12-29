@@ -11,7 +11,7 @@ use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Setup, Stage, Tree};
 
-use crate::firestore::stocked;
+use crate::firestore::{menu_of, stocked};
 use crate::pictures::furnished;
 use crate::querying::building;
 use crate::rig::network::Answer;
@@ -581,6 +581,153 @@ fn a_navigator_that_a_layout_closed_under_a_palette_or_a_question_hands_its_focu
             assert_eq!(in_focus(&mut stage), "Shop, live", "{over}, {widths:?}");
         }
     }
+}
+
+/// Opens something over the navigator while its item `users` has the focus: the menu of the item,
+/// a dialog that this menu opens, the palette, or a dialog that the palette opens.
+fn open_from_users(rig: &Rig, stage: &mut Stage<AppView>, way: &str, over: &str) {
+    if way == "pointer" {
+        menu_of(rig, stage, "TreeItem", "users");
+    } else {
+        // The item has the focus and its ring in a frame of its own.
+        menu_of(rig, stage, "TreeItem", "users");
+        rig.press(stage, "escape");
+        assert_eq!(in_focus(stage), "users");
+        rig.press(stage, way);
+    }
+    if over.starts_with("menu") {
+        assert!(stage.tree().all("MenuItem").next().is_some(), "{way}");
+    }
+    match over {
+        "menu, dialog" => {
+            rig.click(stage, "MenuItem", "New document…");
+            assert!(stage.tree().all("Dialog").next().is_some(), "{way}");
+        }
+        "palette, dialog" => {
+            stage.enter(">Add project");
+            rig.settle(stage);
+            rig.press(stage, "enter");
+            assert!(stage.tree().all("Dialog").next().is_some(), "{way}");
+        }
+        _ => {}
+    }
+}
+
+/// The focus is noted when something is opened over the navigator, and not in the last frame
+/// before: a press of the pointer moves the focus and opens the menu at once.
+#[test]
+fn what_lies_over_the_navigator_gives_the_focus_to_something_drawn_whatever_the_layout_became() {
+    covers!(UI: "UX-372");
+    let rig = stocked();
+    let ways = [
+        ("pointer", "menu"),
+        ("shift-f10", "menu"),
+        ("pointer", "menu, dialog"),
+        ("shift-f10", "menu, dialog"),
+        ("secondary-k", "palette"),
+        ("secondary-k", "palette, dialog"),
+    ];
+    // The first width is the one in which it is opened.
+    let widths = [
+        &[1_280.0, 800.0][..],
+        &[1_280.0, 360.0],
+        &[1_280.0, 800.0, 1_280.0],
+        &[1_280.0, 360.0, 800.0, 1_280.0],
+        &[800.0, 360.0],
+        &[800.0, 1_280.0],
+        &[800.0, 360.0, 800.0],
+        &[360.0, 800.0],
+        &[360.0, 1_280.0],
+    ];
+    let mut wrong = Vec::new();
+    for (way, over) in ways {
+        for widths in widths {
+            let mut stage = building(&rig);
+            let first = widths.first().copied().unwrap_or_default();
+            stage.resize(first, 1_600.0);
+            rig.settle(&mut stage);
+            if first < 1_280.0 {
+                rig.click(&mut stage, "Button", "Show navigator");
+            }
+            open_from_users(&rig, &mut stage, way, over);
+            for width in widths.iter().skip(1) {
+                stage.resize(*width, 1_600.0);
+                rig.settle(&mut stage);
+            }
+            rig.press(&mut stage, "escape");
+            rig.settle(&mut stage);
+            let tree = stage.tree();
+            assert!(tree.all("Dialog").chain(tree.all("Menu")).next().is_none());
+            let drawn = navigator_shown(&mut stage);
+            let wanted = if drawn { "users" } else { "Show navigator" };
+            let has = tree.focused().map(|node| node.name.clone());
+            if has.as_deref() != Some(wanted) {
+                wrong.push(format!("{way}, {over}, {widths:?}: {has:?}, not {wanted}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A narrow window has no room for some controls of a wide one.
+#[test]
+fn what_closes_after_its_opener_went_leaves_the_focus_on_something() {
+    covers!(UI: "UX-372");
+    let rig = stocked();
+    let buttons = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let names = tree.all("Button").map(|node| node.name.clone());
+        names.collect::<Vec<_>>()
+    };
+    let mut stage = building(&rig);
+    stage.resize(1_280.0, 1_600.0);
+    rig.settle(&mut stage);
+    let wide = buttons(&mut stage);
+    stage.resize(360.0, 1_600.0);
+    rig.settle(&mut stage);
+    let narrow = buttons(&mut stage);
+    let gone: Vec<&String> = wide.iter().filter(|it| !narrow.contains(it)).collect();
+    assert!(gone.len() > 1, "{wide:?}, {narrow:?}");
+    let mut wrong = Vec::new();
+    for name in gone {
+        stage.resize(1_280.0, 1_600.0);
+        rig.settle(&mut stage);
+        tab_to(&mut stage, name);
+        rig.press(&mut stage, "secondary-k");
+        stage.resize(360.0, 1_600.0);
+        rig.settle(&mut stage);
+        rig.press(&mut stage, "escape");
+        rig.settle(&mut stage);
+        if stage.tree().focused().is_none() {
+            wrong.push(name);
+        }
+    }
+    assert!(wrong.is_empty(), "nothing has the focus after {wrong:?}");
+}
+
+/// A control of a dialog that goes away while it has the focus, over a navigator that a layout
+/// closed: the dialog keeps the focus, and what the navigator had is not forgotten.
+#[test]
+fn a_button_that_goes_away_in_a_dialog_does_not_spend_the_focus_that_the_navigator_owes() {
+    covers!(UI: "UX-372");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    stage.resize(1_280.0, 1_600.0);
+    rig.settle(&mut stage);
+    open_from_users(&rig, &mut stage, "pointer", "menu, dialog");
+    rig.click(&mut stage, "TextInput", "Document ID");
+    stage.enter("zoe");
+    rig.press(&mut stage, "escape");
+    stage.resize(800.0, 1_600.0);
+    rig.settle(&mut stage);
+    assert!(!navigator_shown(&mut stage));
+    rig.click(&mut stage, "Button", "Go on");
+    assert!(stage.tree().find("Button", "Go on").is_none());
+    assert!(stage.tree().all("Dialog").next().is_some());
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "Button", "Drop it");
+    assert!(stage.tree().all("Dialog").next().is_none());
+    assert_eq!(in_focus(&mut stage), "Show navigator");
 }
 
 /// With the pointer it moves no focus, unless it lies over what has it.

@@ -208,6 +208,7 @@ pub struct Tree {
     scroll: Option<ScrollHandle>,
     /// Where the item with the focus is told.
     tells: Option<Focused>,
+    kept: Option<Entity<Kept>>,
     on_go: Option<Pressed>,
     on_go_beside: Option<Pressed>,
     on_peek: Option<Pressed>,
@@ -229,6 +230,7 @@ impl Tree {
             sections: sections.into(),
             scroll: None,
             tells: None,
+            kept: None,
             on_go: None,
             on_go_beside: None,
             on_peek: None,
@@ -242,6 +244,16 @@ impl Tree {
     pub fn tells(self, focused: Focused) -> Self {
         Self {
             tells: Some(focused),
+            ..self
+        }
+    }
+
+    /// Keeps the focus of its items in `kept` while the tree is not drawn: what gives the focus
+    /// back to an item finds it when the tree is drawn again.
+    #[must_use]
+    pub fn kept_in(self, kept: Entity<Kept>) -> Self {
+        Self {
+            kept: Some(kept),
             ..self
         }
     }
@@ -328,7 +340,7 @@ fn item(sections: &[Section], mut at: usize) -> Option<&Node> {
 
 /// What the tree keeps from frame to frame.
 #[derive(Default)]
-struct Kept {
+pub struct Kept {
     /// The focus of each item built last, and of the one it is to go to.
     handles: HashMap<SharedString, FocusHandle>,
     held: Option<Held>,
@@ -754,7 +766,10 @@ impl RenderOnce for Tree {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::of(cx);
         let key = |part: &'static str| (self.id.clone(), part);
-        let kept = window.use_keyed_state(key("focus"), cx, |_, _| Kept::default());
+        let kept = self
+            .kept
+            .clone()
+            .unwrap_or_else(|| window.use_keyed_state(key("focus"), cx, |_, _| Kept::default()));
         let count = self
             .sections
             .iter()

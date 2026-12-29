@@ -2,7 +2,7 @@
 //! focus they give back when they close (UX-121).
 
 use gpui::prelude::*;
-use gpui::{App, Div, FocusHandle, Pixels, Window, div, px};
+use gpui::{App, Div, FocusHandle, Global, Pixels, WeakFocusHandle, Window, WindowId, div, px};
 
 use super::tooltip;
 use crate::keys;
@@ -19,8 +19,25 @@ pub(crate) const TOAST: usize = 30;
 pub(crate) struct Opener(Option<FocusHandle>);
 
 impl Opener {
-    pub(crate) fn remember(window: &Window, cx: &App) -> Self {
-        Self(window.focused(cx))
+    pub(crate) fn remember(window: &Window, cx: &mut App) -> Self {
+        let focus = window.focused(cx);
+        let here = window.window_handle().window_id();
+        let last = focus.as_ref().map(|it| (here, it.downgrade()));
+        cx.default_global::<Remembered>().last = last;
+        Self(focus)
+    }
+
+    /// The control that was remembered last in this window, once. A press may move the focus to a
+    /// control and open something over it before a frame is drawn, so that no frame shows it with
+    /// the focus.
+    pub(crate) fn remembered_last(window: &Window, cx: &mut App) -> Option<FocusHandle> {
+        let here = window.window_handle().window_id();
+        let (window, _) = cx.try_global::<Remembered>()?.last.as_ref()?;
+        if *window != here {
+            return None;
+        }
+        let (_, focus) = cx.global_mut::<Remembered>().last.take()?;
+        focus.upgrade()
     }
 
     /// Whether it is still there to take the focus.
@@ -33,9 +50,23 @@ impl Opener {
     pub(crate) fn give_back(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(focus) = self.0.take() {
             window.focus(&focus, cx);
+            // The control may be gone, and this the last hold on its focus. The toolkit tells that
+            // the focus is lost only of one that is still held.
+            cx.default_global::<Remembered>().given = Some(focus);
         }
     }
 }
+
+/// What the openers leave behind.
+#[derive(Default)]
+struct Remembered {
+    /// See [`Opener::remembered_last`].
+    last: Option<(WindowId, WeakFocusHandle)>,
+    /// The focus that was given back last.
+    given: Option<FocusHandle>,
+}
+
+impl Global for Remembered {}
 
 /// The ground a menu or a list is drawn on.
 pub(crate) fn panel(theme: &Theme) -> Div {

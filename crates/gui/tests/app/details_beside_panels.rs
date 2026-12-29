@@ -105,6 +105,63 @@ fn the_panel_in_use_stays_in_view_when_they_open() {
 }
 
 #[test]
+fn the_panel_in_use_stays_in_view_when_there_is_less_room() {
+    covers!(UI: "UX-214");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada", "orders", "o-03"], PanelView::List);
+    let edge = stage.node("Splitter", "Width of the panel users");
+    stage.click(&edge);
+    rig.press(&mut stage, "end");
+    choose(&rig, &mut stage, "o-03");
+    // The end of the panel in use, when there is an edge that can be seen.
+    let end = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let edge = tree.starting("Splitter", "Width of the panel orders");
+        edge.bounds.unwrap()[2]
+    };
+    let mut before = end(&mut stage);
+    for width in [1_100.0, 1_040.0, 900.0] {
+        rig.adapt(&mut stage, window(width, 900.0));
+        rig.settle(&mut stage);
+        let now = end(&mut stage);
+        assert!(now <= width + 4.0, "{now} of {width}");
+        assert!(now <= before, "{now} was {before}");
+        before = now;
+    }
+    // Also from one panel at a time.
+    rig.adapt(&mut stage, window(360.0, 900.0));
+    rig.settle(&mut stage);
+    assert_eq!(heads(&mut stage), ["orders"]);
+    rig.adapt(&mut stage, window(900.0, 900.0));
+    rig.settle(&mut stage);
+    assert!(end(&mut stage) <= 904.0);
+}
+
+#[test]
+fn a_panel_in_use_that_was_scrolled_away_stays_away() {
+    covers!(UI: "UX-214");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada", "orders", "o-03"], PanelView::List);
+    rig.adapt(&mut stage, window(1_000.0, 900.0));
+    rig.settle(&mut stage);
+    let first = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let edge = tree.starting("Splitter", "Width of the panel users");
+        edge.bounds.unwrap()[2]
+    };
+    // The last one is in use, and the first one is looked at.
+    rig.click(&mut stage, "SearchInput", "Filter o-03");
+    let last = first(&mut stage);
+    stage.scroll((700.0, 500.0), (4_000.0, 0.0));
+    rig.settle(&mut stage);
+    let there = first(&mut stage);
+    assert!(there > last + 20.0, "it was scrolled");
+    rig.adapt(&mut stage, window(940.0, 900.0));
+    rig.settle(&mut stage);
+    assert!((first(&mut stage) - there).abs() < 2.0);
+}
+
+#[test]
 fn a_tree_a_list_and_a_text_have_a_current_document_too() {
     covers!(UI: "FS-027", "UX-214");
     let rig = deep();

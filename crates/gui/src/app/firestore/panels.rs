@@ -97,6 +97,20 @@ pub(super) struct Panels {
     scroll: ScrollHandle,
     /// The details are open beside them.
     has_details: bool,
+    room: Room,
+}
+
+/// The room that the panels had when they were drawn last.
+#[derive(Clone, Copy, Default)]
+enum Room {
+    #[default]
+    Unknown,
+    /// All of it was for the one in use.
+    Alone,
+    Wide {
+        pixels: f32,
+        scale: f32,
+    },
 }
 
 /// How wide the first `count` panels are together, in points.
@@ -614,6 +628,62 @@ impl AppView {
             let room = room - self.inspector_width(tab) * scale;
             let (path, level) = (collection.panel_path(), pane.panels.focused);
             pane.panels.reveal_in(path, level, scale, room);
+        }
+    }
+
+    /// Is told how wide the place of the panels of `tab` is, each time that it is drawn. When there
+    /// is less room than before, the panel in use stays in view if it was; one that the user has
+    /// scrolled away stays where it is.
+    pub(super) fn measure_panels(
+        &mut self,
+        tab: TabId,
+        pixels: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scale = Theme::of(cx).scale;
+        let is_alone = self.class_in(tab) == LayoutClass::Compact;
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return;
+        };
+        let Some(pane) = self.panes.get_mut(&tab) else {
+            return;
+        };
+        let panels = &mut pane.panels;
+        let now = if is_alone {
+            Room::Alone
+        } else {
+            Room::Wide { pixels, scale }
+        };
+        let was = std::mem::replace(&mut panels.room, now);
+        if is_alone || pixels <= 0.0 {
+            return;
+        }
+        let path = collection.panel_path();
+        let [left, right] = [0, 1].map(|more| whole(path, panels.focused.saturating_add(more)));
+        let was_in_view = match was {
+            Room::Unknown => false,
+            Room::Alone => true,
+            // In points, since the zoom takes room too.
+            Room::Wide {
+                pixels: before,
+                scale: of,
+            } => {
+                let from = -f32::from(panels.scroll.offset().x) / of;
+                let room = before / of;
+                pixels / scale < room - 1.0 && left >= from - 1.0 && right <= from + room + 1.0
+            }
+        };
+        if !was_in_view {
+            return;
+        }
+        let offset = panels.scroll.offset();
+        let from = -f32::from(offset.x);
+        let to = from.max(right * scale - pixels).min(left * scale);
+        if (to - from).abs() > f32::EPSILON {
+            panels.scroll.set_offset(point(px(-to), offset.y));
+            // It is told while the window is drawn, which shows it only the next time.
+            cx.defer_in(window, |_, _, cx| cx.notify());
         }
     }
 

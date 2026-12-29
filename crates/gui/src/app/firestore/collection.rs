@@ -16,7 +16,7 @@ use firecraft_ui_core::dates;
 use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Window, div, px};
+use gpui::{AnyElement, Context, Window, canvas, div, px};
 
 use super::super::AppView;
 use super::super::offers::{Deed, Does, Offer, with_keys};
@@ -358,6 +358,20 @@ impl AppView {
         };
         let taker = (self.is_web() && matches!(way, Way::Table | Way::Panel(_)))
             .then(|| self.takes_cells(tab, cx));
+        let measured = cx.entity();
+        let measure = of_panels.then(|| {
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    let width = f32::from(bounds.size.width);
+                    measured.update(cx, |this, cx| this.measure_panels(tab, width, window, cx));
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        });
         let edit = self.edit_in(tab);
         let details = ((way == Way::Table || of_panels) && collection.looks.details == Some(true))
             .then(|| match (edit, pane.and_then(|pane| pane.details())) {
@@ -400,7 +414,15 @@ impl AppView {
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .child(div().flex_1().min_w_0().h_full().children(surface))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .children(measure)
+                            .children(surface),
+                    )
                     .children(taker)
                     .map(|el| match details.zip(pane) {
                         Some((shown, pane)) => {

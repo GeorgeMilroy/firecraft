@@ -6,6 +6,7 @@ mod button;
 mod cards;
 mod choice;
 mod counting;
+mod diff;
 mod editor;
 mod field;
 mod fields;

@@ -66,3 +66,33 @@ fn a_change_is_compared_line_by_line_and_side_by_side_as_the_user_chooses() {
     let node = stage.node("RadioButton", "Side by side");
     assert_eq!(node.toggled.as_deref(), Some("True"));
 }
+
+/// What the steps say, and whether it is announced.
+fn step(stage: &mut Stage<AppView>, start: &str) -> (String, bool) {
+    let tree = stage.tree();
+    let mut nodes = tree.nodes.iter();
+    let node = nodes.find(|node| node.name.starts_with(start));
+    let node = node.unwrap_or_else(|| panic!("nothing says {start}"));
+    (node.name.clone(), node.live.as_deref() == Some("Polite"))
+}
+
+#[test]
+fn the_steps_go_round_and_say_which_difference_it_is() {
+    covers!(UI: "UX-114", "UX-127", "UX-121");
+    let rig = stocked();
+    let mut stage = reviewed(&rig);
+    // Nothing is announced before the user steps.
+    let first = String::from("Difference 1 of 2: Changed: age");
+    let second = String::from("Difference 2 of 2: Changed: name");
+    assert_eq!(step(&mut stage, "Difference"), (first.clone(), false));
+    rig.click(&mut stage, "Button", "Next difference");
+    assert_eq!(step(&mut stage, "Difference"), (second.clone(), true));
+    // The focus stays on the button, so that the keys go on: after the last comes the first.
+    rig.press(&mut stage, "enter");
+    assert_eq!(step(&mut stage, "Difference"), (first, true));
+    rig.click(&mut stage, "Button", "Previous difference");
+    assert_eq!(step(&mut stage, "Difference"), (second, true));
+    rig.click(&mut stage, "RadioButton", "By line");
+    let (said, _) = step(&mut stage, "Difference");
+    assert!(said.contains("line "), "{said}");
+}

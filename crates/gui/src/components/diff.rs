@@ -16,6 +16,7 @@ use firecraft_ui_core::data_views::diff_state::{Content, DiffLayout, DiffState};
 use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::dates::number;
 use firecraft_ui_core::tokens::data::DIFF_SIDE_BY_SIDE_MIN;
+use gpui::accesskit::Live;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Global, Rgba, Role, SharedString, Window, div,
@@ -72,6 +73,8 @@ pub struct Differences {
     drawn_lines: usize,
     /// Another comparison beside it holds the choice of how the versions stand.
     follows: bool,
+    /// The user went from one difference to another, so that each further one is announced.
+    stepped: bool,
 }
 
 impl Differences {
@@ -95,6 +98,7 @@ impl Differences {
             by_line: false,
             drawn_lines: LINES_AT_ONCE,
             follows: false,
+            stepped: false,
         };
         differences.compare();
         differences
@@ -145,6 +149,7 @@ impl Differences {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.stepped = true;
         let step = |state: &mut DiffState| {
             if forward {
                 state.next();
@@ -291,7 +296,20 @@ impl Differences {
 
     fn steps(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let count = self.shown().count();
+        // Many comparisons may open together: none is announced before the user steps through it.
+        let (role, live) = if self.stepped {
+            (Role::Status, Some(Live::Polite))
+        } else {
+            (Role::Label, None)
+        };
         (count > 1).then(|| {
+            let current = self.shown().current();
+            let spoken = tr!(
+                "Difference {number} of {total}: {change}",
+                number = number(current.saturating_add(1)),
+                total = number(count),
+                change = self.shown().said(current).unwrap_or_default()
+            );
             let at = tr!(
                 "{number} of {total}",
                 number = number(self.shown().current().saturating_add(1)),
@@ -306,7 +324,16 @@ impl Differences {
                     div()
                         .typeset(Type::Caption, theme)
                         .text_color(theme.colors.text_secondary)
-                        .child(at),
+                        .child(at)
+                        .id("step")
+                        .semantics(
+                            role,
+                            spoken,
+                            States {
+                                live,
+                                ..States::default()
+                            },
+                        ),
                 )
                 .child(
                     Button::icon_only("previous", Icon::ChevronUp, tr!("Previous difference"))
@@ -391,6 +418,34 @@ impl Differences {
             )
     }
 
+    /// Which of the two does not exist, where the other one does.
+    fn absent(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let diff = self.state.record()?;
+        let which = match (diff.before_exists, diff.after_exists) {
+            (false, true) => 0,
+            (true, false) => 1,
+            _ => return None,
+        };
+        let version = self.names.get(which)?;
+        let said = tr!(
+            "{version}: there is no document.",
+            version = version.as_ref()
+        );
+        Some(
+            div()
+                .w_full()
+                .px(theme.space.s)
+                .py(theme.space.xs)
+                .border_b(theme.hairline)
+                .border_color(theme.colors.border)
+                .typeset(Type::Small, theme)
+                .text_color(theme.colors.text_secondary)
+                .child(said.clone())
+                .id("absent")
+                .semantics(Role::Label, said, States::default()),
+        )
+    }
+
     fn range(&self) -> Range<usize> {
         0..self.drawn.min(self.state.count())
     }
@@ -451,6 +506,15 @@ impl Render for Differences {
                 .typeset(Type::Small, &theme)
                 .text_color(c.text_secondary)
                 .child(tr!("No field differs."))
+                .id("none")
+                .semantics(
+                    Role::Status,
+                    tr!("No field differs."),
+                    States {
+                        live: Some(Live::Polite),
+                        ..States::default()
+                    },
+                )
         });
         div()
             .id("differences")
@@ -483,6 +547,7 @@ impl Render for Differences {
                     .children(self.steps(&theme, cx)),
             )
             .children(self.choices(roomy, &theme, cx))
+            .children(self.absent(&theme))
             .children((layout == DiffLayout::SideBySide).then(|| self.names(&theme)))
             .children(rows)
             .children(lines)

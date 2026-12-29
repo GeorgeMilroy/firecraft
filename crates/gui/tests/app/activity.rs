@@ -193,6 +193,8 @@ fn an_entry_says_in_full_what_it_did_and_the_focus_goes_in_and_comes_back() {
     opens(&rig, &mut stage, "users/ines");
     assert!(has(&mut stage, "Heading", "Create a document"));
     assert!(has(&mut stage, "ListItem", "Added: name"));
+    assert!(says(&mut stage, "Before the change: there is no document."));
+    assert!(!says(&mut stage, "After the change: there is no document."));
     rig.press(&mut stage, "enter");
     let tree = stage.tree();
     let focused = tree.focused().map(|node| node.name.clone());

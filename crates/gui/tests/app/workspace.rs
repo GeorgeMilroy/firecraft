@@ -16,7 +16,7 @@ use gpui::{Modifiers, MouseButton};
 use crate::editing::{editing, has, is_unsaved, part, types};
 use crate::elsewhere::changed;
 use crate::firestore::{DEFAULT, browse, collection, ids, menu_of, says, select, stocked, tabs};
-use crate::pictures::{first, pictures};
+use crate::pictures::{first, furnished, pictures};
 use crate::querying::{building, condition, run};
 use crate::rig::{Rig, window};
 use crate::shell::{is_sound, is_walked};
@@ -935,6 +935,53 @@ fn a_tab_keeps_the_focus_in_the_strip_of_all_panes_and_when_the_strips_change() 
         let owner = tree.focused().unwrap();
         assert!(tree.is_inside(owner, tree.get("Group", "Pane 2 of 2")));
     }
+}
+
+/// The tab that has the focus.
+fn tab_in_focus(stage: &mut Stage<AppView>) -> String {
+    let tree = stage.tree();
+    let node = tree.focused().expect("nothing has the focus");
+    assert_eq!(node.role, "Tab", "{node}");
+    node.name.clone()
+}
+
+/// Chooses `offer` in the menu of the tab `tab`, with the keyboard alone.
+fn choose_with_keys(rig: &Rig, stage: &mut Stage<AppView>, tab: &str, offer: &str) {
+    rig.click(stage, "Tab", tab);
+    rig.press(stage, "shift-f10");
+    let word = offer.split(' ').next().unwrap_or(offer);
+    for letter in word.to_lowercase().chars() {
+        stage.press(&letter.to_string());
+    }
+    rig.press(stage, "enter");
+}
+
+#[test]
+fn closing_a_tab_with_the_keyboard_keeps_the_focus_on_a_tab() {
+    covers!(UI: "UX-121", "UX-021");
+    let rig = furnished();
+    let mut stage = rig.mount(first());
+    for name in ["Shop, live", "Analytics", "On this machine"] {
+        rig.click(&mut stage, "Button", "Home");
+        rig.open_project(&mut stage, name);
+    }
+    choose_with_keys(&rig, &mut stage, "On this machine", "Close tab");
+    assert_eq!(tabs(&mut stage), ["Shop, live", "Analytics"]);
+    assert_eq!(tab_in_focus(&mut stage), "Analytics");
+    rig.press(&mut stage, "secondary-w");
+    assert_eq!(tabs(&mut stage), ["Shop, live"]);
+    assert_eq!(tab_in_focus(&mut stage), "Shop, live");
+    // The last tab of a second pane: the tab of the pane that takes its place.
+    rig.press(&mut stage, "secondary-\\");
+    assert!(says(&mut stage, "Pane 2 of 2"));
+    let second = within(&mut stage, "Pane 2 of 2", "Tab", "Shop, live");
+    stage.click(&second[0]);
+    rig.press(&mut stage, "secondary-w");
+    assert!(!says(&mut stage, "Pane 2 of 2"));
+    assert_eq!(tab_in_focus(&mut stage), "Shop, live");
+    // The last of all: Home, which is shown then.
+    rig.press(&mut stage, "secondary-w");
+    assert_eq!(focused(&mut stage), "Home");
 }
 
 #[test]

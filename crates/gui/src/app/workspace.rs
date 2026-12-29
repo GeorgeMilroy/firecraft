@@ -161,9 +161,23 @@ impl AppView {
         self.workspace.drawn.get().unwrap_or(self.class)
     }
 
-    /// Brings what is kept for the panes in line with the state, and moves the keyboard's focus
-    /// into the pane that the user went to.
+    /// Brings what is kept for the tabs and the panes in line with the state. When a tab that had
+    /// the focus was closed, the tab that is shown now has it (UX-121).
     pub(super) fn sync_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut tabs = self.workspace.tabs.iter();
+        let had = tabs.find(|(_, focus)| focus.is_focused(window));
+        let had = had.map(|(tab, _)| *tab);
+        self.follow_panes(window, cx);
+        let shown = self.front.workspace.focused_tab().map(Tab::id);
+        if had.is_some_and(|tab| !self.workspace.tabs.contains_key(&tab))
+            && let Some(focus) = shown.and_then(|tab| self.workspace.tabs.get(&tab))
+        {
+            window.focus(focus, cx);
+        }
+    }
+
+    /// Moves the keyboard's focus into the pane that the user went to, too.
+    fn follow_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open: Vec<TabId> = self
             .front
             .workspace

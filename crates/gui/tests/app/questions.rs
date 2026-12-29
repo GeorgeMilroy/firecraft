@@ -744,3 +744,36 @@ fn a_first_key_is_not_given_to_another_project_than_it_was_chosen_for() {
         }
     }
 }
+
+/// What removes a connection, a key or an account has the focus on Cancel first: Enter there leaves
+/// everything as it was and sends nothing.
+#[test]
+fn what_removes_has_the_focus_on_cancel_first() {
+    covers!(UI: "UX-162", "CON-109", "CON-106");
+    for what in ["Remove", "Remove key and its connections", "Sign out"] {
+        let rig = marked();
+        let mut stage = rig.mount(window(1_280.0, 1_600.0));
+        if what == "Sign out" {
+            rig.click(&mut stage, "Button", what);
+            assert!(in_dialog(
+                &mut stage,
+                "FireCraft asks Google to end its access"
+            ));
+            assert!(in_dialog(
+                &mut stage,
+                "ends every sign-in of this account with any client of the same Google Cloud \
+                 project"
+            ));
+        } else {
+            offer(&rig, &mut stage, what);
+        }
+        assert!(in_dialog(&mut stage, "This cannot be undone."), "{what}");
+        let before = (saved(&rig), rig.accounts().len());
+        rig.network.forget_sent();
+        assert_eq!(stage.tree().focused().unwrap().name, "Cancel", "{what}");
+        rig.press(&mut stage, "enter");
+        assert!(stage.tree().all("Dialog").next().is_none(), "{what}");
+        assert_eq!((saved(&rig), rig.accounts().len()), before, "{what}");
+        assert_eq!(rig.network.sent(), Vec::<String>::new(), "{what}");
+    }
+}

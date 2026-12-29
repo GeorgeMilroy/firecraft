@@ -10,8 +10,9 @@ use firecraft_ui_core::appearance::Motion;
 
 use crate::editing::editing;
 use crate::firestore::{collection, stocked};
-use crate::pictures::first;
+use crate::pictures::{first, furnished};
 use crate::rig::Rig;
+use crate::settings::SECTIONS;
 
 /// The frames of `seconds` in which neither the user nor the engine has anything to do.
 fn frames(rig: &Rig, stage: &mut Stage<AppView>, seconds: u32) -> usize {
@@ -90,5 +91,28 @@ fn nothing_but_a_copy_writes_the_clipboard() {
         rig.press(&mut stage, keys);
         stage.wait(Duration::from_secs(2));
         assert_eq!(stage.clipboard().as_deref(), Some("the user's"), "{keys}");
+    }
+}
+
+/// The same of Home, with what it lists, and of every section of Settings.
+#[test]
+fn neither_home_nor_settings_writes_the_clipboard() {
+    covers!(UI: "SEC-033");
+    let rig = furnished();
+    let mut stage = rig.mount(first());
+    stage.set_clipboard("the user's");
+    let rests = |stage: &mut Stage<AppView>, what: &str| {
+        for _ in 0..3 {
+            stage.change(|_, _, cx| cx.notify());
+            rig.settle(stage);
+            stage.wait(Duration::from_secs(2));
+        }
+        assert_eq!(stage.clipboard().as_deref(), Some("the user's"), "{what}");
+    };
+    rests(&mut stage, "Home");
+    rig.press(&mut stage, "secondary-,");
+    for section in SECTIONS {
+        rig.click(&mut stage, "Button", section);
+        rests(&mut stage, section);
     }
 }

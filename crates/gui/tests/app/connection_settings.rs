@@ -1,6 +1,7 @@
 //! The settings of a connection: what is asked before a protection changes, where the user goes on
 //! after the answer, and what says which setting was refused.
 
+use firecraft_engine::commands::connections::{AddProject, AddProjectParams};
 use firecraft_engine::connections::view::{QuotaProject, Tag};
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
@@ -12,7 +13,7 @@ use crate::elsewhere::changed;
 use crate::firestore::stocked;
 use crate::questions::in_dialog;
 use crate::rig::{OTHER_PROJECT, PROJECT, Rig, window};
-use crate::say::{assert_says, fill, has};
+use crate::say::{assert_says, fill, has, says};
 
 const PROTECTED: &str = "Change how Alpha is protected?";
 const SETTINGS: &str = "Settings of Alpha";
@@ -44,6 +45,32 @@ fn focused(stage: &mut Stage<AppView>) -> String {
     let tree = stage.tree();
     let node = tree.focused().or_else(|| tree.focus_owner());
     node.map(|node| node.name.clone()).unwrap_or_default()
+}
+
+#[test]
+fn leaving_production_and_read_only_are_confirmed_before_anything_is_saved() {
+    covers!(UI: "SEC-131", "UX-162", "CON-060", "SEC-050", "SEC-051");
+    let (rig, mut stage) = alpha(true);
+    rig.click(&mut stage, "RadioButton", "Staging");
+    read_only(&rig, &mut stage);
+    rig.click(&mut stage, "Button", "Save");
+    assert!(has(&mut stage, "Dialog", PROTECTED));
+    for said in [
+        "Environment: Production to Staging",
+        "Read-only: On to Off",
+        "You can change this back in the connection's settings.",
+    ] {
+        assert!(in_dialog(&mut stage, said), "{said}");
+    }
+    let now = rig.connections().remove(0);
+    assert_eq!((now.environment, now.read_only), (Tag::Production, true));
+    assert_eq!(focused(&mut stage), "Cancel");
+    stage.press("tab");
+    assert_eq!(focused(&mut stage), "Save settings");
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, "The settings of Alpha were saved.");
+    let now = rig.connections().remove(0);
+    assert_eq!((now.environment, now.read_only), (Tag::Staging, false));
 }
 
 /// After No the form is as it was left, with the focus where it was, so that the next Enter asks
@@ -148,6 +175,71 @@ fn the_form_outlives_whatever_closes_the_question_over_it() {
     assert_eq!(focused(&mut stage), "Save");
 }
 
+#[test]
+fn turning_read_only_on_is_asked_too_and_a_name_alone_is_not() {
+    covers!(UI: "SEC-131");
+    let (rig, mut stage) = alpha(false);
+    fill(&rig, &mut stage, "Name", "Beta");
+    rig.click(&mut stage, "Button", "Save");
+    assert!(stage.tree().all("Dialog").next().is_none());
+    assert_eq!(rig.connections()[0].name, "Beta");
+    offer(&rig, &mut stage, "Beta", "Settings");
+    read_only(&rig, &mut stage);
+    rig.click(&mut stage, "Button", "Save");
+    assert!(in_dialog(&mut stage, "Read-only: Off to On"));
+    assert!(!rig.connections()[0].read_only);
+    rig.confirm(&mut stage);
+    assert!(rig.connections()[0].read_only);
+}
+
+/// A name that turns the direction of what follows it and breaks the line adds no change to those
+/// the question names, and is confirmed as it is.
+#[test]
+fn a_hostile_name_adds_nothing_to_the_question() {
+    covers!(UI: "SEC-131", "SEC-128");
+    const NAME: &str = "Shop \u{202e}dorp\nRead-only: Off to On";
+    let rig = Rig::open();
+    rig.add_key(NAME, Tag::Production, PROJECT);
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    let menu = stage.tree().starting("Button", "Actions for Shop");
+    stage.click(&menu);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "MenuItem", "Settings");
+    rig.click(&mut stage, "RadioButton", "Development");
+    rig.click(&mut stage, "Button", "Save");
+    assert!(in_dialog(
+        &mut stage,
+        "Environment: Production to Development"
+    ));
+    let tree = stage.tree();
+    let dialog = tree.all("Dialog").last().unwrap();
+    let inside = tree.nodes.iter().filter(|it| tree.is_inside(it, dialog));
+    for node in inside.chain([dialog]) {
+        for said in [&node.name, &node.value, &node.description] {
+            assert!(!said.contains(['\u{202e}', '\n']), "{node}");
+            assert!(!said.starts_with("Read-only"), "{node}");
+        }
+    }
+    rig.confirm(&mut stage);
+    let now = rig.connections().remove(0);
+    assert_eq!((&*now.name, now.environment), (NAME, Tag::Development));
+}
+
+/// The form is closed before the engine has asked: that is no yes.
+#[test]
+fn settings_closed_while_they_are_sent_are_not_confirmed_by_that() {
+    covers!(UI: "SEC-131", "UX-160");
+    let (rig, mut stage) = alpha(false);
+    rig.click(&mut stage, "RadioButton", "Staging");
+    let save = stage.node("Button", "Save");
+    stage.click(&save);
+    stage.press("escape");
+    rig.settle(&mut stage);
+    assert!(stage.tree().all("Dialog").next().is_none());
+    assert_eq!(rig.connections()[0].environment, Tag::Production);
+    assert_says(&mut stage, "The settings of Alpha were not saved.");
+}
+
 /// Whoever judges it, the interface or the engine, the setting that is refused takes the focus, is
 /// marked and says why.
 #[test]
@@ -193,4 +285,38 @@ fn a_refused_setting_takes_the_focus_and_says_why() {
         rig.connections()[0].quota_project,
         QuotaProject::ConnectionProject
     );
+}
+
+/// A token that two connections hold goes with both, after a question that names them.
+#[test]
+fn a_token_of_two_connections_is_removed_with_both() {
+    covers!(UI: "CON-109", "UX-162");
+    const REMOVE: &str = "Remove token and its connections";
+    let rig = Rig::open();
+    let gamma = rig.add_token("Gamma");
+    rig.call::<AddProject>(AddProjectParams {
+        from: Some(gamma),
+        account: None,
+        project_id: OTHER_PROJECT.to_owned(),
+        name: Some("Delta".to_owned()),
+        environment: Some(Tag::Development),
+        read_only: false,
+    })
+    .unwrap();
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    offer(&rig, &mut stage, "Gamma", REMOVE);
+    assert!(in_dialog(&mut stage, "Remove the token of Gamma?"));
+    for said in [
+        "Gamma",
+        "Staging",
+        "Delta",
+        "Development",
+        "2 connections are removed, and the credential is destroyed. This cannot be undone.",
+    ] {
+        assert!(in_dialog(&mut stage, said), "{said}");
+    }
+    assert_eq!(rig.connections().len(), 2);
+    rig.confirm(&mut stage);
+    assert!(rig.connections().is_empty());
+    assert!(!says(&mut stage, "Delta, project"));
 }

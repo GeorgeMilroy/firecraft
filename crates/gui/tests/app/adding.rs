@@ -1,13 +1,17 @@
 //! Adding a connection with every method, giving one its next credential, and what each step says
 //! when something goes wrong.
 
+use std::sync::{Arc, Mutex};
+
 use firecraft_engine::SecretText;
 use firecraft_engine::commands::connections::{SetCredential, SetCredentialParams};
 use firecraft_engine::connections::view::{MethodName, Tag};
 use firecraft_gui::app::AppView;
+use firecraft_gui::clipboard;
 use firecraft_gui::theme::Pointer;
-use firecraft_ports::PlatformKind;
+use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::fakes::FakeFileSource;
+use firecraft_ports::{BoxFuture, PlatformKind};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use serde_json::json;
@@ -229,6 +233,93 @@ fn a_pasted_key_is_in_no_tree_and_its_field_is_a_new_one() {
         !enabled(&mut stage, "Use the pasted key"),
         "and has no history"
     );
+}
+
+/// The key is held from its check to the end of the add and no longer, and a file that is refused
+/// leaves nothing behind.
+#[test]
+fn a_key_is_let_go_once_it_is_saved_or_refused() {
+    covers!(UI: "CON-012");
+    fn holds(stage: &mut Stage<AppView>) -> bool {
+        stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret())
+    }
+    let key = key_file(ACCOUNT, 1);
+    for pasted in [false, true] {
+        let rig = Rig::open();
+        let mut stage = open(&rig, tall(), "Use a service account key");
+        pick(&rig, &mut stage, "Choose a key file", "bad.json", "{");
+        assert_says(&mut stage, "The file was not used:");
+        assert!(!holds(&mut stage), "of a refused file, pasted: {pasted}");
+        if pasted {
+            paste(&rig, &mut stage, "Key file text", &key);
+            press(&rig, &mut stage, "Use the pasted key");
+        } else {
+            pick(&rig, &mut stage, "Choose a key file", "key.json", &key);
+        }
+        assert!(holds(&mut stage), "until the add, pasted: {pasted}");
+        choose(&rig, &mut stage, "Development");
+        press(&rig, &mut stage, ADD);
+        assert_says(&mut stage, "Connection saved: demo-project.");
+        assert!(!holds(&mut stage), "once saved, pasted: {pasted}");
+    }
+}
+
+/// A clipboard of the browser, which refuses what it is asked to write or takes it.
+struct Browser {
+    refuses: bool,
+    written: Arc<Mutex<Vec<String>>>,
+}
+
+impl clipboard::Writer for Browser {
+    fn write_text(&self, text: String) -> BoxFuture<'static, Result<(), Error>> {
+        self.written.lock().unwrap().push(text);
+        let refused = self
+            .refuses
+            .then(|| Error::new(Category::Unsupported, error_code!("clipboard.refused")));
+        Box::pin(async move { refused.map_or(Ok(()), Err) })
+    }
+}
+
+/// In a browser the clipboard is said to be empty only when the browser emptied it.
+#[test]
+fn a_browser_that_refuses_leaves_the_key_in_the_clipboard_and_that_is_said() {
+    covers!(UI: "CON-012", "SEC-033");
+    for refuses in [true, false] {
+        let rig = Rig::over(PlatformKind::Web, Some(&Saved::new()));
+        let mut stage = open(&rig, tall(), "Use a service account key");
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let writer = Browser {
+            refuses,
+            written: written.clone(),
+        };
+        stage.change(|_, _, cx| clipboard::set_writer(Arc::new(writer), cx));
+        paste(&rig, &mut stage, "Key file text", &key_file(ACCOUNT, 1));
+        press(&rig, &mut stage, "Use the pasted key");
+        assert_says(&mut stage, "still in the clipboard");
+        assert!(written.lock().unwrap().is_empty(), "nobody asked for it");
+        press(&rig, &mut stage, "Clear the clipboard");
+        assert_eq!(*written.lock().unwrap(), [""]);
+        let refused = "the browser refused, so it still holds the key.";
+        assert_eq!(says(&mut stage, refused), refuses);
+        assert_eq!(says(&mut stage, "was emptied"), !refuses);
+    }
+}
+
+/// No step of adding, however often it is drawn and however long it stands, writes the clipboard.
+#[test]
+fn no_step_writes_the_clipboard_by_itself() {
+    covers!(UI: "SEC-033");
+    for (name, step) in STEPS {
+        let rig = Rig::open();
+        let mut stage = step(&rig, tall());
+        stage.set_clipboard("the user's");
+        for _ in 0..3 {
+            stage.change(|_, _, cx| cx.notify());
+            rig.settle(&mut stage);
+            stage.wait(std::time::Duration::from_secs(2));
+        }
+        assert_eq!(stage.clipboard().as_deref(), Some("the user's"), "{name}");
+    }
 }
 
 #[test]
@@ -555,6 +646,9 @@ fn a_key_of_another_account_replaces_only_after_a_question() {
     press(&rig, &mut stage, "Cancel");
     assert_says(&mut stage, "The credential was not replaced.");
     assert!(!stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret()));
+    // The next Enter is not on the button that closes the form.
+    rig.press(&mut stage, "enter");
+    assert_says(&mut stage, "The credential was not replaced.");
 
     pick(&rig, &mut stage, "Choose a key file", "next.json", &next);
     press(&rig, &mut stage, "Replace the credential");

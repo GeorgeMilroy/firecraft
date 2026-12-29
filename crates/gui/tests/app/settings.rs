@@ -26,7 +26,7 @@ use crate::shell::{WIDTHS, is_sound, is_walked, windows};
 /// The store's table of records, as the store names it.
 const RECORDS: Table = Table::new("records");
 const LARGE_READ: &str = "Documents a read may reach before FireCraft asks";
-const SECTIONS: [&str; 6] = [
+pub const SECTIONS: [&str; 6] = [
     "Appearance",
     "Behavior",
     "Safety",

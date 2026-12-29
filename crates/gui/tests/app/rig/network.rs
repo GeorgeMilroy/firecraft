@@ -37,10 +37,14 @@ pub enum Answer {
 
 struct State {
     answer: Answer,
-    /// Whether the revocation endpoint confirms.
-    revokes: bool,
+    /// Whether the revocation endpoint confirms, or `None` when it never answers.
+    revokes: Option<bool>,
     /// Whether the listing of the projects is refused.
     listing_refused: bool,
+    /// Whether each page of that listing names another one.
+    listing_goes_on: bool,
+    /// Whether a new sign-in comes with a refresh token.
+    is_lasting: bool,
     granted: String,
     address: String,
     projects: Vec<(String, String)>,
@@ -129,8 +133,10 @@ impl Network {
         Self {
             state: Arc::new(Mutex::new(State {
                 answer: Answer::default(),
-                revokes: true,
+                revokes: Some(true),
                 listing_refused: false,
+                listing_goes_on: false,
+                is_lasting: true,
                 granted: format!("openid email {PROJECTS_SCOPE} {FIRESTORE_SCOPE}"),
                 address: ADDRESS.to_owned(),
                 projects: vec![
@@ -171,7 +177,28 @@ impl Network {
 
     /// From now on Google does not confirm that a token is revoked.
     pub fn refuses_to_revoke(&self) {
-        self.state.lock().unwrap().revokes = false;
+        self.state.lock().unwrap().revokes = Some(false);
+    }
+
+    /// From now on Google does not answer when it is asked to revoke a token.
+    pub fn never_answers_to_revoke(&self) {
+        self.state.lock().unwrap().revokes = None;
+    }
+
+    /// From now on a new sign-in comes without a refresh token.
+    pub fn gives_no_refresh_token(&self) {
+        self.state.lock().unwrap().is_lasting = false;
+    }
+
+    /// From now on the list of the account's projects has no last page.
+    pub fn lists_without_end(&self) {
+        self.state.lock().unwrap().listing_goes_on = true;
+    }
+
+    /// From now on the account has `count` projects: `project-0` and so on.
+    pub fn has_projects(&self, count: usize) {
+        let project = |at| (format!("project-{at}"), format!("Project {at}"));
+        self.state.lock().unwrap().projects = (0..count).map(project).collect();
     }
 
     /// From now on the account may not list its projects.
@@ -259,8 +286,12 @@ impl Network {
                 error_code!("network.connect"),
             ))
         };
+        let at = format!("{host}:{}", url.port_or_known_default().unwrap_or_default());
+        let running = state.emulators.iter().find(|(place, _)| *place == at);
+        if let Some((_, body)) = running.filter(|_| host != "127.0.0.1") {
+            return Ok(response(200, body));
+        }
         if host == "127.0.0.1" {
-            let at = format!("{host}:{}", url.port_or_known_default().unwrap_or_default());
             if state.hub && at == "127.0.0.1:4400" && path == "/emulators" {
                 return Ok(response(
                     200,
@@ -291,16 +322,21 @@ impl Network {
             if state.listing_refused {
                 return Ok(response(403, DENIED));
             }
-            let results: Vec<String> = state
-                .projects
-                .iter()
+            let is_first = !url.query().unwrap_or_default().contains("pageToken");
+            let of_page = state.projects.iter().filter(|_| is_first);
+            let results: Vec<String> = of_page
                 .map(|(id, name)| {
                     format!(r#"{{"projectId":"{id}","displayName":"{name}","state":"ACTIVE"}}"#)
                 })
                 .collect();
+            let next = if state.listing_goes_on {
+                r#","nextPageToken":"more""#
+            } else {
+                ""
+            };
             return Ok(response(
                 200,
-                &format!(r#"{{"results":[{}]}}"#, results.join(",")),
+                &format!(r#"{{"results":[{}]{next}}}"#, results.join(",")),
             ));
         }
         match state.answer {
@@ -368,7 +404,7 @@ impl Network {
 
     fn token(state: &State, request: &HttpRequest, path: &str) -> HttpResponse {
         if path == "/revoke" {
-            return if state.revokes {
+            return if state.revokes == Some(true) {
                 response(200, "{}")
             } else {
                 response(400, r#"{"error":"invalid_token"}"#)
@@ -395,10 +431,15 @@ impl Network {
             return response(401, r#"{"error":"invalid_client"}"#);
         }
         if body.contains("grant_type=authorization_code") {
+            let lasting = if state.is_lasting {
+                r#""refresh_token":"synthetic-refresh","#
+            } else {
+                ""
+            };
             return response(
                 200,
                 &format!(
-                    r#"{{"access_token":"synthetic-access","expires_in":3599,"token_type":"Bearer","scope":"{}","refresh_token":"synthetic-refresh","id_token":"{}"}}"#,
+                    r#"{{"access_token":"synthetic-access","expires_in":3599,"token_type":"Bearer","scope":"{}",{lasting}"id_token":"{}"}}"#,
                     state.granted,
                     id_token(&state.address)
                 ),
@@ -421,7 +462,11 @@ impl HttpClient for Network {
         Box::pin(async move {
             gate.await;
             admitted?;
-            self.reply(&request)
+            let reply = self.reply(&request);
+            if request.url().path() == "/revoke" && self.state.lock().unwrap().revokes.is_none() {
+                std::future::pending::<()>().await;
+            }
+            reply
         })
     }
 }

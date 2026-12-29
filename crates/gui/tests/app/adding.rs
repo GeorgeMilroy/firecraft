@@ -1130,7 +1130,7 @@ fn the_account_is_not_switched_for_what_became_production() {
 }
 
 /// The Google sign-in up to the choice of the services, with the client typed.
-fn to_services(rig: &Rig, setup: Setup) -> Stage<AppView> {
+pub fn to_services(rig: &Rig, setup: Setup) -> Stage<AppView> {
     let mut stage = open(rig, setup, "Sign in with a Google account");
     paste(rig, &mut stage, "Client ID", CLIENT_ID);
     paste(rig, &mut stage, "Client secret", "synthetic-client-secret");
@@ -1140,7 +1140,7 @@ fn to_services(rig: &Rig, setup: Setup) -> Stage<AppView> {
     stage
 }
 
-fn to_decision(rig: &Rig, setup: Setup) -> Stage<AppView> {
+pub fn to_decision(rig: &Rig, setup: Setup) -> Stage<AppView> {
     let mut stage = to_services(rig, setup);
     press(rig, &mut stage, "Continue in your browser");
     stage

@@ -13,6 +13,10 @@ pub enum Browsing {
     Answers,
     /// The redirect saying that the user refused.
     Refuses,
+    /// The redirect with an error of Google's.
+    GoogleError,
+    /// A redirect with neither a code nor an error.
+    Unusable,
     /// Nothing at all: the user never finishes.
     Silent,
     /// The browser cannot be opened.
@@ -103,6 +107,8 @@ impl Opener for Browser {
         let answer = match browsing {
             Browsing::Answers => Some(format!("state={state}&code=4%2Fsynthetic&scope=x")),
             Browsing::Refuses => Some(format!("state={state}&error=access_denied")),
+            Browsing::GoogleError => Some(format!("state={state}&error=invalid_scope")),
+            Browsing::Unusable => Some(format!("state={state}")),
             Browsing::Silent | Browsing::NotOpened => None,
         };
         if let Some(answer) = answer {
@@ -134,5 +140,13 @@ impl Browser {
     /// The pages the engine opened, in order.
     pub fn opened(&self) -> Vec<Url> {
         self.state.lock().unwrap().opened.clone()
+    }
+
+    /// The scopes that the last page asked for.
+    pub fn scopes(&self) -> Vec<String> {
+        let opened = self.opened();
+        let mut parts = opened.last().unwrap().query_pairs();
+        let (_, scopes) = parts.find(|(name, _)| name == "scope").unwrap();
+        scopes.split(' ').map(str::to_owned).collect()
     }
 }

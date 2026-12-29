@@ -93,6 +93,29 @@ fn the_cells_of_the_table_are_stepped_through_without_a_read() {
     assert_eq!(rig.network.sent().len(), before);
 }
 
+#[test]
+fn a_number_is_found_as_it_is_shown_and_enter_in_the_table_still_edits() {
+    covers!(UI: "UX-108", "UX-212", "UX-105");
+    let rig = stocked();
+    rig.set("appearance.number_grouping", true);
+    rig.network.firestore(|firestore| {
+        let fields = json!({"n": {"integerValue": "1234567"}});
+        firestore.put(DEFAULT, "large/one", fields);
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "large");
+    find(&rig, &mut stage, "1,234,567");
+    assert_eq!(position(&mut stage), "1 of 1");
+    let found = current(&mut stage, "GridCell");
+    assert!(found[0].starts_with("1,234,567"), "{found:?}");
+    let cell = stage.node("GridCell", &found[0]);
+    stage.click(&cell);
+    rig.press(&mut stage, "enter");
+    assert_eq!(stage.tree().all("Search").count(), 1, "Find is still open");
+    let on = stage.tree().focused().unwrap().clone();
+    assert!(on.role.ends_with("Input") && on.value == "1234567", "{on}");
+}
+
 /// Enter and Shift+Enter go on while they are held, but not when they went down in another window.
 #[test]
 fn a_held_enter_goes_from_match_to_match() {
@@ -193,6 +216,22 @@ fn each_occurrence_in_the_json_is_framed_and_folds_open() {
     );
     fill(&rig, &mut stage, "Find", "e");
     pictures(&rig, &mut stage, "find-json", true);
+    // Enter goes on to the next one, and back with Shift.
+    fill(&rig, &mut stage, "Find", "lisbon");
+    assert_eq!(position(&mut stage), "1 of 6");
+    let marked = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let cells = tree.all("GridCell");
+        let marked = cells.filter(|it| it.description.contains("Current match"));
+        marked.map(|it| it.row).collect::<Vec<_>>()
+    };
+    let one = marked(&mut stage);
+    rig.press(&mut stage, "enter");
+    assert_eq!(position(&mut stage), "2 of 6");
+    let two = marked(&mut stage);
+    assert!(two.len() == 1 && two > one, "{one:?} {two:?}");
+    rig.press(&mut stage, "shift-enter");
+    assert_eq!(position(&mut stage), "1 of 6");
     // Another view of the same tab is searched for the same text.
     rig.click(&mut stage, "RadioButton", "Table");
     assert!(position(&mut stage).starts_with("1 of "));

@@ -57,6 +57,31 @@ fn a_header_of_a_result_moves_pins_splits_and_hides_its_column() {
 }
 
 #[test]
+fn a_double_press_on_the_edge_of_a_header_gives_the_automatic_width_back() {
+    covers!(UI: "UX-201", "UX-101");
+    let rig = peopled();
+    let mut stage = result(&rig);
+    rig.adapt(&mut stage, wide());
+    for name in ["Target", "name"] {
+        let bounds = |stage: &mut Stage<AppView>| stage.node("ColumnHeader", name).bounds.unwrap();
+        let [left, top, right, bottom] = bounds(&mut stage);
+        let (edge, y) = (right - 3.0, f32::midpoint(top, bottom));
+        stage.drag((edge, y), (edge + 60.0, y));
+        rig.settle(&mut stage);
+        let dragged = bounds(&mut stage);
+        assert!(
+            (dragged[2] - right - 60.0).abs() < 1.0,
+            "{name}: {dragged:?}"
+        );
+        stage.double_click_at((edge + 60.0, y));
+        rig.settle(&mut stage);
+        let fits = bounds(&mut stage);
+        let width = fits[2] - fits[0];
+        assert!((width - (right - left)).abs() < 1.0, "{name}: {fits:?}");
+    }
+}
+
+#[test]
 fn the_chooser_adds_and_shows_the_columns_of_a_result() {
     covers!(UI: "UX-101", "UX-200");
     let rig = peopled();

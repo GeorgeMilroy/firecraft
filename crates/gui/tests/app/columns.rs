@@ -4,12 +4,14 @@ use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use gpui::Modifiers;
+use serde_json::json;
 
-use crate::firestore::{collection, ids, menu_of, select, stocked, tabs};
+use crate::finding::{find, position};
+use crate::firestore::{DEFAULT, collection, ids, menu_of, select, stocked, tabs};
 use crate::pictures::{first, pictures};
 use crate::querying::{as_json, condition, last, queries, run};
 use crate::rig::Rig;
-use crate::say::{assert_says, has};
+use crate::say::{assert_says, has, says};
 
 fn sent(rig: &Rig) -> usize {
     rig.network.sent().len()
@@ -163,6 +165,99 @@ fn a_header_moves_pins_and_hides_its_column() {
     assert!(!tabs(&mut stage).iter().any(|tab| tab.contains("users")));
     rig.click(&mut stage, "TreeItem", "users");
     assert_eq!(headers(&mut stage)[..3], ["ID", "age", "active"]);
+}
+
+#[test]
+fn the_column_of_the_identifiers_may_be_unpinned_but_not_hidden() {
+    covers!(UI: "UX-101");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    menu_of(&rig, &mut stage, "ColumnHeader", "ID");
+    let hide = stage.node("MenuItem", "Hide the column");
+    let why = "It tells the documents apart, so it stays.";
+    assert!(hide.disabled && hide.description.contains(why), "{hide}");
+    rig.click(&mut stage, "MenuItem", "Unpin");
+    of_header(&rig, &mut stage, "ID", "Move right");
+    assert_eq!(headers(&mut stage)[..3], ["active", "ID", "address"]);
+}
+
+#[test]
+fn columns_come_in_the_order_of_their_fields_and_those_above_500_are_counted() {
+    covers!(UI: "FS-022");
+    let rig = stocked();
+    let nothing = json!({"nullValue": null});
+    let wide_one: serde_json::Map<String, serde_json::Value> = (0..520)
+        .map(|at| (format!("f{at:03}"), nothing.clone()))
+        .collect();
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "few/1", json!({"b": nothing}));
+        firestore.put(DEFAULT, "few/2", json!({"a": nothing, "b": nothing}));
+        firestore.put(DEFAULT, "many/one", json!(wide_one));
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "few");
+    assert_eq!(headers(&mut stage), ["ID", "b", "a"]);
+    assert!(!says(&mut stage, "no column"));
+    rig.click(&mut stage, "TreeItem", "many");
+    assert_says(
+        &mut stage,
+        "20 fields have no column; the tree and JSON show them",
+    );
+    rig.click(&mut stage, "RadioButton", "JSON");
+    find(&rig, &mut stage, "f519");
+    assert_eq!(position(&mut stage), "1 of 1");
+}
+
+#[test]
+fn an_automatic_width_follows_the_values_within_its_limits() {
+    covers!(UI: "UX-201");
+    let rig = stocked();
+    let long = "The quick brown fox jumps over the lazy dog. ".repeat(60);
+    rig.network.firestore(|firestore| {
+        let fields = json!({"n": {"integerValue": "1"}, "text": {"stringValue": long}});
+        firestore.put(DEFAULT, "fits/1", fields);
+    });
+    let mut stage = rig.mount(wide());
+    collection(&rig, &mut stage, "fits");
+    let width = |stage: &mut Stage<AppView>, name: &str| {
+        stage.tree().starting("ColumnHeader", name).width()
+    };
+    let (n, text) = (width(&mut stage, "n"), width(&mut stage, "text"));
+    assert!((64.0..=160.0).contains(&n), "{n}");
+    assert!((text - 480.0).abs() < 1.0, "{text}, the widest");
+}
+
+#[test]
+fn an_order_that_is_not_the_servers_says_what_is_firecrafts_own() {
+    covers!(UI: "UX-202", "UX-103");
+    let rig = stocked();
+    let place = |city: &str| json!({"city": {"stringValue": city}});
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "mixed/10", place("Oslo"));
+        firestore.put(DEFAULT, "mixed/2", place("Zagreb"));
+        firestore.put(DEFAULT, "mixed/a", place("Paris"));
+        firestore.put(DEFAULT, "mixed/b", json!({}));
+        firestore.put(DEFAULT, "mixed/c", json!({"city": {"nullValue": null}}));
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "mixed");
+    let digits = "Identifiers of digits only come first, in numeric order: FireCraft's own order.";
+    let lacking = "Rows without the field come first: FireCraft's own order. A sort on the server \
+                   leaves them out.";
+    assert!(!says(&mut stage, "own order"));
+    rig.click(&mut stage, "ColumnHeader", "city");
+    assert_eq!(ids(&mut stage), ["b", "c", "10", "a", "2"]);
+    assert_says(&mut stage, lacking);
+    assert!(!says(&mut stage, digits));
+    // Falling, the row without the field is still first, and null comes last.
+    rig.click(&mut stage, "ColumnHeader", "city");
+    assert_eq!(ids(&mut stage), ["b", "2", "a", "10", "c"]);
+    assert_says(&mut stage, lacking);
+    rig.click(&mut stage, "ColumnHeader", "ID");
+    assert_eq!(ids(&mut stage), ["2", "10", "a", "b", "c"]);
+    assert_says(&mut stage, digits);
+    assert!(!says(&mut stage, lacking));
 }
 
 #[test]
@@ -340,6 +435,12 @@ fn a_column_is_added_by_its_path_before_any_row_has_it() {
         .all("GridCell")
         .filter(|it| it.name.contains("Lisbon"));
     assert!(lisbon.count() >= 6);
+    // A document without the map has no value there either.
+    let column = cells.get("ColumnHeader", "address.city").column;
+    let row = cells.get("GridCell", "ghost").row;
+    let mut there = cells.all("GridCell");
+    let there = there.find(|it| it.row == row && it.column == column);
+    assert_eq!(there.unwrap().name, "absent");
     pictures(&rig, &mut stage, "columns-added-table", true);
     rig.adapt(&mut stage, wide());
     of_header(&rig, &mut stage, "address.city", "Remove the column");
@@ -382,5 +483,15 @@ fn a_map_is_split_into_columns_and_put_together_again() {
     rig.click(&mut stage, "Button", "Split address into its fields");
     rig.press(&mut stage, "escape");
     assert!(headers(&mut stage).contains(&"address.geo".to_owned()));
+    let all = "Show every map as one column";
+    of_header(&rig, &mut stage, "address.geo", all);
+    let there = headers(&mut stage);
+    assert!(there.contains(&"address".to_owned()));
+    assert!(!there.iter().any(|name| name.starts_with("address.")));
+    menu_of(&rig, &mut stage, "ColumnHeader", "address");
+    assert!(
+        !items(&mut stage).contains(&all.to_owned()),
+        "none is split"
+    );
     assert_eq!(sent(&rig), before, "nothing is asked of the server");
 }

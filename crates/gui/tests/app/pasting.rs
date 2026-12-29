@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::changing::undo;
 use crate::columns::{headers, of_header};
 use crate::editing::{has, held};
-use crate::firestore::{collection, ids, menu_of, says, select, stocked};
+use crate::firestore::{DEFAULT, collection, ids, menu_of, says, select, stocked};
 use crate::pictures::{first, pictures};
 use crate::pressing::in_a_browser;
 use crate::querying::{choose, condition, last, types};
@@ -489,5 +489,61 @@ fn every_notice_can_be_reached_in_a_low_window() {
         stage.click(&dismiss.clone());
         rig.settle(&mut stage);
         assert_eq!(notices(&mut stage).0.len(), 3, "{size}");
+    }
+}
+
+/// A vector and a map with a reserved name take no text, whatever it reads as, and keep what would
+/// fit beside them from being written.
+#[test]
+fn a_paste_over_values_that_are_not_edited_names_each_and_sends_nothing() {
+    covers!(UI: "UX-206", "FS-094");
+    let vector = json!({"mapValue": {"fields": {
+        "__type__": {"stringValue": "__vector__"},
+        "value": {"arrayValue": {"values": [{"doubleValue": 0.5}, {"doubleValue": 1.5}]}},
+    }}});
+    let reserved = json!({"mapValue": {"fields": {"__kind__": {"stringValue": "x"}}}});
+    for (first_of, others, text, named) in [
+        (
+            json!({"integerValue": "5"}),
+            [vector, reserved.clone()],
+            "8\n[1.0, 2.0]\n{\"a\": 1}",
+            vec!["e2", "e3"],
+        ),
+        (
+            json!({"stringValue": "5"}),
+            [reserved, json!({"stringValue": "b"})],
+            "x\ny\nz",
+            vec!["e2"],
+        ),
+    ] {
+        let rig = stocked();
+        let [second, third] = others;
+        let there = [("e1", first_of), ("e2", second), ("e3", third)];
+        rig.network.firestore(|firestore| {
+            for (id, value) in &there {
+                firestore.put(DEFAULT, &format!("kept/{id}"), json!({"tag": value}));
+            }
+        });
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "kept");
+        rig.network.forget_sent();
+        paste(&rig, &mut stage, "5, ", text);
+        assert!(has(&mut stage, "Dialog", DIALOG));
+        for (id, _) in &there {
+            let said = format!("Row kept/{id}, field tag: holds a value FireCraft does not edit");
+            assert_eq!(says(&mut stage, &said), named.contains(id), "{id}");
+        }
+        let tree = stage.tree();
+        let mut buttons = tree.all("Button");
+        let goes = buttons.find(|it| it.name.starts_with("Paste into"));
+        assert!(goes.unwrap().disabled);
+        rig.press(&mut stage, "secondary-enter");
+        assert_eq!(rig.network.sent(), Vec::<String>::new());
+        for (id, value) in there {
+            assert_eq!(
+                held(&rig, &format!("kept/{id}")),
+                Some(json!({"tag": value}))
+            );
+        }
     }
 }

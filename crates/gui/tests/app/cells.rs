@@ -85,6 +85,41 @@ fn a_value_is_edited_in_its_cell_with_the_keyboard() {
 }
 
 #[test]
+fn what_cannot_be_read_is_not_saved_from_its_cell() {
+    covers!(UI: "FS-095", "UX-113", "FS-081");
+    let rig = stocked();
+    let mut stage = beside(&rig, "ada");
+    let before = held(&rig, "users/ada");
+    open(&rig, &mut stage, "36");
+    let write = |stage: &mut Stage<AppView>, text: &str| {
+        stage.press("ctrl-a");
+        stage.enter(text);
+        rig.settle(stage);
+    };
+    write(&mut stage, "two");
+    for commit in ["ctrl-s", "enter"] {
+        rig.press(&mut stage, commit);
+        assert!(!has(&mut stage, "Dialog", "Save ada?"), "{commit}");
+        let field = value(&mut stage, "age of ada");
+        assert!(field.invalid && field.value == "two", "{commit}: {field}");
+        assert!(
+            field.description.starts_with("Enter a whole number"),
+            "{commit}: {}",
+            field.description
+        );
+        assert_eq!(focused(&mut stage), "Value", "{commit}");
+    }
+    assert_eq!(rig.network.commits(), 0);
+    assert_eq!(held(&rig, "users/ada"), before);
+    write(&mut stage, "-42");
+    assert!(!value(&mut stage, "age of ada").invalid);
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    let age = held(&rig, "users/ada").unwrap()["age"].clone();
+    assert_eq!(age, json!({"integerValue": "-42"}));
+}
+
+#[test]
 fn a_boolean_is_chosen_in_its_cell() {
     covers!(UI: "FS-095");
     let rig = stocked();

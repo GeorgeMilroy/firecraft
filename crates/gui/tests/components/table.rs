@@ -171,6 +171,16 @@ fn the_keys_move_select_sort_resize_and_open() {
             Event::Copy
         ]
     );
+    let at = |row: usize, column: usize| Place {
+        row: Some(row),
+        column,
+    };
+    stage.press("home");
+    assert_eq!(active(&mut stage), at(13, 0));
+    stage.press("pageup");
+    assert_eq!(active(&mut stage), at(2, 0));
+    stage.press("secondary-end");
+    assert_eq!(active(&mut stage), at(99, 7));
     stage.press("secondary-a");
     assert_eq!(selected(&mut stage).len(), 100);
     stage.press("secondary-home up");

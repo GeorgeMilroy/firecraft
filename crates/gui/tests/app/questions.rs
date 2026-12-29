@@ -308,7 +308,7 @@ fn walk_to(stage: &mut Stage<AppView>, name: &str) {
 }
 
 /// Adds a connection `copy` with the credential of `name`, as another window does.
-fn copied(rig: &Rig, name: &str, copy: &str, tag: Tag) {
+pub fn copied(rig: &Rig, name: &str, copy: &str, tag: Tag) {
     let of = rig.connections().into_iter().find(|it| it.name == name);
     rig.call_elsewhere::<Duplicate>(
         DuplicateParams {

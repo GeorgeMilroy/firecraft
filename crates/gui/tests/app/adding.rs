@@ -29,9 +29,9 @@ use crate::rig::{
 use crate::rig::{client_file, window};
 use crate::shell::{WIDTHS, is_sound, is_walked, windows};
 
-const TOKEN: &str = "synthetic-pasted-token";
-const OTHER_ACCOUNT: &str = "fc-other@demo-project.iam.gserviceaccount.com";
-const ADD: &str = "Add and test";
+pub const TOKEN: &str = "synthetic-pasted-token";
+pub const OTHER_ACCOUNT: &str = "fc-other@demo-project.iam.gserviceaccount.com";
+pub const ADD: &str = "Add and test";
 /// What is said once of every way to a real project (CON-107).
 const RULES: &str = "FireCraft acts with the IAM permissions of the connection's credential in \
                      Google Cloud, so your Security Rules do not apply to what it reads or writes.";
@@ -115,14 +115,14 @@ pub fn pick(rig: &Rig, stage: &mut Stage<AppView>, button: &str, name: &str, tex
     press(rig, stage, button);
 }
 
-fn with_key(rig: &Rig, setup: Setup) -> Stage<AppView> {
+pub fn with_key(rig: &Rig, setup: Setup) -> Stage<AppView> {
     let mut stage = open(rig, setup, "Use a service account key");
     let key = key_file(ACCOUNT, 1);
     pick(rig, &mut stage, "Choose a key file", "my-key.json", &key);
     stage
 }
 
-fn with_token(rig: &Rig, setup: Setup) -> Stage<AppView> {
+pub fn with_token(rig: &Rig, setup: Setup) -> Stage<AppView> {
     let mut stage = open(rig, setup, "Use a pasted access token");
     paste(rig, &mut stage, "Access token", TOKEN);
     stage
@@ -253,7 +253,7 @@ fn a_pasted_key_is_in_no_tree_and_its_field_is_a_new_one() {
 }
 
 /// Whether the dialog itself holds a secret, beside its masked fields and the engine.
-fn holds(stage: &mut Stage<AppView>) -> bool {
+pub fn holds(stage: &mut Stage<AppView>) -> bool {
     stage.read(|view| {
         let adding = view.front().adding.as_ref();
         adding.is_some_and(|adding| adding.holds_secret())
@@ -728,14 +728,14 @@ fn while_nothing_can_be_saved_no_way_to_add_is_offered() {
 }
 
 /// Opens the entry `offer` of the menu of the connection `name`.
-fn offer(rig: &Rig, stage: &mut Stage<AppView>, name: &str, offer: &str) {
+pub fn offer(rig: &Rig, stage: &mut Stage<AppView>, name: &str, offer: &str) {
     press(rig, stage, &format!("Actions for {name}"));
     let entry = stage.tree().starting("MenuItem", offer);
     stage.click(&entry);
     rig.settle(stage);
 }
 
-const REPLACE: &str = "Replace credential";
+pub const REPLACE: &str = "Replace credential";
 const ANOTHER: &str = "Add another project";
 
 #[test]

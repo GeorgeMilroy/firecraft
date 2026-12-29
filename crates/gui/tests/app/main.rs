@@ -30,6 +30,7 @@ mod confirming_gcloud;
 mod connection_settings;
 mod copying;
 mod creating_in_panels;
+mod credentials;
 mod deciding;
 mod details_beside_panels;
 mod document_files;

@@ -687,6 +687,42 @@ async fn projection(emulator: &Emulator) {
         assert_eq!(found.fields.len(), 2);
         assert!(found.fields.get("hidden").is_none());
     }
+    nested_projection(emulator).await;
+}
+
+/// Of a map of which one field is chosen comes that field alone, in the map (KC-630).
+async fn nested_projection(emulator: &Emulator) {
+    let text = |text: &str| Value::String(text.to_owned());
+    let map = |of: &[(&str, Value)]| Value::Map(fields(of));
+    let both = map(&[("city", text("Lisbon")), ("zip", text("1000"))]);
+    let without = map(&[("zip", text("4000"))]);
+    let seeded = [
+        ("both", vec![("address", both), ("name", text("a"))]),
+        ("map-without", vec![("address", without)]),
+        ("empty-map", vec![("address", map(&[]))]),
+        ("no-map", vec![("address", text("Lisbon"))]),
+        ("nothing", vec![("name", text("b"))]),
+    ];
+    let seeded = seeded.map(|(id, of)| (format!("nested/{id}"), fields(&of)));
+    emulator.seed(seeded.to_vec()).await;
+    let mut query = collection("nested");
+    query.projection = Some(vec![field("address.city")]);
+    let (documents, _) = emulator.all_pages(&query, 2, Nothing).await;
+    let found: Vec<_> = documents
+        .iter()
+        .map(|it| (it.path.format(), it.fields.clone()))
+        .collect();
+    let city = map(&[("city", text("Lisbon"))]);
+    assert_eq!(
+        found,
+        [
+            ("nested/both".to_owned(), fields(&[("address", city)])),
+            ("nested/empty-map".to_owned(), fields(&[])),
+            ("nested/map-without".to_owned(), fields(&[])),
+            ("nested/no-map".to_owned(), fields(&[])),
+            ("nested/nothing".to_owned(), fields(&[])),
+        ]
+    );
 }
 
 fn aggregation(alias: Option<&str>, function: AggregationFunction) -> Aggregation {

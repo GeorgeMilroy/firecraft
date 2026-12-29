@@ -1505,9 +1505,7 @@ fn an_imported_google_cloud_cli_connection_asks_to_confirm_the_program_on_this_d
     );
     let items = imported_menu(&home, &mut harness);
     assert!(
-        items
-            .iter()
-            .any(|item| item == "Confirm the location again"),
+        items.iter().any(|item| item == "Confirm the location"),
         "{items:?}"
     );
     assert!(
@@ -1515,7 +1513,7 @@ fn an_imported_google_cloud_cli_connection_asks_to_confirm_the_program_on_this_d
         "{items:?}"
     );
     // The action leads to confirming the program's location, in Add connection.
-    activate(&mut harness, Role::MenuItem, "Confirm the location again");
+    activate(&mut harness, Role::MenuItem, "Confirm the location");
     settle(&home.rig, &mut harness);
     assert!(has(&harness, Role::Dialog, "Add connection"));
 }
@@ -1628,6 +1626,7 @@ fn an_imported_emulator_connection_is_not_shown_as_needing_a_credential() {
         "Replace credential",
         "Paste token",
         "Sign in",
+        "Confirm the location",
         "Confirm the location again",
     ] {
         assert!(!items.iter().any(|item| item == credential), "{items:?}");

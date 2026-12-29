@@ -145,7 +145,7 @@ fn claimed(record: &ConnectionRecord) -> Option<&String> {
 
 /// What the connection's credential is, for the comparison of CON-101. One that is only claimed is
 /// not known.
-fn old_principal(record: &ConnectionRecord) -> CredentialPrincipal {
+pub(crate) fn old_principal(record: &ConnectionRecord) -> CredentialPrincipal {
     if claimed(record).is_some() {
         return CredentialPrincipal::Gcloud(AccountPrincipal::Unknown);
     }
@@ -164,7 +164,7 @@ fn old_principal(record: &ConnectionRecord) -> CredentialPrincipal {
 /// The confirmation of a credential of `new` in place of the one `record` has: the connection's
 /// name, when the principals differ or one of them is not known (CON-101). With it, the change
 /// it is about, which holds every fact the question shows.
-fn replaces(
+pub(crate) fn replaces(
     record: &ConnectionRecord,
     new: &CredentialPrincipal,
     old_key: Option<OldKey>,
@@ -186,7 +186,7 @@ fn replaces(
 /// Refuses the replacement of the credential of `record` by one of `new`, unless what was
 /// confirmed is what is there now. A text confirms only what it was judged on: when any fact of
 /// the question changed since, it is asked again.
-pub(super) fn judged(
+pub(crate) fn judged(
     context: &Context,
     record: &ConnectionRecord,
     new: &CredentialPrincipal,
@@ -200,7 +200,7 @@ pub(super) fn judged(
 }
 
 /// The connection's credential beside a new one, as the user is shown them (CON-101).
-fn compared(
+pub(crate) fn compared(
     record: &ConnectionRecord,
     new: &CredentialPrincipal,
     old_key: Option<OldKey>,

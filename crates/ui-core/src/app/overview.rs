@@ -74,6 +74,7 @@ pub fn credential_label(view: &ConnectionView) -> String {
             _ if missing(view) => tr!("Sign in"),
             _ => tr!("Sign in again"),
         },
+        MethodName::Gcloud if missing(view) => tr!("Confirm the location"),
         MethodName::Gcloud => tr!("Confirm the location again"),
         MethodName::PastedToken => tr!("Paste token"),
         _ if matches!(

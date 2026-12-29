@@ -12,7 +12,9 @@
 //!   credentials and with all data, and sealed like them; it holds no credential of `gcloud`
 //!   (SEC-010), only the paths and the file's fingerprint (CON-125, SEC-126). Each `gcloud`
 //!   connection names it as its credential, so that it goes with its last connection, and every
-//!   connection that names it gets the location confirmed again.
+//!   connection that names it gets the location confirmed again. A connection that has none here,
+//!   as an imported one, is given a record of its own, once the user confirmed the location and
+//!   the account (CON-101, LOC-041).
 //! - **Tokens** come from `firecraft_auth::source::GcloudSource`: a run of the remembered
 //!   location for each renewal, inside the driver's single flight and pause (CON-050, CON-051),
 //!   then the one token-information call whose account decides whether the token is used
@@ -163,14 +165,27 @@ pub(crate) enum Stage {
     },
 }
 
+/// What a location is confirmed for.
+#[derive(Clone, Debug)]
+pub(crate) enum Purpose {
+    /// A new connection.
+    New,
+    /// The location record that is confirmed again, for the connections that name it
+    /// (`auth.gcloud.location_changed`).
+    Again(RecordId),
+    /// A saved connection that has no location on this device, as an imported one (LOC-041): its
+    /// record as it was when the location was examined. It is given the location only while all
+    /// that the user is told of it is still so.
+    Give(Box<ConnectionRecord>),
+}
+
 /// An adding that waits for the user. It holds no token and no secret.
 #[derive(Clone, Debug)]
 pub(crate) struct Pending {
     /// Its ID.
     pub(crate) id: RecordId,
-    /// The location record the adding confirms again, for connections that need it
-    /// (`auth.gcloud.location_changed`); `None` for a new connection.
-    pub(crate) again: Option<RecordId>,
+    /// What the location is confirmed for.
+    pub(crate) purpose: Purpose,
     /// Where it stands.
     pub(crate) stage: Stage,
     /// When it stops waiting.

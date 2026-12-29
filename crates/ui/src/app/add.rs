@@ -1467,7 +1467,7 @@ impl Add {
         }
         self.done_shown = false;
         let cancel = Button::new(tr!("Cancel")).show(ui);
-        let at_location = matches!(&self.flow, Flow::Gcloud(flow) if flow.at_location());
+        let at_location = matches!(&self.flow, Flow::Gcloud(flow) if flow.asks_first());
         if first || (at_location && !self.location_shown) {
             cancel.request_focus();
         }

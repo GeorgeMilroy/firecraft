@@ -1,5 +1,6 @@
 //! The Google Cloud CLI's sign-in: the program's location, which is confirmed before anything is
-//! run, the account it names, and the project it is kept with (spec 003, section 5).
+//! run, the account it names, and the project it is kept with, or the saved connection that it is
+//! given to (spec 003, section 5; CON-101, LOC-041).
 //!
 //! Taken from `firecraft-ui`'s `app/add/gcloud.rs`, without what draws.
 
@@ -10,13 +11,16 @@ use firecraft_engine::commands::gcloud::{
     GcloudAnswer, GcloudDecision,
 };
 use firecraft_engine::commands::projects::{List, ListOutput, ListParams};
-use firecraft_engine::{Invocation, Options};
+use firecraft_engine::connections::view::ConnectionView;
+use firecraft_engine::{Given, Invocation, LeadsTo, Options};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 
 use super::Field;
 use crate::app::add::Form;
-use crate::app::add::gcloud::{Failure, ends, failure};
+use crate::app::add::gcloud::{
+    Failure, ends, failure, gives_confirmed, gives_holds, gives_overtaken,
+};
 use crate::app::following::ended;
 use crate::app::front::Front;
 
@@ -29,9 +33,13 @@ pub enum Step {
     Running,
     /// The account waits to be kept with a project, or declined.
     Account(Box<GcloudDecision>),
+    /// The account waits to be given to the saved connection that the decision names, or declined.
+    Give(Box<GcloudDecision>),
     /// The answer is on its way; keeping it tests the connection.
     Answering(Box<GcloudDecision>),
     Added(Box<AddOutput>),
+    /// The connection has the location and the account.
+    Given(Box<ConnectionView>),
     Declined,
     Failed(Failure),
     /// The location was confirmed again, for this many connections.
@@ -50,8 +58,8 @@ pub enum Listing {
 /// See the module documentation.
 pub struct Flow {
     step: Step,
-    /// The connection whose location is confirmed again.
-    again: Option<String>,
+    /// The connection that the location is confirmed for, as it was when the dialog opened.
+    of: Option<Box<ConnectionView>>,
     adding: Option<Invocation<AddGcloudOutput>>,
     confirming: Option<Invocation<ConfirmLocationOutput>>,
     answering: Option<Invocation<AnswerGcloudOutput>>,
@@ -61,10 +69,10 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub(super) fn new(again: Option<String>, front: &Front) -> Self {
+    pub(super) fn new(of: Option<Box<ConnectionView>>, front: &Front) -> Self {
         let mut flow = Self {
             step: Step::Examining,
-            again,
+            of,
             adding: None,
             confirming: None,
             answering: None,
@@ -101,7 +109,8 @@ impl Flow {
     pub(super) fn saved(&self) -> Option<String> {
         match &self.step {
             Step::Added(output) => output.connection.as_ref().map(|view| view.id.clone()),
-            Step::Confirmed(_) => self.again.clone(),
+            Step::Given(view) => Some(view.id.clone()),
+            Step::Confirmed(_) => self.of.as_ref().map(|view| view.id.clone()),
             _ => None,
         }
     }
@@ -125,10 +134,16 @@ impl Flow {
         self.problem = None;
         self.listing = Listing::None;
         self.step = Step::Examining;
-        self.adding = Some(front.engine.call::<AddGcloud>(AddGcloudParams {
-            location,
-            connection: self.again.clone(),
-        }));
+        let of = self.of.as_deref();
+        let given = Given::default();
+        self.adding = Some(front.engine.call_confirming::<AddGcloud>(
+            AddGcloudParams {
+                location,
+                connection: of.map(|view| view.id.clone()),
+            },
+            // What is confirmed for a connection is for the project it led to (LOC-041).
+            of.map_or(given.clone(), |view| given.prepared_for(LeadsTo::of(view))),
+        ));
     }
 
     /// Looks for the program again.
@@ -190,7 +205,46 @@ impl Flow {
         };
     }
 
-    pub(super) fn follow(&mut self, form: &Form) {
+    /// Gives the account shown to the saved connection, or declines it.
+    pub fn answer_gives(&mut self, answer: GcloudAnswer, front: &Front) {
+        self.step = match std::mem::replace(&mut self.step, Step::Declined) {
+            Step::Give(decision) => {
+                self.problem = None;
+                let gives = decision.gives.as_deref();
+                let given = gives
+                    .filter(|_| answer == GcloudAnswer::Keep)
+                    .map(gives_confirmed);
+                let params = AnswerGcloudParams {
+                    decision: decision.id.clone(),
+                    answer,
+                    project_id: None,
+                    name: None,
+                    environment: None,
+                    read_only: false,
+                };
+                self.answering = Some(
+                    front
+                        .engine
+                        .call_confirming::<AnswerGcloud>(params, given.unwrap_or_default()),
+                );
+                Step::Answering(decision)
+            }
+            other => other,
+        };
+    }
+
+    pub(super) fn follow(&mut self, form: &Form, front: &Front) {
+        self.take_in(form);
+        // The question is about the connection as it was shown (SEC-051).
+        if let Step::Give(decision) = &self.step
+            && let Some(gives) = &decision.gives
+            && !gives_holds(gives, front.connections.get(&gives.connection.id))
+        {
+            self.step = Step::Failed(gives_overtaken(&gives.connection.name));
+        }
+    }
+
+    fn take_in(&mut self, form: &Form) {
         if let Some(result) = self.adding.as_mut().and_then(ended) {
             self.adding = None;
             self.step = match result {
@@ -202,7 +256,11 @@ impl Flow {
             self.confirming = None;
             self.step = match result {
                 Ok(ConfirmLocationOutput::AccountShown { decision }) => {
-                    Step::Account(Box::new(decision))
+                    if decision.gives.is_some() {
+                        Step::Give(decision)
+                    } else {
+                        Step::Account(decision)
+                    }
                 }
                 Ok(ConfirmLocationOutput::Added { added }) => Step::Added(added),
                 Ok(ConfirmLocationOutput::LocationConfirmed { connections }) => {
@@ -242,6 +300,7 @@ impl Flow {
         };
         self.step = match (result, waiting) {
             (Ok(AnswerGcloudOutput::Declined), _) => Step::Declined,
+            (Ok(AnswerGcloudOutput::Given { connection }), _) => Step::Given(connection),
             (Ok(AnswerGcloudOutput::Added { added }), Some(decision))
                 if added.connection.is_none() =>
             {
@@ -253,7 +312,7 @@ impl Flow {
                 Step::Account(decision)
             }
             (Ok(AnswerGcloudOutput::Added { added }), _) => Step::Added(added),
-            (Err(error), Some(decision)) if !ends(&error) => {
+            (Err(error), Some(decision)) if decision.gives.is_none() && !ends(&error) => {
                 self.problem = Some(failure(&error).text);
                 Step::Account(decision)
             }

@@ -1,10 +1,11 @@
 //! The Google Cloud CLI's sign-in: the program's location, its account and the project it is kept
-//! with (spec 003, section 5).
+//! with, or the saved connection it is given to (spec 003, section 5; CON-101).
 
 use firecraft_engine::commands::gcloud::{GcloudAnswer, GcloudAsks, GcloudDecision};
 use firecraft_i18n::tr;
-use firecraft_ui_core::app::add::gcloud::Failure;
-use firecraft_ui_core::app::add::{Form, words as said};
+use firecraft_ui_core::app::add::gcloud::{Failure, gives_done, gives_sentence, gives_waits};
+use firecraft_ui_core::app::add::{Form, principal_shown, words as said};
+use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::Front;
 use firecraft_ui_core::app::front::adding::gcloud::{Flow, Listing, Step};
 use firecraft_ui_core::app::front::adding::{Adding, Field};
@@ -13,19 +14,21 @@ use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{Context, Div};
 
-use super::{Inputs, Main, any, data, named, note, rule, text};
+use super::{Inputs, Main, allowed, any, data, named, note, rule, text};
 use crate::app::AppView;
 use crate::app::home::guarded;
 use crate::app::overview::copy_button;
-use crate::app::parts::{banner, labelled, loading, rows_of};
+use crate::app::parts::{banner, facts, labelled, loading, rows_of};
 use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::choice::{Choice, Item};
 use crate::icons::Icon;
+use crate::text::Type;
 use crate::theme::Theme;
 
-/// Whether the program waits to be run: the focus is then not on what runs it.
-pub(super) const fn asks_to_run(flow: &Flow) -> bool {
-    matches!(flow.step(), Step::Location(_))
+/// Whether the program waits to be run, or its account to be given to a saved connection: the
+/// focus is then not on what does it.
+pub(super) const fn asks_first(flow: &Flow) -> bool {
+    matches!(flow.step(), Step::Location(_) | Step::Give(_))
 }
 
 pub(super) fn main(flow: &Flow, form: &Form, blocked: Option<String>) -> Option<Main> {
@@ -44,6 +47,7 @@ pub(super) fn main(flow: &Flow, form: &Form, blocked: Option<String>) -> Option<
             };
             Some(Main::new(tr!("Keep and test"), blocked.or(missing)))
         }
+        Step::Give(_) => Some(Main::new(tr!("Use this account"), blocked).look(Look::Secondary)),
         Step::Failed(_) | Step::Declined => {
             Some(Main::new(tr!("Start again"), None).look(Look::Secondary))
         }
@@ -51,6 +55,7 @@ pub(super) fn main(flow: &Flow, form: &Form, blocked: Option<String>) -> Option<
         | Step::Running
         | Step::Answering(_)
         | Step::Added(_)
+        | Step::Given(_)
         | Step::Confirmed(_) => None,
     }
 }
@@ -60,6 +65,7 @@ pub(super) fn confirm(flow: &mut Flow, form: &Form, front: &Front) {
     match flow.step() {
         Step::Location(_) => flow.run(front),
         Step::Account(_) => flow.answer(GcloudAnswer::Keep, form, front),
+        Step::Give(_) => flow.answer_gives(GcloudAnswer::Keep, front),
         Step::Failed(_) | Step::Declined => flow.start_again(front),
         _ => {}
     }
@@ -68,11 +74,15 @@ pub(super) fn confirm(flow: &mut Flow, form: &Form, front: &Front) {
 impl AppView {
     /// The button beside the main one.
     pub(super) fn gcloud_beside(&self, flow: &Flow, cx: &mut Context<Self>) -> Option<Button> {
-        matches!(flow.step(), Step::Account(_)).then(|| {
+        matches!(flow.step(), Step::Account(_) | Step::Give(_)).then(|| {
             Button::new("decline", tr!("Decline")).on_click(self.adds(
                 |adding, front| {
                     adding.on_gcloud(|flow, form| {
-                        flow.answer(GcloudAnswer::Decline, form, front);
+                        if matches!(flow.step(), Step::Give(_)) {
+                            flow.answer_gives(GcloudAnswer::Decline, front);
+                        } else {
+                            flow.answer(GcloudAnswer::Decline, form, front);
+                        }
                     });
                 },
                 cx,
@@ -109,11 +119,35 @@ impl AppView {
                 &tr!("Running the Google Cloud CLI to learn whose token it prints"),
                 theme,
             )),
-            Step::Answering(_) => body.child(loading(
+            Step::Answering(decision) => body.child(loading(
                 "answering",
-                &tr!("Testing the connection to each service"),
+                &if decision.gives.is_some() {
+                    tr!("Saving your answer")
+                } else {
+                    tr!("Testing the connection to each service")
+                },
                 theme,
             )),
+            Step::Give(decision) => {
+                give_step(body, decision, self.class == LayoutClass::Compact, theme)
+            }
+            Step::Given(view) => body
+                .child(banner(
+                    "given",
+                    Status::Success,
+                    &gives_done(view),
+                    Vec::new(),
+                    theme,
+                ))
+                .child(facts(
+                    &[(
+                        tr!("Principal"),
+                        connections::principal(view),
+                        Type::MonoSmall,
+                    )],
+                    self.class == LayoutClass::Compact,
+                    theme,
+                )),
             Step::Account(decision) => {
                 self.account_step(body, flow, decision, adding, inputs, theme, cx)
             }
@@ -352,6 +386,51 @@ fn location_step(body: Div, decision: &GcloudDecision, theme: &Theme) -> Div {
                 theme,
             ))
         })
+}
+
+/// What is asked before the account is given to a saved connection that has none here (CON-101):
+/// the connection with what its settings let the account do, and both accounts.
+fn give_step(body: Div, decision: &GcloudDecision, stacked: bool, theme: &Theme) -> Div {
+    let Some(gives) = &decision.gives else {
+        return body;
+    };
+    let (view, compared) = (&gives.connection, &gives.compared);
+    let unknown = || tr!("Not known");
+    let mut rows = vec![
+        (
+            tr!("Account before"),
+            principal_shown(&compared.old).unwrap_or_else(unknown),
+            Type::MonoSmall,
+        ),
+        (
+            tr!("Account of the Google Cloud CLI"),
+            principal_shown(&compared.new).unwrap_or_else(unknown),
+            Type::MonoSmall,
+        ),
+    ];
+    rows.extend(allowed(view));
+    let account = decision.account.as_ref();
+    body.child(text(
+        &tr!("Give {name} this account?", name = view.name.as_str()),
+        theme,
+    ))
+    .child(crate::app::dialogs::named(view, theme))
+    .child(text(&gives_sentence(view, compared), theme))
+    .child(facts(&rows, stacked, theme))
+    .when(compared.new.address.is_none(), |el| {
+        el.child(text(
+            &tr!(
+                "The account the token belongs to could not be learned. The connection's \
+                 account is then shown as Unknown until a later token names it."
+            ),
+            theme,
+        ))
+    })
+    .when(
+        account.is_some_and(|account| account.service_account),
+        |el| el.child(note(&tr!("It is a service account."), theme)),
+    )
+    .child(note(&gives_waits(decision), theme))
 }
 
 fn failed_step(body: Div, failed: &Failure, theme: &Theme) -> Div {

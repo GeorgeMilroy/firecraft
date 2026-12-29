@@ -200,14 +200,15 @@ pub struct List;
 /// The listing of the `gcloud` adding `decision`, whose account is shown: through the decision's
 /// own entry in the driver, with no quota project (CON-024).
 fn gcloud_target(context: &Context, decision: &str) -> Result<Target, Error> {
-    use crate::connections::gcloud::{ANSWER_INVALID, Stage};
+    use crate::connections::gcloud::{ANSWER_INVALID, Purpose, Stage};
     let id = parse_id(decision)?;
     let pending = context
         .local()
         .net()
         .gcloud
         .peek(&id, context.ports().clock.monotonic())?;
-    let Stage::Account { account, .. } = pending.stage else {
+    // The account that a saved connection may be given is asked for no list: its project stays.
+    let (Purpose::New, Stage::Account { account, .. }) = (pending.purpose, pending.stage) else {
         return Err(Error::new(Category::InvalidInput, ANSWER_INVALID));
     };
     Ok(Target {

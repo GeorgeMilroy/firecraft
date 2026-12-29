@@ -38,6 +38,8 @@ use crate::connections::view::Tag;
 use crate::store_tests::{AsJson, Source, new_source, plaintexts};
 use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Given, Options, Ports, StorePorts};
 
+mod giving;
+
 const FOLDER: &str = "/home/someone/google-cloud-sdk/bin";
 const GCLOUD: &str = "/home/someone/google-cloud-sdk/bin/gcloud";
 const VERSION: &[u8] = br#"{"Google Cloud SDK": "500.0.0"}"#;

@@ -207,6 +207,8 @@ tables! {
             "connections.set_credential",
             "connections.google_client.set",
             "connections.add_google",
+            // The location of the Google Cloud CLI is confirmed there (CON-125).
+            "connections.add_gcloud",
         ]),
         Action::AddFoundEmulator(_) => Commands(&[
             "connections.check_emulator_addresses",

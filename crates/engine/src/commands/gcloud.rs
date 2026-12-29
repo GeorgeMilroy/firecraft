@@ -16,6 +16,13 @@
 //! 3. `connections.answer_gcloud` keeps the account with a project and a tag the user chose
 //!    (CON-003), tests the connection and saves it (CON-002), or declines.
 //!
+//! A saved connection without a location on this device, as an imported one (LOC-041), is given
+//! one in the same order: `connections.add_gcloud` with `connection`, the location confirmed, and
+//! then its account. That account takes the place of what the connection names, so it is judged as
+//! a replaced credential is (CON-101): what an imported file claims is not known, and
+//! `connections.answer_gcloud` needs the connection's name as its confirmation, judged on what was
+//! shown. The location is saved only then, for this connection alone.
+//!
 //! Cancelling any step ends the program's whole tree, through the port (ARC-037, SEC-119), and
 //! saves nothing. In the CLI, where each run is a process of its own and no decision outlives
 //! it, step 2 is given the location instead of a decision, and with `keep` the account it
@@ -34,14 +41,16 @@ use firecraft_auth::gcloud::outcome::GcloudFailure;
 use firecraft_auth::gcloud::run::{
     ConfirmedLocation, PrintFailure, confirm, examine, find, print_token,
 };
+use firecraft_auth::pasted::CredentialPrincipal;
+use firecraft_auth::source::ACCOUNT_NOT_CONFIRMED;
 use firecraft_auth::source::unsettled::ask_token_info;
-use firecraft_auth::token_info::Account;
+use firecraft_auth::token_info::{Account, Principal};
 use firecraft_clients::ProjectId;
 use firecraft_i18n::key;
 use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, text};
 use firecraft_ports::system::process::LocationRefusal;
 use firecraft_ports::{BoxFuture, ProgramLocation};
-use firecraft_store::records::{CredentialRecord, Method, RecordId};
+use firecraft_store::records::{ConnectionRecord, CredentialRecord, Method, RecordId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -49,15 +58,22 @@ use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::add::{
     AddOutput, Notice, Settings, name_of, new_record, test_and_save,
 };
+use crate::commands::connections::edit::{
+    CheckCredentialOutput, compared, judged, old_principal, replaces,
+};
 use crate::commands::connections::{as_shown, meant, open, real_project_tag, shown, usable};
+use crate::connections::Held;
 use crate::connections::gcloud::{
     ANSWER_INVALID, AccountShown, DECISION_LIFETIME, GcloudPorts, NO_PRINCIPAL_OFFERED,
-    NO_SWITCH_OFFERED, Pending, Stage, account_shown, failure_error, record_of,
+    NO_SWITCH_OFFERED, Pending, Purpose, Stage, account_shown, failure_error, record_of,
 };
 use crate::connections::view::{
     ConnectionView, NOT_READY, SETTING_INVALID, Shown, Tag, WRONG_KIND, parse_id,
 };
+use crate::dispatch::outdated;
 use crate::firestore::writes::connection_changed;
+use crate::given::LeadsTo;
+use crate::local::Slot;
 use crate::spec::{CommandMeta, StoreNeed};
 
 /// The location named by `typed`, or the one CON-125's search finds.
@@ -190,6 +206,18 @@ pub enum GcloudAsks {
     ConfirmLocation,
     /// Keep the account shown with a project and a tag, or decline: `connections.answer_gcloud`.
     KeepAccount,
+    /// Give the account shown to the saved connection in `gives`, or decline:
+    /// `connections.answer_gcloud`, confirmed with the connection's name (CON-101).
+    GiveAccount,
+}
+
+/// The saved connection that would be given an account, and what would change (CON-101).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Gives {
+    /// The connection as it is now.
+    pub connection: ConnectionView,
+    /// The account it names beside the one shown: what an imported file claims is `claimed`.
+    pub compared: CheckCredentialOutput,
 }
 
 /// A decision of an adding that waits for the user.
@@ -211,6 +239,8 @@ pub struct GcloudDecision {
     pub account: Option<AccountShown>,
     /// The adding confirms the location again for the connections that need it.
     pub again: bool,
+    /// For `give_account`: the connection it is given to, and the accounts compared.
+    pub gives: Option<Box<Gives>>,
     /// How long it waits, in milliseconds.
     pub expires_in_ms: u64,
     /// The same, in whole minutes, rounded up.
@@ -230,7 +260,8 @@ fn decision_view(pending: &Pending) -> GcloudDecision {
                 .then(|| Shown::of(examined.real_path().as_str())),
             group_can_write: examined.group_can_write(),
             account: None,
-            again: pending.again.is_some(),
+            again: matches!(pending.purpose, Purpose::Again(_)),
+            gives: None,
             expires_in_ms,
             expires_in_minutes,
         },
@@ -243,6 +274,7 @@ fn decision_view(pending: &Pending) -> GcloudDecision {
             group_can_write: false,
             account: Some(account_shown(account)),
             again: false,
+            gives: None,
             expires_in_ms,
             expires_in_minutes,
         },
@@ -260,7 +292,9 @@ pub struct AddGcloudParams {
     pub location: Option<String>,
     /// A `gcloud` connection whose location must be confirmed again
     /// (`auth.gcloud.location_changed`): every connection that shares its location gets the one
-    /// confirmed. Its remembered location is examined when no other is given.
+    /// confirmed. Its remembered location is examined when no other is given. Or one that has no
+    /// location on this device, as an imported one (LOC-041): the one the search finds is examined
+    /// when no other is given, and this connection alone gets the one confirmed.
     #[serde(default)]
     pub connection: Option<String>,
 }
@@ -308,35 +342,38 @@ impl Command for AddGcloud {
             let net = context.local().net();
             let (_, ports) = net.gcloud_ports()?;
             let mut typed = params.location.clone();
-            let again = match params.connection.as_deref() {
+            let purpose = match params.connection.as_deref() {
                 Some(connection) => {
                     let id = parse_id(connection)?;
                     let mut slot = open(&context).await?;
-                    let held = meant(&context, &mut slot, &id)?;
-                    let Some(credential) = held
-                        .record
-                        .credential
-                        .filter(|_| held.record.method == Method::Gcloud)
-                    else {
-                        return Err(Error::new(Category::InvalidInput, WRONG_KIND));
-                    };
-                    let (store, keeper, _) = slot.connections()?;
-                    if typed.is_none()
-                        && let Some(CredentialRecord::GcloudLocation(location)) =
-                            keeper.credential(store, &credential).await?
-                    {
-                        typed = Some(location.location);
+                    let record = meant(&context, &mut slot, &id)?.record;
+                    let wrong_kind = || Error::new(Category::InvalidInput, WRONG_KIND);
+                    if record.method != Method::Gcloud {
+                        return Err(wrong_kind());
                     }
-                    Some(credential)
+                    let (store, keeper, _) = slot.connections()?;
+                    let kept = match &record.credential {
+                        Some(credential) => keeper.credential(store, credential).await?,
+                        None => None,
+                    };
+                    match (kept, &record.credential) {
+                        (Some(CredentialRecord::GcloudLocation(location)), Some(credential)) => {
+                            typed.get_or_insert(location.location);
+                            Purpose::Again(credential.clone())
+                        }
+                        (Some(_), _) => return Err(wrong_kind()),
+                        // Imported, or its location was cleared with the credentials.
+                        (None, _) => Purpose::Give(Box::new(record)),
+                    }
                 }
-                None => None,
+                None => Purpose::New,
             };
             let location = location_of(&ports, typed.as_deref()).await?;
             // Its facts only: nothing is started before the user confirms it (SEC-126).
             let examined = examine(&*ports.process, location).await?;
             let pending = Pending {
                 id: RecordId::new(&*context.local().random()?)?,
-                again,
+                purpose,
                 stage: Stage::Location { examined },
                 until: context
                     .ports()
@@ -419,7 +456,7 @@ pub enum ConfirmLocationOutput {
     /// account than the one shown.
     AccountShown {
         /// The decision.
-        decision: GcloudDecision,
+        decision: Box<GcloudDecision>,
     },
     /// The location was confirmed again: these connections run it from now on (SEC-126).
     LocationConfirmed {
@@ -528,12 +565,12 @@ impl Command for ConfirmGcloudLocation {
             let net = context.local().net();
             let (network, ports) = net.gcloud_ports()?;
             let clock = Arc::clone(&context.ports().clock);
-            let (examined, again, id) = match params.decision.as_deref() {
+            let (examined, purpose, id) = match params.decision.as_deref() {
                 Some(decision) => {
                     let id = parse_id(decision)?;
                     let pending = net.take_gcloud(&id, clock.monotonic())?;
                     match pending.stage.clone() {
-                        Stage::Location { examined } => (examined, pending.again, pending.id),
+                        Stage::Location { examined } => (examined, pending.purpose, pending.id),
                         Stage::Account { .. } => {
                             net.put_back_gcloud(pending);
                             return Err(Error::new(Category::InvalidInput, ANSWER_INVALID));
@@ -543,16 +580,22 @@ impl Command for ConfirmGcloudLocation {
                 None => {
                     let location = location_of(&ports, params.location.as_deref()).await?;
                     let examined = examine(&*ports.process, location).await?;
-                    (examined, None, RecordId::new(&*context.local().random()?)?)
+                    let id = RecordId::new(&*context.local().random()?)?;
+                    (examined, Purpose::New, id)
                 }
             };
+            if let Purpose::Give(asked) = &purpose {
+                // Nothing runs for a connection that is gone or is not the one it was.
+                let mut slot = open(&context).await?;
+                still_as_asked(&context, &mut slot, asked)?;
+            }
             // The dispatcher has checked that the confirmation is this location's full path,
             // exactly; `confirm` checks it again, examines the location again and refuses one
             // that changed, then runs the version check (SEC-118).
             let confirmed =
                 confirm(&*ports.process, &examined, examined.location().as_str()).await?;
-            if let Some(credential) = again {
-                return confirmed_again(&context, &credential, &confirmed).await;
+            if let Purpose::Again(credential) = &purpose {
+                return confirmed_again(&context, credential, &confirmed).await;
             }
             let printed = print_token(&*ports.process, &*clock, &confirmed)
                 .await
@@ -562,10 +605,15 @@ impl Command for ConfirmGcloudLocation {
             // the account's projects uses it instead of running `gcloud` again (CON-024); it is
             // erased with the decision (SEC-010).
             let info = ask_token_info(&*network.http, &printed.token).await;
+            if let Purpose::Give(asked) = purpose {
+                // The connection runs the program itself once it has the location.
+                drop(printed);
+                return account_to_give(&context, id, asked, confirmed, info.account).await;
+            }
             let first = printed.renewed(info.expiry, clock.monotonic());
             let pending = Pending {
                 id,
-                again: None,
+                purpose: Purpose::New,
                 stage: Stage::Account {
                     confirmed,
                     account: info.account,
@@ -582,11 +630,149 @@ impl Command for ConfirmGcloudLocation {
                     added: Box::new(added),
                 });
             }
-            let decision = decision_view(&pending);
+            let decision = Box::new(decision_view(&pending));
             net.hold_gcloud(pending);
             Ok(ConfirmLocationOutput::AccountShown { decision })
         })
     }
+}
+
+/// Whose the credentials of `gcloud` are, for the comparison of CON-101.
+fn principal(account: &Account) -> CredentialPrincipal {
+    CredentialPrincipal::Gcloud(match account {
+        Account::Known(address) => Principal::Known(address.clone()),
+        Account::Unknown => Principal::Unknown,
+    })
+}
+
+/// The connection of `asked` as it is now, for giving it a location.
+///
+/// # Errors
+///
+/// The refusal of a connection that is gone; `connections.changed_meanwhile` when it leads
+/// elsewhere, signs in otherwise, names another account or has a credential by now; and, as
+/// unconfirmed, when it has another name, tag, read-only state or quota project than was shown.
+fn still_as_asked(
+    context: &Context,
+    slot: &mut Slot,
+    asked: &ConnectionRecord,
+) -> Result<Held, Error> {
+    let held = meant(context, slot, &asked.id)?;
+    let now = &held.record;
+    if now.method != asked.method
+        || now.credential != asked.credential
+        || now.principal != asked.principal
+        || now.last_used != asked.last_used
+        || LeadsTo::of_record(now) != LeadsTo::of_record(asked)
+    {
+        return Err(connection_changed());
+    }
+    if now.name != asked.name
+        || now.environment != asked.environment
+        || now.read_only != asked.read_only
+        || now.user_project != asked.user_project
+    {
+        return Err(outdated(Vec::new()));
+    }
+    Ok(held)
+}
+
+/// The account that `gcloud` at `confirmed` named, for the connection of `asked`, which has no
+/// location: shown for the user to confirm, or given at once when it is the very account that the
+/// connection used on this device before (CON-101).
+async fn account_to_give(
+    context: &Context,
+    id: RecordId,
+    asked: Box<ConnectionRecord>,
+    confirmed: ConfirmedLocation,
+    account: Account,
+) -> Result<ConfirmLocationOutput, Error> {
+    let mut slot = open(context).await?;
+    let held = still_as_asked(context, &mut slot, &asked)?;
+    let new = principal(&account);
+    // A token whose account is not known is never used for a connection whose account is (CON-021).
+    if matches!(account, Account::Unknown)
+        && matches!(
+            old_principal(&held.record),
+            CredentialPrincipal::Gcloud(Principal::Known(_))
+        )
+    {
+        return Err(Error::new(Category::Auth, ACCOUNT_NOT_CONFIRMED));
+    }
+    if replaces(&held.record, &new, None).0.is_none() {
+        let view = give(context, &mut slot, held, &confirmed, &account).await?;
+        return Ok(ConfirmLocationOutput::LocationConfirmed {
+            connections: vec![view.id],
+        });
+    }
+    let gives = Gives {
+        connection: shown(context, &held),
+        compared: compared(&held.record, &new, None),
+    };
+    drop(slot);
+    let clock = &context.ports().clock;
+    let pending = Pending {
+        id,
+        purpose: Purpose::Give(asked),
+        stage: Stage::Account { confirmed, account },
+        until: clock.monotonic().saturating_add(DECISION_LIFETIME),
+    };
+    let decision = GcloudDecision {
+        asks: GcloudAsks::GiveAccount,
+        gives: Some(Box::new(gives)),
+        ..decision_view(&pending)
+    };
+    context.local().net().hold_gcloud(pending);
+    Ok(ConfirmLocationOutput::AccountShown {
+        decision: Box::new(decision),
+    })
+}
+
+/// Saves `confirmed` as the location of the connection `held`, a record of its own, with
+/// `account` as its principal; all else of the connection stays. The store is held since `held`
+/// was read and judged.
+async fn give(
+    context: &Context,
+    slot: &mut Slot,
+    held: Held,
+    confirmed: &ConfirmedLocation,
+    account: &Account,
+) -> Result<ConnectionView, Error> {
+    let credential_id = RecordId::new(&*context.local().random()?)?;
+    let credential = CredentialRecord::GcloudLocation(record_of(credential_id.clone(), confirmed));
+    let mut record = held.record;
+    record.credential = Some(credential_id.clone());
+    record.principal = match account {
+        Account::Known(address) => Some(address.clone()),
+        Account::Unknown => None,
+    };
+    record.principal_label = None;
+    // A new credential, not used yet (SEC-009).
+    record.last_used = None;
+    let id = record.id.clone();
+    let (store, keeper, book) = slot.connections()?;
+    keeper
+        .save(
+            store,
+            &id,
+            record.clone(),
+            Some((credential_id, credential.duplicate())),
+        )
+        .await?;
+    let holding = context.local().net().replace(&record, Some(&credential));
+    let held = Held {
+        record,
+        holding,
+        project_gone: held.project_gone,
+        last_test: None,
+        last_used: None,
+    };
+    let view = shown(context, &held);
+    book.entries.insert(id.clone(), held);
+    context.local().changed(|changes| {
+        changes.connections.changed.insert(id.as_str().to_owned());
+    });
+    Ok(view)
 }
 
 /// Replaces the location record `credential` with `confirmed`, and gives every connection that
@@ -712,7 +898,8 @@ async fn save_account(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GcloudAnswer {
-    /// Keep it, as a connection to `project_id` with the tag chosen.
+    /// Keep it, as a connection to `project_id` with the tag chosen; or give it to the saved
+    /// connection that the decision names, whose settings all stay, so none is given here.
     Keep,
     /// Do not: nothing is saved.
     Decline,
@@ -751,12 +938,17 @@ pub enum AnswerGcloudOutput {
         /// What adding gave.
         added: Box<AddOutput>,
     },
+    /// The saved connection has the location and the account from now on (CON-101).
+    Given {
+        /// The connection.
+        connection: Box<ConnectionView>,
+    },
     /// Nothing was saved.
     Declined,
 }
 
-/// `connections.answer_gcloud` (CON-002, CON-003, CON-020, CON-021): keeps the account shown as a
-/// connection, or declines it.
+/// `connections.answer_gcloud` (CON-002, CON-003, CON-020, CON-021, CON-101): keeps the account
+/// shown as a connection, gives it to the saved connection that needs one, or declines it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnswerGcloud;
 
@@ -780,6 +972,38 @@ impl Command for AnswerGcloud {
         store: StoreNeed::Open,
     };
 
+    /// An account given to a saved connection needs the connection's name, as any credential that
+    /// takes the place of another principal's or of one that is not known (CON-101).
+    fn confirmation<'a>(
+        &'a self,
+        params: &'a AnswerGcloudParams,
+        context: &'a Context,
+    ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
+        Box::pin(async move {
+            if params.answer != GcloudAnswer::Keep {
+                return Ok(None);
+            }
+            let id = parse_id(&params.decision)?;
+            let now = context.ports().clock.monotonic();
+            let pending = context.local().net().gcloud.peek(&id, now);
+            // The run refuses an answer to a decision that does not wait.
+            let Ok(Pending {
+                purpose: Purpose::Give(asked),
+                stage: Stage::Account { account, .. },
+                ..
+            }) = pending
+            else {
+                return Ok(None);
+            };
+            let mut slot = open(context).await?;
+            let held = still_as_asked(context, &mut slot, &asked)?;
+            drop(slot);
+            let (wanted, changes) = replaces(&held.record, &principal(&account), None);
+            context.judged_on(changes);
+            Ok(wanted)
+        })
+    }
+
     fn run<'a>(
         &'a self,
         params: AnswerGcloudParams,
@@ -794,6 +1018,9 @@ impl Command for AnswerGcloud {
                 net.put_back_gcloud(pending);
                 return Err(Error::new(Category::InvalidInput, ANSWER_INVALID));
             };
+            if params.answer == GcloudAnswer::Keep && matches!(pending.purpose, Purpose::Give(_)) {
+                return give_account(&context, pending, &params).await;
+            }
             match params.answer {
                 GcloudAnswer::Decline => {
                     net.end_gcloud(&pending);
@@ -822,6 +1049,50 @@ impl Command for AnswerGcloud {
                 }
             }
         })
+    }
+}
+
+/// Gives the account of `pending` to the saved connection it was shown for. An answer that is
+/// refused as unconfirmed leaves the decision waiting; one about a connection that is gone or
+/// changed ends it.
+async fn give_account(
+    context: &Context,
+    pending: Pending,
+    params: &AnswerGcloudParams,
+) -> Result<AnswerGcloudOutput, Error> {
+    let net = context.local().net();
+    let (Purpose::Give(asked), Stage::Account { confirmed, account }) =
+        (&pending.purpose, &pending.stage)
+    else {
+        return Err(Error::new(Category::InvalidInput, ANSWER_INVALID));
+    };
+    let settings = params.project_id.is_some()
+        || params.name.is_some()
+        || params.environment.is_some()
+        || params.read_only;
+    if settings {
+        net.put_back_gcloud(pending);
+        return Err(Error::new(Category::InvalidInput, SETTING_INVALID));
+    }
+    let mut slot = open(context).await?;
+    let held =
+        still_as_asked(context, &mut slot, asked).inspect_err(|_| net.end_gcloud(&pending))?;
+    let given = match judged(context, &held.record, &principal(account), None) {
+        Ok(()) => give(context, &mut slot, held, confirmed, account).await,
+        Err(refused) => Err(refused),
+    };
+    drop(slot);
+    match given {
+        Ok(connection) => {
+            net.end_gcloud(&pending);
+            Ok(AnswerGcloudOutput::Given {
+                connection: Box::new(connection),
+            })
+        }
+        Err(error) => {
+            net.put_back_gcloud(pending);
+            Err(error)
+        }
     }
 }
 

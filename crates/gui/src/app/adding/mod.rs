@@ -518,7 +518,7 @@ impl AppView {
             Page::Google(_) if inputs.secrets.is_empty() => {
                 inputs.texts.first().map(|input| handle(&input.shown))
             }
-            Page::Gcloud(flow) if gcloud::asks_to_run(flow) => Some(shown.cancel.clone()),
+            Page::Gcloud(flow) if gcloud::asks_first(flow) => Some(shown.cancel.clone()),
             _ => None,
         }
         .or_else(|| {

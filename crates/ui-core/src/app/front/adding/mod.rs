@@ -45,6 +45,7 @@ use crate::app::confirming::{Standing, leads_elsewhere, overtaken, shows};
 use crate::app::emulators::typed_address;
 use crate::app::following::ended;
 use crate::app::google::{Need, state_of};
+use crate::app::overview::missing;
 use crate::app::suggest::{Chosen, Suggestions};
 use crate::app::view;
 use crate::wire;
@@ -62,8 +63,9 @@ pub enum Start {
     Credential(Box<ConnectionView>),
     Google(Begin),
     Emulator(Option<Prefill>),
-    /// The Google Cloud CLI's location, confirmed again for a connection.
-    GcloudAgain(String),
+    /// The Google Cloud CLI's location, confirmed for a connection: again, or for the first time
+    /// on this device.
+    GcloudFor(Box<ConnectionView>),
 }
 
 impl Start {
@@ -79,7 +81,10 @@ impl Start {
             Self::Google(Begin::Again { .. }) => tr!("Sign in again"),
             Self::Google(Begin::Grant { .. }) => tr!("Grant access"),
             Self::Google(Begin::SupplyClient { .. }) => tr!("Supply the client"),
-            Self::GcloudAgain(_) => tr!("Confirm the Google Cloud CLI again"),
+            Self::GcloudFor(view) if missing(view) => {
+                tr!("Google Cloud CLI for {name}", name = view.name.as_str())
+            }
+            Self::GcloudFor(_) => tr!("Confirm the Google Cloud CLI again"),
             _ => tr!("Add connection"),
         }
     }
@@ -364,7 +369,7 @@ impl Adding {
             Start::Emulator(prefill) => {
                 adding.flow = Flow::Emulator(Box::new(emulator::Flow::new(prefill)));
             }
-            Start::GcloudAgain(connection) => {
+            Start::GcloudFor(connection) => {
                 adding.flow = Flow::Gcloud(Box::new(gcloud::Flow::new(Some(connection), front)));
             }
         }
@@ -1259,7 +1264,7 @@ impl Adding {
         match &mut self.flow {
             Flow::Google(flow) => flow.follow(front),
             Flow::Emulator(flow) => flow.follow(&self.form, front),
-            Flow::Gcloud(flow) => flow.follow(&self.form),
+            Flow::Gcloud(flow) => flow.follow(&self.form, front),
             _ => {}
         }
     }
@@ -1587,7 +1592,7 @@ impl Front {
                 );
                 self.client_start(account, supply)
             }
-            (MethodName::Gcloud, _) => Start::GcloudAgain(view.id.clone()),
+            (MethodName::Gcloud, _) => Start::GcloudFor(Box::new(view.clone())),
             _ => Start::Credential(Box::new(view.clone())),
         }
     }

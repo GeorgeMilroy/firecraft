@@ -20,7 +20,7 @@ use firecraft_engine::commands::gcloud::{
 use firecraft_engine::commands::projects::{
     List as ListProjects, ListOutput as ProjectsOutput, ListParams as ProjectsParams,
 };
-use firecraft_engine::connections::view::Tag;
+use firecraft_engine::connections::view::{ConnectionView, QuotaProject, Tag};
 use firecraft_engine::{Invocation, Options};
 use firecraft_i18n::tr;
 
@@ -35,6 +35,8 @@ use crate::icons::Icon;
 use crate::tokens::color::Palette;
 use crate::tokens::space;
 
+use firecraft_ui_core::app::add::principal_shown;
+
 pub(crate) use firecraft_ui_core::app::add::gcloud::*;
 
 /// Where the method is.
@@ -47,10 +49,15 @@ enum Step {
     Running,
     /// The account its token belongs to, to keep with a project and a tag, or to decline.
     Account(Box<GcloudDecision>),
-    /// The connection is tested and saved.
+    /// The same for the saved connection that the decision names, which has no location on this
+    /// device: the account is given to it, or declined (CON-101, LOC-041).
+    Give(Box<GcloudDecision>),
+    /// The connection is tested and saved, or given the account.
     Answering(Box<GcloudDecision>),
     /// Tested; saved when a tag was chosen.
     Added(Box<AddOutput>),
+    /// The saved connection has the location and the account.
+    Given(Box<ConnectionView>),
     /// Nothing was kept.
     Declined,
     /// It cannot go on: why, and what to do.
@@ -73,7 +80,7 @@ pub(crate) struct Flow {
     step: Step,
     started: bool,
     /// The saved connection whose location is confirmed again, when that is what this is
-    /// (`auth.gcloud.location_changed`, SEC-126).
+    /// (`auth.gcloud.location_changed`, SEC-126), or confirmed for the first time on this device.
     again: Option<String>,
     adding: Option<Invocation<AddGcloudOutput>>,
     confirming: Option<Invocation<ConfirmLocationOutput>>,
@@ -122,15 +129,17 @@ impl Flow {
         }
     }
 
-    /// Whether the location is shown for the user to confirm (CON-125).
-    pub(crate) const fn at_location(&self) -> bool {
-        matches!(self.step, Step::Location(_))
+    /// Whether the location is shown for the user to confirm (CON-125), or the account for a saved
+    /// connection (CON-101): **Cancel** has the focus.
+    pub(crate) const fn asks_first(&self) -> bool {
+        matches!(self.step, Step::Location(_) | Step::Give(_))
     }
 
     /// The connection saved, or confirmed again, by this flow.
     pub(crate) fn saved(&self) -> Option<String> {
         match &self.step {
             Step::Added(output) => output.connection.as_ref().map(|view| view.id.clone()),
+            Step::Given(view) => Some(view.id.clone()),
             Step::Confirmed(_) => self.again.clone(),
             _ => None,
         }
@@ -191,7 +200,11 @@ impl Flow {
             self.confirming = None;
             self.step = match result {
                 Ok(ConfirmLocationOutput::AccountShown { decision }) => {
-                    Step::Account(Box::new(decision))
+                    if decision.gives.is_some() {
+                        Step::Give(decision)
+                    } else {
+                        Step::Account(decision)
+                    }
                 }
                 Ok(ConfirmLocationOutput::Added { added }) => Step::Added(added),
                 Ok(ConfirmLocationOutput::LocationConfirmed { connections }) => {
@@ -210,6 +223,7 @@ impl Flow {
             };
             self.step = match (result, waiting) {
                 (Ok(AnswerGcloudOutput::Declined), _) => Step::Declined,
+                (Ok(AnswerGcloudOutput::Given { connection }), _) => Step::Given(connection),
                 // Not saved: the decision waits again, for another project (CON-102).
                 (Ok(AnswerGcloudOutput::Added { added }), Some(decision))
                     if added.connection.is_none() =>
@@ -222,12 +236,19 @@ impl Flow {
                     Step::Account(decision)
                 }
                 (Ok(AnswerGcloudOutput::Added { added }), _) => Step::Added(added),
-                (Err(error), Some(decision)) if !ends(&error) => {
+                (Err(error), Some(decision)) if decision.gives.is_none() && !ends(&error) => {
                     self.problem = Some(failure(&error).text);
                     Step::Account(decision)
                 }
                 (Err(error), _) => Step::Failed(failure(&error)),
             };
+        }
+        // The question is about the connection as it was shown (SEC-051).
+        if let Step::Give(decision) = &self.step
+            && let Some(gives) = &decision.gives
+            && !gives_holds(gives, screens.connections.get(&gives.connection.id))
+        {
+            self.step = Step::Failed(gives_overtaken(&gives.connection.name));
         }
         if let Listing::Running(listing) = &mut self.listing
             && let Some(result) = ended(listing)
@@ -272,16 +293,27 @@ impl Flow {
                 self.other_location(ui, screens);
             }
             Step::Running | Step::Answering(_) => {
-                let label = if matches!(self.step, Step::Running) {
-                    tr!("Running the Google Cloud CLI to learn whose token it prints")
-                } else {
-                    tr!("Testing the connection to each service")
+                let label = match &self.step {
+                    Step::Running => {
+                        tr!("Running the Google Cloud CLI to learn whose token it prints")
+                    }
+                    Step::Answering(decision) if decision.gives.is_some() => {
+                        tr!("Saving your answer")
+                    }
+                    _ => tr!("Testing the connection to each service"),
                 };
                 let _ = feedback::spinner(ui, &label);
             }
             Step::Account(decision) => {
                 let decision = decision.clone();
                 self.account_step(ui, screens, &decision);
+            }
+            Step::Give(decision) => give_step(ui, decision),
+            Step::Given(view) => {
+                feedback::banner(ui, Status::Success, &gives_done(view), None);
+                ui.add_space(space::S);
+                let principal = super::super::connections::principal(view);
+                fact(ui, &tr!("Principal"), &principal);
             }
             Step::Added(output) => {
                 let output = output.clone();
@@ -527,6 +559,36 @@ impl Flow {
                     self.answer(screens, decision, GcloudAnswer::Keep);
                 }
             }
+            Step::Give(decision) => {
+                let decision = decision.clone();
+                if Button::new(tr!("Decline")).show(ui).clicked() {
+                    self.answer(screens, decision, GcloudAnswer::Decline);
+                    return false;
+                }
+                // The engine's confirmation is the connection's name, with what was shown.
+                if let Some(gives) = &decision.gives
+                    && Button::caution(tr!("Use this account"))
+                        .disabled_if(store)
+                        .show(ui)
+                        .clicked()
+                {
+                    let given = gives_confirmed(gives);
+                    let params = AnswerGcloudParams {
+                        decision: decision.id.clone(),
+                        answer: GcloudAnswer::Keep,
+                        project_id: None,
+                        name: None,
+                        environment: None,
+                        read_only: false,
+                    };
+                    self.problem = None;
+                    let answering = screens
+                        .engine
+                        .call_confirming::<AnswerGcloud>(params, given);
+                    self.answering = Some(answering);
+                    self.step = Step::Answering(decision);
+                }
+            }
             Step::Failed(_) | Step::Declined => {
                 if Button::new(tr!("Start again")).show(ui).clicked() {
                     self.examine(screens, None);
@@ -537,7 +599,7 @@ impl Flow {
                     return true;
                 }
             }
-            Step::Confirmed(_) => {
+            Step::Confirmed(_) | Step::Given(_) => {
                 if Button::primary(tr!("Done")).show(ui).clicked() {
                     return true;
                 }
@@ -606,6 +668,56 @@ fn location_step(ui: &mut Ui, decision: &GcloudDecision) {
         );
         ui.add_space(space::S);
     }
+}
+
+/// What is asked before the account is given to a saved connection that has none here (CON-101).
+fn give_step(ui: &mut Ui, decision: &GcloudDecision) {
+    let Some(gives) = &decision.gives else {
+        return;
+    };
+    let (view, compared) = (&gives.connection, &gives.compared);
+    sentence(
+        ui,
+        &tr!("Give {name} this account?", name = view.name.as_str()),
+    );
+    let _ = environment_tag(ui, words::environment(view.environment));
+    sentence(ui, &gives_sentence(view, compared));
+    let shown = |of| principal_shown(of).unwrap_or_else(|| tr!("Not known"));
+    fact(ui, &tr!("Project"), &view.project_id);
+    fact(ui, &tr!("Account before"), &shown(&compared.old));
+    fact(
+        ui,
+        &tr!("Account of the Google Cloud CLI"),
+        &shown(&compared.new),
+    );
+    let changes = if view.read_only {
+        tr!("Refused, the connection is read-only")
+    } else {
+        tr!("Allowed, the connection is not read-only")
+    };
+    fact(ui, &tr!("Changes"), &changes);
+    match &view.quota_project {
+        QuotaProject::ConnectionProject => {}
+        QuotaProject::Project { project_id } => fact(ui, &tr!("Quota project"), project_id),
+        QuotaProject::None => fact(
+            ui,
+            &tr!("Quota project"),
+            &tr!("None, the requests name no project"),
+        ),
+    }
+    if compared.new.address.is_none() {
+        sentence(
+            ui,
+            &tr!(
+                "The account the token belongs to could not be learned. The connection's \
+                 account is then shown as Unknown until a later token names it."
+            ),
+        );
+    }
+    if (decision.account.as_ref()).is_some_and(|account| account.service_account) {
+        sentence(ui, &tr!("It is a service account."));
+    }
+    sentence(ui, &gives_waits(decision));
 }
 
 /// A failure: its sentence, and the command to copy (CON-022). The program's own output is

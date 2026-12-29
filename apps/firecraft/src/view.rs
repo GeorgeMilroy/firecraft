@@ -257,11 +257,19 @@ pub mod tests {
         let clock = Arc::new(Hand(Mutex::new(MonotonicTime::from_nanos(0))));
         let painted = Rc::new(Cell::new(0));
         let mut cx = started();
-        cx.add_window(|window, cx| {
+        let window = cx.add_window(|window, cx| {
             let app = cx.new(|cx| interface(window, cx));
             desktop(app, clock.clone(), &now, Some(painted.clone()))
         });
         cx.run_until_parked();
+        // The stand-in for a system draws no frame that is only asked for, so they are counted.
+        let asked = |cx: &mut TestAppContext| {
+            let asked = window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            asked
+        };
         let reduced = |cx: &TestAppContext| cx.read(App::reduce_motion);
         // Told reduced at the start; the first reading, taken with the first frame, was not.
         assert!(!reduced(&cx));
@@ -285,6 +293,9 @@ pub mod tests {
         cx.executor().advance_clock(Duration::from_secs(60));
         cx.run_until_parked();
         assert_eq!(painted.get(), frames);
+        // One can be left of when things moved; it asks for no other.
+        asked(&mut cx);
+        assert_eq!(asked(&mut cx), 0, "an idle window asks for frames");
     }
 
     #[test]

@@ -92,7 +92,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let blocked = self.front.blocked();
-        let add = self.add_button("add-project", blocked.clone(), cx);
+        let add = self
+            .add_button("add-project", blocked.clone(), cx)
+            .focus(self.handles.add.clone());
         let compact = self.class == LayoutClass::Compact;
         let listed =
             !self.front.connections.listed().is_empty() || !self.front.accounts.listed().is_empty();

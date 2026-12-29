@@ -1,9 +1,11 @@
 //! The first start: what FireCraft keeps and sends, and the ways on.
 
+use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_ports::PlatformKind;
 use firecraft_ports::system::process::{NamedFile, SignInFiles};
 use firecraft_testkit::covers;
+use firecraft_testkit::gui::Stage;
 use firecraft_ui_core::app::privacy::statement_texts;
 
 use crate::pictures::{first, pictures};
@@ -54,6 +56,37 @@ fn it_is_left_with_skip_and_escape_and_does_not_come_back() {
         let mut stage = again.mount(first());
         assert!(!says(&mut stage, WELCOME), "{leave}");
     }
+}
+
+#[test]
+fn leaving_it_moves_the_focus_to_the_way_on_that_home_has() {
+    covers!(UI: "UX-121", "UX-165");
+    let add = |rig: &Rig, stage: &mut Stage<AppView>, how: &str| {
+        rig.settle(stage);
+        assert!(!says(stage, WELCOME), "{how}");
+        let focused = stage.tree().focused().cloned();
+        let name = focused.map(|node| node.name).unwrap_or_default();
+        assert_eq!(name, "Add project", "{how}");
+    };
+    for how in ["escape", "Skip", "Add project"] {
+        let rig = Rig::new();
+        let mut stage = rig.mount(first());
+        match how {
+            "escape" => rig.press(&mut stage, how),
+            "Skip" => rig.click(&mut stage, "Button", how),
+            // The dialog gives the focus to what stands where the button was.
+            _ => {
+                rig.click(&mut stage, "Button", how);
+                rig.press(&mut stage, "escape");
+            }
+        }
+        add(&rig, &mut stage, how);
+    }
+    // Where nothing can be added, the button says why.
+    let rig = Rig::over(PlatformKind::Web, None);
+    let mut stage = rig.mount(first());
+    rig.press(&mut stage, "escape");
+    add(&rig, &mut stage, "without saved data");
 }
 
 #[test]

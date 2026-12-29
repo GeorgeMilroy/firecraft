@@ -154,6 +154,8 @@ struct Handles {
     close_side: FocusHandle,
     switcher: FocusHandle,
     home: FocusHandle,
+    /// The button of Home that adds a project.
+    add: FocusHandle,
     splitter: FocusHandle,
     /// The workspace as a whole, which has the focus while no control has it: a key pressed then
     /// must reach the view (UX-121).
@@ -289,6 +291,7 @@ impl AppView {
                 close_side: cx.focus_handle(),
                 switcher: cx.focus_handle(),
                 home: cx.focus_handle(),
+                add: cx.focus_handle(),
                 splitter: cx.focus_handle(),
                 workspace: cx.focus_handle(),
             },
@@ -457,7 +460,13 @@ impl AppView {
         }
         let before = self.front.destination;
         let had_tabs = !self.front.workspace.is_empty();
+        let was_first = self.front.is_first_start();
         self.front.perform(action, self.class);
+        if was_first && !self.front.is_first_start() && before == Destination::Start {
+            // Home stands where the first start was. A dialog that opens now gives the focus back
+            // to it as well.
+            window.focus(&self.handles.add, cx);
+        }
         if had_tabs && self.front.workspace.is_empty() && before == Destination::Overview {
             // What had the focus went with the last tab.
             window.focus(&self.handles.home, cx);

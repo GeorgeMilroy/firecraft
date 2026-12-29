@@ -286,6 +286,7 @@ mod tests {
         for steps in [
             &[CANVAS, REFUSED, NOTHING, REFUSED][..],
             &[CANVAS, NOTHING, REFUSED],
+            &[CANVAS, NOTHING],
             &[REFUSED, REFUSED],
         ] {
             let mut start = Start::default();

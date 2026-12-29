@@ -9,7 +9,9 @@ use firecraft_testkit::gui::Stage;
 use gpui::{Modifiers, MouseButton};
 use serde_json::json;
 
+use crate::across::selected;
 use crate::changing::act;
+use crate::editing::{held, select};
 use crate::firestore::{DEFAULT, cells, collection, ids, menu_of, stocked};
 use crate::pictures::{first, pictures};
 use crate::rig::{Rig, window};
@@ -107,6 +109,47 @@ fn collections_and_their_documents_are_loaded_when_they_are_opened() {
 }
 
 #[test]
+fn in_a_narrow_window_a_long_name_leaves_room_for_the_values() {
+    covers!(UI: "UX-208");
+    let rig = stocked();
+    let long = "a_field_name_that_is_long_enough_to_fill_a_narrow_pane_by_itself";
+    rig.network.firestore(|firestore| {
+        firestore.put(
+            DEFAULT,
+            "narrow/o1",
+            json!({long: {"stringValue": "shown"}}),
+        );
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "narrow");
+    rig.click(&mut stage, "RadioButton", "Tree");
+    on(&rig, &mut stage, "o1", "right");
+    assert!(has(&mut stage, "GridCell", long));
+    rig.adapt(&mut stage, window(360.0, 760.0));
+    let value = stage.node("ColumnHeader", "Value");
+    let right = value.bounds.unwrap()[2];
+    assert!(right <= 360.0 && value.width() >= 60.0, "{value}");
+}
+
+/// Shift and an arrow go no further than the last of the parent.
+#[test]
+fn a_range_of_the_tree_ends_with_its_parent() {
+    covers!(UI: "UX-104", "UX-208");
+    let rig = stocked();
+    let mut stage = tree(&rig);
+    on(&rig, &mut stage, "ada", "right down");
+    let fields = held(&rig, "users/ada").unwrap().as_object().unwrap().len();
+    for _ in 0..fields.saturating_add(4) {
+        rig.press(&mut stage, "shift-down");
+    }
+    let tree = stage.tree();
+    let chosen = tree.all("Row").filter(|row| row.selected == Some(true));
+    let chosen: Vec<&str> = chosen.map(|row| row.name.as_str()).collect();
+    assert_eq!(chosen.len(), fields, "{chosen:?}");
+    assert!(!chosen.contains(&"Collections") && !chosen.contains(&"berto"));
+}
+
+#[test]
 fn what_could_not_be_loaded_says_why_and_is_asked_for_again() {
     covers!(UI: "UX-110");
     let rig = deep();
@@ -116,6 +159,7 @@ fn what_could_not_be_loaded_says_why_and_is_asked_for_again() {
         .firestore(|firestore| firestore.mood = Mood::Refuses);
     on(&rig, &mut stage, "Collections", "enter");
     assert_says(&mut stage, "Press Enter to try again.");
+    assert_says(&mut stage, "needs the permission datastore.entities.list");
     rig.network
         .firestore(|firestore| firestore.mood = Mood::Answers);
     act(&rig, &mut stage, "Not loaded", "Load");
@@ -178,6 +222,73 @@ fn the_fields_of_a_document_in_its_tab_are_expanded_without_a_request() {
 }
 
 #[test]
+fn the_keys_go_into_a_node_and_back_to_what_holds_it() {
+    covers!(UI: "UX-110", "UX-105");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    let active = |stage: &mut Stage<AppView>| stage.tree().focused().unwrap().name.clone();
+    on(&rig, &mut stage, "ada", "right");
+    let within = ids(&mut stage)[1].clone();
+    assert_eq!(active(&mut stage), "ada", "it is opened first");
+    rig.press(&mut stage, "down");
+    assert_eq!(active(&mut stage), within);
+    rig.press(&mut stage, "left");
+    assert_eq!(active(&mut stage), "ada");
+    assert!(ids(&mut stage).contains(&within), "it is still open");
+    rig.press(&mut stage, "left");
+    assert!(!ids(&mut stage).contains(&within));
+    rig.press(&mut stage, "secondary-end");
+    let last = ids(&mut stage).last().unwrap().clone();
+    let row = stage.tree().focused().unwrap().bounds.unwrap()[1];
+    let of_last = stage.tree().starting("GridCell", &last).bounds.unwrap()[1];
+    assert!((row - of_last).abs() < 1.0, "{last}");
+    rig.press(&mut stage, "secondary-home");
+    assert_eq!(active(&mut stage), "ada");
+    assert_eq!(sent(&rig), 0);
+}
+
+#[test]
+fn the_mark_of_a_node_opens_and_closes_it_and_selects_nothing() {
+    covers!(UI: "UX-110", "UX-104");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    select(&rig, &mut stage, "berto");
+    for open in [true, false] {
+        let ada = stage.tree().starting("GridCell", "ada");
+        let mark = (ada.bounds.unwrap()[0] + 12.0, ada.middle().1);
+        stage.push(mark, MouseButton::Left, Modifiers::none(), 1);
+        stage.release(mark, MouseButton::Left, Modifiers::none());
+        rig.settle(&mut stage);
+        assert_eq!(has(&mut stage, "GridCell", "address"), open);
+        assert_eq!(selected(&mut stage), ["berto"]);
+    }
+}
+
+#[test]
+fn what_is_on_its_way_says_so_and_is_asked_for_once() {
+    covers!(UI: "UX-110", "FS-005");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    on(&rig, &mut stage, "ada", "right");
+    on(&rig, &mut stage, "Collections", "enter");
+    rig.network.forget_sent();
+    rig.network.gate.hold();
+    on(&rig, &mut stage, "orders", "right");
+    assert_says(&mut stage, "Loading…");
+    on(&rig, &mut stage, "orders", "left");
+    assert!(!says(&mut stage, "Loading…"));
+    on(&rig, &mut stage, "orders", "right");
+    assert_says(&mut stage, "Loading…");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "GridCell", "o-10") && !says(&mut stage, "Loading…"));
+    assert_eq!(sent(&rig), 1);
+    on(&rig, &mut stage, "More may exist", "enter");
+    assert!(has(&mut stage, "GridCell", "o-12"));
+    assert_eq!(sent(&rig), 2);
+}
+
+#[test]
 fn many_requests_are_asked_about_first() {
     covers!(UI: "UX-208", "PRD-015");
     let rig = deep();
@@ -189,6 +300,7 @@ fn many_requests_are_asked_about_first() {
     assert!(has(&mut stage, "Dialog", asks));
     let before = sent(&rig);
     assert!(before <= 3);
+    assert_says(&mut stage, "This needs");
     assert_says(&mut stage, "and deeper levels may need more.");
     assert_says(&mut stage, "asks again before it has sent more than");
     assert!(!says(&mut stage, "Loading…"), "nothing is on its way");

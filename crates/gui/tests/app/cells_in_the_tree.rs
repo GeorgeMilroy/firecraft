@@ -135,6 +135,10 @@ fn what_is_not_typed_in_a_cell_of_the_tree_says_so() {
         let fields = json!({
             "list": {"arrayValue": {"values": [{"stringValue": "inside"}]}},
             "none": {"nullValue": null},
+            "vector": {"mapValue": {"fields": {
+                "__type__": {"stringValue": "__vector__"},
+                "value": {"arrayValue": {"values": [{"doubleValue": 0.5}]}},
+            }}},
             "other": {"referenceValue": "projects/other/databases/(default)/documents/a/b"},
         });
         firestore.put(DEFAULT, "users/zoe", fields);
@@ -145,10 +149,15 @@ fn what_is_not_typed_in_a_cell_of_the_tree_says_so() {
     for (name, said) in [
         ("[0]", "It is in an array."),
         ("none", "This value is not typed in its cell."),
+        ("vector", "This value is not typed in its cell."),
     ] {
         on(&rig, &mut stage, name, "enter");
         assert_says(&mut stage, said);
         assert!(!says(&mut stage, "of zoe, which"));
+        assert!(
+            !has(&mut stage, "Group", &format!("{name} of zoe")),
+            "{name}"
+        );
     }
     // What holds others is closed and opened, as before.
     on(&rig, &mut stage, "list", "enter");

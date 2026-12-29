@@ -95,8 +95,8 @@ pub struct Inputs {
     /// The nextest profiles whose row ended "not proven here" so far, so that the trace knows why
     /// their reports are absent.
     pub unproven: Vec<&'static str>,
-    /// The files of the working tree that were changed when the run began.
-    pub changed: tracked::Changed,
+    /// The files of the working tree when the run began.
+    pub files: tracked::Files,
 }
 
 struct Check {
@@ -265,7 +265,7 @@ const CHECKS: &[Check] = &[
         // After every row that runs tests: one that writes over what it is compared with passes.
         name: "tracked files",
         requirement: "QA-065",
-        action: Action::InProcess(|inputs| tracked::row(&inputs.changed)),
+        action: Action::InProcess(|inputs| tracked::row(&inputs.files)),
     },
     Check {
         // After every row that writes a test report.
@@ -536,13 +536,13 @@ pub fn not_applicable(check: &str, os: &str, completed: &[Milestone]) -> Option<
 }
 
 impl Inputs {
-    fn new(options: &Options, today: Date, changed: tracked::Changed) -> Self {
+    fn new(options: &Options, today: Date, files: tracked::Files) -> Self {
         Self {
             today,
             strict: options.strict,
             since: options.since.clone(),
             unproven: Vec::new(),
-            changed,
+            files,
         }
     }
 }
@@ -585,7 +585,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         return Err(reason);
     }
     // Without this look the row `tracked files` could say nothing, and only at the end.
-    let changed = tracked::Changed::now()
+    let files = tracked::Files::now()
         .map_err(|reason| format!("the state of the working tree is not known: {reason}"))?;
     // The trace of an earlier run must not stand in for this one.
     trace::remove_reports()?;
@@ -596,7 +596,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
                 .map_err(|error| format!("cannot remove {stale}: {error}"))?;
         }
     }
-    let mut inputs = Inputs::new(&options, today, changed);
+    let mut inputs = Inputs::new(&options, today, files);
     // Unreadable milestones exempt nothing: every row then runs (the `specs` row reports why).
     let completed = repo::completed().ok();
     let mut results: Vec<(&Check, Outcome, Duration)> = Vec::new();
@@ -861,7 +861,7 @@ mod tests {
             strict: false,
             since: None,
             unproven: Vec::new(),
-            changed: crate::tracked::Changed::default(),
+            files: crate::tracked::Files::default(),
         };
         assert!(matches!(
             settle("dependencies", run_check(&action, &inputs), false),
@@ -939,7 +939,7 @@ mod tests {
                 strict,
                 ..Options::default()
             };
-            Inputs::new(&options, today, crate::tracked::Changed::default())
+            Inputs::new(&options, today, crate::tracked::Files::default())
         };
         let told = |inputs: &Inputs| {
             let told = std::cell::RefCell::new(Vec::new());

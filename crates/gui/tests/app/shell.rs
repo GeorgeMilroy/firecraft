@@ -522,6 +522,37 @@ fn the_navigator_over_the_workspace_is_resized_within_what_the_window_holds() {
     assert!((width(&mut stage) - kept).abs() < 1.0, "it is kept");
 }
 
+#[test]
+fn the_shortcuts_of_the_scale_repeat_while_they_are_held_and_no_other_does() {
+    covers!(UI: "UX-068", "UX-121");
+    let rig = furnished();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    let scale = |stage: &mut Stage<AppView>| {
+        stage.read(|view| (view.front().preferences().scale * 100.0).round() as i32)
+    };
+    let first = scale(&mut stage);
+    for key in ["secondary-=", "secondary--"] {
+        let before = scale(&mut stage);
+        stage.hold(key);
+        rig.settle(&mut stage);
+        let once = scale(&mut stage);
+        assert_ne!(once, before, "{key}");
+        stage.repeat(key);
+        rig.settle(&mut stage);
+        let twice = scale(&mut stage);
+        assert_ne!(twice, once, "{key} does not repeat");
+        stage.let_go(key);
+    }
+    assert_eq!(scale(&mut stage), first);
+    rig.open_project(&mut stage, "Shop, live");
+    stage.hold("secondary-b");
+    assert!(!navigator_shown(&mut stage));
+    stage.repeat("secondary-b");
+    rig.settle(&mut stage);
+    assert!(!navigator_shown(&mut stage), "a held shortcut acts once");
+    stage.let_go("secondary-b");
+}
+
 fn left(node: &firecraft_testkit::gui::Node) -> f32 {
     node.bounds.unwrap()[0]
 }

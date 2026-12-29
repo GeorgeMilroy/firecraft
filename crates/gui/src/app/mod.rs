@@ -658,7 +658,9 @@ impl AppView {
             return;
         };
         cx.stop_propagation();
-        if event.is_held {
+        // The scale goes on changing while its keys are held, as in a browser.
+        let repeats = matches!(action, Action::ZoomIn | Action::ZoomOut | Action::ZoomReset);
+        if event.is_held && !repeats {
             return;
         }
         if action == Action::ToggleInspector {

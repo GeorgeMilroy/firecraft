@@ -141,7 +141,8 @@ fn a_colour_is_chosen_and_stands_beside_the_tag() {
 }
 
 /// The connection changes while the question is open: the form is there again as it was typed. So it
-/// is when the window is asked to close over the question and stays.
+/// is when the window is asked to close over the question, or over the form before the question has
+/// come, and stays.
 #[test]
 fn the_form_outlives_whatever_closes_the_question_over_it() {
     covers!(UI: "SEC-131", "UX-121");
@@ -155,24 +156,45 @@ fn the_form_outlives_whatever_closes_the_question_over_it() {
     assert!(has(&mut stage, "Dialog", SETTINGS));
     assert_eq!(stage.node("TextInput", "Name").value, "Beta");
 
-    let rig = stocked();
-    let mut stage = editing(&rig, "ada");
-    types(&rig, &mut stage, "name", "Value", "Mine");
-    rig.click(&mut stage, "Button", "Home");
-    offer(&rig, &mut stage, "Shop, live", "Settings");
-    fill(&rig, &mut stage, "Name", "Beta");
-    rig.click(&mut stage, "RadioButton", "Staging");
-    rig.click(&mut stage, "Button", "Save");
-    assert!(in_dialog(&mut stage, "Production to Staging"));
-    assert!(!stage.change(|view, window, cx| view.may_close(window, cx)));
-    rig.settle(&mut stage);
-    assert_says(&mut stage, "Close FireCraft with changes");
-    rig.press(&mut stage, "escape");
-    assert!(in_dialog(&mut stage, "Production to Staging"));
-    assert_eq!(focused(&mut stage), "Cancel");
-    rig.press(&mut stage, "escape");
-    assert_eq!(stage.node("TextInput", "Name").value, "Beta");
-    assert_eq!(focused(&mut stage), "Save");
+    for (asked_first, changes) in [(true, false), (true, true), (false, false)] {
+        let rig = stocked();
+        let mut stage = editing(&rig, "ada");
+        types(&rig, &mut stage, "name", "Value", "Mine");
+        rig.click(&mut stage, "Button", "Home");
+        offer(&rig, &mut stage, "Shop, live", "Settings");
+        fill(&rig, &mut stage, "Name", "Beta");
+        rig.click(&mut stage, "RadioButton", "Staging");
+        if asked_first {
+            rig.click(&mut stage, "Button", "Save");
+            assert!(in_dialog(&mut stage, "Production to Staging"));
+        } else {
+            let save = stage.node("Button", "Save");
+            stage.click(&save);
+        }
+        assert!(!stage.change(|view, window, cx| view.may_close(window, cx)));
+        rig.settle(&mut stage);
+        assert_says(&mut stage, "Close FireCraft with changes");
+        if changes {
+            changed(&rig, "Shop, live", &json!({ "environment": "development" }));
+            rig.settle(&mut stage);
+        }
+        rig.press(&mut stage, "escape");
+        if !changes {
+            assert!(in_dialog(&mut stage, "Production to Staging"));
+            assert_eq!(focused(&mut stage), "Cancel");
+            rig.press(&mut stage, "escape");
+        }
+        let case = format!("asked first: {asked_first}, changes: {changes}");
+        assert!(
+            has(&mut stage, "Dialog", "Settings of Shop, live"),
+            "{case}"
+        );
+        assert_eq!(stage.node("TextInput", "Name").value, "Beta", "{case}");
+        assert_eq!(focused(&mut stage), "Save", "{case}");
+        // It is the only dialog there is.
+        rig.press(&mut stage, "escape");
+        assert!(stage.tree().all("Dialog").next().is_none(), "{case}");
+    }
 }
 
 #[test]

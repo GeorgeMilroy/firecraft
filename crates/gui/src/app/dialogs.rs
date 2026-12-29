@@ -455,18 +455,31 @@ impl AppView {
         });
         let mut old = left.map(|old| close(old, window, cx));
         if let Some(form) = form {
-            form.dialog.update(cx, |dialog, cx| dialog.show(window, cx));
-            self.dialog = Some(*form);
-            cx.notify();
+            self.show_again(*form, window, cx);
             return;
         }
-        if let Some(under) = self.under.take() {
+        if let Some(mut under) = self.under.take() {
             if wanted.as_ref() == Some(&under.kind) {
-                under
-                    .dialog
-                    .update(cx, |dialog, cx| dialog.show(window, cx));
-                self.dialog = Some(under);
-                cx.notify();
+                self.show_again(under, window, cx);
+                return;
+            }
+            // The question over it was answered or dropped while the window asked.
+            let form = under
+                .form
+                .take_if(|form| wanted.as_ref() == Some(&form.kind));
+            if let Some(form) = form {
+                close(under, window, cx);
+                self.show_again(*form, window, cx);
+                return;
+            }
+            // The question came while the window asked: the form waits below it.
+            if let Some(Kind::Weaken(about)) = &wanted
+                && under.kind == Kind::Settings(about.clone())
+            {
+                self.open_dialog(Kind::Weaken(about.clone()), None, window, cx);
+                if let Some(shown) = &mut self.dialog {
+                    shown.form = Some(Box::new(under));
+                }
                 return;
             }
             if quits {
@@ -478,6 +491,15 @@ impl AppView {
         if let Some(kind) = wanted {
             self.open_dialog(kind, old, window, cx);
         }
+    }
+
+    /// Goes on with a dialog that was hidden, where the focus was.
+    fn show_again(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        shown
+            .dialog
+            .update(cx, |dialog, cx| dialog.show(window, cx));
+        self.dialog = Some(shown);
+        cx.notify();
     }
 
     /// The field for the ID of a new document, while it is asked for.

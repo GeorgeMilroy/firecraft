@@ -1363,7 +1363,7 @@ fn a_google_cloud_cli_that_is_not_there_says_so_and_another_path_can_be_typed() 
 }
 
 /// Leaves only the Firestore emulator chosen.
-fn only_firestore(rig: &Rig, stage: &mut Stage<AppView>) {
+pub fn only_firestore(rig: &Rig, stage: &mut Stage<AppView>) {
     for service in ["Authentication", "Realtime Database", "Cloud Storage"] {
         rig.click(stage, "CheckBox", service);
     }

@@ -37,6 +37,7 @@ mod document_files;
 mod dragging;
 mod editing;
 mod elsewhere;
+mod emulators;
 mod expanding;
 mod fields;
 mod finding;

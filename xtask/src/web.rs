@@ -228,6 +228,23 @@ pub fn build() -> Result<Ran, String> {
     }
 }
 
+/// The one call of Trunk that builds, with these flags for `rustc`.
+///
+/// Trunk 0.22.2 asks crates.io whether there is a newer Trunk, on a thread of its own and once a day.
+/// `offline` in its configuration does not stop that, because it asks before it reads the
+/// configuration: only its options do, or the variables that stand for them (`src/main.rs` of its
+/// source, `Trunk::run`). Nothing that `cargo xtask` starts is to ask for that.
+fn trunk(rustflags: &str) -> Result<Command, String> {
+    let mut command = Command::new("trunk");
+    process::remove_variables(&mut command)
+        .args(["build", "--release"])
+        .current_dir(repo::path(APP_DIR)?)
+        .env("TRUNK_SKIP_VERSION_CHECK", "true")
+        .env("CARGO_ENCODED_RUSTFLAGS", rustflags)
+        .stdin(Stdio::null());
+    Ok(command)
+}
+
 fn build_once() -> Result<Ran, String> {
     if let Some(reason) = check_tools()? {
         return Ok(Ran::NotRun(reason));
@@ -236,11 +253,7 @@ fn build_once() -> Result<Ran, String> {
     let machine = crate::paths::Machine::here()?;
     println!("Building the browser app with Trunk: release, offline, locked, build paths remapped");
     // Trunk starts cargo.
-    let status = process::remove_variables(&mut Command::new("trunk"))
-        .args(["build", "--release"])
-        .current_dir(repo::path(APP_DIR)?)
-        .env("CARGO_ENCODED_RUSTFLAGS", crate::paths::rustflags(&machine))
-        .stdin(Stdio::null())
+    let status = trunk(&crate::paths::rustflags(&machine))?
         .status()
         .map_err(|error| format!("could not start trunk: {error}"))?;
     if !status.success() {
@@ -857,6 +870,25 @@ mod tests {
             b"text".to_vec(),
         );
         assert!(module(&not_a_module).is_err());
+    }
+
+    #[test]
+    fn trunk_is_never_let_ask_for_a_newer_version_of_itself() {
+        covers!("SEC-081");
+        let command = super::trunk("").unwrap();
+        let skips = command.get_envs().any(|(name, value)| {
+            name == "TRUNK_SKIP_VERSION_CHECK" && value.is_some_and(|value| value == "true")
+        });
+        assert!(skips);
+        assert!(command.get_current_dir().unwrap().ends_with(super::APP_DIR));
+        // Nothing else of `cargo xtask` starts Trunk to build.
+        let source = include_str!("web.rs");
+        assert_eq!(
+            source
+                .matches(concat!("Command::new(\"", "trunk\")"))
+                .count(),
+            1
+        );
     }
 
     #[test]

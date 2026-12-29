@@ -553,6 +553,36 @@ fn a_navigator_that_a_layout_closed_does_not_come_back_over_what_has_the_focus()
     }
 }
 
+/// What lies over the drawer gives the focus back to a button that went with it meanwhile.
+#[test]
+fn a_navigator_that_a_layout_closed_under_a_palette_or_a_question_hands_its_focus_on() {
+    covers!(UI: "UX-372");
+    let rig = furnished();
+    for over in ["palette", "dialog"] {
+        for widths in [&[1_280.0][..], &[1_280.0, 800.0], &[360.0], &[360.0, 800.0]] {
+            let mut stage = rig.mount(window(800.0, 800.0));
+            rig.open_project(&mut stage, "Shop, live");
+            rig.click(&mut stage, "Tab", "Shop, live");
+            rig.press(&mut stage, "secondary-b");
+            assert_eq!(in_focus(&mut stage), "Close navigator");
+            rig.press(&mut stage, "secondary-k");
+            if over == "dialog" {
+                stage.enter(">Add project");
+                rig.settle(&mut stage);
+                rig.press(&mut stage, "enter");
+                assert!(stage.tree().all("Dialog").next().is_some());
+            }
+            for width in widths {
+                stage.resize(*width, 800.0);
+                rig.settle(&mut stage);
+            }
+            rig.press(&mut stage, "escape");
+            rig.settle(&mut stage);
+            assert_eq!(in_focus(&mut stage), "Shop, live", "{over}, {widths:?}");
+        }
+    }
+}
+
 /// With the pointer it moves no focus, unless it lies over what has it.
 #[test]
 fn a_navigator_opened_over_a_field_with_the_pointer_takes_its_focus() {

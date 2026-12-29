@@ -117,6 +117,8 @@ pub(super) struct Leaving {
     class: Option<LayoutClass>,
     /// The layout the sidebar was drawn in last, when it was.
     drawn: Option<LayoutClass>,
+    /// It has the focus, or had it when something was opened over it that gives the focus back.
+    held: bool,
     /// It had the focus, and is now drawn in another way or not at all.
     leaves: bool,
 }
@@ -222,10 +224,18 @@ impl AppView {
         let shown = self.front.shown().is_some();
         let open = self.front.sides.get(self.class).navigator.open;
         let drawn = (shown && open).then_some(self.class);
+        let covered = self.is_covered();
         let handles = &self.handles;
-        let held = handles.side.contains_focused(window, cx) || handles.splitter.is_focused(window);
+        let has = handles.side.contains_focused(window, cx) || handles.splitter.is_focused(window);
+        // What lies over it gives the focus back later, to a control that is not drawn any more.
+        let owed = self.leaving.leaves
+            && (covered
+                || window
+                    .focused(cx)
+                    .is_some_and(|focus| !focus.is_rendered(window)));
         let leaving = &mut self.leaving;
-        leaving.leaves = shown && held && drawn != leaving.drawn;
+        leaving.held = if covered { leaving.held } else { has };
+        leaving.leaves = shown && (owed || (leaving.held && drawn != leaving.drawn));
         leaving.drawn = drawn;
         if !leaving.leaves && !drawn.is_some_and(overlays) {
             leaving.opener = Opener::default();
@@ -236,9 +246,12 @@ impl AppView {
     /// not drawn. So does a page that takes the place of what had the focus. Returns whether it was
     /// so.
     pub(super) fn leave_side(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_covered() {
+            return false;
+        }
         let leaves = std::mem::take(&mut self.leaving.leaves);
         let is_page = self.leaving.drawn == Some(LayoutClass::Compact);
-        if self.is_covered() || !(leaves || is_page) {
+        if !(leaves || is_page) {
             return false;
         }
         if leaves && self.leaving.opener.is_drawn(window) {

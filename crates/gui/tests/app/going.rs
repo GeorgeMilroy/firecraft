@@ -157,7 +157,7 @@ fn a_path_that_breaks_a_rule_is_refused_under_the_field() {
 /// window was in front goes on with the text.
 #[test]
 fn a_path_that_was_refused_is_typed_on_after_another_window() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let (rig, mut stage) = listed();
     rig.press(&mut stage, "secondary-p");
     types(&rig, &mut stage, "users//x");

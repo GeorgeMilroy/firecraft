@@ -584,7 +584,7 @@ fn a_key_that_is_held_acts_on_a_row_once() {
 /// until the keyboard comes back to it, and then shows the current cell.
 #[test]
 fn the_keyboard_comes_to_a_cell_that_is_seen() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-370");
     let mut stage = Setup::new(524.0, 380.0).mount(|_, cx| {
         let rows = Rc::new(Numbers::new(100));
         let names = ["Rows".into(), "Columns".into()];
@@ -618,7 +618,7 @@ fn the_keyboard_comes_to_a_cell_that_is_seen() {
 /// sees what he scrolled to. The pointer hid the ring, and the key shows it again.
 #[test]
 fn a_key_after_scrolling_leaves_the_table_where_it_is() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-370");
     let mut stage = Setup::new(524.0, 380.0).mount(|_, cx| {
         let rows = Rc::new(Numbers::new(100));
         let names = ["Rows".into(), "Columns".into()];

@@ -111,7 +111,7 @@ fn a_group_is_one_tab_stop_and_the_arrows_choose_in_it() {
 
 #[test]
 fn a_tab_closes_with_delete_the_middle_button_and_its_cross() {
-    covers!(UI: "UX-021", "UX-121");
+    covers!(UI: "UX-021", "UX-121", "UX-369");
     let log = Log::default();
     let mut stage = stage(|at| Choice::tabs("view", "View", items(), at), &log);
     stage.press("tab delete");

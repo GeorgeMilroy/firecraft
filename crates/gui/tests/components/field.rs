@@ -702,7 +702,7 @@ fn a_masked_field_gives_its_text_up_as_a_secret_and_takes_a_whole_key() {
 /// again does not: the user types on where he was.
 #[test]
 fn what_is_typed_on_after_another_window_replaces_nothing() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let mut stage = form(|field| field.text("users"));
     stage.enter("orders");
     assert_eq!(value(&mut stage), "orders", "Tab takes the whole text");
@@ -722,7 +722,7 @@ fn what_is_typed_on_after_another_window_replaces_nothing() {
 /// the text as it is, also then.
 #[test]
 fn tab_on_the_only_stop_selects_nothing_later() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let mut stage = form(|field| field.text("users"));
     stage.enter("orders");
     stage.press("tab");

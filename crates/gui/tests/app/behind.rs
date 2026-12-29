@@ -174,7 +174,7 @@ fn the_key_that_opened_a_question_does_not_answer_it() {
 /// what is typed on replaces that part and nothing else.
 #[test]
 fn the_selected_part_of_a_text_is_as_it_was() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = stocked();
     let mut stage = building(&rig);
     let limit = "Limit";
@@ -198,7 +198,7 @@ fn the_selected_part_of_a_text_is_as_it_was() {
 /// The rows that are selected, and the one that the keys act on, are the same afterwards.
 #[test]
 fn the_selected_rows_are_as_they_were() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "users");

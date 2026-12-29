@@ -391,7 +391,7 @@ fn it_speaks_and_can_be_walked_in_every_window() {
 /// to the value, with its text as it was.
 #[test]
 fn escape_goes_back_to_the_value_that_was_being_written() {
-    covers!(UI: "UX-121", "UX-108");
+    covers!(UI: "UX-372", "UX-108");
     let rig = stocked();
     let mut stage = editing(&rig, "ada");
     let field = part(&mut stage, "name", "TextInput", "Value");
@@ -413,7 +413,7 @@ fn escape_goes_back_to_the_value_that_was_being_written() {
 /// focus to what was searched, and to that field when it is still there.
 #[test]
 fn escape_goes_to_the_documents_when_the_field_before_is_gone() {
-    covers!(UI: "UX-108", "UX-121");
+    covers!(UI: "UX-108", "UX-372");
     for (closes, typed) in [(true, true), (true, false), (false, true)] {
         let rig = stocked();
         let mut stage = building(&rig);

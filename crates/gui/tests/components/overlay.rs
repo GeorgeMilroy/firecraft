@@ -196,7 +196,7 @@ fn a_dialog_keeps_the_focus_and_gives_it_back() {
 /// its field or a button has the focus. What was typed or pressed in it shows that it is.
 #[test]
 fn a_dialog_takes_enter_after_a_moment_or_once_it_was_used() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     let mut stage = stage(Setup::new(640.0, 480.0));
     for on_field in [true, false] {
         stage.change(|page, _, cx| {
@@ -281,7 +281,7 @@ fn a_dialog_takes_enter_after_a_moment_or_once_it_was_used() {
 /// where it changes nothing; and so does what an input method or assistive technology does.
 #[test]
 fn a_dialog_takes_enter_at_once_after_a_command_in_its_field() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     let mut stage = stage(Setup::new(640.0, 480.0));
     stage.change(|page, window, cx| {
         page.first = Some(page.field.focus_handle(cx));
@@ -339,7 +339,7 @@ fn a_dialog_takes_enter_at_once_after_a_command_in_its_field() {
 
 #[test]
 fn a_list_in_a_dialog_is_chosen_from_at_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     let mut stage = stage(Setup::new(640.0, 480.0));
     stage.change(|page, window, cx| {
         page.first = Some(page.select.focus_handle(cx));
@@ -445,7 +445,7 @@ fn show(stage: &mut Stage<Page>, toast: Toast) {
 /// double click.
 #[test]
 fn steady_clicks_dismiss_one_notice_after_the_other() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for (counts, left) in [(vec![1, 1, 1], 1), (vec![1, 2, 3], 2), (vec![1, 2], 3)] {
         let mut stage = stage(Setup::new(640.0, 480.0));
         for text in ["One.", "Two.", "Three.", "Four."] {
@@ -469,7 +469,7 @@ fn steady_clicks_dismiss_one_notice_after_the_other() {
 /// finished or not, with any button, and not when something else moves it.
 #[test]
 fn the_focus_never_leaves_an_open_dialog() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     let none = Modifiers::default();
     for way in ["press", "right press", "dismiss", "card", "moved"] {
         let mut stage = stage(Setup::new(640.0, 480.0));
@@ -705,7 +705,7 @@ fn the_time_of_a_toast_runs_only_while_it_is_shown() {
 /// user works.
 #[test]
 fn a_toast_is_reached_by_tab_and_takes_no_focus_from_the_pointer() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     let mut stage = stage(Setup::new(640.0, 480.0));
     show(
         &mut stage,

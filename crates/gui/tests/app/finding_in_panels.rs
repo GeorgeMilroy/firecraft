@@ -211,7 +211,7 @@ fn find_in_the_panels_is_spoken_and_walked_at_every_width() {
 
 #[test]
 fn a_panel_without_lines_has_the_focus_when_find_closes_over_it() {
-    covers!(UI: "UX-108", "UX-121");
+    covers!(UI: "UX-108", "UX-372");
     let rig = deep();
     let mut stage = along(&rig, &["ada", "orders"], PanelView::List);
     uses(&rig, &mut stage, "o-02");

@@ -46,7 +46,7 @@ fn presses(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
 
 #[test]
 fn the_focus_goes_from_run_to_stop_and_back() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = stocked();
     let mut stage = building(&rig);
     rig.network.gate.hold();
@@ -59,7 +59,7 @@ fn the_focus_goes_from_run_to_stop_and_back() {
 
 #[test]
 fn the_focus_goes_from_a_test_to_its_end_and_back() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = furnished();
     let mut stage = rig.mount(first());
     rig.open_project(&mut stage, "Shop, live");
@@ -73,7 +73,7 @@ fn the_focus_goes_from_a_test_to_its_end_and_back() {
 
 #[test]
 fn the_focus_stays_on_the_ways_of_a_query() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = stocked();
     let mut stage = building(&rig);
     while focused(&mut stage) != "Builder" {
@@ -91,7 +91,7 @@ fn the_focus_stays_on_the_ways_of_a_query() {
 
 #[test]
 fn the_focus_stays_on_the_sections_of_the_settings() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = stocked();
     let mut stage = rig.mount(first());
     rig.press(&mut stage, "secondary-,");
@@ -103,7 +103,7 @@ fn the_focus_stays_on_the_sections_of_the_settings() {
 
 #[test]
 fn the_focus_goes_from_finding_emulators_to_its_end_and_back() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = Rig::open();
     let mut stage = rig.mount(first());
     // Home offers to look again once it was asked for.
@@ -121,7 +121,7 @@ fn the_focus_goes_from_finding_emulators_to_its_end_and_back() {
 
 #[test]
 fn the_focus_goes_from_more_collections_to_their_end() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = stocked();
     rig.network.firestore(|firestore| {
         for at in 0..400 {
@@ -145,7 +145,7 @@ fn the_focus_goes_from_more_collections_to_their_end() {
 /// stops what the first began.
 #[test]
 fn two_quick_presses_do_not_stop_what_the_first_began() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let begin = |name: &str| {
         let rig = furnished();
         let stage = match name {
@@ -215,7 +215,7 @@ fn two_quick_presses_do_not_stop_what_the_first_began() {
 /// The same where the one that stops comes beside the other.
 #[test]
 fn a_double_click_on_load_more_loads_more() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "orders");
@@ -237,7 +237,7 @@ fn a_double_click_on_load_more_loads_more() {
 /// was answered in between. Each would be read again.
 #[test]
 fn two_quick_presses_read_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for by_key in [true, false] {
         for stops in [true, false] {
             let rig = stocked();
@@ -280,7 +280,7 @@ fn two_quick_presses_read_once() {
 /// The same with the shortcut, which runs a query that was changed at once.
 #[test]
 fn the_shortcut_runs_the_same_query_once() {
-    covers!(UI: "UX-121", "UX-349");
+    covers!(UI: "UX-371", "UX-349");
     let rig = stocked();
     let mut stage = building(&rig);
     let limit = stage.node("TextInput", "Limit");
@@ -301,7 +301,7 @@ fn the_shortcut_runs_the_same_query_once() {
 /// Run of another tab is not the one that Stop gave way to.
 #[test]
 fn run_works_at_once_in_another_tab() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let rig = stocked();
     let mut stage = building(&rig);
     menu_of(&rig, &mut stage, "TreeItem", "orders");
@@ -328,7 +328,7 @@ fn run_works_at_once_in_another_tab() {
 /// and when the palette or another window gives the focus back.
 #[test]
 fn a_scrolled_table_stays_where_it_is() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-370");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "orders");
@@ -354,7 +354,7 @@ fn a_scrolled_table_stays_where_it_is() {
 /// The page that the first click loads comes before the second.
 #[test]
 fn a_double_click_on_load_more_loads_one_page() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "orders");
@@ -380,7 +380,7 @@ fn a_double_click_on_load_more_loads_one_page() {
 /// has become of the button meanwhile.
 #[test]
 fn two_quick_presses_ask_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let test = |rig: Rig| {
         let mut stage = rig.mount(first());
         rig.open_project(&mut stage, "Shop, live");
@@ -506,7 +506,7 @@ fn two_quick_presses_ask_once() {
 /// The shortcut holds back the second run of one tab, and not the first of another.
 #[test]
 fn the_shortcut_runs_at_once_in_another_tab() {
-    covers!(UI: "UX-121", "UX-349");
+    covers!(UI: "UX-371", "UX-349");
     let rig = stocked();
     let mut stage = building(&rig);
     menu_of(&rig, &mut stage, "TreeItem", "orders");
@@ -526,7 +526,7 @@ fn the_shortcut_runs_at_once_in_another_tab() {
 /// A button that is drawn for another project or another tab is not the one that waited there.
 #[test]
 fn a_button_of_another_place_takes_a_press_at_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let rig = furnished();
     let mut stage = rig.mount(first());
     rig.open_project(&mut stage, "Shop, staging");
@@ -569,7 +569,7 @@ fn a_button_of_another_place_takes_a_press_at_once() {
 /// one after the other is held back too; another tab is not.
 #[test]
 fn two_quick_refreshes_read_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-371");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "users");
@@ -610,7 +610,7 @@ fn two_quick_refreshes_read_once() {
 /// opened it.
 #[test]
 fn a_double_click_on_load_more_in_the_navigator_opens_nothing() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-370");
     let rig = stocked();
     for by_key in [false, true] {
         let mut stage = rig.mount(window(1_280.0, 4_000.0));
@@ -671,7 +671,7 @@ fn down_to(stage: &mut Stage<AppView>, name: &str) {
 /// the dialog that the first one opened, whatever has the focus there.
 #[test]
 fn two_quick_presses_do_not_answer_the_dialog_that_the_first_opened() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     let mut wrong = Vec::new();
     for name in [
         "Create a document",
@@ -747,7 +747,7 @@ fn two_quick_presses_do_not_answer_the_dialog_that_the_first_opened() {
 /// something was typed or pressed in it.
 #[test]
 fn enter_answers_a_dialog_on_purpose() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     for how in [
         "after a moment",
         "typed",
@@ -782,7 +782,7 @@ fn enter_answers_a_dialog_on_purpose() {
 
 #[test]
 fn a_name_that_is_pasted_is_taken_with_enter_at_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     let rig = stocked();
     let mut stage = rig.mount(window(1_280.0, 1_000.0));
     collection(&rig, &mut stage, "users");
@@ -799,7 +799,7 @@ fn a_name_that_is_pasted_is_taken_with_enter_at_once() {
 /// However long Enter is pressed again and again, it answers nothing that nobody has read.
 #[test]
 fn a_run_of_enters_writes_nothing() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     let rig = stocked();
     let mut stage = rig.mount(window(1_280.0, 3_000.0));
     collection(&rig, &mut stage, "users");
@@ -817,7 +817,7 @@ fn a_run_of_enters_writes_nothing() {
 /// The second press on "Go on" does not write what was typed before the question.
 #[test]
 fn a_dialog_that_goes_on_after_a_question_waits_again() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-373");
     let rig = stocked();
     let mut stage = rig.mount(window(1_280.0, 3_000.0));
     collection(&rig, &mut stage, "users");
@@ -863,7 +863,7 @@ fn tab_to(stage: &mut Stage<AppView>, name: &str) {
 /// "Redo" comes where "Undo" was, in another notice. It is not meant by the second press.
 #[test]
 fn two_quick_presses_on_undo_do_not_ask_to_redo() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for by_key in [false, true] {
         let rig = stocked();
         let mut stage = rig.mount(first());
@@ -901,7 +901,7 @@ fn two_quick_presses_on_undo_do_not_ask_to_redo() {
 /// A row is opened or asked once by two quick presses, as a button is.
 #[test]
 fn two_quick_presses_on_a_row_ask_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-370");
     let mut wrong = Vec::new();
     for (role, name) in [
         ("Button", ADDRESS),
@@ -970,7 +970,7 @@ fn two_quick_presses_on_a_row_ask_once() {
 /// The account's row lists its projects again when that is asked for on purpose.
 #[test]
 fn a_row_takes_a_press_after_a_moment() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-370");
     for by_key in [false, true] {
         let rig = Rig::open();
         rig.sign_in();
@@ -996,7 +996,7 @@ fn a_row_takes_a_press_after_a_moment() {
 /// shows by now is no second one. What was opened a moment ago is not read again.
 #[test]
 fn a_refresh_is_held_back_only_after_one_that_read() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-371");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "users");
@@ -1034,7 +1034,7 @@ fn a_refresh_is_held_back_only_after_one_that_read() {
 /// before the next frame.
 #[test]
 fn the_buttons_are_told_what_the_engine_begins() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "users");
@@ -1051,7 +1051,7 @@ fn the_buttons_are_told_what_the_engine_begins() {
 /// The second click comes before the next frame, so that the button is still drawn as it was.
 #[test]
 fn a_press_before_the_next_frame_asks_nothing_again() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let mut wrong = Vec::new();
     for name in [
         "Run",
@@ -1123,7 +1123,7 @@ fn a_press_before_the_next_frame_asks_nothing_again() {
 /// "Try again" in the navigator gives way to what it does and comes back under the same ID.
 #[test]
 fn two_quick_presses_on_try_again_in_the_navigator_ask_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for by_key in [false, true] {
         let rig = stocked();
         let mut stage = rig.mount(first());
@@ -1167,7 +1167,7 @@ fn two_quick_presses_on_try_again_in_the_navigator_ask_once() {
 /// which is a read and another view.
 #[test]
 fn a_second_enter_does_nothing_where_the_first_one_moved_the_focus() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let mut wrong = Vec::new();
     for name in [
         "Cancel",
@@ -1256,7 +1256,7 @@ fn a_second_enter_does_nothing_where_the_first_one_moved_the_focus() {
 /// What has the focus takes Enter at once after another key, and after a moment without one.
 #[test]
 fn a_list_is_gone_through_with_enter_and_the_arrows() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = deep();
     let mut stage = panels(&rig, window(1_600.0, 900.0));
     choose(&rig, &mut stage, "ada");
@@ -1280,7 +1280,7 @@ fn a_list_is_gone_through_with_enter_and_the_arrows() {
 /// A space is a letter of a text, also at once in the field to which Enter moved the focus.
 #[test]
 fn a_space_is_typed_where_enter_moved_the_focus() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-372");
     let rig = stocked();
     let mut stage = rig.mount(window(1_280.0, 1_000.0));
     collection(&rig, &mut stage, "users");
@@ -1309,7 +1309,7 @@ fn written(stage: &mut Stage<AppView>) -> Vec<String> {
 /// comes to that row by the first of two quick presses, the second one does nothing to it.
 #[test]
 fn two_quick_presses_change_one_value() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let text = |text: &str| json!({ "stringValue": text });
     let texts = || ["a", "b", "c", "d", "e"].map(text);
     let mut wrong = Vec::new();
@@ -1392,7 +1392,7 @@ fn two_quick_presses_change_one_value() {
 /// where the first of the two was on something that lay over the row.
 #[test]
 fn a_double_click_opens_what_both_clicks_were_on() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-370");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "users");
@@ -1435,7 +1435,7 @@ fn a_double_click_opens_what_both_clicks_were_on() {
 /// documents came with it: they are counted.
 #[test]
 fn a_refresh_that_brought_documents_is_not_repeated_at_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-371");
     for (mood, expected) in [
         (Mood::Breaks(2), 1),
         (Mood::Breaks(0), 5),
@@ -1462,7 +1462,7 @@ fn a_refresh_that_brought_documents_is_not_repeated_at_once() {
 /// The same goes for the lists of a database and for a document, which are answered whole or not.
 #[test]
 fn a_refresh_of_a_list_or_a_document_is_repeated_once_it_was_refused() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-371");
     for is_document in [false, true] {
         for (mood, expected) in [(Mood::Refuses, 3), (Mood::Answers, 1)] {
             let rig = stocked();
@@ -1491,7 +1491,7 @@ fn a_refresh_of_a_list_or_a_document_is_repeated_once_it_was_refused() {
 /// one tab, and asks nothing about the changes of the other.
 #[test]
 fn a_double_click_on_the_cross_of_a_tab_closes_one() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let rig = stocked();
     let mut stage = rig.mount(window(1_280.0, 1_600.0));
     collection(&rig, &mut stage, "orders");
@@ -1581,7 +1581,7 @@ fn steadily(
 /// Of a double click the first one counts alone.
 #[test]
 fn steady_clicks_close_one_tab_after_the_other() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for button in [MouseButton::Left, MouseButton::Middle] {
         for (wait, times, left) in [(100, 2, 4), (250, 4, 2), (590, 4, 1)] {
             let rig = stocked();
@@ -1610,7 +1610,7 @@ fn steady_clicks_close_one_tab_after_the_other() {
 /// The same goes for the parts of a query, which are only written, and for the values of its start.
 #[test]
 fn steady_clicks_remove_one_part_of_a_query_after_the_other() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let buttons = |stage: &mut Stage<AppView>, name: &str| {
         let tree = stage.tree();
         let all = tree.all("Button").filter(|it| it.name.starts_with(name));
@@ -1659,7 +1659,7 @@ fn steady_clicks_remove_one_part_of_a_query_after_the_other() {
 /// went. Two quick presses take one value.
 #[test]
 fn two_quick_presses_remove_one_value_of_a_start() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for by_key in [true, false] {
         let rig = stocked();
         let mut stage = building(&rig);
@@ -1694,7 +1694,7 @@ fn two_quick_presses_remove_one_value_of_a_start() {
 /// them, and a later press the next.
 #[test]
 fn two_quick_presses_replace_one_field_of_the_same_name() {
-    covers!(UI: "UX-121", "FS-084");
+    covers!(UI: "UX-369", "FS-084");
     for by_key in [false, true] {
         let rig = stocked();
         let text = |text: &str| json!({ "stringValue": text });
@@ -1740,7 +1740,7 @@ fn two_quick_presses_replace_one_field_of_the_same_name() {
 /// quick presses of the shortcut read a collection, a list and a document once.
 #[test]
 fn an_answer_that_cannot_be_shown_is_not_asked_for_again_at_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-371");
     for mood in [Mood::Garbles, Mood::Overflows] {
         for place in ["a collection", "a list", "a document"] {
             let rig = stocked();
@@ -1773,7 +1773,7 @@ fn an_answer_that_cannot_be_shown_is_not_asked_for_again_at_once() {
 /// presses of the shortcut read it once.
 #[test]
 fn a_document_that_cannot_be_read_is_not_asked_for_again_at_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-371");
     let rig = stocked();
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "users");

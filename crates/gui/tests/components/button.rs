@@ -199,7 +199,7 @@ fn a_key_that_was_down_before_does_not_cancel_the_press() {
 /// press at first when it comes, and then the first one.
 #[test]
 fn a_button_that_comes_in_the_place_of_another_takes_no_press_at_first() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for by_key in [true, false] {
         let log = Log::default();
         let runs = Rc::new(Cell::new(false));
@@ -245,7 +245,7 @@ fn a_button_that_comes_in_the_place_of_another_takes_no_press_at_first() {
 /// would begin it once more.
 #[test]
 fn a_button_that_waited_takes_no_press_at_first() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for says_why in [true, false] {
         let log = Log::default();
         let waits = Rc::new(Cell::new(false));
@@ -281,7 +281,7 @@ fn a_button_that_waited_takes_no_press_at_first() {
 /// that one is no second of two.
 #[test]
 fn a_button_that_returns_after_another_press_takes_one_at_once() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for meanwhile in ["gone", "disabled", "busy"] {
         for between in ["nothing", "key", "late key", "pointer"] {
             let log = Log::default();
@@ -325,7 +325,7 @@ fn a_button_that_returns_after_another_press_takes_one_at_once() {
 /// that begins nothing takes each press.
 #[test]
 fn a_press_that_began_a_read_is_not_followed_by_a_second() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for reads in [true, false] {
         let log = Log::default();
         let begun = Rc::new(Cell::new(0_u64));
@@ -362,7 +362,7 @@ fn a_press_that_began_a_read_is_not_followed_by_a_second() {
 /// it does. One that the user went to takes it, and so does one that was beside the other.
 #[test]
 fn a_button_under_a_double_press_on_another_takes_no_second_press() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for by_key in [true, false] {
         for between in ["nothing", "elsewhere"] {
             let log = Log::default();
@@ -432,7 +432,7 @@ fn a_button_under_a_double_press_on_another_takes_no_second_press() {
 /// between them take a press each. One that comes there or moves there by the first press does not.
 #[test]
 fn two_that_lie_side_by_side_take_a_quick_press_each() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for way in ["stays", "goes", "moves", "comes"] {
         let log = Log::default();
         let pressed = Rc::new(Cell::new(false));
@@ -478,7 +478,7 @@ fn two_that_lie_side_by_side_take_a_quick_press_each() {
 /// A button that was under the pressed one, and shows when that one moves away, does not lie beside it.
 #[test]
 fn a_button_that_the_pressed_one_covered_takes_no_second_press() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let log = Log::default();
     let pressed = Rc::new(Cell::new(false));
     let told = log.clone();
@@ -508,7 +508,7 @@ fn a_button_that_the_pressed_one_covered_takes_no_second_press() {
 /// that was meant, are all of them held back. On the button itself each one counts.
 #[test]
 fn a_run_of_presses_is_for_the_first_button_however_long_it_is() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for (wanted, by_key) in [(1_usize, false), (5, false), (1, true), (5, true)] {
         let log = Log::default();
         let done = Rc::new(Cell::new(0_usize));
@@ -551,7 +551,7 @@ fn a_run_of_presses_is_for_the_first_button_however_long_it_is() {
 /// away. Only the second click of a double click is left out.
 #[test]
 fn steady_clicks_repeat_what_only_changes_the_screen() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     // The system counts the clicks that follow each other within its own time.
     for (wait, counts, expected) in [
         (250, vec![1, 2, 3, 4, 5, 6, 7, 8], 7),
@@ -585,7 +585,7 @@ fn steady_clicks_repeat_what_only_changes_the_screen() {
 /// So does a button beside a field, such as the one that empties it.
 #[test]
 fn a_button_beside_a_field_takes_a_quick_press_after_one_in_the_field() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     let log = Log::default();
     let told = log.clone();
     let mut stage = scene(Setup::new(400.0, 200.0), move |window, cx| {
@@ -610,7 +610,7 @@ fn a_button_beside_a_field_takes_a_quick_press_after_one_in_the_field() {
 /// that the button takes once it is ready.
 #[test]
 fn a_key_on_a_button_that_waits_is_the_first_of_two() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-369");
     for key in ["enter", "space"] {
         for busy in [true, false] {
             let log = Log::default();

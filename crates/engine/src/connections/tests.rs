@@ -2376,6 +2376,7 @@ mod resources;
 mod local_data;
 mod removal;
 mod saved_work;
+mod texts;
 mod vault;
 
 /// While the source before still answers requests, they count for the credential it is of: its number

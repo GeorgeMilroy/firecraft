@@ -19,6 +19,7 @@ use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::add::name_of;
 use super::{network, open, shown};
 use crate::command::{Command, Context};
 use crate::commands::settings::load as load_settings;
@@ -26,9 +27,7 @@ use crate::connections::emulators::{
     self, AddressView, FoundView, NO_EMULATOR, PROJECT_NEEDED, Run, not_encrypted, service_name,
     stored,
 };
-use crate::connections::view::{
-    ConnectionView, LastTest, ServiceName, Shown, Tag, TestReport, setting_refused,
-};
+use crate::connections::view::{ConnectionView, LastTest, ServiceName, Shown, Tag, TestReport};
 use crate::connections::{Held, Holding, Net};
 use crate::local::Slot;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -406,13 +405,7 @@ impl Command for AddEmulator {
                         });
                     }
                 };
-            let name = match params.name {
-                Some(name) if name.trim().is_empty() => {
-                    return Err(setting_refused(text!("name")));
-                }
-                Some(name) => name,
-                None => project_id.clone(),
-            };
+            let name = name_of(params.name, &project_id)?;
             let random = context.local().random()?;
             let mut record = ConnectionRecord::new(
                 RecordId::new(&*random)?,

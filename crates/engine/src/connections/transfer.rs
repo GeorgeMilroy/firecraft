@@ -13,6 +13,11 @@
 //! connection that fails refuses the whole file, located by its place in the file and the member
 //! that failed, never quoting the file (SEC-061, SEC-128).
 //!
+//! Its texts are taken in the form they are kept in (SEC-128, [`texts`]): a name, a group, a label
+//! or the ID of the database opened first is marked and cut. An account that cannot be an address,
+//! or that a connection of its method does not have, and the name of a resource that cannot be one
+//! refuse the file.
+//!
 //! Version 2 of the file (LOC-071) adds six members to a connection: `projectNumber`,
 //! `addedResources`, `resourceSet`, `readOnlyResources`, `skipSingleConfirmation` and
 //! `automaticCounts`, with the meanings and defaults of LOC-070. A file of version 1 holds none of
@@ -35,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::emulators::{addresses, stored};
+use super::texts::{self, is_resource_name};
 use super::view::{MethodName, Tag};
 use crate::settings::FILE_INVALID_SECTION;
 
@@ -542,7 +548,11 @@ impl FileConnection {
             method: record.method.into(),
             environment: Some(record.environment.into()),
             read_only: record.read_only,
-            principal: record.principal.clone(),
+            // What an import would refuse is not written either.
+            principal: record
+                .principal
+                .clone()
+                .filter(|principal| texts::may_claim(record.method, principal)),
             principal_label: record.principal_label.clone(),
             quota_project: match &record.user_project {
                 UserProject::ConnectionProject => FileQuotaProject::ConnectionProject,
@@ -600,8 +610,8 @@ impl FileConnection {
         }
     }
 
-    /// The connection as it would be saved: with its ID, no credential, at the first place, and
-    /// neither added nor used yet. `item` is its place in the file, from 1, for a refusal.
+    /// The connection as it would be saved: with its texts in the form they are kept in, its ID, no
+    /// credential, at the first place, and neither added nor used yet. `item` is its place in the file, from 1, for a refusal.
     ///
     /// # Errors
     ///
@@ -626,7 +636,8 @@ impl FileConnection {
             (_, Some(tag)) => tag.into(),
             (_, None) => Environment::Production,
         };
-        if self.principal.as_ref().is_some_and(String::is_empty) {
+        let claims = |principal: &String| texts::may_claim(method, principal);
+        if !self.principal.as_ref().is_none_or(claims) {
             return Err(refused(text!("principal")));
         }
         let principal_label = match &self.principal_label {
@@ -682,7 +693,7 @@ impl FileConnection {
             let twice = resource_set
                 .iter()
                 .any(|earlier| earlier.kind == kind && earlier.name == entry.name);
-            if entry.name.is_empty() || twice {
+            if !is_resource_name(&entry.name) || twice {
                 return Err(refused(text!("resourceSet")));
             }
             // A file never gives an entry the mark of discovery or of the user's confirmation
@@ -720,7 +731,7 @@ impl FileConnection {
         record.read_only_resources = read_only_resources;
         record.skip_single_confirmation = self.skip_single_confirmation;
         record.automatic_counts = self.automatic_counts;
-        Ok(record)
+        Ok(texts::as_kept(record))
     }
 
     /// The emulators of the connection, each address read as the user's own on `platform`, where
@@ -784,7 +795,8 @@ impl FileConnection {
     }
 }
 
-/// `resources` as the record holds them; `None` when one has no name or one is named twice.
+/// `resources` as the record holds them; `None` when one has no name that a resource can have, or
+/// one is named twice.
 fn resources(resources: &[FileResource]) -> Option<Vec<Resource>> {
     let mut read: Vec<Resource> = Vec::with_capacity(resources.len());
     for resource in resources {
@@ -792,7 +804,7 @@ fn resources(resources: &[FileResource]) -> Option<Vec<Resource>> {
         let twice = read
             .iter()
             .any(|earlier| earlier.kind == kind && earlier.name == resource.name);
-        if resource.name.is_empty() || twice {
+        if !is_resource_name(&resource.name) || twice {
             return None;
         }
         read.push(Resource {

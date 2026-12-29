@@ -29,6 +29,7 @@ pub(crate) mod limit;
 pub mod removal;
 pub(crate) mod resources;
 pub(crate) mod standing;
+pub mod texts;
 pub mod transfer;
 pub(crate) mod uses;
 pub mod view;
@@ -175,7 +176,7 @@ impl PastedToken {
 /// A saved connection as the engine holds it.
 #[derive(Clone, Debug)]
 pub(crate) struct Held {
-    /// The record, as stored.
+    /// The record, as stored, with its texts in the form they are kept in ([`texts`]).
     pub(crate) record: ConnectionRecord,
     /// Its credential in this run.
     pub(crate) holding: Holding,
@@ -463,7 +464,8 @@ pub(crate) const fn access(record: &ConnectionRecord) -> Access {
     }
 }
 
-/// Reads every saved connection and its credential, and attaches each to `net`. What `carried`
+/// Reads every saved connection and its credential, and attaches each to `net`. Its texts are taken
+/// in the form they are kept in, whatever the store holds (SEC-128, [`texts::as_kept`]). What `carried`
 /// brings over a reopening of the store goes back to the connections it still fits, and the rest of
 /// it is dropped ([`carry`]).
 ///
@@ -479,7 +481,7 @@ pub(crate) async fn load(
     let listing = store.list::<Connections>().await?;
     let mut read = Vec::with_capacity(listing.records.len());
     for listed in listing.records {
-        let record = listed.record;
+        let record = texts::as_kept(listed.record);
         let credential = match &record.credential {
             Some(id) => keeper.credential(store, id).await?,
             None => None,

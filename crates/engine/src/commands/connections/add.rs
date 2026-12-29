@@ -24,8 +24,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Renew, meant, open, real_project_tag, run_test, shown, usable};
 use crate::command::{Command, Context};
+use crate::connections::texts::typed;
 use crate::connections::view::{
-    ConnectionView, LastTest, NOT_READY, SETTING_INVALID, Shown, Tag, TestReport, setting_refused,
+    ConnectionView, LastTest, NOT_READY, SETTING_INVALID, Shown, Tag, TestReport,
 };
 use crate::connections::{Held, Holding, Net};
 use crate::secret::SecretText;
@@ -97,11 +98,11 @@ pub(crate) struct Settings {
     pub(crate) key: Option<KeyNames>,
 }
 
-/// The name of a new connection: the one given, or the project ID (spec 005 section 9).
+/// The name of a new connection: the one given, or the project ID (spec 005 section 9), which holds
+/// nothing that a name may not.
 pub(crate) fn name_of(name: Option<String>, project_id: &str) -> Result<String, Error> {
     match name {
-        Some(name) if name.trim().is_empty() => Err(setting_refused(text!("name"))),
-        Some(name) => Ok(name),
+        Some(name) => typed(name, text!("name")),
         None => Ok(project_id.to_owned()),
     }
 }
@@ -404,6 +405,10 @@ impl Command for AddAccessToken {
             }
             ProjectId::parse(&params.project_id)?;
             let name = name_of(params.name.take(), &params.project_id)?;
+            let label = params.label.take().filter(|label| !label.is_empty());
+            let label = label
+                .map(|label| typed(label, text!("label")))
+                .transpose()?;
             let mut record = new_record(
                 &context,
                 name,
@@ -413,7 +418,7 @@ impl Command for AddAccessToken {
                 None,
                 params.read_only,
             )?;
-            record.principal_label = params.label.take().filter(|label| !label.is_empty());
+            record.principal_label = label;
             net.attach(&record, None);
             // The token goes to the driver alone (CON-027).
             if let Err(error) = net.driver.supply_pasted(&record.id, params.token.take()) {

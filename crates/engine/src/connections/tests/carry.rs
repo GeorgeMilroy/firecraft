@@ -195,7 +195,8 @@ fn a_connection_changed_elsewhere_gets_no_credential_back() {
         }),
         ("principal", |record| {
             record.principal = Some(String::from("other@example.com"));
-            true
+            // A pasted token names no account (CON-029), so there is none to change.
+            record.method != Kind::PastedToken
         }),
         ("label", |record| {
             record.principal_label = Some(String::from("other"));

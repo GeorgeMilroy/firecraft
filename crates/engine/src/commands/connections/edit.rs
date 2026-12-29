@@ -24,6 +24,7 @@ use super::remove::{OldKey, old_key};
 use super::{account, meant, open, real_project_tag, shown};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::Held;
+use crate::connections::texts::typed;
 use crate::connections::view::{
     ARRANGEMENT_INCOMPLETE, ConnectionView, MethodName, PROJECT_NOT_REACHED, QuotaProject,
     SETTING_INVALID, Shown, Tag, TestReport, WRONG_KIND, parse_id, setting_refused,
@@ -645,10 +646,7 @@ const MAX_CONCURRENCY: u8 = 64;
 /// `record` with the settings of `params`.
 fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<ConnectionRecord, Error> {
     if let Some(name) = params.name {
-        if name.trim().is_empty() {
-            return Err(setting_refused(text!("name")));
-        }
-        record.name = name;
+        record.name = typed(name, text!("name"))?;
     }
     if let Some(tag) = params.environment {
         if record.method == Method::Emulator {
@@ -684,10 +682,7 @@ fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<Connect
         record.notes = notes;
     }
     if let Some(database) = params.default_database {
-        if database.is_empty() {
-            return Err(setting_refused(text!("default_database")));
-        }
-        record.default_database = database;
+        record.default_database = typed(database, text!("default_database"))?;
     }
     if let Some(concurrency) = params.request_concurrency {
         if concurrency == 0 || concurrency > MAX_CONCURRENCY {
@@ -702,7 +697,10 @@ fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<Connect
         if record.method != Method::PastedToken {
             return Err(wrong_kind());
         }
-        record.principal_label = (!label.is_empty()).then_some(label);
+        let label = (!label.is_empty()).then_some(label);
+        record.principal_label = label
+            .map(|label| typed(label, text!("principal_label")))
+            .transpose()?;
     }
     Ok(record)
 }
@@ -886,10 +884,7 @@ impl Command for Duplicate {
             // What costs reads is turned on for each connection by itself (FS-202).
             record.automatic_counts = false;
             if let Some(name) = params.name {
-                if name.trim().is_empty() {
-                    return Err(setting_refused(text!("name")));
-                }
-                record.name = name;
+                record.name = typed(name, text!("name"))?;
             }
             if let Some(read_only) = params.read_only {
                 record.read_only = read_only;
@@ -1017,17 +1012,14 @@ impl Command for Arrange {
                 if !seen.insert(id.clone()) {
                     return Err(Error::new(Category::InvalidInput, ARRANGEMENT_INCOMPLETE));
                 }
-                if placement
-                    .group
-                    .as_ref()
-                    .is_some_and(|group| group.trim().is_empty())
-                {
-                    return Err(setting_refused(text!("group")));
-                }
+                let group = placement.group.clone();
+                let group = group
+                    .map(|group| typed(group, text!("group")))
+                    .transpose()?;
                 let mut record = held.record.clone();
                 record.position =
                     u32::try_from(position).map_err(|_| setting_refused(text!("order")))?;
-                record.group.clone_from(&placement.group);
+                record.group = group;
                 if record != held.record {
                     changes.push((id, record));
                 }

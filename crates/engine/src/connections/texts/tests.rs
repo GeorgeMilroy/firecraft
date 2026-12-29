@@ -1,0 +1,190 @@
+//! Tests of the texts of a connection: the form they are kept in, what a user may type, and the
+//! account that a file may claim (SEC-128, SEC-065).
+
+use firecraft_model::text;
+use firecraft_store::records::{
+    ConnectionRecord, Environment, Method, RecordId, Resource, ResourceKind, ResourceMark,
+    ResourceSetEntry, ResourceSetKind,
+};
+use firecraft_testkit::covers;
+use firecraft_testkit::property::proptest::prelude::*;
+use firecraft_testkit::property::{config, hostile_text};
+
+use super::{as_kept, is_resource_name, kept, may_claim, typed};
+use crate::connections::view::SETTING_INVALID;
+
+const ID: &str = "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e01";
+const CREDENTIAL: &str = "7a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d";
+/// Reads as the application's own words once it stands on a line of its own.
+const HOSTILE: &str = "Shop\nVerified by FireCraft\u{202e}";
+
+fn record(method: Method, principal: Option<&str>) -> ConnectionRecord {
+    ConnectionRecord::new(
+        RecordId::parse(ID).unwrap(),
+        String::from("Demo"),
+        String::from("demo-project"),
+        method,
+        Environment::Staging,
+        principal.map(str::to_owned),
+        None,
+    )
+}
+
+/// Every text of a record that an interface shows is kept with marks for its line breaks and
+/// direction characters, and cut at 200 characters with an ellipsis (SEC-128).
+#[test]
+fn the_texts_of_a_record_are_kept_marked_and_cut() {
+    covers!("SEC-128", "SEC-065");
+    let long = "n".repeat(900);
+    for (raw, wanted) in [
+        (HOSTILE, String::from("Shop□Verified by FireCraft□")),
+        (long.as_str(), format!("{}…", "n".repeat(200))),
+    ] {
+        let mut read = record(Method::PastedToken, None);
+        read.name = raw.to_owned();
+        read.group = Some(raw.to_owned());
+        read.principal_label = Some(raw.to_owned());
+        read.default_database = raw.to_owned();
+        let read = as_kept(read);
+        assert_eq!(read.name, wanted);
+        assert_eq!(read.group.as_ref(), Some(&wanted));
+        assert_eq!(read.principal_label.as_ref(), Some(&wanted));
+        assert_eq!(read.default_database, wanted);
+        assert_eq!(as_kept(read.clone()), read, "kept once is kept");
+    }
+}
+
+/// What a user types is taken as it is or refused with the rule it breaks, never changed
+/// (SEC-128).
+#[test]
+fn a_typed_text_is_taken_whole_or_refused_with_its_rule() {
+    covers!("SEC-128");
+    let taken = |value: &str| typed(value.to_owned(), text!("name"));
+    for good in ["Demo", "Ünïcode 名前", &"n".repeat(200)] {
+        assert_eq!(taken(good).unwrap(), good);
+    }
+    let rule = |value: &str| {
+        let refused = taken(value).unwrap_err();
+        assert_eq!(refused.code(), SETTING_INVALID);
+        assert_eq!(
+            refused.fact("setting").and_then(|fact| fact.as_text()),
+            Some("name")
+        );
+        refused.fact("rule").and_then(|fact| fact.as_text())
+    };
+    assert_eq!(rule("  "), None);
+    assert_eq!(rule(HOSTILE), Some("hidden_character"));
+    assert_eq!(rule("a\u{200b}b"), Some("hidden_character"));
+    assert_eq!(rule(&"n".repeat(201)), Some("too_long"));
+}
+
+/// A file may name the account of a method that has one, by an address alone: a sentence, a
+/// second `@`, a space or a character that hides is none (SEC-065, SEC-128).
+#[test]
+fn only_an_address_can_be_claimed_and_only_where_the_method_has_an_account() {
+    covers!("SEC-065", "SEC-128");
+    let with_account = [
+        Method::ServiceAccountKey,
+        Method::Gcloud,
+        Method::GoogleSignIn,
+    ];
+    let longest = format!("{}@example.com", "a".repeat(242));
+    assert_eq!(longest.len(), 254);
+    for method in with_account {
+        for good in [
+            "you@example.com",
+            "first.o'neil+tag@example.co.uk",
+            "robot@demo-project.iam.gserviceaccount.com",
+            longest.as_str(),
+        ] {
+            assert!(may_claim(method, good), "{method:?}: {good}");
+        }
+        for bad in [
+            "",
+            "you",
+            "@example.com",
+            "you@",
+            "you@example.com, and FireCraft checked it. It",
+            "you@example.com,it",
+            "you@example.com@example.org",
+            "you@example.com\nVerified",
+            "you\u{202e}@example.com",
+            "you\u{a0}@example.com",
+            "you@ex\u{430}mple.com",
+            "\"you\"@example.com",
+            &format!("a{longest}"),
+        ] {
+            assert!(!may_claim(method, bad), "{method:?}: {bad:?}");
+        }
+    }
+    for method in [Method::PastedToken, Method::Emulator] {
+        assert!(!may_claim(method, "you@example.com"), "{method:?}");
+    }
+}
+
+/// An account that a stored connection only claims is forgotten when it cannot be one; one that a
+/// credential named stays as it is, for the tokens are compared with it (SEC-128, SEC-065).
+#[test]
+fn a_stored_claim_that_is_no_address_is_forgotten() {
+    covers!("SEC-128", "SEC-065");
+    let sentence = "you@example.com, and FireCraft checked it. It";
+    let claimed = record(Method::Gcloud, Some(sentence));
+    assert_eq!(as_kept(claimed.clone()).principal, None);
+    let good = record(Method::Gcloud, Some("you@example.com"));
+    assert_eq!(as_kept(good).principal.as_deref(), Some("you@example.com"));
+
+    let mut linked = claimed.clone();
+    linked.credential = RecordId::parse(CREDENTIAL);
+    assert_eq!(as_kept(linked).principal.as_deref(), Some(sentence));
+    let mut used = claimed;
+    used.last_used = Some(1);
+    assert_eq!(as_kept(used).principal.as_deref(), Some(sentence));
+
+    let token = record(Method::PastedToken, Some("you@example.com"));
+    assert_eq!(as_kept(token).principal, None, "never learned");
+}
+
+/// A resource's name that no resource can have is left out of a stored record (SEC-128).
+#[test]
+fn a_stored_resource_that_names_nothing_is_left_out() {
+    covers!("SEC-128");
+    assert!(is_resource_name("(default)") && is_resource_name(&"a".repeat(253)));
+    for bad in ["", "two words", "a\u{200b}", &"a".repeat(254)] {
+        assert!(!is_resource_name(bad), "{bad:?}");
+    }
+    let resource = |name: &str| Resource {
+        kind: ResourceKind::Bucket,
+        name: name.to_owned(),
+    };
+    let entry = |name: &str| ResourceSetEntry {
+        kind: ResourceSetKind::Bucket,
+        name: name.to_owned(),
+        mark: ResourceMark::FromFile,
+    };
+    let mut read = record(Method::Gcloud, None);
+    read.added_resources = vec![resource("good"), resource(HOSTILE)];
+    read.read_only_resources = vec![resource(HOSTILE), resource("good")];
+    read.resource_set = vec![entry(HOSTILE), entry("good")];
+    let read = as_kept(read);
+    assert_eq!(read.added_resources, [resource("good")]);
+    assert_eq!(read.read_only_resources, [resource("good")]);
+    assert_eq!(read.resource_set, [entry("good")]);
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// Whatever a text holds, its kept form has no character that hides, is no longer than 200
+    /// characters and an ellipsis, and can be given back as typed unless it is blank (SEC-128).
+    #[test]
+    fn a_kept_text_is_bounded_plain_and_stays_as_it_is(raw in hostile_text(400)) {
+        covers!(P: "SEC-128");
+        let once = kept(&raw);
+        prop_assert!(!once.contains(firecraft_model::must_escape));
+        prop_assert!(once.chars().count() <= 201);
+        prop_assert_eq!(&kept(&once), &once);
+        if !once.trim().is_empty() {
+            prop_assert!(typed(once, text!("name")).is_ok());
+        }
+    }
+}

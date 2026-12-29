@@ -35,6 +35,7 @@ use super::firestore::typed;
 use super::saved_queries::{limit_of, page_of, search_of};
 use crate::command::{Command, Confirmation, Context};
 use crate::connections::emulators::AddressView;
+use crate::connections::texts::kept;
 use crate::connections::view::{Tag, parse_id};
 use crate::firestore::look_up::{self, Open, tells};
 use crate::firestore::undo::{
@@ -250,12 +251,13 @@ fn entry_view(
         time: UtcTime::from_millis_since_epoch(entry.time).to_string(),
         connection: entry.connection_id.as_str().to_owned(),
         connection_saved,
-        connection_name: entry.connection_name.clone(),
+        // An entry of an earlier version has the name as it was then (SEC-128).
+        connection_name: kept(&entry.connection_name),
         environment: entry.environment.into(),
         project: entry.project_id.clone(),
         emulator: entry.emulator.as_ref().and_then(AddressView::of_stored),
         database: entry.database_id.clone(),
-        principal: entry.principal.clone(),
+        principal: entry.principal.as_deref().map(kept),
         command: entry.command.clone(),
         effect: effect_name(entry),
         targets: entry.targets.iter().take(targets).cloned().collect(),
@@ -859,7 +861,7 @@ fn entry_line(
         ),
         (
             "connectionName".to_owned(),
-            text_json(&entry.connection_name),
+            text_json(&kept(&entry.connection_name)),
         ),
         (
             "environment".to_owned(),
@@ -879,7 +881,10 @@ fn entry_line(
             "databaseId".to_owned(),
             optional(entry.database_id.as_deref()),
         ),
-        ("principal".to_owned(), optional(entry.principal.as_deref())),
+        (
+            "principal".to_owned(),
+            optional(entry.principal.as_deref().map(kept).as_deref()),
+        ),
         ("instance".to_owned(), text_json(&entry.instance)),
         ("command".to_owned(), text_json(&entry.command)),
         ("effect".to_owned(), text_json(effect_name(entry))),

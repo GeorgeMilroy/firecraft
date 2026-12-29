@@ -31,7 +31,7 @@ fn saved(method: Method) -> ConnectionRecord {
         } else {
             Environment::Staging
         },
-        (!emulator).then(|| String::from("someone@example.com")),
+        (!emulator && method != Method::PastedToken).then(|| String::from("someone@example.com")),
         (!emulator).then(|| RecordId::parse(CREDENTIAL).unwrap()),
     );
     record.read_only = true;
@@ -151,6 +151,21 @@ fn a_connection_is_written_without_its_credential_and_reads_back_the_same() {
     }
 }
 
+/// An account that a file may not claim is not written to one either, so that an export of a
+/// connection that a credential gave a strange account can always be imported (LOC-045, SEC-128).
+#[test]
+fn an_account_an_import_would_refuse_is_not_exported() {
+    covers!("LOC-045", "SEC-128");
+    let mut record = saved(Method::Gcloud);
+    assert!(FileConnection::of(&record).principal.is_some());
+    record.principal = Some(String::from(
+        "you@example.com, and FireCraft checked it. It",
+    ));
+    let file = FileConnection::of(&record);
+    assert_eq!(file.principal, None);
+    assert_eq!(file.record(1).unwrap().principal, None);
+}
+
 /// The file's type cannot carry a credential: it declares no such member, its schema takes no
 /// member it does not declare, and a file that adds one is refused, never read past it
 /// (SEC-065, CON-027, CON-129).
@@ -246,6 +261,26 @@ fn a_connection_that_fails_a_check_is_a_located_refusal() {
             "environment",
         ),
         (changed(&good, "principal", json!("")), "principal"),
+        (
+            changed(
+                &good,
+                "principal",
+                json!("you@example.com, and FireCraft checked it. It"),
+            ),
+            "principal",
+        ),
+        (
+            changed(&emulator, "principal", json!("you@example.com")),
+            "principal",
+        ),
+        (
+            changed(
+                &good,
+                "readOnlyResources",
+                json!([{"kind": "bucket", "name": "one two"}]),
+            ),
+            "readOnlyResources",
+        ),
         (
             changed(&good, "principalLabel", json!("a label")),
             "principalLabel",
@@ -480,6 +515,7 @@ mod properties {
     use serde_json::json;
 
     use super::super::{FileConnection, VERSION_2_MEMBERS, read_section};
+    use crate::connections::texts::kept;
 
     fn method() -> impl Strategy<Value = Method> {
         prop::sample::select(vec![
@@ -572,12 +608,11 @@ mod properties {
                     prop_assert_eq!(&read[0], &file);
                     let back = read[0].record(1).unwrap();
                     prop_assert_eq!(back.credential, None);
-                    prop_assert_eq!(back.name, record.name);
+                    prop_assert_eq!(back.name, kept(&record.name));
                 }
                 // Refused only for a value the user could not have typed either.
                 Err(_) => prop_assert!(
                     record.name.trim().is_empty()
-                        || record.principal.as_ref().is_some_and(String::is_empty)
                         || record.group.as_ref().is_some_and(|group| group.trim().is_empty())
                         || record.colour.is_some_and(|colour| !(1..=8).contains(&colour))
                         || !(1..=64).contains(&record.request_concurrency)

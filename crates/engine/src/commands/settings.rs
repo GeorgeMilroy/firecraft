@@ -25,6 +25,7 @@ use crate::commands::connections::open;
 use crate::commands::query_files::{self, QueriesImport, QueryChoices};
 use crate::commands::saved_queries;
 use crate::commands::usage_history::copy_facts;
+use crate::connections::texts::kept;
 use crate::connections::transfer::{self, Confirmed, Difference, FileConnection, confirmation_key};
 use crate::connections::view::{MethodName, Shown, Tag};
 use crate::connections::{Held, Holding, emulators, removal};
@@ -808,8 +809,9 @@ impl ImportOutput {
 pub const IMPORT_CHOICE_UNKNOWN: firecraft_model::ErrorCode =
     error_code!("settings.import.choice_unknown");
 /// The code of a choice a connection does not take: `add` for an ID that is saved, `replace` or
-/// `copy` for one that is not, or a name given other than for a copy or empty. The facts `item`
-/// (its place in the file, from 1) and `choice` locate it.
+/// `copy` for one that is not, or a name given other than for a copy, empty, or not one that the
+/// user could give a connection (SEC-128). The facts `item` (its place in the file, from 1) and
+/// `choice` locate it.
 pub const IMPORT_CHOICE_REFUSED: firecraft_model::ErrorCode =
     error_code!("settings.import.choice_refused");
 
@@ -964,7 +966,7 @@ impl Command for Import {
                         || given
                             .name
                             .as_ref()
-                            .is_some_and(|name| name.trim().is_empty());
+                            .is_some_and(|name| name.trim().is_empty() || kept(name) != *name);
                     if refused {
                         return Err(Error::new(Category::InvalidInput, IMPORT_CHOICE_REFUSED)
                             .with_fact(text!("item"), place)

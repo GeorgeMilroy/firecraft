@@ -26,7 +26,7 @@ use crate::{CONFIRMATION_REQUIRED, Caller};
 
 const NOW: i64 = 1_766_102_400_000;
 
-fn entry(connection: &RecordId) -> ActivityEntry {
+pub(super) fn entry(connection: &RecordId) -> ActivityEntry {
     ActivityEntry {
         time: NOW,
         connection_id: connection.clone(),

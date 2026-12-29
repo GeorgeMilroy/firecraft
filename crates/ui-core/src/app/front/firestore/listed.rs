@@ -17,7 +17,7 @@ use super::halted::Halted;
 use super::running::{LargeRead, Reader, Running};
 use super::spot::{Spot, SpotKind};
 use super::versions::Version;
-use super::words::Sought;
+use super::words::{Sought, has_arrived};
 use crate::app::workspace::model::TabId;
 use crate::tokens::data::REMEMBERED_CHANGES;
 use crate::wire;
@@ -242,6 +242,7 @@ impl Listed {
         let (entries, next, unread) = match result {
             Ok(page) => page,
             Err(error) => {
+                self.brought |= has_arrived(&error);
                 // Agreeing to a refresh agrees to as many as are there.
                 let aim = match &self.coming {
                     Some(_) if self.shown.count > 1 => self.shown.loaded(),

@@ -1689,3 +1689,63 @@ fn two_quick_presses_remove_one_value_of_a_start() {
         }
     }
 }
+
+/// What came in answer has arrived, also where it is not what was asked for or too large to be taken:
+/// quick presses of the shortcut read a collection, a list and a document once.
+#[test]
+fn an_answer_that_cannot_be_shown_is_not_asked_for_again_at_once() {
+    covers!(UI: "UX-121");
+    for mood in [Mood::Garbles, Mood::Overflows] {
+        for place in ["a collection", "a list", "a document"] {
+            let rig = stocked();
+            let mut stage = rig.mount(first());
+            collection(&rig, &mut stage, "users");
+            if place == "a list" {
+                rig.click(&mut stage, "TreeItem", DEFAULT);
+            }
+            if place == "a document" {
+                select(&rig, &mut stage, "ada", Modifiers::none());
+                rig.press(&mut stage, "enter");
+            }
+            rig.network.firestore(|firestore| firestore.mood = mood);
+            // The first one, and one after it failed.
+            for _ in 0..2 {
+                stage.advance(Duration::from_millis(600));
+                rig.network.forget_sent();
+                for _ in 0..3 {
+                    stage.press("secondary-r");
+                    rig.settle(&mut stage);
+                }
+                let sent = rig.network.sent();
+                assert_eq!(sent.len(), 1, "{place}, {mood:?}: {sent:?}");
+            }
+        }
+    }
+}
+
+/// A document that holds what this version does not know has arrived, and its read is counted: quick
+/// presses of the shortcut read it once.
+#[test]
+fn a_document_that_cannot_be_read_is_not_asked_for_again_at_once() {
+    covers!(UI: "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada", Modifiers::none());
+    rig.press(&mut stage, "enter");
+    rig.network.firestore(|firestore| {
+        let fields = json!({ "heldField": { "heldType": "heldText" } });
+        firestore.put(DEFAULT, "users/ada", fields);
+    });
+    // The first one, and one after it failed.
+    for _ in 0..2 {
+        stage.advance(Duration::from_millis(600));
+        rig.network.forget_sent();
+        for _ in 0..4 {
+            stage.press("secondary-r");
+            rig.settle(&mut stage);
+        }
+        let sent = rig.network.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+    }
+}

@@ -61,7 +61,7 @@ use super::query::{Builder, Mode, given, in_short};
 use super::rows;
 use super::running::{LargeRead, Reader, Running, Step};
 use super::spot::Spot;
-use super::words::{Sought, after_unreadable, is_unreadable};
+use super::words::{Sought, after_unreadable, has_arrived, is_unreadable};
 use crate::app::view::said;
 use crate::data_views::json_state::{JsonForm, JsonViewState, Prepared};
 use crate::data_views::layout::{ColumnKey, ColumnLayout};
@@ -1810,6 +1810,7 @@ impl Collection {
     }
 
     fn fail(&mut self, error: &Error) -> bool {
+        self.brought |= has_arrived(error);
         // Agreeing to a refresh agrees to as many as are there.
         let aim = match self.aim {
             Aim::Anew { pages, .. } if pages > 1 => self.shown.loaded,

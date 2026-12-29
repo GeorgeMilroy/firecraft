@@ -15,7 +15,7 @@ use super::rows;
 use super::running::{Reader, Running};
 use super::spot::Spot;
 use super::versions::Version;
-use super::words::Sought;
+use super::words::{Sought, has_arrived};
 use crate::data_views::json_state::JsonViewState;
 use crate::data_views::list::touch;
 use crate::data_views::rows::DataRow;
@@ -222,6 +222,7 @@ impl Document {
         let output = match result {
             Ok(output) => output,
             Err(error) => {
+                self.brought = has_arrived(&error);
                 let what = self.not_read();
                 self.halted = Some(Halted::refused(&error, &what, Sought::Document));
                 return;

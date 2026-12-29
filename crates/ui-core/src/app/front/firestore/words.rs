@@ -93,6 +93,13 @@ pub(super) fn is_unreadable(code: &str) -> bool {
     code == wire!("clients.answer_unexpected")
 }
 
+/// Whether an answer came all the same where a read ended in `error`: it was too large, or is not one
+/// that can be read here. What it held was read, and is counted.
+pub(super) fn has_arrived(error: &Error) -> bool {
+    let code = error.code().as_str();
+    is_unreadable(code) || code == wire!("http.body_too_large")
+}
+
 /// What to do about a page that was refused. A document that only holds what is not known here
 /// refuses none.
 pub(super) fn after_unreadable() -> String {

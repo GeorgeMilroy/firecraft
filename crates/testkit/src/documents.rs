@@ -57,6 +57,10 @@ pub enum Mood {
     NoKeyScans,
     /// 200, and the stream of a query ends in an error after this many documents (KC-468).
     Breaks(usize),
+    /// 200 with something else than what was asked for.
+    Garbles,
+    /// 200 with one byte more than any answer may have (SEC-061).
+    Overflows,
 }
 
 /// The documents as they were, and their times.
@@ -217,6 +221,12 @@ fn stores(name: &str, path: &str, fields: &Value) -> bool {
 }
 
 fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
+    if mood == Mood::Garbles {
+        return Some((200, String::from("\"something else\"")));
+    }
+    if mood == Mood::Overflows {
+        return Some((200, " ".repeat(64 * 1024 * 1024 + 1)));
+    }
     let message = match mood {
         Mood::NoKeyScans => "Firestore does not support descending key scans",
         Mood::Unindexed => {
@@ -236,7 +246,7 @@ fn refusal(mood: Mood, permission: &str) -> Option<(u16, String)> {
         message.to_owned()
     };
     let (status, name, details) = match mood {
-        Mood::Answers | Mood::Breaks(_) => return None,
+        Mood::Answers | Mood::Breaks(_) | Mood::Garbles | Mood::Overflows => return None,
         Mood::Refuses => (
             403,
             "PERMISSION_DENIED",

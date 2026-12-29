@@ -234,6 +234,7 @@ impl AppView {
                         [tr!("Filter").into(), tr!("Filter, across").into()],
                         body,
                     )
+                    .beside_bar(theme.space.m)
                     .down_only(),
                 )
                 .into_any_element(),

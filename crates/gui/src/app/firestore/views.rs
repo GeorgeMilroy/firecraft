@@ -435,6 +435,7 @@ impl AppView {
                 let names = [title.clone().into(), across.into()];
                 ScrollArea::new("views-scroll", names, list)
                     .handle(open.scroll.clone())
+                    .beside_bar(theme.space.m)
                     .down_only()
                     .into_any_element()
             }

@@ -79,6 +79,7 @@ pub(super) fn middle_scrolled(
         [tr!("Tab").into(), tr!("Tab, across").into()],
         div().w_full().p(theme.space.l).child(content),
     )
+    .beside_bar(theme.space.l)
     .down_only();
     let area = match handle {
         Some(handle) => area.handle(handle),
@@ -466,6 +467,7 @@ impl AppView {
                     [tr!("Refusal").into(), tr!("Refusal, across").into()],
                     said,
                 )
+                .beside_bar(theme.space.s)
                 .down_only(),
             )
             .into_any_element()

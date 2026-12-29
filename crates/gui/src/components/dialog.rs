@@ -555,6 +555,7 @@ impl RenderOnce for Layer {
                         .children(self.content),
                 )
                 .handle(state.scroll.clone())
+                .beside_bar(if sheet { theme.space.l } else { theme.space.xl })
                 .down_only(),
             )
             .when(!self.actions.is_empty(), |el| {

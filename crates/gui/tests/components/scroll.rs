@@ -12,7 +12,7 @@ use firecraft_ui_core::data_views::json::Hint;
 use gpui::prelude::*;
 use gpui::{Context, Entity, ScrollHandle, Window, div, point, px};
 
-use crate::scene;
+use crate::{Log, scene};
 
 #[test]
 fn a_bar_drags_pages_and_tells_its_place() {
@@ -92,6 +92,44 @@ fn an_area_has_a_bar_only_where_it_overflows() {
     assert_eq!(bars((100.0, 400.0)), ["Down"]);
     assert_eq!(bars((400.0, 400.0)), ["Down", "Across"]);
     assert!(bars((100.0, 100.0)).is_empty());
+}
+
+/// A button at the edge of the content is pressed in its middle, with a bar beside it and without.
+#[test]
+fn a_bar_lies_beside_a_button_and_not_on_it() {
+    covers!(UI: "UX-085");
+    for (height, bars) in [(100.0, 0), (1_000.0, 1)] {
+        let log = Log::default();
+        let told = log.clone();
+        let mut stage = scene(Setup::new(232.0, 232.0), move |_, _| {
+            let told = told.clone();
+            let button = Button::new("one", "One").on_click(move |_, _, _| told.add("one"));
+            let row = div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .pr(px(4.0))
+                .child(button);
+            let content = div().w_full().h(px(height)).child(row);
+            let names = ["Down".into(), "Across".into()];
+            let area = ScrollArea::new("area", names, content);
+            div()
+                .size(px(200.0))
+                .flex()
+                .flex_col()
+                .child(area.beside_bar(px(4.0)).down_only())
+                .into_any_element()
+        });
+        stage.settle();
+        let tree = stage.tree();
+        assert_eq!(tree.all("ScrollBar").count(), bars);
+        let button = tree.get("Button", "One").clone();
+        if let Some(bar) = tree.all("ScrollBar").next() {
+            assert!(button.bounds.unwrap()[2] <= bar.bounds.unwrap()[0]);
+        }
+        stage.click(&button);
+        assert_eq!(log.take(), ["one"], "{bars}");
+    }
 }
 
 /// Two buttons, and far below them an area with a text in it, in an area in the middle of the

@@ -608,6 +608,7 @@ impl AppView {
                             .child(shown),
                     ),
                 )
+                .beside_bar(side)
                 .down_only(),
             )
             .into_any_element()

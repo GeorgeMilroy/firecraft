@@ -1155,6 +1155,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - A double click that closes something which lies over a table no longer opens the document or the cell
   below it.
 - A double click on the cross of a tab closes one tab, not the next one too.
+- The scroll bar of the fields editor lies beside **Remove** and not over it; a click on the middle of
+  the button did nothing. The same goes for the other lists with buttons at their edge.
 - Quick clicks that go on for longer than 600 milliseconds after **Undo** is gone do not press **Redo**.
 - Turning the wheel over something that does not scroll no longer draws the whole window each time.
 - A table brings its current cell into view when Tab comes to it. Where the details had

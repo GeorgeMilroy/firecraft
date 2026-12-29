@@ -102,10 +102,10 @@ fn no_scale_takes_a_control_away_or_lets_anything_overlap_or_be_cut() {
             rig.set("appearance.scale_percent", percent);
             let scale = f32::from(percent) / 100.0;
             // High enough that nothing has to be scrolled to.
-            let own = window(width * scale, 4_000.0 * scale);
+            let own = window(width * scale, 4_400.0 * scale);
             let mut screens = Vec::new();
             let mut looks = |stage: &mut Stage<AppView>| {
-                let wrong = stage.tree().misplaced(width * scale, 4_000.0 * scale);
+                let wrong = stage.tree().misplaced(width * scale, 4_400.0 * scale);
                 assert_eq!(wrong, Vec::<String>::new(), "{width} at {percent}%");
                 screens.push(controls(stage));
             };
@@ -118,7 +118,7 @@ fn no_scale_takes_a_control_away_or_lets_anything_overlap_or_be_cut() {
                 rig.click(&mut stage, "Button", "Home");
             }
             // The navigator, which is not beside the content of a narrow window, leads there.
-            rig.adapt(&mut stage, window(1_280.0 * scale, 4_000.0 * scale));
+            rig.adapt(&mut stage, window(1_280.0 * scale, 4_400.0 * scale));
             collection(&rig, &mut stage, "users");
             rig.adapt(&mut stage, own);
             looks(&mut stage);

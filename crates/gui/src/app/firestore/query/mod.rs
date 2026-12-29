@@ -248,6 +248,7 @@ impl AppView {
                     [tr!("Query").into(), tr!("Query, across").into()],
                     body,
                 )
+                .beside_bar(theme.space.m)
                 .down_only(),
             );
         Some(panel.into_any_element())

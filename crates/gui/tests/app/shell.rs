@@ -105,6 +105,30 @@ pub fn is_sound(screen: &str, setup: Setup, stage: &mut Stage<AppView>) {
             setup.pointer
         );
     }
+    lies_beside_bars(screen, at, &tree);
+}
+
+/// No bar lies on the middle of a button that it scrolls, nor on any part of a small one.
+fn lies_beside_bars(screen: &str, width: f32, tree: &Tree) {
+    let bars = tree.all("ScrollBar").filter_map(|bar| {
+        let at = bar.bounds?;
+        (at[3] - at[1] > at[2] - at[0]).then_some((bar, at))
+    });
+    for (bar, [left, top, right, bottom]) in bars {
+        let Some(area) = bar.inside.last() else {
+            continue;
+        };
+        for button in tree.all("Button").filter(|it| it.inside.contains(area)) {
+            let Some([from, above, to, below]) = button.bounds else {
+                continue;
+            };
+            let middle = f32::midpoint(from, to);
+            let across = if to - from < 60.0 { to - 0.5 } else { middle };
+            let along = f32::midpoint(above, below);
+            let is_on = (left..right).contains(&across) && (top..bottom).contains(&along);
+            assert!(!is_on, "{screen} at {width}: {bar} lies on {button}");
+        }
+    }
 }
 
 /// Tab goes to every stop and round, and Shift+Tab goes to the same ones.

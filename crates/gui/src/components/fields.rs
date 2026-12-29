@@ -1007,7 +1007,9 @@ impl FieldsEditor {
                 .pl(px(
                     f32::from(theme.space.s) + f32::from(Self::indent(at, theme))
                 ))
-                .pr(theme.space.s)
+                // The bar of the editor lies there once the fields are higher than it. The room is
+                // always free, so that no button moves when the bar comes.
+                .pr(px(theme.widths.scroll_bar[0]))
                 .py(theme.space.xs),
         )
     }
@@ -1336,6 +1338,8 @@ impl FieldsEditor {
                 .child(div().min_w_0().child(inert_lines(text)))
         };
         let [narrow, widest] = theme.widths.query.path;
+        // The room of the bar is taken from the fields, not from what fits beside each other.
+        let narrow = narrow - (theme.widths.scroll_bar[0] - f32::from(theme.space.s));
         let named = div()
             .flex_grow_1()
             .flex_basis(px(narrow))

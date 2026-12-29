@@ -642,6 +642,7 @@ impl AppView {
                                 list,
                             )
                             .handle(open.scroll.clone())
+                            .beside_bar(theme.space.m)
                             .down_only(),
                         ),
                 )

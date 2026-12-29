@@ -186,6 +186,35 @@ fn fields_are_added_renamed_moved_and_removed_at_any_depth() {
     assert!(after.get("score").is_none());
 }
 
+/// The buttons at the end of a row are pressed in their middle, also where the fields are higher than
+/// the pane and a bar is beside them.
+#[test]
+fn a_field_is_removed_by_a_click_with_a_bar_beside_it() {
+    covers!(UI: "FS-084", "UX-085");
+    for (count, has_bar) in [(3, false), (40, true)] {
+        let rig = stocked();
+        rig.network.firestore(|firestore| {
+            let fields = (0..count).map(|at| (format!("f{at:02}"), json!({"integerValue": "1"})));
+            let fields: serde_json::Map<String, Value> = fields.collect();
+            firestore.put(DEFAULT, "users/ada", Value::Object(fields));
+        });
+        let mut stage = editing(&rig, "ada");
+        let tree = stage.tree();
+        let editor = tree.get("Form", "Fields being edited");
+        let mut bars = tree
+            .all("ScrollBar")
+            .filter(|it| tree.is_inside(it, editor));
+        assert_eq!(bars.next().is_some(), has_bar);
+        for name in ["Remove f00", "Remove f01"] {
+            stage.advance(Duration::from_millis(600));
+            let button = stage.node("Button", name);
+            stage.click(&button);
+            rig.settle(&mut stage);
+            assert!(!has(&mut stage, "Button", name), "{name}, a bar: {has_bar}");
+        }
+    }
+}
+
 #[test]
 fn two_fields_of_one_name_are_not_saved() {
     covers!(UI: "FS-084");

@@ -528,6 +528,7 @@ impl AppView {
                 ),
             )
             .when_some(settings, ScrollArea::handle)
+            .beside_bar(side)
             .down_only(),
         )
     }

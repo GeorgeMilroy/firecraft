@@ -313,6 +313,7 @@ impl AppView {
                     [tr!("Change, down").into(), tr!("Change, across").into()],
                     content,
                 )
+                .beside_bar(theme.space.m)
                 .down_only(),
             )
             .into_any_element()

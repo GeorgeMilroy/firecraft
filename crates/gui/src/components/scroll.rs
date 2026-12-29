@@ -312,6 +312,7 @@ pub struct ScrollArea {
     handle: Option<ScrollHandle>,
     down_only: bool,
     fits: bool,
+    inset: Option<Pixels>,
     content: AnyElement,
 }
 
@@ -329,6 +330,7 @@ impl ScrollArea {
             handle: None,
             down_only: false,
             fits: false,
+            inset: None,
             content: content.into_any_element(),
         }
     }
@@ -348,6 +350,16 @@ impl ScrollArea {
     #[must_use]
     pub fn fits(self, fits: bool) -> Self {
         Self { fits, ..self }
+    }
+
+    /// Where there is a bar down the side, the content ends beside it and not below it, so that what
+    /// is at its edge can be pressed. `inset` is what the content itself leaves free at that edge.
+    #[must_use]
+    pub fn beside_bar(self, inset: Pixels) -> Self {
+        Self {
+            inset: Some(inset),
+            ..self
+        }
     }
 
     /// Scrolls with `handle`, so that the view can scroll too.
@@ -382,6 +394,23 @@ impl RenderOnce for ScrollArea {
             .filter(|(axis, _)| *axis == Axis::Down || !self.down_only)
             .filter_map(|(axis, name)| bar(axis, name, &handle))
             .collect();
+        // Content that is narrower because of the bar is as high or higher: the bar stays.
+        let has_bar = Extent {
+            view: Axis::Down.length(&handle.bounds()),
+            content: Axis::Down.length(&handle.bounds()) + Axis::Down.of(handle.max_offset()).abs(),
+            offset: 0.0,
+        }
+        .overflows();
+        let content = match self.inset {
+            Some(inset) => {
+                let room = (theme.widths.scroll_bar[0] - f32::from(inset)).max(0.0);
+                let content = div().w_full().flex_none().child(self.content);
+                content
+                    .when(has_bar, |el| el.pr(px(room)))
+                    .into_any_element()
+            }
+            None => self.content,
+        };
         let (begun, measured) = (kept.clone(), handle.clone());
         let margin = f32::from(theme.space.l);
         let hidden = |prepaint: Prepaint| {
@@ -422,7 +451,7 @@ impl RenderOnce for ScrollArea {
                         }
                     })
                     .track_scroll(&handle)
-                    .child(self.content),
+                    .child(content),
             )
             .child(hidden(Box::new(move |window, cx| {
                 let before = kept.update(cx, |kept, _| std::mem::take(&mut kept.before));

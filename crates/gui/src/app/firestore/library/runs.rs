@@ -151,6 +151,7 @@ impl AppView {
                     ],
                     body,
                 )
+                .beside_bar(theme.space.s)
                 .down_only(),
             )
             .into_any_element()

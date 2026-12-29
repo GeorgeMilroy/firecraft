@@ -2040,7 +2040,12 @@ mod tests {
         }
         workspace.close(kept, "Kept".to_owned());
         assert_eq!(workspace.closed().len(), limits::RECENTLY_CLOSED);
-        assert_eq!(workspace.closed()[0].shown_title, "Kept");
+        // The one that was closed last comes first.
+        let closed = workspace.closed().iter();
+        let titles: Vec<&str> = closed.map(|closed| closed.shown_title.as_str()).collect();
+        let mut order = vec!["Kept".to_owned()];
+        order.extend((6..25).rev().map(|index| index.to_string()));
+        assert_eq!(titles, order);
         let back = workspace.reopen(0).unwrap();
         let reopened = workspace.tab(back).unwrap();
         assert_eq!(reopened.visit(), &visit);

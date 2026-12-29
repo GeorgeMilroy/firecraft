@@ -986,6 +986,18 @@ fn closing_a_tab_with_the_keyboard_keeps_the_focus_on_a_tab() {
     assert_eq!(focused(&mut stage), "Home");
 }
 
+#[test]
+fn the_menu_of_a_tab_gives_the_focus_back_to_it() {
+    covers!(UI: "UX-028", "UX-372");
+    let rig = furnished();
+    let mut stage = three_tabs(&rig);
+    rig.press(&mut stage, "shift-f10");
+    assert!(has(&mut stage, "MenuItem", "Close tab"));
+    rig.press(&mut stage, "escape");
+    assert_eq!(stage.tree().all("MenuItem").count(), 0);
+    assert_eq!(tab_in_focus(&mut stage), "On this machine");
+}
+
 /// Three projects, each in a tab, with the focus on the last tab.
 fn three_tabs(rig: &Rig) -> Stage<AppView> {
     let mut stage = rig.mount(first());

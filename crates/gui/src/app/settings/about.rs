@@ -14,6 +14,7 @@ use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::view::{self, Load};
 use firecraft_ui_core::app::{capability, settings::Section};
+use firecraft_ui_core::data_views::list::touch;
 use firecraft_ui_core::wire;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, Entity, Window, div, px};
@@ -51,6 +52,7 @@ impl Rows for Listed {
     }
 
     fn cell(&self, row: usize, column: &str) -> Cell {
+        touch(1);
         let Some([name, version, license]) = self.0.get(row) else {
             return Cell::default();
         };

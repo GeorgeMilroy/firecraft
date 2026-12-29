@@ -20,7 +20,7 @@ use firecraft_ui_core::data_views::json::{Markers, Piece, inert_json, lex_line, 
 use firecraft_ui_core::data_views::json_state::{JsonForm, JsonViewState, Prepared};
 use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
 use firecraft_ui_core::data_views::line_marks::LineMarks;
-use firecraft_ui_core::data_views::list::List;
+use firecraft_ui_core::data_views::list::{List, touch};
 use firecraft_ui_core::data_views::listed_json::{ListedJson, ListedLines};
 use firecraft_ui_core::data_views::picked::{Pick, Picked};
 use firecraft_ui_core::data_views::previews::{Previewing, RecordPreview};
@@ -689,6 +689,7 @@ impl Nodes {
     }
 
     fn at(&self, row: usize) -> Option<At<'_>> {
+        touch(1);
         let after = self.unfolded.partition_point(|it| it.first <= row);
         let before = after.checked_sub(1).and_then(|at| self.unfolded.get(at));
         let nth = match before {
@@ -1539,6 +1540,7 @@ impl Lines {
 
     /// A line of the text as it is written.
     fn raw(&self, line: usize) -> Cow<'_, str> {
+        touch(1);
         match self {
             Self::Whole(whole) => {
                 let Prepared { text, outline, .. } = &*whole.prepared;

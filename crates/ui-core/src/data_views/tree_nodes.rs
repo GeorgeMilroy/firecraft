@@ -9,7 +9,7 @@ use std::sync::Arc;
 use firecraft_i18n::tr;
 use firecraft_model::firestore::{DatabaseName, FieldPath, Value};
 
-use super::list::List;
+use super::list::{List, touch};
 use super::previews::{self, RecordPreview, SystemField};
 use super::rows::{DataRow, MetaValue, MetadataColumn, More, TableAction};
 use super::settings::DisplaySettings;
@@ -422,6 +422,7 @@ impl Builder<'_, '_> {
     }
 
     fn push(&mut self, depth: usize, kind: Kind, place: (usize, usize), expandable: bool) {
+        touch(1);
         self.out.push(Flat {
             path: NodePath(self.path.clone()),
             depth,

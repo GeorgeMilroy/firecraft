@@ -5,9 +5,11 @@
 //! longer than over the first page alone. A debug build, many times slower, takes two pages and
 //! holds no time, which other tests beside it would disturb: it counts the rows that each frame
 //! draws and the items of the loaded rows that it reads, and holds both to those of the first
-//! page. The figures are printed. A frame is the event and what it makes the app draw, with the
-//! accessibility tree and without what the graphics device does: they are no proof of the budget
-//! of ARC-061. It takes about a minute; run it as the benchmarks run:
+//! page. A tree of open nodes (UX-110) and the largest JSON that is drawn with colors (UX-111) are
+//! scrolled in the same way, each beside a small one. The figures are printed. A frame is the event
+//! and what it makes the app draw, with the accessibility tree and without what the graphics device
+//! does: they are no proof of the budget of ARC-061, but an optimized build fails when they miss
+//! it. It takes about a minute; run it as the benchmarks run:
 //!
 //! ```text
 //! cargo nextest run -p firecraft-gui --all-features --profile bench --cargo-profile release \
@@ -28,16 +30,17 @@ use std::time::{Duration, Instant};
 
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::{Node, Stage};
 use firecraft_ui_core::data_views::list::touched;
 use firecraft_ui_core::dates::number;
 use firecraft_ui_core::tokens::data::FIND_PAUSE;
 use serde_json::{Value, json};
 
+use crate::below::expand;
 use crate::finding::position;
 use crate::firestore::{DEFAULT, collection, stocked};
 use crate::pictures::first;
-use crate::rig::Rig;
+use crate::rig::{Rig, window};
 use crate::say::{has, says};
 use crate::typed_json::{in_one_line, paste, with_flags};
 
@@ -87,18 +90,41 @@ pub fn figures(what: &str, mut times: Vec<Duration>) -> Duration {
 struct Most {
     /// The rows it drew.
     drawn: usize,
+    /// The cells of them.
+    cells: usize,
     /// The items of the loaded rows and of their order that it read. An optimized build does not
     /// count them.
     read: u64,
 }
 
+impl Most {
+    /// Whether a frame did no more than one of `other` did.
+    fn is_within(self, other: Self) -> bool {
+        self.drawn <= other.drawn && self.cells <= other.cells && self.read <= other.read
+    }
+}
+
 /// Scrolls down to the last row and back, times each frame, and counts what it did.
 fn there_and_back(stage: &mut Stage<AppView>, rows: usize) -> (Vec<Duration>, Most) {
-    let row = stage.node("GridCell", "row000001");
-    let at = row.middle();
-    let next = stage.node("GridCell", "row000002").middle();
-    let step = (next.1 - at.1) * STEP as f32;
-    let frames = rows.div_ceil(STEP);
+    let last = format!("row{:06}", rows - 1);
+    scrolled(stage, rows, STEP, ["row000000", &last])
+}
+
+/// Scrolls through all `rows` and back, `step` of them with each frame, times each frame and counts
+/// what it did. The first of `ends` is shown at the top and the other at the bottom.
+fn scrolled(
+    stage: &mut Stage<AppView>,
+    rows: usize,
+    step: usize,
+    ends: [&str; 2],
+) -> (Vec<Duration>, Most) {
+    let mut places: Vec<_> = stage.tree().all("GridCell").map(Node::middle).collect();
+    places.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+    let at = places[0];
+    let next = places.iter().find(|it| it.1 > at.1 + 1.0).unwrap();
+    let height = next.1 - at.1;
+    let frames = rows.div_ceil(step);
+    let step = height * step as f32;
     stage.point_at(at);
     let mut times = Vec::with_capacity(frames * 2);
     let mut most = Most::default();
@@ -110,13 +136,15 @@ fn there_and_back(stage: &mut Stage<AppView>, rows: usize) -> (Vec<Duration>, Mo
             times.push(start.elapsed());
             most.read = most.read.max(touched() - before);
             if cfg!(debug_assertions) || frame % 100 == 0 {
-                let drawn = stage.tree().all("Row").count();
+                let tree = stage.tree();
+                let drawn = tree.all("Row").count();
                 assert!((1..=STEP * 3).contains(&drawn), "{drawn} rows are drawn");
                 most.drawn = most.drawn.max(drawn);
+                most.cells = most.cells.max(tree.all("GridCell").count());
             }
         }
-        let end = if by < 0.0 { rows - 1 } else { 0 };
-        assert!(says(stage, &format!("row{end:06}")), "row {end} is reached");
+        let end = ends[usize::from(by < 0.0)];
+        assert!(says(stage, end), "{end} is reached");
     }
     (times, most)
 }
@@ -194,9 +222,26 @@ fn load(rig: &Rig, stage: &mut Stage<AppView>, page: usize) -> Spent {
     spent
 }
 
+/// Holds the frames of a scroll to the budget of ARC-061, in an optimized build. The graphics device
+/// is not in them, so that they can only show that the budget is missed.
+fn hold_to_the_budget(what: &str, mut times: Vec<Duration>) {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    times.sort_unstable();
+    for (percent, most) in [(95, 16_700), (99, 33_000)] {
+        let time = times[(times.len() * percent / 100).min(times.len() - 1)];
+        assert!(
+            time <= Duration::from_micros(most),
+            "{what}: {time:?} at the {percent}th percentile"
+        );
+    }
+}
+
 #[test]
 fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
     covers!(UI: "UX-108");
+    covers!(B: "UX-100");
     let rows = PAGE * PAGES;
     let rig: Rig = stocked();
     rig.set("behavior.firestore_page_size", PAGE);
@@ -242,7 +287,8 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
     );
     figures("Loading", spent.frames);
     let (times, closed) = there_and_back(&mut stage, rows);
-    figures("Find closed", times);
+    hold_to_the_budget("Find closed", times.clone());
+    let all_closed = figures("Find closed", times);
 
     rig.press(&mut stage, "secondary-f");
     let start = Instant::now();
@@ -267,13 +313,17 @@ fn the_table_draws_what_is_in_view_with_find_open_over_all_rows() {
         assert!(of_few.read > 0, "what is read is counted");
         for all in [closed, open] {
             assert!(
-                all.drawn <= of_few.drawn && all.read <= of_few.read,
+                all.is_within(of_few),
                 "a frame over {rows} rows did {all:?}, over {PAGE} {of_few:?}"
             );
         }
         return;
     }
     let bound = few * 3 / 2 + Duration::from_millis(2);
+    assert!(
+        all_closed <= bound,
+        "a frame over {rows} rows takes {all_closed:?}, over {PAGE} {few:?}"
+    );
     // What else the machine does only adds to the time, and may begin after the first page was
     // measured: the quickest round tells the most. Work over all rows would be in every one.
     let mut all = Duration::MAX;
@@ -502,4 +552,169 @@ fn frames_keep_their_time_while_a_command_runs_and_its_end_wakes_the_window() {
         busy.wait(Duration::from_millis(1));
     }
     assert!(says(&mut busy, "Anew"), "its result is shown");
+}
+
+/// How many maps each document of the tree has, of which each has nine fields.
+const MAPS: usize = 1_000;
+/// Nodes that each frame of a debug build scrolls: it draws only some of the frames.
+const FAR: usize = if cfg!(debug_assertions) {
+    STEP * 8
+} else {
+    STEP
+};
+
+/// The tree of `documents`, of which each has `maps` maps of nine fields, with all of them open.
+/// How many nodes there are.
+fn open_tree(rig: &Rig, documents: usize, maps: usize) -> (Stage<AppView>, usize) {
+    rig.set("safety.large_read_items", 1_000_000);
+    rig.network.firestore(|firestore| {
+        for document in 0..documents {
+            let map = |map: usize| {
+                let field = |field: usize| {
+                    let value = if field.is_multiple_of(2) {
+                        json!({"stringValue": format!("v{}", (map * 7 + field) % 1_000)})
+                    } else {
+                        json!({"integerValue": (map * 31 + field).to_string()})
+                    };
+                    (format!("field{field}"), value)
+                };
+                let fields: serde_json::Map<_, _> = (0..9).map(field).collect();
+                (
+                    format!("map{document}-{map:04}"),
+                    json!({"mapValue": {"fields": fields}}),
+                )
+            };
+            let fields: serde_json::Map<_, _> = (0..maps).map(map).collect();
+            let path = format!("nested/document{document}");
+            firestore.put(DEFAULT, &path, Value::Object(fields));
+        }
+    });
+    let mut stage = rig.mount(first());
+    collection(rig, &mut stage, "nested");
+    rig.click(&mut stage, "RadioButton", "Tree");
+    // From the last to the first, so that the next one is in view.
+    for document in (0..documents).rev() {
+        expand(rig, &mut stage, &format!("document{document}"));
+    }
+    let nodes = stage.tree().all("TreeGrid").next().unwrap().rows;
+    (stage, usize::try_from(nodes.unwrap()).unwrap())
+}
+
+/// A frame draws and reads as much of a tree of 100,000 open nodes as of one of 1,000. A debug build
+/// counts both in one of 10,000 nodes; an optimized one times them.
+#[test]
+fn scrolling_a_tree_of_open_nodes_draws_only_what_is_in_view() {
+    covers!(B: "UX-110");
+    let documents = if cfg!(debug_assertions) { 1 } else { 10 };
+    let rigs = [stocked(), stocked()];
+    let (mut small, few) = open_tree(&rigs[0], 1, MAPS / 10);
+    let (mut large, many) = open_tree(&rigs[1], documents, MAPS);
+    assert!(
+        few >= MAPS && many >= documents * MAPS * 10,
+        "{few} and {many} nodes"
+    );
+    let last = format!("map0-{:04}", MAPS / 10 - 1);
+    let (times, of_few) = scrolled(&mut small, few, FAR, ["map0-0000", &last]);
+    let short = figures("A small tree", times);
+    let last = format!("map{}-{:04}", documents - 1, MAPS - 1);
+    let (times, of_many) = scrolled(&mut large, many, FAR, ["map0-0000", &last]);
+    hold_to_the_budget("A large tree", times.clone());
+    let long = figures("A large tree", times);
+    println!("the most a frame did: {few} nodes {of_few:?}, {many} nodes {of_many:?}");
+    assert!(
+        of_many.is_within(of_few),
+        "a frame over {many} nodes did {of_many:?}, over {few} {of_few:?}"
+    );
+    if cfg!(debug_assertions) {
+        assert!(of_few.read > 0, "what is read is counted");
+    } else {
+        assert!(
+            long <= short * 3 / 2 + Duration::from_millis(2),
+            "a frame over {many} nodes takes {long:?}, over {few} {short:?}"
+        );
+    }
+}
+
+/// The JSON of a document with `items` maps, before it is shown.
+fn many_items(rig: &Rig, items: usize) -> Stage<AppView> {
+    rig.network.firestore(|firestore| {
+        let item = |item: usize| {
+            let map = json!({"mapValue": {"fields": {
+                "count": {"integerValue": (item * 7).to_string()},
+                "name": {"stringValue": format!("customer {item:06} of the example shop")},
+                "placed": {"timestampValue": "2024-05-01T12:34:56Z"},
+                "tags": {"arrayValue": {"values": [
+                    {"stringValue": "new"}, {"booleanValue": item.is_multiple_of(2)},
+                ]}},
+            }}});
+            (format!("item{item:06}"), map)
+        };
+        let fields: serde_json::Map<_, _> = (0..items).map(item).collect();
+        firestore.put(DEFAULT, "texts/one", Value::Object(fields));
+    });
+    let mut stage = rig.mount(first());
+    collection(rig, &mut stage, "texts");
+    stage
+}
+
+/// A text of the most that is drawn with colors and folding is shown and scrolled as a short one is.
+#[test]
+fn a_json_of_a_mebibyte_is_shown_and_scrolled_within_its_budgets() {
+    covers!(B: "UX-111");
+    let rigs = [stocked(), stocked()];
+    let mut most = Vec::new();
+    for (rig, items) in rigs.iter().zip([300, 4_480]) {
+        let mut stage = many_items(rig, items);
+        let json = stage.node("RadioButton", "JSON");
+        let start = Instant::now();
+        stage.click(&json);
+        let shown = start.elapsed();
+        rig.settle(&mut stage);
+        rig.click(&mut stage, "Button", "Copy all");
+        let text = stage.clipboard().unwrap();
+        let (size, lines) = (text.len(), text.lines().count());
+        println!("{size} bytes in {lines} lines are shown in {shown:?}");
+        assert!(!stage.node("Button", "Fold all").disabled, "{size}");
+        if items > 1_000 {
+            assert!(((1 << 20) - 40_000..=1 << 20).contains(&size), "{size}");
+            assert!(
+                cfg!(debug_assertions) || shown <= Duration::from_millis(100),
+                "{shown:?}"
+            );
+        }
+        let last = format!("customer {:06} of", items - 1);
+        let first = "customer 000000 of";
+        let (times, did) = scrolled(&mut stage, lines, FAR, [first, &last]);
+        hold_to_the_budget("JSON", times.clone());
+        figures("JSON", times);
+        most.push(did);
+    }
+    println!("the most a frame did: {most:?}");
+    assert!(most[1].is_within(most[0]), "{most:?}");
+    assert!(!cfg!(debug_assertions) || most[0].read > 0);
+}
+
+/// Each frame of a resize has a width that nothing was laid out at before. No library is read or
+/// measured for it but those in view.
+#[test]
+fn a_window_resized_over_the_libraries_reads_only_those_in_view() {
+    covers!(UI: "ARC-040");
+    let rig = Rig::open();
+    let mut stage = rig.mount(window(960.0, 720.0));
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "About");
+    let there = stage.node("Grid", "Rust libraries").rows.unwrap();
+    assert!(there > 100, "{there} libraries");
+    for frame in 1..=120 {
+        let width = 960.0 - 3.0 * frame as f32;
+        let before = touched();
+        stage.resize(width, 720.0);
+        let read = touched() - before;
+        assert!(read < there, "{read} cells of {there} rows are read");
+        assert!(!cfg!(debug_assertions) || read > 0, "they are counted");
+        let tree = stage.tree();
+        let grid = tree.get("Grid", "Rust libraries");
+        let rows = tree.all("Row").filter(|row| tree.is_inside(row, grid));
+        assert!((2..20).contains(&rows.count()), "at a width of {width}");
+    }
 }

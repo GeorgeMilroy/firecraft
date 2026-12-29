@@ -669,6 +669,36 @@ fn what_lies_over_the_navigator_gives_the_focus_to_something_drawn_whatever_the_
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A list that opens in a dialog remembers a control of the dialog. What the dialog itself opened
+/// over is not forgotten for that.
+#[test]
+fn a_list_in_a_dialog_over_the_navigator_does_not_hide_what_the_dialog_lies_over() {
+    covers!(UI: "UX-372");
+    let rig = stocked();
+    for narrow in [800.0, 360.0] {
+        let mut stage = building(&rig);
+        stage.resize(1_280.0, 1_600.0);
+        rig.settle(&mut stage);
+        open_from_users(&rig, &mut stage, "pointer", "menu, dialog");
+        let list = stage
+            .tree()
+            .starting("ComboBox", "Add a field of this type");
+        stage.click(&list);
+        rig.settle(&mut stage);
+        assert!(stage.tree().all("ListBox").next().is_some());
+        stage.resize(narrow, 1_600.0);
+        rig.settle(&mut stage);
+        assert!(!navigator_shown(&mut stage));
+        assert!(stage.tree().all("ListBox").next().is_some());
+        rig.press(&mut stage, "escape");
+        assert!(stage.tree().all("ListBox").next().is_none());
+        assert!(stage.tree().all("Dialog").next().is_some());
+        rig.press(&mut stage, "escape");
+        assert!(stage.tree().all("Dialog").next().is_none());
+        assert_eq!(in_focus(&mut stage), "Show navigator", "{narrow}");
+    }
+}
+
 /// A narrow window has no room for some controls of a wide one.
 #[test]
 fn what_closes_after_its_opener_went_leaves_the_focus_on_something() {

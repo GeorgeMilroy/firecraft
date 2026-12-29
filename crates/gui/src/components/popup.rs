@@ -30,6 +30,10 @@ impl Opener {
     /// The control that was remembered last in this window, once. A press may move the focus to a
     /// control and open something over it before a frame is drawn, so that no frame shows it with
     /// the focus.
+    ///
+    /// Once, so that what opens later and remembers nothing is not taken for something that opened
+    /// over this control. And in this window, though the application has one: a control of another
+    /// is in no part of what this one draws.
     pub(crate) fn remembered_last(window: &Window, cx: &mut App) -> Option<FocusHandle> {
         let here = window.window_handle().window_id();
         let (window, _) = cx.try_global::<Remembered>()?.last.as_ref()?;

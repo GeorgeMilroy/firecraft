@@ -259,6 +259,7 @@ impl AppView {
         if self.is_covered() {
             return false;
         }
+        // It is read and not taken: `note_side` ends it once the focus is on something that is drawn.
         let leaves = self.leaving.leaves;
         let is_page = self.leaving.drawn == Some(LayoutClass::Compact);
         if !(leaves || is_page) {

@@ -108,6 +108,46 @@ fn a_long_text_is_wrapped_and_hidden_characters_are_marked() {
     );
 }
 
+/// From the keyboard alone, in the table and in the tree.
+#[test]
+fn a_text_that_is_cut_says_how_long_it_is_and_is_reached_with_the_keys() {
+    covers!(UI: "UX-107", "UX-123");
+    let text = "The quick brown fox jumps over the lazy dog. ".repeat(60);
+    let rig = with("long", json!({"text": {"stringValue": text.clone()}}));
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "notes");
+    for view in ["Table", "Tree"] {
+        rig.click(&mut stage, "RadioButton", view);
+        let said = "cut short; 2,700 characters in all";
+        rig.click(&mut stage, "GridCell", "long");
+        rig.press(
+            &mut stage,
+            if view == "Table" {
+                "right"
+            } else {
+                "right down"
+            },
+        );
+        assert_says(&mut stage, said);
+        rig.press(&mut stage, "shift-f10");
+        let expand = stage.node("MenuItem", "Expand value");
+        assert!(!expand.disabled);
+        for _ in 0..30 {
+            if stage.tree().focused().unwrap().name == "Expand value" {
+                break;
+            }
+            rig.press(&mut stage, "down");
+        }
+        rig.press(&mut stage, "enter");
+        assert!(has(&mut stage, "Dialog", "text of long"), "{view}");
+        stage.set_clipboard("nothing");
+        rig.click(&mut stage, "Button", "Copy value");
+        assert_eq!(stage.clipboard().as_ref(), Some(&text), "{view}");
+        rig.press(&mut stage, "escape");
+        assert_eq!(stage.tree().all("Dialog").count(), 0, "{view}");
+    }
+}
+
 #[test]
 fn a_value_above_a_mebibyte_says_so_and_draws_only_what_is_in_view() {
     covers!(UI: "UX-107", "UX-111");

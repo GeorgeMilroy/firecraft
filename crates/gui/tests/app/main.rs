@@ -58,6 +58,7 @@ mod hostile;
 mod idle;
 mod ids;
 mod inspecting;
+mod json_viewed;
 mod keeping;
 mod keys;
 mod library;

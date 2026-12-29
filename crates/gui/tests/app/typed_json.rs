@@ -127,6 +127,35 @@ fn long_lines_go_on_in_the_next_row_and_the_caret_with_them() {
     assert!(pressed.abs_diff(at) <= 2, "{pressed} {at}");
 }
 
+/// What is wrong is said at the field with its place, and Save says why it does nothing.
+#[test]
+fn a_mistake_is_said_with_its_line_and_column_and_keeps_it_from_being_saved() {
+    covers!(UI: "UX-112", "FS-086", "UX-129");
+    let rig = stocked();
+    let mut stage = in_its_tab(&rig);
+    rig.click(&mut stage, "RadioButton", "JSON");
+    let why = |stage: &mut Stage<AppView>| {
+        let save = stage.node("Button", "Save…");
+        assert!(save.disabled);
+        save.description
+    };
+    assert_eq!(why(&mut stage), "Nothing is changed.");
+    write(
+        &rig,
+        &mut stage,
+        "{\n  \"status\": \"open\",\n  \"count\": ,\n  \"__secret__\": 1\n}",
+    );
+    let node = stage.node("MultilineTextInput", TEXT);
+    assert!(node.invalid);
+    assert!(node.description.starts_with("Line 3, column "), "{node}");
+    let said = why(&mut stage);
+    assert!(node.description.contains(&said), "{said}");
+    rig.press(&mut stage, "ctrl-s");
+    assert!(!has(&mut stage, "Dialog", "Save ada?"));
+    assert_eq!(rig.network.commits(), 0);
+    pictures(&rig, &mut stage, "typed-json-wrong", true);
+}
+
 #[test]
 fn a_value_of_each_marker_is_put_in_where_the_caret_is() {
     covers!(UI: "FS-220");
@@ -176,6 +205,27 @@ fn a_timestamp_and_a_reference_say_behind_their_line_what_they_are() {
     let node = stage.node("MultilineTextInput", TEXT);
     assert_eq!(node.description, "database (default), path teams/blue");
     assert_eq!(node.value, text, "it is no part of the text");
+    // A time is told as the settings write it.
+    for (settings, hint) in [
+        (vec![], "2024-05-01T12:34:56.000000Z"),
+        (
+            vec![
+                ("time_zone", "utc"),
+                ("timestamp_format", "custom"),
+                ("timestamp_pattern", "dd.MM.yyyy 'at' HH"),
+            ],
+            "01.05.2024 at 12",
+        ),
+    ] {
+        for (key, value) in settings {
+            rig.set(&format!("appearance.{key}"), value);
+        }
+        rig.follow(&mut stage);
+        let text = "{\"t\": {\"$timestamp\": \"2024-05-01T12:34:56Z\"}}";
+        write(&rig, &mut stage, text);
+        let said = stage.node("MultilineTextInput", TEXT).description;
+        assert_eq!(said, hint);
+    }
     // It is there to be seen as well, however long the line is.
     let long = format!(
         "{{\"s\": \"{}\", \"r\": {{\"$reference\": \"teams/red\"}}}}",
@@ -201,6 +251,12 @@ fn the_address_at_the_caret_is_opened_after_the_question() {
     assert_says(&mut stage, "It leads to example.com");
     assert!(rig.opener.opened().is_empty());
     rig.click(&mut stage, "Button", "Cancel");
+    assert!(rig.opener.opened().is_empty());
+    rig.click(&mut stage, "Button", "Open link…");
+    rig.click(&mut stage, "Button", "Open in the browser");
+    let opened = rig.opener.opened();
+    let opened: Vec<String> = opened.iter().map(ToString::to_string).collect();
+    assert_eq!(opened, ["https://example.com/x"]);
     write(&rig, &mut stage, "{\"a\": \"ftp://example.com/x\"");
     assert!(!enabled(&mut stage, "Open link…"));
 }

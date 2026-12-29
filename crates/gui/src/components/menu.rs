@@ -208,6 +208,7 @@ impl Menu {
         let focus = cx.focus_handle();
         let opener = Opener::remember(window, cx);
         window.focus(&focus, cx);
+        popup::opens(&focus, cx);
         let first = window
             .last_input_was_keyboard()
             .then(|| items(&entries).next().map(|(place, _)| place))

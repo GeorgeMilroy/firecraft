@@ -16,12 +16,15 @@ use crate::pressing::in_a_browser;
 use crate::querying::building;
 use crate::rig::{Rig, window};
 use crate::say::has;
+use crate::several::{peopled, result};
 
 /// Each area as the tree has it. One that lies in another comes before that.
-const AREAS: [(&str, &str, &str); 7] = [
+const AREAS: [(&str, &str, &str); 9] = [
     ("Navigation", "Navigator", "navigator"),
     ("Group", "Tab bar", "tabs"),
     ("Toolbar", "Path and view", "toolbar"),
+    ("Toolbar", "Query and targets", "toolbar"),
+    ("Group", "Query history", "query"),
     ("Form", "Query", "query"),
     ("Group", "Inspector", "details"),
     ("ContentInfo", "Status bar", "status bar"),
@@ -274,6 +277,127 @@ fn nothing_happens_under_a_dialog_or_a_menu() {
 }
 
 #[test]
+fn nothing_happens_under_an_open_list_and_the_editor_of_a_cell() {
+    covers!(UI: "UX-390", "UX-121");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    rig.click(&mut stage, "Button", "Add condition");
+    rig.click(&mut stage, "ComboBox", "Operator");
+    assert!(stage.tree().all("ListBoxOption").count() > 1);
+    for key in ["f6", "shift-f6"] {
+        rig.press(&mut stage, key);
+        assert!(stage.tree().all("ListBoxOption").count() > 1, "{key}");
+    }
+    // Closed, it is a control as any other.
+    rig.press(&mut stage, "escape");
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["toolbar"]);
+
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada");
+    rig.press(&mut stage, "right f2");
+    let before = focused(&mut stage);
+    for key in ["f6", "shift-f6"] {
+        rig.press(&mut stage, key);
+        assert!(has(&mut stage, "Button", "Save…"), "{key}");
+        assert_eq!(focused(&mut stage), before, "{key}");
+    }
+}
+
+#[test]
+fn a_panel_in_use_without_lines_shows_that_it_has_the_focus() {
+    covers!(UI: "UX-390", "UX-214", "UX-121");
+    let rig = deep();
+    let mut stage = beside_panels(&rig);
+    rig.press(&mut stage, "secondary-r");
+    assert!(!has(&mut stage, "GridCell", "o-03"));
+    for (key, there) in [("f6", "details"), ("shift-f6", "view")] {
+        assert_eq!(led(&rig, &mut stage, key, 1), [there]);
+    }
+    assert!(focused(&mut stage).contains("orders"));
+}
+
+/// Goes with Tab to the edge that is called `name`.
+fn to_edge(stage: &mut Stage<AppView>, name: &str) -> String {
+    for _ in 0..200 {
+        let now = focused(stage);
+        if now.contains(name) {
+            return now;
+        }
+        stage.press("tab");
+    }
+    panic!("Tab does not lead to {name}");
+}
+
+#[test]
+fn an_edge_belongs_to_what_it_resizes() {
+    covers!(UI: "UX-390", "UX-002");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    for (key, there) in [("f6", "tabs"), ("shift-f6", "status bar")] {
+        let edge = to_edge(&mut stage, "Navigator width");
+        assert_eq!(led(&rig, &mut stage, key, 1), [there]);
+        let back = if key == "f6" { "shift-f6" } else { "f6" };
+        rig.press(&mut stage, back);
+        assert_eq!(focused(&mut stage), edge, "{key}");
+    }
+    rig.press(&mut stage, "secondary-\\");
+    for (key, there) in [("f6", "status bar"), ("shift-f6", "toolbar")] {
+        to_edge(&mut stage, "Between pane 1 and pane 2");
+        assert_eq!(led(&rig, &mut stage, key, 1), [there]);
+    }
+}
+
+#[test]
+fn the_history_in_the_place_of_the_query_is_the_same_area() {
+    covers!(UI: "UX-390", "FS-055");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    rig.click(&mut stage, "Button", "Run");
+    rig.click(&mut stage, "RadioButton", "History");
+    select(&rig, &mut stage, "ada");
+    let back = ["query", "toolbar", "tabs"];
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 3), back);
+}
+
+#[test]
+fn a_result_of_several_targets_has_its_areas_too() {
+    covers!(UI: "UX-390", "FS-211");
+    let rig = peopled();
+    let mut stage = result(&rig);
+    // From the top bar, so that nothing in the tab had the focus before.
+    rig.click(&mut stage, "Button", "Menu");
+    rig.press(&mut stage, "escape");
+    let round = ["navigator", "tabs", "toolbar", "view"];
+    assert_eq!(led(&rig, &mut stage, "f6", 4), round);
+    let tree = stage.tree();
+    let owner = tree.focus_owner().unwrap();
+    assert!(
+        ["Grid", "GridCell"].contains(&owner.role.as_str()),
+        "{owner}"
+    );
+}
+
+#[test]
+fn cards_have_the_focus_where_there_is_no_table() {
+    covers!(UI: "UX-390", "UX-041");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.adapt(&mut stage, window(360.0, 760.0));
+    rig.click(&mut stage, "Button", "Menu");
+    rig.press(&mut stage, "escape");
+    assert_eq!(led(&rig, &mut stage, "f6", 3), ["tabs", "toolbar", "view"]);
+    let tree = stage.tree();
+    let owner = tree.focus_owner().unwrap();
+    assert!(
+        ["List", "ListItem"].contains(&owner.role.as_str()),
+        "{owner}"
+    );
+}
+
+#[test]
 fn a_browser_keeps_f6_and_has_other_keys() {
     covers!(UI: "UX-390", "UX-140");
     let rig = in_a_browser();
@@ -356,14 +480,28 @@ fn of_several_panes_only_the_one_in_use_is_gone_through() {
     let rig = stocked();
     let mut stage = rig.mount(window(1_920.0, 1_000.0));
     collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Details");
+    select(&rig, &mut stage, "ada");
     rig.press(&mut stage, "secondary-\\");
+    // Both have their details open.
+    rig.click(&mut stage, "Button", "Load");
+    assert_eq!(
+        stage
+            .tree()
+            .all("Splitter")
+            .filter(|it| it.name == "Width of the details")
+            .count(),
+        2
+    );
     rig.press(&mut stage, "secondary-alt-]");
+    let mut round = Vec::new();
     for _ in 0..8 {
-        rig.press(&mut stage, "f6");
+        round.extend(led(&rig, &mut stage, "f6", 1));
         let tree = stage.tree();
         let owner = tree.focus_owner().unwrap();
         let other = tree.get("Group", "Pane 2 of 2");
         assert!(!tree.is_inside(owner, other), "{owner}");
         assert!(!other.description.contains("in use"));
     }
+    assert!(round.contains(&"details"), "{round:?}");
 }

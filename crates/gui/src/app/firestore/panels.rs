@@ -45,11 +45,11 @@ use super::show::{
     Documents, Lines, NAME, Nodes, VALUE, capital, documents_words, read_only_words, unread_words,
 };
 use super::tab::read;
-use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::field::{self, Breaks, TextField};
 use crate::components::scroll::ScrollArea;
 use crate::components::table::{Column, Event, Place};
+use crate::components::{Look, Use, inner_ring, is_ringed};
 use crate::icons::{Draw as _, Icon};
 use crate::keys::is_typing;
 use crate::semantics::{Describe as _, States};
@@ -1513,13 +1513,14 @@ impl AppView {
         &self,
         tab: TabId,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let pane = self.pane(tab)?;
         let panels = &pane.panels;
         if self.class_in(tab) == LayoutClass::Compact {
             let level = panels.focused;
-            let panel = self.panel(tab, pane, level, true, theme, cx)?;
+            let panel = self.panel(tab, pane, (level, true), theme, window, cx)?;
             return Some(panel.size_full().into_any_element());
         }
         let path = self.front.firestore.collection(tab)?.panel_path();
@@ -1531,7 +1532,7 @@ impl AppView {
         let bar = theme.widths.scroll_bar[0];
         let drawn: Vec<_> = (0..all)
             .filter_map(|level| {
-                let panel = self.panel(tab, pane, level, false, theme, cx)?;
+                let panel = self.panel(tab, pane, (level, false), theme, window, cx)?;
                 let width = px(path.width(level) * scale);
                 Some(panel.flex_none().w(width).h_full())
             })
@@ -1561,9 +1562,9 @@ impl AppView {
         &self,
         tab: TabId,
         pane: &Pane,
-        level: usize,
-        alone: bool,
+        (level, alone): (usize, bool),
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let c = theme.colors;
@@ -1623,7 +1624,11 @@ impl AppView {
             .children(filter)
             .children(self.text_line(tab, level, theme))
             .child(div().flex_1().min_h_0().w_full().child(body))
-            .child(self.panel_foot(tab, level, (panel, &there.load), &name, theme, cx));
+            .child(self.panel_foot(tab, level, (panel, &there.load), &name, theme, cx))
+            // Without lines the panel itself has the focus.
+            .when(is_ringed(&there.area, Look::Live, window), |el| {
+                el.child(inner_ring(theme, theme.radius_row))
+            });
         Some(drawn)
     }
 

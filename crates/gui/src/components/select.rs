@@ -218,6 +218,7 @@ impl Select {
         let opener = Opener::remember(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        popup::opens(&focus, cx);
         let current = self.chosen.unwrap_or(0);
         let scroll = ScrollHandle::new();
         scroll.scroll_to_item(current);

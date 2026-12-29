@@ -103,9 +103,15 @@ impl AppView {
         };
         // The others in the workspace lie within what is around the view.
         let mut others = Area::ALL.into_iter().filter(|area| *area != Area::View);
-        others
-            .find(is_around)
-            .or_else(|| Some(Area::View).filter(is_around))
+        if let Some(area) = others.find(is_around) {
+            return Some(area);
+        }
+        // An edge belongs to what it resizes. The one between two panes is beside both.
+        if self.handles.splitter == *focus {
+            return Some(Area::Navigator);
+        }
+        let in_workspace = self.handles.workspace.contains(focus, window);
+        in_workspace.then_some(Area::View)
     }
 
     /// Remembers what had the focus in an area when it has left it. Called when the view is drawn,

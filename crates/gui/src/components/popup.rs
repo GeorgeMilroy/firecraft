@@ -68,6 +68,24 @@ struct Remembered {
 
 impl Global for Remembered {}
 
+/// The menu or the list of a choice that was opened last.
+#[derive(Default)]
+struct Opened(Option<WeakFocusHandle>);
+
+impl Global for Opened {}
+
+/// Remembers that a menu or a list opened, which has the focus at `focus` for as long as it is open.
+pub(crate) fn opens(focus: &FocusHandle, cx: &mut App) {
+    cx.set_global(Opened(Some(focus.downgrade())));
+}
+
+/// Whether a menu or the list of a choice is open.
+pub(crate) fn is_open(window: &Window, cx: &App) -> bool {
+    let opened = cx.try_global::<Opened>().and_then(|it| it.0.as_ref());
+    let opened = opened.and_then(WeakFocusHandle::upgrade);
+    opened.is_some_and(|focus| focus.is_focused(window))
+}
+
 /// The ground a menu or a list is drawn on.
 pub(crate) fn panel(theme: &Theme) -> Div {
     div()

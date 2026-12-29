@@ -339,6 +339,12 @@ impl AppView {
         }
     }
 
+    /// Whether the editor of a cell lies over the tab in front, and takes the pointer for itself.
+    pub(in crate::app) fn is_cell_covering(&self) -> bool {
+        let cell = self.editors.cell.as_ref();
+        cell.is_some_and(|cell| Some(cell.tab) == self.tab_in_front()) && !self.is_finding()
+    }
+
     fn number_of_cell(&self) -> Option<(u64, bool)> {
         let cell = self.editors.cell.as_ref()?;
         let edit = self.front.firestore.writing.edit_at(&cell.spot)?;

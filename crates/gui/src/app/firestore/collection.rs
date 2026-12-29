@@ -160,7 +160,7 @@ impl AppView {
                 theme,
             ));
         } else {
-            parts.push(self.data(tab, collection, theme, cx));
+            parts.push(self.data(tab, collection, theme, window, cx));
         }
         parts.extend(self.cell_line(tab, theme, cx));
         parts.extend(self.edited_elsewhere(tab, theme, cx));
@@ -339,6 +339,7 @@ impl AppView {
         tab: TabId,
         collection: &Collection,
         theme: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let c = theme.colors;
@@ -352,7 +353,7 @@ impl AppView {
                 Surface::Cards(cards) => cards.clone().into_any_element(),
             });
         let surface = if of_panels {
-            self.panels_view(tab, theme, cx)
+            self.panels_view(tab, theme, window, cx)
         } else {
             surface
         };

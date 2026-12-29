@@ -60,7 +60,7 @@ use self::rows::Rows;
 pub use self::wake::Wake;
 use crate::components::field::{Breaks, TextField};
 use crate::components::menu::{self, Menu};
-use crate::components::{Elapsed, button, from_now, tree};
+use crate::components::{Elapsed, button, from_now, popup, tree};
 use crate::keys;
 use crate::theme::{Mode, Theme};
 
@@ -676,6 +676,9 @@ impl AppView {
         match action {
             Action::ToggleInspector => self.toggle_inspector(window, cx),
             Action::ToggleNavigator => self.toggle_navigator(window, cx),
+            // What has the focus lies over the window.
+            Action::NextArea | Action::PreviousArea
+                if popup::is_open(window, cx) || self.is_cell_covering() => {}
             Action::NextArea => self.go_to_area(true, window, cx),
             Action::PreviousArea => self.go_to_area(false, window, cx),
             action => self.perform(action, window, cx),

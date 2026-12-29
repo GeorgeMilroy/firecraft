@@ -393,12 +393,11 @@ impl AppView {
         }
     }
 
-    /// Hands `text` over as a browser does when the user pastes. For tests alone.
+    /// Hands `text` over as a browser does when the user pastes: to what the window draws, if that
+    /// takes it. For tests alone.
     #[cfg(feature = "probe")]
     pub fn hand_over(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tab_in_front() {
-            self.take_cells(tab, text, window, cx);
-        }
+        crate::components::paste::probe::hand_over(text.to_owned(), window, cx);
     }
 
     /// Tells the view what the system asks for now.

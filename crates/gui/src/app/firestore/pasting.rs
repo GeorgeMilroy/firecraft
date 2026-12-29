@@ -105,13 +105,7 @@ impl AppView {
     }
 
     /// Pastes `text` from where the user points in the table that has the focus in `tab`.
-    pub(in crate::app) fn take_cells(
-        &mut self,
-        tab: TabId,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn take_cells(&mut self, tab: TabId, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab_with_focused_table(window, cx) != Some(tab) {
             return;
         }

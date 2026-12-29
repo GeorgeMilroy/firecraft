@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::below::deep;
 use crate::blocks::drag;
 use crate::changing::undo;
+use crate::elsewhere::turned;
 use crate::firestore::{DEFAULT, collection, menu_of, select, stocked};
 use crate::guarded::mark;
 use crate::menus::{closes, palette_offers};
@@ -278,7 +279,15 @@ fn a_paste_goes_to_no_place_that_came_after_it_was_asked_for() {
     covers!(UI: "UX-206", "UX-214", "FS-218");
     let gone = "The row is not shown any more, so nothing was pasted.";
     let no_table = "The table is not shown there any more, so nothing was pasted.";
-    let cases: [(&str, Meanwhile, &str); 11] = [
+    let cases: [(&str, Meanwhile, &str); 12] = [
+        (
+            "of another project",
+            |rig, stage| {
+                turned(rig, "Shop, live");
+                rig.settle(stage);
+            },
+            ELSEWHERE,
+        ),
         (
             "closed",
             |rig, stage| choose_at(rig, stage, 0, 1),
@@ -622,25 +631,38 @@ fn what_a_browser_hands_over_goes_into_the_table_of_the_panel_in_use() {
     menu_of(&rig, &mut stage, "GridCell", "12.5");
     rig.click(&mut stage, "MenuItem", "Paste here…");
     assert_says(&mut stage, "to paste here.");
-    let hands = |stage: &mut Stage<AppView>| {
+    let hands = |rig: &Rig, stage: &mut Stage<AppView>| {
         stage.change(|view, window, cx| view.hand_over("13", window, cx));
         rig.settle(stage);
     };
-    hands(&mut stage);
+    hands(&rig, &mut stage);
     into(&mut stage, "users/ada/orders");
     assert_says(&mut stage, "13.0, Double");
     rig.press(&mut stage, "escape");
     // Nothing takes it where no table of documents has the focus.
     shows(&rig, &mut stage, 2, PanelView::List);
-    hands(&mut stage);
+    hands(&rig, &mut stage);
+    assert!(!has(&mut stage, "Dialog", DIALOG));
+    // Nor on the desktop, where the key reads the clipboard itself.
+    let rig = twins();
+    let mut stage = along(&rig, &["ada", "users"], PanelView::Table);
+    select(&rig, &mut stage, "701", Modifiers::none());
+    hands(&rig, &mut stage);
     assert!(!has(&mut stage, "Dialog", DIALOG));
 }
 
 #[test]
 fn a_browser_asks_for_no_text_for_a_place_that_is_not_there_any_more() {
     covers!(UI: "UX-206", "UX-214", "SEC-033");
-    let cases: [(Meanwhile, &str); 2] = [
+    let cases: [(Meanwhile, &str); 3] = [
         (replaced, ELSEWHERE),
+        (
+            |rig, stage| {
+                turned(rig, "Shop, live");
+                rig.settle(stage);
+            },
+            ELSEWHERE,
+        ),
         (
             |rig, stage| view_last(rig, stage, PanelView::List),
             "The table is not shown there any more, so nothing was pasted.",

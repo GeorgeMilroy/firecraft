@@ -199,6 +199,17 @@ fn a_page_reads_the_clipboard_only_when_the_browser_hands_it_over() {
     // What is typed there goes nowhere.
     types(&rig, &mut stage, "9");
     assert_eq!(limit(&mut stage), "");
+    let hands = |stage: &mut Stage<AppView>| {
+        stage.change(|view, window, cx| view.hand_over(AGE, window, cx));
+        rig.settle(stage);
+    };
+    // A text that is typed takes what is pasted itself.
+    rig.click(&mut stage, "TextInput", "Limit");
+    hands(&mut stage);
+    assert_eq!(limit(&mut stage), "");
+    rig.click(&mut stage, "RadioButton", "Builder");
+    hands(&mut stage);
+    assert_eq!(limit(&mut stage), "5");
 }
 
 /// Whether what has the focus takes a letter as text, as the platform asks before it shows the

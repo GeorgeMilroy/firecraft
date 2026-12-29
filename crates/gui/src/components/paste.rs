@@ -9,10 +9,10 @@ use gpui::{
     App, Bounds, ClipboardItem, InputHandler, Pixels, Point, UTF16Selection, Window, canvas,
 };
 
-type Taken = Rc<dyn Fn(String, &mut Window, &mut App)>;
+type Take = dyn Fn(String, &mut Window, &mut App);
 
 /// Takes what is pasted while `takes` says so, and nothing that is typed.
-struct Taker(Taken);
+struct Taker(Rc<Take>);
 
 impl InputHandler for Taker {
     fn selected_text_range(
@@ -96,17 +96,49 @@ pub(crate) fn taker(
     takes: impl Fn(&Window, &App) -> bool + 'static,
     taken: impl Fn(String, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let taken: Taken = Rc::new(taken);
+    let taken: Rc<Take> = Rc::new(taken);
     canvas(
         |_, _, _| (),
         move |_, (), window, cx| {
             if takes(window, cx)
                 && let Some(focus) = window.focused(cx)
             {
+                #[cfg(feature = "probe")]
+                cx.set_global(probe::Registered(Rc::downgrade(&taken)));
                 window.handle_input(&focus, Taker(Rc::clone(&taken)), cx);
             }
         },
     )
     .absolute()
     .size_0()
+}
+
+/// Handing text over as a browser does, which no window of a test can. For tests alone.
+#[cfg(feature = "probe")]
+pub(crate) mod probe {
+    use std::rc::{Rc, Weak};
+
+    use gpui::{App, Global, Window};
+
+    use super::Take;
+
+    /// What the window was told last to give what is pasted. The window keeps it for as long as what
+    /// it draws takes something, and no longer.
+    pub(super) struct Registered(pub Weak<Take>);
+
+    impl Global for Registered {}
+
+    /// Gives `text` to what the window draws now, once what is being done is done; to nothing where
+    /// nothing takes it.
+    pub(crate) fn hand_over(text: String, window: &mut Window, cx: &mut App) {
+        let taken = cx.try_global::<Registered>();
+        if let Some(taken) = taken.and_then(|it| Weak::upgrade(&it.0)) {
+            let taken = Rc::downgrade(&taken);
+            window.defer(cx, move |window, cx| {
+                if let Some(taken) = taken.upgrade() {
+                    taken(text, window, cx);
+                }
+            });
+        }
+    }
 }

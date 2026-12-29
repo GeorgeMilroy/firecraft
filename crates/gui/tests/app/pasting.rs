@@ -277,6 +277,9 @@ fn a_browser_is_asked_for_the_clipboard_only_with_the_keys() {
     // The key alone brings nothing either: the page hands the text over.
     rig.press(&mut stage, "secondary-v");
     assert!(!says(&mut stage, DIALOG));
+    stage.change(|view, window, cx| view.hand_over("38", window, cx));
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Dialog", DIALOG));
 }
 
 #[test]

@@ -7,6 +7,8 @@ use crate::StatedChange;
 use crate::connections::view::{UNKNOWN, WRONG_KIND};
 use crate::given::LeadsTo;
 
+mod meanwhile;
+
 const ID: &str = "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const SECOND: &str = "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const CONFIRM: &str = "connections.confirm_gcloud_location";

@@ -110,6 +110,8 @@ pub struct ScriptedRun {
 
 struct ProcessState {
     inputs: SearchInputs,
+    /// What the searches after the next one are answered.
+    later_inputs: Option<SearchInputs>,
     files: Vec<(String, LocationFacts)>,
     script: VecDeque<(&'static [&'static str], Result<ScriptedRun, Error>)>,
     runs: Vec<Run>,
@@ -126,6 +128,7 @@ impl Default for ProcessState {
                 path: None,
                 home: None,
             },
+            later_inputs: None,
             files: Vec::new(),
             script: VecDeque::new(),
             runs: Vec::new(),
@@ -168,6 +171,12 @@ impl FakeProcess {
     /// Sets what [`Process::search_inputs`] answers.
     pub fn set_inputs(&self, inputs: SearchInputs) {
         lock(&self.state).inputs = inputs;
+    }
+
+    /// Sets what [`Process::search_inputs`] answers once it has been asked one more time, as when
+    /// the `PATH` changes between two searches.
+    pub fn change_inputs_after_the_next_search(&self, inputs: SearchInputs) {
+        lock(&self.state).later_inputs = Some(inputs);
     }
 
     /// Puts a file at `location` with these facts, or changes the facts of the one there.
@@ -238,7 +247,12 @@ impl std::fmt::Debug for FakeProcess {
 
 impl Process for FakeProcess {
     fn search_inputs(&self) -> BoxFuture<'_, Result<SearchInputs, Error>> {
-        let inputs = lock(&self.state).inputs.clone();
+        let mut state = lock(&self.state);
+        let inputs = state.inputs.clone();
+        if let Some(later) = state.later_inputs.take() {
+            state.inputs = later;
+        }
+        drop(state);
         Box::pin(async move { Ok(inputs) })
     }
 

@@ -517,6 +517,17 @@ fn confirmation_text(location: &str) -> Result<String, Error> {
     Ok(shown.details)
 }
 
+/// The confirmation that running the program at `location` needs.
+fn confirmation_of(location: &str) -> Result<Confirmation, Error> {
+    Ok(Confirmation {
+        text: ConfirmText::Typed {
+            kind: text!("gcloud_location"),
+            text: confirmation_text(location)?,
+        },
+        facts: vec![(text!("runs_program"), true.into())],
+    })
+}
+
 impl Command for ConfirmGcloudLocation {
     type Params = ConfirmLocationParams;
     type Output = ConfirmLocationOutput;
@@ -546,13 +557,7 @@ impl Command for ConfirmGcloudLocation {
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async move {
             let location = location_to_confirm(context, params).await?;
-            Ok(Some(Confirmation {
-                text: ConfirmText::Typed {
-                    kind: text!("gcloud_location"),
-                    text: confirmation_text(&location)?,
-                },
-                facts: vec![(text!("runs_program"), true.into())],
-            }))
+            Ok(Some(confirmation_of(&location)?))
         })
     }
 
@@ -579,6 +584,10 @@ impl Command for ConfirmGcloudLocation {
                 }
                 None => {
                     let location = location_of(&ports, params.location.as_deref()).await?;
+                    // The search can find another program than the one that was confirmed: one
+                    // that appeared earlier on the PATH since. Only the confirmed path runs.
+                    let wanted = confirmation_of(location.as_str())?;
+                    context.still_confirmed(vec![wanted], &[])?;
                     let examined = examine(&*ports.process, location).await?;
                     let id = RecordId::new(&*context.local().random()?)?;
                     (examined, Purpose::New, id)
@@ -589,9 +598,9 @@ impl Command for ConfirmGcloudLocation {
                 let mut slot = open(&context).await?;
                 still_as_asked(&context, &mut slot, asked)?;
             }
-            // The dispatcher has checked that the confirmation is this location's full path,
-            // exactly; `confirm` checks it again, examines the location again and refuses one
-            // that changed, then runs the version check (SEC-118).
+            // The confirmation is this location's full path, exactly: the dispatcher has checked
+            // it for a decision, and the search above for one without. `confirm` examines the
+            // location again and refuses one that changed, then runs the version check (SEC-118).
             let confirmed =
                 confirm(&*ports.process, &examined, examined.location().as_str()).await?;
             if let Purpose::Again(credential) = &purpose {

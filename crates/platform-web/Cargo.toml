@@ -64,6 +64,9 @@ web-sys = { workspace = true, features = [
   "DragEvent",
   "MouseEvent",
   "PageTransitionEvent",
+  # What a toolkit that makes its own canvas does to the page (`src/graphics.rs`).
+  "MutationObserver",
+  "MutationObserverInit",
   # The page module: the document, its canvas and status paragraph, the frames around it
   # (SEC-075) and the media queries of the user's preferences.
   "Document",

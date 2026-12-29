@@ -186,7 +186,8 @@ pub mod web {
         }
     }
 
-    fn forget() {
+    /// Lets go of the files of the last drop, as [`Drops::forget`] does.
+    pub fn forget() {
         HELD.with(|held| held.borrow_mut().forget());
     }
 

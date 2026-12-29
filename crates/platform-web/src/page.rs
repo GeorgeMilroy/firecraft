@@ -224,14 +224,14 @@ pub fn mark_started() {
 
 /// The app refuses to run here: shows `text` instead, and marks the page.
 pub fn refuse(text: &str) {
-    hide_canvas();
+    remove_canvas();
     status(text, true);
     mark(REFUSED);
 }
 
 /// The app could not start: shows `text` instead, and marks the page.
 pub fn fail(text: &str) {
-    hide_canvas();
+    remove_canvas();
     status(text, true);
     mark(FAILED);
 }
@@ -242,14 +242,14 @@ pub fn fail(text: &str) {
 /// user is told to load the page again.
 pub fn crashed(text: &str) {
     crate::unsaved::web::withdraw_for_good();
-    hide_canvas();
+    remove_canvas();
     status(text, true);
     mark(CRASHED);
 }
 
 /// Takes the canvas out of the page, so that a message can take its place and nothing is drawn
-/// or receives input.
-fn hide_canvas() {
+/// or receives input; or so that a toolkit that makes a canvas of its own finds the place free.
+pub fn remove_canvas() {
     if let Ok(canvas) = element(CANVAS_ID) {
         canvas.remove();
     }

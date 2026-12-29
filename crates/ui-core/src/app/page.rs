@@ -44,6 +44,15 @@ pub fn start_failed() -> String {
     )
 }
 
+/// What the page says when the browser took the graphics away while the app ran.
+#[must_use]
+pub fn graphics_lost() -> String {
+    tr!(
+        "FireCraft stopped because the browser took away the graphics it draws with. Reload the \
+         page to start it again."
+    )
+}
+
 /// What a browser may say when the page is left while an edit is unsaved (UX-365). Most say words
 /// of their own instead.
 #[must_use]

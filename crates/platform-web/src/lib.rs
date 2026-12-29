@@ -49,8 +49,9 @@
 //! What a host of the interface needs of the page beside its canvas: [`unsaved`] asks before the
 //! page is left while an edit is unsaved (UX-365), [`drops`] hands over files dropped on it,
 //! [`online`] tells whether the browser has a network (PRD-017), [`takeover`] lets one opening of
-//! the store take it from another tab (ARC-045), and [`clipboard`] writes the clipboard. None of
-//! them names an interface library, and what each decides is plain data.
+//! the store take it from another tab (ARC-045), [`clipboard`] writes the clipboard, and
+//! [`graphics`] finds out that a toolkit has none to draw with (PRD-002). None of them names an
+//! interface library, and what each decides is plain data.
 //!
 //! What can be tested without a browser lives in `firecraft-ports` (the egress policy, the request
 //! and header rules, redirect decisions) and is tested there. The code in `browser` itself is
@@ -65,6 +66,7 @@ pub mod canonical;
 pub mod clipboard;
 pub mod drops;
 pub mod files;
+pub mod graphics;
 pub mod headers;
 pub mod indexeddb;
 #[cfg(target_arch = "wasm32")]

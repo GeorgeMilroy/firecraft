@@ -1028,6 +1028,35 @@ fn a_quick_second_delete_on_a_tab_does_not_close_the_one_that_has_the_focus_then
     stage.advance(Duration::from_millis(600));
     rig.press(&mut stage, "delete");
     assert_eq!(tabs(&mut stage), ["Shop, live"]);
+    // Another key, also one that brings the focus back, tells that the next one is meant.
+    for between in ["right left", "tab shift-tab", "escape", "a"] {
+        let rig = furnished();
+        let mut stage = three_tabs(&rig);
+        rig.press(&mut stage, "delete delete");
+        assert_eq!(tabs(&mut stage), ["Shop, live", "Analytics"]);
+        rig.press(&mut stage, between);
+        assert_eq!(tab_in_focus(&mut stage), "Analytics", "{between}");
+        rig.press(&mut stage, "delete");
+        assert_eq!(tabs(&mut stage), ["Shop, live"], "{between}");
+    }
+    // So does a press of the pointer.
+    let rig = furnished();
+    let mut stage = three_tabs(&rig);
+    rig.press(&mut stage, "delete");
+    stage.click_on("Tab", "Analytics");
+    stage.press("delete");
+    assert_eq!(tabs(&mut stage), ["Shop, live"]);
+    // One that is held closes one.
+    let rig = furnished();
+    let mut stage = three_tabs(&rig);
+    stage.hold("delete");
+    for _ in 0..20 {
+        stage.advance(Duration::from_millis(50));
+        stage.repeat("delete");
+    }
+    stage.let_go("delete");
+    rig.settle(&mut stage);
+    assert_eq!(tabs(&mut stage), ["Shop, live", "Analytics"]);
     // The shortcut closes the tab in front, one for each press.
     let rig = furnished();
     let mut stage = three_tabs(&rig);

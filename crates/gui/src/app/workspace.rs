@@ -90,9 +90,9 @@ pub(super) struct Panes {
     front: Option<PaneId>,
     /// The layout class of the tab that is being drawn.
     drawn: Cell<Option<LayoutClass>>,
-    /// The tab that got the focus because another one was closed, and since when, or since the last
-    /// Delete that did nothing there (UX-369).
-    came_to: Option<(TabId, Elapsed)>,
+    /// The tab that got the focus because another one was closed, since when, or since the last
+    /// Delete that did nothing there, and what [`keys::others`] said then (UX-369).
+    came_to: Option<(TabId, Elapsed, u64)>,
     /// Whether to drop what is not saved was asked when the view was brought in line last.
     asked: bool,
     /// A tab was closed by the answer to that.
@@ -206,17 +206,19 @@ impl AppView {
             return;
         };
         window.focus(focus, cx);
-        self.workspace.came_to = Some((tab, from_now(cx)));
+        self.workspace.came_to = Some((tab, from_now(cx), keys::others(cx)));
     }
 
     /// Closes `tab` by its cross, the middle button or Delete. A quick second Delete was meant for
-    /// the tab that is gone, not for the one that has the focus now (UX-369).
+    /// the tab that is gone, not for the one that has the focus now, unless something else was
+    /// pressed in between (UX-369).
     fn close_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let settles = Theme::of(cx).dialog_settles;
-        let came = (self.workspace.came_to.as_ref())
-            .is_some_and(|(to, ago)| *to == tab && ago(cx) < settles);
+        let came = (self.workspace.came_to.as_ref()).is_some_and(|(to, ago, others)| {
+            *to == tab && *others == keys::others(cx) && ago(cx) < settles
+        });
         if came && window.last_input_was_keyboard() {
-            self.workspace.came_to = Some((tab, from_now(cx)));
+            self.workspace.came_to = Some((tab, from_now(cx), keys::others(cx)));
             return;
         }
         self.perform(Action::CloseTab(tab), window, cx);

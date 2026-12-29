@@ -29,11 +29,29 @@ struct Reached(Option<FocusHandle>);
 
 impl Global for Reached {}
 
+/// How often the user pressed a key other than Delete, or the pointer.
+#[derive(Default)]
+struct Others(u64);
+
+impl Global for Others {}
+
+fn is_another(cx: &mut App) {
+    let others = cx.default_global::<Others>();
+    others.0 = others.0.wrapping_add(1);
+}
+
+/// How often something other than Delete was pressed so far: as long as it stays the same, the next
+/// Delete goes on with the last one.
+pub(crate) fn others(cx: &App) -> u64 {
+    cx.try_global::<Others>().map_or(0, |others| others.0)
+}
+
 /// Remembers that Tab or Shift+Tab moved the focus from `before` to where it is now. Nothing was
 /// reached where it stays on the only stop there is.
 pub(crate) fn reached(before: Option<&FocusHandle>, window: &Window, cx: &mut App) {
     let now = window.focused(cx).filter(|now| before != Some(now));
     button::another_key(cx);
+    is_another(cx);
     cx.set_global(Reached(now));
 }
 
@@ -283,6 +301,7 @@ impl RenderOnce for Root {
                             if phase == DispatchPhase::Capture {
                                 button::begins_anew(true, cx);
                                 tooltip::pointer(cx);
+                                is_another(cx);
                                 if event.button == MouseButton::Left {
                                     let event = Pressing::Pointer(event.position);
                                     button::presses(&event, cx);
@@ -300,6 +319,9 @@ impl RenderOnce for Root {
                 }
                 tooltip::key(event, window, cx);
                 let key = event.keystroke.key.as_str();
+                if key != "delete" && !event.is_held {
+                    is_another(cx);
+                }
                 let mut meant = held.update(cx, |held, _| held.press(key, event.is_held));
                 if button::is_press(event) {
                     let moved = button::key_presses(window, cx);

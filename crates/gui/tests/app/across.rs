@@ -501,7 +501,11 @@ fn nothing_is_done_with_everything_while_a_document_below_cannot_be_read() {
         assert_eq!(stage.clipboard(), None, "{keys}");
     }
     menu_of(&rig, &mut stage, "GridCell", "berto");
-    let offers = ["At each of the", "Delete document at each of"];
+    let offers = [
+        "Copy each of the",
+        "At each of the",
+        "Delete document at each of",
+    ];
     for offer in offers {
         let offer = stage.tree().starting("MenuItem", offer).clone();
         assert!(offer.disabled, "{offer:?}");

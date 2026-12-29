@@ -295,6 +295,74 @@ fn an_item_is_added_and_taken_out_from_its_menu_in_a_panel() {
     assert_eq!(selected(&mut stage, USERS), [""; 0]);
 }
 
+/// Neither a key, nor the palette, nor the menu of `row` deletes, changes or copies what is selected.
+fn nothing_is_done(rig: &Rig, stage: &mut Stage<AppView>, row: &str) {
+    assert_eq!(deletions(rig, stage), [""; 0]);
+    for keys in ["delete", "secondary-c", "secondary-shift-c"] {
+        rig.press(stage, keys);
+        assert_eq!(stage.tree().all("AlertDialog").count(), 0, "{keys}");
+        assert_eq!(stage.clipboard(), None, "{keys}");
+    }
+    menu_of(rig, stage, "GridCell", row);
+    for offer in [
+        "Copy each of the",
+        "At each of the",
+        "Delete document at each of",
+    ] {
+        let offer = stage.tree().starting("MenuItem", offer).clone();
+        assert!(offer.disabled, "{offer:?}");
+        assert!(offer.description.contains("cannot be read"), "{offer:?}");
+    }
+    rig.press(stage, "escape");
+}
+
+#[test]
+fn a_copy_of_one_collection_is_judged_as_its_deletion() {
+    covers!(UI: "UX-218", "UX-105", "SEC-061");
+    let rig = deep();
+    rig.network.firestore(|firestore| {
+        let odd = json!({"x": {"laterValue": 1}});
+        firestore.put(DEFAULT, "users/ada/notes/odd", odd);
+    });
+    let mut stage = panels(&rig, window(1_600.0, 1_600.0));
+    shows(&rig, &mut stage, 0, PanelView::Tree);
+    expand(&rig, &mut stage, "ada");
+    // The users are all there: what cannot be read is not among them.
+    select(&rig, &mut stage, "berto");
+    rig.press(&mut stage, "secondary-a");
+    let all = "Delete 7 documents of users…";
+    assert_eq!(deletions(&rig, &mut stage), [all]);
+    rig.press(&mut stage, "secondary-c");
+    let copied = stage.clipboard().unwrap();
+    assert_eq!(copied.lines().count(), 7, "{copied}");
+    assert!(!copied.contains("n-1"), "{copied}");
+    stage.set_clipboard("before");
+    rig.press(&mut stage, "secondary-shift-c");
+    let copied = stage.clipboard().unwrap();
+    assert_eq!(copied.matches("\"__id__\"").count(), 7, "{copied}");
+    assert!(!copied.contains("n-1"), "{copied}");
+    // It is among the notes.
+    stage.set_clipboard("before");
+    select(&rig, &mut stage, "n-1");
+    rig.press(&mut stage, "secondary-a");
+    assert_eq!(deletions(&rig, &mut stage), [""; 0]);
+    for keys in ["delete", "secondary-c", "secondary-shift-c"] {
+        rig.press(&mut stage, keys);
+        assert_eq!(stage.tree().all("AlertDialog").count(), 0, "{keys}");
+        assert_eq!(stage.clipboard().unwrap(), "before", "{keys}");
+    }
+
+    // The tree of the tab stands for all that it shows, for the one as for the other.
+    rig.click(&mut stage, "RadioButton", "Tree");
+    select(&rig, &mut stage, "berto");
+    rig.press(&mut stage, "secondary-a");
+    assert_eq!(deletions(&rig, &mut stage), [""; 0]);
+    for keys in ["secondary-c", "secondary-shift-c"] {
+        rig.press(&mut stage, keys);
+        assert_eq!(stage.clipboard().unwrap(), "before", "{keys}");
+    }
+}
+
 #[test]
 fn nothing_is_done_with_everything_while_a_document_below_a_panel_cannot_be_read() {
     covers!(UI: "UX-218", "SEC-061");
@@ -312,9 +380,7 @@ fn nothing_is_done_with_everything_while_a_document_below_a_panel_cannot_be_read
         on(&rig, &mut stage, group, "right");
         select(&rig, &mut stage, "o-02");
         rig.press(&mut stage, "secondary-a");
-        assert_eq!(deletions(&rig, &mut stage), [""; 0], "{unread}");
-        rig.press(&mut stage, "secondary-c");
-        assert_eq!(stage.clipboard(), None, "{unread}");
+        nothing_is_done(&rig, &mut stage, "o-02");
         // Those that the user picks are known.
         select(&rig, &mut stage, "o-02");
         add(&rig, &mut stage, "o-03");

@@ -242,7 +242,9 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shows_all_selected(tab, cx) && self.front.firestore.refuses_all(tab) {
+        let way = self.current_way(tab);
+        if let Some(why) = way.and_then(|way| self.why_not_copied(tab, way, cx)) {
+            self.front.firestore.tell(why);
             self.settle(window, cx);
             return;
         }
@@ -314,9 +316,9 @@ impl AppView {
         }
     }
 
-    /// Whether the copy of the keyboard would take everything that `tab` shows.
-    fn shows_all_selected(&self, tab: TabId, cx: &Context<Self>) -> bool {
-        let Some((way, pane)) = self.current_way(tab).zip(self.pane(tab)) else {
+    /// Whether the copy of the keyboard would take everything that the view `way` of `tab` shows.
+    pub(super) fn shows_all_selected(&self, tab: TabId, way: Way, cx: &App) -> bool {
+        let Some(pane) = self.pane(tab) else {
             return false;
         };
         let Some(Surface::Grid(table)) = pane.surface(way) else {

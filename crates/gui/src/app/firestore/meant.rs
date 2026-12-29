@@ -212,6 +212,30 @@ impl AppView {
         collection.spot_of_node(Some(&place), &NodePath(above))
     }
 
+    /// Why what is selected in the view `way` of `tab` is not copied: it stands for everything, and not
+    /// everything could be read (SEC-061). In the tree of a panel it stands for what a deletion of it
+    /// would, which is no more than the collection it is of while one parent is meant.
+    pub(super) fn why_not_copied(&self, tab: TabId, way: Way, cx: &App) -> Option<String> {
+        if !self.shows_all_selected(tab, way, cx) {
+            return None;
+        }
+        let state = &self.front.firestore;
+        if let Some(several) = state.several(tab) {
+            return several.why_not_all();
+        }
+        let collection = state.collection(tab)?;
+        if !matches!(way, Way::Panel(_)) || self.nodes_in(tab, way).is_none() {
+            return collection.why_not_all();
+        }
+        let (among, of) = if self.gathers(tab, way) {
+            (Among::AllAcross, self.place_in_panel(tab, way))
+        } else {
+            (Among::AllSelected, self.chosen_from_panel(tab, way, cx))
+        };
+        // Fields and collections beside each other leave no document out.
+        collection.why_not_among(among, &of?)
+    }
+
     /// What is selected in the tree `way` of `tab`, when it is of items under different parents. What
     /// was selected all at once in a panel is, whatever is there: documents that cannot be read may
     /// stand under another parent (SEC-061).
@@ -276,6 +300,8 @@ impl AppView {
         let collection = collection.filter(|it| {
             self.current_way(tab) == Some(way)
                 && it.place_in_use().as_ref() == Some(&begins.at.collection)
+                // The core decides this by the place that the change was prepared for. Here it is
+                // only said early, before anything is read from the clipboard.
                 && self.leads_of(&begins.at.collection).as_ref() == Some(&begins.at.leads)
         });
         let (collection, pane) = collection.zip(self.pane(tab)).ok_or_else(elsewhere)?;

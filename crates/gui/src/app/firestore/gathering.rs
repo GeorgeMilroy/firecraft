@@ -193,7 +193,8 @@ impl AppView {
                     }
                 },
             );
-            offers.insert(0, copy.into());
+            let refused = self.why_not_copied(tab, way, cx);
+            offers.insert(0, copy.unless(refused).into());
         }
         if count > 0 {
             let clear = Deed::does(

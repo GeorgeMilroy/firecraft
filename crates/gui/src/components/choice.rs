@@ -531,7 +531,8 @@ impl Group {
             .typeset(Type::Button, theme)
             .text_color(ink)
             .map(|el| match item.look {
-                Look::Hovered if !chosen => el.bg(c.hover),
+                // The group has the ground that other controls get under the pointer.
+                Look::Hovered => el.bg(c.raised),
                 Look::Pressed => el.bg(c.pressed),
                 _ if chosen => el.bg(c.raised),
                 _ => el,
@@ -539,7 +540,7 @@ impl Group {
             .when(
                 item.usable.is_ready() && !chosen && item.look == Look::Live,
                 |el| {
-                    el.hover(move |style| style.bg(c.hover))
+                    el.hover(move |style| style.bg(c.raised))
                         .active(move |style| style.bg(c.pressed))
                 },
             )

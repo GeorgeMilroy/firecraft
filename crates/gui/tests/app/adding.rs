@@ -679,9 +679,10 @@ fn an_oauth_client_file_given_as_a_key_begins_a_sign_in() {
 
 #[test]
 fn a_token_is_added_and_an_unknown_project_can_be_corrected() {
-    covers!(UI: "CON-026", "CON-029", "CON-102", "SEC-051");
+    covers!(UI: "CON-026", "CON-027", "CON-029", "CON-102", "SEC-051");
     let rig = Rig::open();
     let mut stage = with_token(&rig, tall());
+    paste(&rig, &mut stage, "Principal label (optional)", "Ops laptop");
     assert!(!everything(&mut stage).contains(TOKEN));
     paste(&rig, &mut stage, "Project ID", "nobody-knows");
     choose(&rig, &mut stage, "Development");
@@ -693,10 +694,15 @@ fn a_token_is_added_and_an_unknown_project_can_be_corrected() {
     press(&rig, &mut stage, "Try again");
     assert_says(&mut stage, "Connection saved: demo-project.");
     assert_says(&mut stage, "kept in memory only and never saved");
+    assert_says(&mut stage, "Ops laptop (pasted token, not checked)");
     assert!(!stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret()));
     press(&rig, &mut stage, "Done");
     assert_opened(&mut stage, "demo-project");
-    assert_eq!(rig.connections()[0].method, MethodName::PastedToken);
+    let saved = rig.connections().remove(0);
+    assert_eq!(saved.method, MethodName::PastedToken);
+    assert_eq!(saved.principal_label.as_deref(), Some("Ops laptop"));
+    assert!(!format!("{saved:?}").contains(TOKEN));
+    assert!(!everything(&mut stage).contains(TOKEN));
 }
 
 #[test]

@@ -1391,7 +1391,7 @@ fn the_limits_of_the_log_and_of_undo_are_changed_only_once_confirmed() {
 
 #[test]
 fn a_size_that_does_not_fit_the_other_says_which_would() {
-    covers!(UI: "LOC-044", "UX-129");
+    covers!(UI: "LOC-044", "LOC-033", "UX-129", "UX-162");
     let rig = Rig::open();
     let mut stage = open(&rig, tall(), "Data");
     fill(&rig, &mut stage, CAPTURE_SIZE, "513");
@@ -1403,6 +1403,12 @@ fn a_size_that_does_not_fit_the_other_says_which_would() {
     rig.set("store.size_limit_mib", 4_096);
     rig.set("undo.capture_mib", 1_024);
     rig.settle(&mut stage);
+    // A reset lowers it as well, and says what that deletes first.
+    rig.click(&mut stage, "Button", "Reset all settings");
+    assert_says(&mut stage, &format!("{SAVED_SIZE}: 4096 to 1024"));
+    assert_says(&mut stage, "so they can no longer be undone");
+    rig.press(&mut stage, "escape");
+    assert_eq!(rig.setting("store.size_limit_mib"), 4_096);
     fill(&rig, &mut stage, SAVED_SIZE, "2000");
     rig.press(&mut stage, "enter");
     assert_says(&mut stage, "Enter at least 2048, twice what one change");

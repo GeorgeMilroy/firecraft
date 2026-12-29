@@ -252,7 +252,7 @@ pub mod tests {
 
     #[test]
     fn the_interface_follows_the_systems_motion_and_no_frame_is_asked_for_to_read_it() {
-        covers!("UX-125", "ARC-043");
+        covers!("UX-125", "ARC-043", "ARC-062");
         let now = Arc::new(Mutex::new(Some(false)));
         let clock = Arc::new(Hand(Mutex::new(MonotonicTime::from_nanos(0))));
         let painted = Rc::new(Cell::new(0));

@@ -17,10 +17,14 @@ const WELCOME: &str = "Welcome to FireCraft";
 
 #[test]
 fn the_first_start_says_what_is_sent_and_is_seen_in_every_window() {
-    covers!(UI: "UX-165", "SEC-093", "UX-046", "UX-044", "UX-121");
+    covers!(UI: "UX-165", "SEC-093", "SEC-025", "UX-046", "UX-044", "UX-121");
     let rig = Rig::new();
     let mut stage = rig.mount(first());
     assert!(has(&mut stage, "Heading", WELCOME));
+    // No control stands for the check for releases, which is not there yet.
+    for role in ["CheckBox", "Switch", "RadioButton", "ComboBox"] {
+        assert_eq!(stage.tree().all(role).count(), 0, "a {role}");
+    }
     assert_says(&mut stage, "It sends requests only to Google");
     assert_says(&mut stage, "does not look for new versions by itself");
     assert_says(&mut stage, "risk-free");

@@ -7,6 +7,7 @@
 pub mod app;
 pub mod clipboard;
 pub mod components;
+pub mod dragging;
 pub mod files;
 pub mod gallery;
 pub mod icons;

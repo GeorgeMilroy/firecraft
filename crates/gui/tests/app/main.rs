@@ -30,6 +30,7 @@ mod copying;
 mod creating_in_panels;
 mod deciding;
 mod document_files;
+mod dragging;
 mod editing;
 mod elsewhere;
 mod expanding;

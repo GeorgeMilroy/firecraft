@@ -11,6 +11,7 @@ use firecraft_testkit::gui::{Node, Stage};
 use gpui::{Modifiers, MouseButton};
 use serde_json::json;
 
+use crate::across::selected;
 use crate::editing::{has, held};
 use crate::firestore::{collection, ids, menu_of, says, select, stocked, tabs};
 use crate::library::older;
@@ -18,6 +19,7 @@ use crate::pictures::{first, pictures};
 use crate::querying::{building, last, queries, run, types};
 use crate::rig::{Rig, window};
 use crate::shell::{is_sound, is_walked, windows};
+use crate::tree_copied::adds;
 
 pub const LIVE: &str = "Shop, live · Production / (default)";
 pub const LOCAL: &str = "On this machine · Local / (default)";
@@ -726,6 +728,43 @@ fn a_row_stays_selected_when_a_document_before_it_is_deleted() {
     let marked = format!("{gone} · Deleted");
     assert!(stage.tree().find("GridCell", &marked).is_some());
     assert_eq!(chosen(&mut stage), selected);
+}
+
+/// The answer to a deletion comes while others are dragged over.
+#[test]
+fn escape_selects_no_document_again_that_was_deleted_during_a_drag() {
+    covers!(UI: "FS-211", "UX-207");
+    for held in [Modifiers::none(), adds()] {
+        let rig = peopled();
+        let mut stage = result(&rig);
+        let tree = stage.tree();
+        let cells = tree.all("GridCell").filter(|it| it.column == Some(1));
+        let all: Vec<String> = cells.map(|it| it.name.clone()).collect();
+        let [gone, stays, from, to] = &all[..4] else {
+            panic!("{all:?}")
+        };
+        rig.click(&mut stage, "Tab", "users");
+        menu_of(&rig, &mut stage, "GridCell", gone);
+        rig.click(&mut stage, "MenuItem", "Delete the document…");
+        rig.network.gate.hold();
+        rig.click(&mut stage, "Button", "Delete the document");
+        rig.click(&mut stage, "Tab", "users, several targets");
+        select(&rig, &mut stage, gone, Modifiers::none());
+        select(&rig, &mut stage, stays, Modifiers::shift());
+        assert_eq!(selected(&mut stage).len(), 2);
+        let at = |stage: &mut Stage<AppView>, id: &str| stage.node("GridCell", id).middle();
+        let (from, to) = (at(&mut stage, from), at(&mut stage, to));
+        stage.push(from, MouseButton::Left, held, 1);
+        stage.pull(to);
+        rig.network.gate.release();
+        rig.settle(&mut stage);
+        assert!(has(&mut stage, "GridCell", &format!("{gone} · Deleted")));
+        rig.press(&mut stage, "escape");
+        let now = selected(&mut stage);
+        assert!(now.len() == 1 && now[0].contains(stays.as_str()), "{now:?}");
+        assert_eq!(stage.tree().focused().unwrap().name, *stays);
+        stage.release(to, MouseButton::Left, Modifiers::none());
+    }
 }
 
 #[test]

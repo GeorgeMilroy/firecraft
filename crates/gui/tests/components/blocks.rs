@@ -337,3 +337,48 @@ fn a_block_of_rows_that_went_is_none() {
     });
     assert_eq!(block(&mut stage), None);
 }
+
+/// What Escape goes back to is in the columns that it was in, wherever those are by then.
+#[test]
+fn escape_goes_back_to_the_columns_that_were_chosen() {
+    covers!(UI: "UX-207", "UX-105");
+    let taken = Some(([5, 6], [2, 2]));
+    for (order, column, stays) in [
+        ([0, 1, 2, 3], 2, true),
+        ([0, 2, 1, 3], 1, false),
+        ([0, 1, 3, 2], 3, false),
+        ([0, 1, 2, 7], 2, true),
+    ] {
+        for of_cells in [true, false] {
+            let mut stage = stage(true);
+            let (first, last) = (at(&mut stage, "5/2"), at(&mut stage, "6/2"));
+            if of_cells {
+                stage.drag(first, last);
+            } else {
+                stage.click_at(first);
+                stage.click_with(last, MouseButton::Left, Modifiers::shift());
+            }
+            let was = active(&mut stage);
+            assert_eq!(was.column, 2);
+            // Rows are dragged over, so that the columns are not what is being chosen.
+            let (from, to) = (at(&mut stage, "row 1"), at(&mut stage, "row 3"));
+            stage.push(from, MouseButton::Left, Modifiers::control(), 1);
+            stage.pull(to);
+            assert_eq!((block(&mut stage), active(&mut stage).column), (None, 0));
+            stage.change(|page, _, cx| {
+                page.table.update(cx, |table, cx| {
+                    let all = columns(8);
+                    let columns = order.iter().filter_map(|at| all.get(*at).cloned());
+                    table.set_columns(columns.collect(), cx);
+                });
+            });
+            stage.press("escape");
+            let now = Place { column, ..was };
+            assert_eq!(active(&mut stage), now, "{order:?}");
+            let given = taken.filter(|_| of_cells && stays);
+            assert_eq!(block(&mut stage), given, "{order:?}");
+            let rows = if of_cells { vec![] } else { vec![5, 6] };
+            assert_eq!(selected(&mut stage), rows, "{order:?}");
+        }
+    }
+}

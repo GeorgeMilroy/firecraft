@@ -324,6 +324,8 @@ impl AppView {
             .as_ref()
             .filter(|(failed, _)| *failed == view.id && !running)
             .map(|(_, report)| failure("test-failed", report, Vec::new(), theme));
+        // The reason why it is not ready stands above, in place of what was found before.
+        let is_ready = connections::said(view).is_none();
         let mut list = card(theme);
         if running {
             list = list.child(
@@ -384,7 +386,7 @@ impl AppView {
             .gap(theme.space.s)
             .child(head)
             .children(failed)
-            .child(list)
+            .when(running || is_ready, |el| el.child(list))
     }
 
     fn service(

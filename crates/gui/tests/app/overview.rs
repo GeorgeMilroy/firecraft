@@ -66,6 +66,34 @@ fn a_banner_says_when_nothing_answers_and_when_the_credential_failed() {
     assert!(stage.tree().find("Button", "Replace credential").is_some());
 }
 
+/// A connection that is not ready says why and what to do in place of what was found before, which
+/// may be the opposite; once it is ready again there are results.
+#[test]
+fn a_connection_that_is_not_ready_has_its_reason_in_place_of_the_results() {
+    covers!(UI: "UX-361", "UX-006");
+    let rig = furnished();
+    let mut stage = open(&rig, "Shop, live");
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(says(&mut stage, "Cloud Firestore: Reachable"));
+    rig.network.answer(Answer::RefuseTokens);
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(says(&mut stage, "Needs attention. "));
+    let results = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let services = tree.all("Group");
+        services
+            .filter(|it| it.name.starts_with("Cloud Firestore: "))
+            .count()
+    };
+    assert_eq!(results(&mut stage), 0);
+    assert!(!says(&mut stage, "Not tested in this session."));
+    // It can be tested again, which is how it becomes ready.
+    rig.network.answer(Answer::Reachable);
+    rig.click(&mut stage, "Button", "Test again");
+    assert!(!says(&mut stage, "Needs attention. "));
+    assert_eq!(results(&mut stage), 1);
+}
+
 #[test]
 fn an_emulator_says_whether_it_runs() {
     covers!(UI: "CON-034");

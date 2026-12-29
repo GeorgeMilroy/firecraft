@@ -24,19 +24,19 @@ use crate::rig::{PROJECT, Rig, window};
 use crate::say::{assert_says, has, says};
 use crate::shell::{is_sound, is_walked, windows};
 
-const ACROSS: &str = "Select across parents";
+pub const ACROSS: &str = "Select across parents";
 
 const ONE_LEFT_OUT: &str = "1 selected path has no document and is left out.";
 
 /// The tree of the users with everything below `ada`.
-fn expanded(rig: &Rig) -> Stage<AppView> {
+pub fn expanded(rig: &Rig) -> Stage<AppView> {
     let mut stage = tree(rig);
     expand(rig, &mut stage, "ada");
     stage
 }
 
 /// Clicks on `name` with the key held that adds.
-fn add(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+pub fn add(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     let cell = stage.tree().starting("GridCell", name);
     let held = Modifiers {
         control: true,
@@ -52,7 +52,7 @@ fn add_all(rig: &Rig, stage: &mut Stage<AppView>, names: &[&str]) {
     }
 }
 
-fn selected(stage: &mut Stage<AppView>) -> Vec<String> {
+pub fn selected(stage: &mut Stage<AppView>) -> Vec<String> {
     let tree = stage.tree();
     let rows = tree.all("Row").filter(|row| row.selected == Some(true));
     rows.map(|row| row.name.clone()).collect()

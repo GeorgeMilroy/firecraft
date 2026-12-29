@@ -30,7 +30,8 @@ use super::columns_copied::Wanted;
 use super::copying::{Cells, Form};
 use super::meant::Meant;
 use super::panes::{Held, Pointed, Surface, Way, copied_name};
-use super::show::{NAME, Nodes, VALUE, copied};
+use super::show::{Nodes, VALUE, copied};
+use super::tree_copied::in_part_words;
 use crate::clipboard;
 use crate::components::menu::Place;
 use crate::components::table::Rows as _;
@@ -251,25 +252,7 @@ impl AppView {
                 }
             }
             Held::Nodes(nodes) => {
-                let Some(this) = self.this_of(tab) else {
-                    return;
-                };
-                let show = self.showing(&this);
-                // What says that something is not loaded is nothing of the data.
-                let of_data = rows.iter().filter(|row| !nodes.is_status(**row));
-                let lines: Vec<String> = of_data
-                    .map(|row| match nodes.value(*row) {
-                        Some(value) if typed => value_text(value, &this),
-                        Some(value) if several => {
-                            let name = Value::String(nodes.raw_name(*row));
-                            let name = copied(Some(&name), &show);
-                            format!("{name}\t{}", copied(Some(value), &show))
-                        }
-                        Some(value) if column != NAME => copied(Some(value), &show),
-                        _ => nodes.raw_name(*row),
-                    })
-                    .collect();
-                clipboard::write(lines.join("\n"), cx).detach();
+                self.copy_nodes((tab, way), nodes, &rows, &column, typed, window, cx);
             }
             Held::Items(items) => {
                 let (Some(this), Some(row)) = (self.this_of(tab), rows.first()) else {
@@ -1086,8 +1069,13 @@ impl AppView {
             let away = tr!("{menu}: {entry}", menu = name, entry = label.as_str());
             let pointed = pointed.clone();
             Deed::does(label, Some(Icon::Braces), move |this, window, cx| {
+                let (tab, way) = (pointed.tab, pointed.way);
                 if let Some(row) = this.found_again(&pointed, window, cx) {
-                    this.copy_document(pointed.tab, pointed.way, row, typed, cx);
+                    if this.is_in_part(tab, way, row) {
+                        this.say_briefly(in_part_words(1), window, cx);
+                    } else {
+                        this.copy_document(tab, way, row, typed, cx);
+                    }
                 }
             })
             .away(away)

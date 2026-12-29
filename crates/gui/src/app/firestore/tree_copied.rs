@@ -1,0 +1,101 @@
+//! What the keys copy from a tree (UX-105): what is shown of the selected items, or Typed JSON that
+//! can be read back.
+
+use std::rc::Rc;
+
+use firecraft_i18n::tr;
+use firecraft_model::firestore::Value;
+use firecraft_ui_core::app::workspace::model::TabId;
+use firecraft_ui_core::data_views::picked::picked_text;
+use gpui::{Context, Window};
+
+use super::super::AppView;
+use super::panes::Way;
+use super::show::{NAME, Nodes, copied};
+use crate::clipboard;
+use crate::components::table::Rows as _;
+
+/// Why documents are not copied of which only some fields were read.
+pub(super) fn in_part_words(count: usize) -> String {
+    tr!(
+        one: "Only some fields of the document were read, so it was not copied. Open the \
+              document, and copy it from there.",
+        other: "Only some fields of the {count} documents were read, so they were not copied. \
+                Open a document, and copy it from there.",
+        count = count
+    )
+}
+
+impl AppView {
+    /// Whether what `tab` holds of the document at `row` is only some of its fields (FS-045).
+    pub(super) fn is_in_part(&self, tab: TabId, way: Way, row: usize) -> bool {
+        let spot = self.document_at(tab, way, row);
+        spot.is_some_and(|spot| self.front.firestore.is_in_part(tab, &spot))
+    }
+
+    /// Copies the `rows` of a tree, of which the active cell is in `column`.
+    #[allow(clippy::too_many_arguments, reason = "what is copied, and where it is")]
+    pub(super) fn copy_nodes(
+        &self,
+        (tab, way): (TabId, Way),
+        nodes: &Rc<Nodes>,
+        rows: &[usize],
+        column: &str,
+        typed: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(this) = self.this_of(tab) else {
+            return;
+        };
+        // What says that something is not loaded is nothing of the data.
+        let rows: Vec<usize> = rows
+            .iter()
+            .copied()
+            .filter(|row| !nodes.is_status(*row))
+            .collect();
+        let (text, without) = if typed {
+            // All at the top are known alike, and what is below a document is whole.
+            let mut documents = rows
+                .iter()
+                .filter(|row| nodes.level(**row) == 0 && nodes.is_document(**row));
+            if let Some(first) = documents.next()
+                && self.is_in_part(tab, way, *first)
+            {
+                let count = documents.count().saturating_add(1);
+                self.say_briefly(in_part_words(count), window, cx);
+                return;
+            }
+            let (picked, without) = nodes.picked(&rows);
+            let text = (!picked.is_empty()).then(|| picked_text(&picked, &this));
+            (text, without)
+        } else {
+            let show = self.showing(&this);
+            let lines = rows.iter().map(|row| match nodes.value(*row) {
+                Some(value) if rows.len() > 1 => {
+                    let name = Value::String(nodes.raw_name(*row));
+                    let name = copied(Some(&name), &show);
+                    format!("{name}\t{}", copied(Some(value), &show))
+                }
+                Some(value) if column != NAME => copied(Some(value), &show),
+                _ => nodes.raw_name(*row),
+            });
+            let lines: Vec<String> = lines.collect();
+            ((!lines.is_empty()).then(|| lines.join("\n")), 0)
+        };
+        let Some(text) = text else {
+            let said = tr!("It holds no value, so nothing was copied.");
+            self.say_briefly(said, window, cx);
+            return;
+        };
+        clipboard::write(text, cx).detach();
+        if without > 0 {
+            let said = tr!(
+                one: "{count} selected item holds no value and was left out.",
+                other: "{count} selected items hold no value and were left out.",
+                count = without
+            );
+            self.say_briefly(said, window, cx);
+        }
+    }
+}

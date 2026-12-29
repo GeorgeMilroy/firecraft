@@ -688,6 +688,12 @@ impl Firestore {
         })
     }
 
+    /// Whether what `tab` holds of the document at `spot` is only some of its fields (FS-045).
+    #[must_use]
+    pub fn is_in_part(&self, tab: TabId, spot: &Spot) -> bool {
+        self.held(tab, spot).is_some_and(|held| held.partial)
+    }
+
     /// What is shown over the tab in front, to be read only (UX-312).
     #[must_use]
     pub const fn peek(&self) -> Option<&Peek> {

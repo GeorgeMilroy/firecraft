@@ -22,6 +22,7 @@ use firecraft_ui_core::data_views::layout::{ColumnKey, value_at};
 use firecraft_ui_core::data_views::line_marks::LineMarks;
 use firecraft_ui_core::data_views::list::List;
 use firecraft_ui_core::data_views::listed_json::{ListedJson, ListedLines};
+use firecraft_ui_core::data_views::picked::{Pick, Picked};
 use firecraft_ui_core::data_views::previews::{Previewing, RecordPreview};
 use firecraft_ui_core::data_views::rows::{
     CellValue, DataRow, Mark, More, searched_text, shown_of, title_of,
@@ -1001,6 +1002,38 @@ impl Nodes {
             Node::Value(value) => Some(value),
             _ => None,
         }
+    }
+
+    /// What is at `rows`, by the documents it is of, and how many of those rows hold no value: a
+    /// collection, or a path without a document.
+    pub(super) fn picked(&self, rows: &[usize]) -> (Vec<Picked<'_>>, usize) {
+        let mut picked: Vec<Picked<'_>> = Vec::new();
+        let mut without = 0_usize;
+        for row in rows {
+            let Some(document) = self.document(*row).filter(|it| it.there) else {
+                without = without.saturating_add(1);
+                continue;
+            };
+            let pick = match self.at(*row) {
+                Some(At::Open(flat)) if !document.itself => {
+                    let steps = flat.path.steps();
+                    let is_document = |step: &Step| matches!(step, Step::Row(_));
+                    let above = steps.iter().rposition(is_document);
+                    let below = above.map_or(0, |at| at.saturating_add(1));
+                    Pick::Value(steps.get(below..).unwrap_or_default())
+                }
+                _ => Pick::Document,
+            };
+            match picked.last_mut() {
+                // What is in a document stands together.
+                Some(last) if std::ptr::eq(last.row, document.row) => last.picks.push(pick),
+                _ => picked.push(Picked {
+                    row: document.row,
+                    picks: vec![pick],
+                }),
+            }
+        }
+        (picked, without)
     }
 
     /// The name at `row` as it is stored, for copying; what is drawn is marked and cut.

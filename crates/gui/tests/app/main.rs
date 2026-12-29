@@ -90,6 +90,7 @@ mod shell;
 mod showing;
 mod standing;
 mod staying;
+mod tree_copied;
 mod typed_json;
 mod unread;
 mod usage;

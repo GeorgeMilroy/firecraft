@@ -1,0 +1,175 @@
+//! What the keyboard copies from a tree (UX-105): what is shown, or Typed JSON that can be read
+//! back, in which nothing stands without its name.
+
+use firecraft_gui::app::AppView;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::Stage;
+use firecraft_ui_core::app::front::firestore::collection::PanelView;
+use serde_json::{Value, json};
+
+use crate::across::expanded;
+use crate::below::{deep, on, tree};
+use crate::changing::{act, select_to};
+use crate::editing::select;
+use crate::firestore::{DEFAULT, stocked};
+use crate::panel_views::along;
+use crate::querying::{building, run, types};
+use crate::rig::Rig;
+use crate::say::assert_says;
+
+const TYPED: &str = "secondary-shift-c";
+
+/// What the copy as Typed JSON writes, which has to be JSON.
+fn typed(rig: &Rig, stage: &mut Stage<AppView>) -> Value {
+    stage.set_clipboard("nothing");
+    rig.press(stage, TYPED);
+    let text = stage.clipboard().unwrap();
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{error}: {text}"))
+}
+
+fn plain(rig: &Rig, stage: &mut Stage<AppView>) -> String {
+    rig.press(stage, "secondary-c");
+    stage.clipboard().unwrap()
+}
+
+#[test]
+fn a_document_of_the_tree_is_copied_as_its_fields() {
+    covers!(UI: "UX-105");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    act(&rig, &mut stage, "ada", "Copy the document as Typed JSON");
+    let of_the_menu = stage.clipboard().unwrap();
+    select(&rig, &mut stage, "ada");
+    assert_eq!(plain(&rig, &mut stage), "ada", "what is shown of it");
+    let copied = typed(&rig, &mut stage);
+    assert_eq!(stage.clipboard().unwrap(), of_the_menu);
+    assert_eq!(copied["name"], "Ada Example");
+    assert_eq!(copied["score"], json!({"$double": 9}));
+    // Several are told apart by their IDs.
+    select_to(&rig, &mut stage, "ada", "berto");
+    let copied = typed(&rig, &mut stage);
+    assert_eq!(copied.as_array().map(Vec::len), Some(2), "{copied}");
+    assert_eq!(copied[0]["__id__"], "ada");
+    assert_eq!(copied[1]["__id__"], "berto");
+    assert_eq!(copied[1]["name"], "Berto Example");
+}
+
+#[test]
+fn fields_of_the_tree_are_copied_under_their_names() {
+    covers!(UI: "UX-105");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    on(&rig, &mut stage, "ada", "right");
+    select(&rig, &mut stage, "age");
+    assert_eq!(typed(&rig, &mut stage), json!([{"age": 36}]));
+    assert_eq!(plain(&rig, &mut stage), "age");
+    select_to(&rig, &mut stage, "active", "age");
+    let copied = typed(&rig, &mut stage);
+    let names: Vec<&String> = copied[0].as_object().unwrap().keys().collect();
+    assert_eq!(names, ["active", "address", "age"]);
+    assert_eq!(copied[0]["address"]["city"], "Lisbon");
+    // Inside a map and a list, where they stand.
+    on(&rig, &mut stage, "address", "right");
+    select(&rig, &mut stage, "city");
+    let inner = json!([{"address": {"city": "Lisbon"}}]);
+    assert_eq!(typed(&rig, &mut stage), inner);
+    on(&rig, &mut stage, "tags", "right");
+    select(&rig, &mut stage, "[1]");
+    assert_eq!(typed(&rig, &mut stage), json!([{"tags": ["newsletter"]}]));
+}
+
+#[test]
+fn names_that_no_program_reads_well_are_copied_as_they_are() {
+    covers!(UI: "UX-105", "FS-020");
+    let name = "a.b\u{202e}\"\n\u{7}";
+    let rig = stocked();
+    let mut fields = serde_json::Map::new();
+    fields.insert(name.to_owned(), json!({"stringValue": name}));
+    fields.insert(String::from("b"), json!({"integerValue": "1"}));
+    rig.network
+        .firestore(|firestore| firestore.put(DEFAULT, "users/ada", Value::Object(fields)));
+    let mut stage = tree(&rig);
+    on(&rig, &mut stage, "ada", "right");
+    select(&rig, &mut stage, "a.b");
+    let copied = typed(&rig, &mut stage);
+    assert_eq!(copied, json!([{name: name}]));
+    // What turns the direction of a text is not in it as itself.
+    assert!(!stage.clipboard().unwrap().contains('\u{202e}'));
+}
+
+#[test]
+fn what_holds_no_value_is_not_copied_as_json() {
+    covers!(UI: "UX-105");
+    let rig = deep();
+    let mut stage = expanded(&rig);
+    select(&rig, &mut stage, "orders");
+    stage.set_clipboard("before");
+    rig.press(&mut stage, TYPED);
+    assert_eq!(stage.clipboard().as_deref(), Some("before"));
+    assert_says(&mut stage, "It holds no value, so nothing was copied.");
+    assert_eq!(plain(&rig, &mut stage), "orders");
+}
+
+#[test]
+fn a_document_known_in_part_is_not_copied_as_if_it_were_whole() {
+    covers!(UI: "UX-105", "FS-045");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    rig.click(&mut stage, "Button", "Add field");
+    types(&rig, &mut stage, "name");
+    run(&rig, &mut stage);
+    rig.click(&mut stage, "RadioButton", "Tree");
+    select(&rig, &mut stage, "ada");
+    stage.set_clipboard("before");
+    let refused = "Only some fields of the document were read, so it was not copied.";
+    rig.press(&mut stage, TYPED);
+    assert_says(&mut stage, refused);
+    assert_eq!(stage.clipboard().as_deref(), Some("before"));
+    act(&rig, &mut stage, "ada", "Copy the document as Typed JSON");
+    assert_eq!(stage.clipboard().as_deref(), Some("before"));
+    // The field that was read is known.
+    on(&rig, &mut stage, "ada", "right");
+    select(&rig, &mut stage, "name");
+    assert_eq!(typed(&rig, &mut stage), json!([{"name": "Ada Example"}]));
+}
+
+#[test]
+fn everything_is_not_copied_while_a_document_cannot_be_read() {
+    covers!(UI: "UX-105", "SEC-061");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "users/odd", json!({"x": {"laterValue": 1}}));
+    });
+    let mut stage = tree(&rig);
+    select(&rig, &mut stage, "ada");
+    rig.press(&mut stage, "secondary-a");
+    stage.set_clipboard("before");
+    rig.press(&mut stage, TYPED);
+    assert_eq!(stage.clipboard().as_deref(), Some("before"));
+    assert_says(&mut stage, "cannot be read");
+    // One that the user picks is known.
+    select(&rig, &mut stage, "ada");
+    assert_eq!(typed(&rig, &mut stage)["name"], "Ada Example");
+}
+
+#[test]
+fn the_tree_of_a_panel_and_of_a_document_copy_the_same() {
+    covers!(UI: "UX-105", "UX-214");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada", "orders"], PanelView::Tree);
+    select(&rig, &mut stage, "o-02");
+    assert_eq!(typed(&rig, &mut stage), json!({"total": {"$double": 2}}));
+    on(&rig, &mut stage, "o-02", "right");
+    select(&rig, &mut stage, "total");
+    let field = json!([{"total": {"$double": 2}}]);
+    assert_eq!(typed(&rig, &mut stage), field);
+    drop(stage);
+    // The tab of a document shows its fields alone.
+    let mut stage = tree(&rig);
+    let cell = stage.tree().starting("GridCell", "ada");
+    stage.double_click_at(cell.middle());
+    rig.settle(&mut stage);
+    select_to(&rig, &mut stage, "active", "age");
+    let copied = typed(&rig, &mut stage);
+    assert_eq!(copied[0]["age"], 36);
+}

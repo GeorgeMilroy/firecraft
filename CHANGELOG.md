@@ -1183,6 +1183,9 @@ All notable changes to FireCraft are recorded here. The format follows
   one that was found gone does not come back with a list from before that.
 - Delete no longer asks to remove one field of the tree while several are selected; it says that they
   are removed one at a time.
+- Copying from the tree as Typed JSON gives JSON that can be read back: a document's fields instead of
+  its ID, and each selected value under its name. A document of which only some fields were read is
+  not copied as if it were whole.
 
 ### Security
 

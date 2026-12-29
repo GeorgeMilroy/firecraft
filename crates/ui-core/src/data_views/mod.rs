@@ -34,6 +34,7 @@ pub mod line_marks;
 pub mod list;
 pub mod listed_json;
 pub mod paste;
+pub mod picked;
 mod places;
 pub mod previews;
 pub mod rows;

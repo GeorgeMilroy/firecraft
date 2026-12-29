@@ -322,6 +322,12 @@ impl<V: Render + 'static> Stage<V> {
         self.drawn().saturating_sub(before).saturating_add(asked)
     }
 
+    /// Lets other threads wake what waits in the window, as those of the engine do. Time passes as
+    /// before, but the order of what they do is not the same in every run.
+    pub fn follow_other_threads(&self) {
+        self.headless.allow_parking();
+    }
+
     /// Presses `key` and looks at once: the accessibility tree of the first frame after it, drawn
     /// before anything that waits had its turn. None when no frame was drawn.
     ///

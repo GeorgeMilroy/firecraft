@@ -22,6 +22,8 @@
     reason = "the figures are the record of the test"
 )]
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use firecraft_gui::app::AppView;
@@ -377,4 +379,127 @@ fn frame_time_of_a_caret_in_the_app_is_less_than_four_times_as_long_in_four_time
         long < short * 4,
         "a move takes {long:?} in 200,000 lines, {short:?} in 50,000"
     );
+}
+
+/// How many frames are timed while a command runs, and as many without one.
+const TURNS: usize = 60;
+
+/// How long [`frames_keep_their_time_while_a_command_runs_and_its_end_wakes_the_window`] may take. A
+/// frame that waits for the command without an end never returns, since the command ends only once
+/// the frames are timed.
+const DEADLINE: Duration = Duration::from_secs(120);
+
+/// Ends the process, saying why, unless what this returns is dropped before [`DEADLINE`].
+#[allow(
+    clippy::print_stderr,
+    reason = "the process ends here, and the message is how the test reports why"
+)]
+fn watched() -> mpsc::Sender<()> {
+    let (alive, watching) = mpsc::channel();
+    std::thread::spawn(move || {
+        if watching.recv_timeout(DEADLINE) == Err(mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("not done after {DEADLINE:?}: a frame waits for the command (ARC-040)");
+            std::process::exit(1);
+        }
+    });
+    alive
+}
+
+/// Runs the tasks of the engine on a thread of its own, as a host does, until it is dropped.
+struct Worker {
+    ends: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Worker {
+    fn of(rig: &Rig) -> Self {
+        let ends = Arc::new(AtomicBool::new(false));
+        let (spawner, ended) = (rig.spawner.clone(), Arc::clone(&ends));
+        let thread = std::thread::spawn(move || {
+            while !ended.load(Ordering::SeqCst) {
+                spawner.run_until_stalled();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Self {
+            ends,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.ends.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The interface thread waits for no command (ARC-040): a frame, with a look at the engine before
+/// it, takes as long while one runs on another thread as without one, and the end of the command
+/// has the window drawn without anything else that happens.
+///
+/// The quickest frames are compared, since other work on the machine makes some slower: a wait in
+/// every frame, with an end or without, is in the quickest too.
+#[test]
+fn frames_keep_their_time_while_a_command_runs_and_its_end_wakes_the_window() {
+    covers!("ARC-040");
+    let _alive = watched();
+    let shows = |rig: &Rig| {
+        let mut stage = rig.mount(first());
+        collection(rig, &mut stage, "users");
+        stage
+    };
+    let (quiet_rig, rig) = (stocked(), stocked());
+    let (mut quiet, mut busy) = (shows(&quiet_rig), shows(&rig));
+    busy.follow_other_threads();
+    let _worker = Worker::of(&rig);
+    rig.network.firestore(|firestore| {
+        firestore.put(
+            DEFAULT,
+            "users/ada",
+            json!({"name": {"stringValue": "Anew"}}),
+        );
+    });
+    rig.network.gate.hold();
+    let refresh = busy.node("Button", "Refresh");
+    busy.click(&refresh);
+
+    let time = |rig: &Rig, stage: &mut Stage<AppView>| {
+        let start = Instant::now();
+        rig.looks(stage);
+        start.elapsed()
+    };
+    let (mut without, mut with) = (Duration::MAX, Duration::MAX);
+    for turn in 0..TURNS {
+        // Each first in turn, so that both see the same load of the machine.
+        if turn % 2 == 0 {
+            without = without.min(time(&quiet_rig, &mut quiet));
+            with = with.min(time(&rig, &mut busy));
+        } else {
+            with = with.min(time(&rig, &mut busy));
+            without = without.min(time(&quiet_rig, &mut quiet));
+        }
+    }
+    assert!(has(&mut busy, "Button", "Stop"), "the command still runs");
+    let bound = without * 3 / 2 + Duration::from_millis(2);
+    println!("a frame while a command runs {with:?}, without one {without:?}, at most {bound:?}");
+    assert!(
+        with <= bound,
+        "{with:?} with a command, {without:?} without"
+    );
+
+    // Nothing is drawn while it goes on, and its end alone has the window drawn.
+    while busy.wait(Duration::from_millis(100)) > 0 {}
+    let drawn = busy.drawn();
+    rig.network.gate.release();
+    let since = Instant::now();
+    while busy.drawn() == drawn || has(&mut busy, "Button", "Stop") {
+        assert!(since.elapsed() < DEADLINE / 4, "its end wakes nothing");
+        std::thread::sleep(Duration::from_millis(1));
+        busy.wait(Duration::from_millis(1));
+    }
+    assert!(says(&mut busy, "Anew"), "its result is shown");
 }

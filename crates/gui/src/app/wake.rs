@@ -64,3 +64,60 @@ impl Future for Rung<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Wake as Woken, Waker};
+
+    use firecraft_testkit::covers;
+
+    use super::Wake;
+
+    /// Counts how often what waits was woken.
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    impl Woken for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Rings it on a thread of its own, as the engine does.
+    fn ring(wake: &Wake) {
+        let notify = wake.notify();
+        std::thread::spawn(move || notify.notify())
+            .join()
+            .expect("the other thread ends");
+    }
+
+    #[test]
+    fn it_wakes_who_waits_from_another_thread_and_is_once_until_it_is_looked_at() {
+        covers!("ARC-040");
+        let wake = Wake::new();
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(Arc::clone(&count));
+        let looks = || {
+            let mut rung = std::pin::pin!(wake.rung());
+            let mut context = Context::from_waker(&waker);
+            rung.as_mut().poll(&mut context).is_ready()
+        };
+        let woken = || count.0.load(Ordering::SeqCst);
+        // Nothing rang: it waits.
+        assert!(!looks());
+        assert_eq!(woken(), 0);
+        ring(&wake);
+        assert_eq!(woken(), 1);
+        // Nobody waits now, and what rings meanwhile is kept, however often it does.
+        ring(&wake);
+        ring(&wake);
+        assert_eq!(woken(), 1);
+        assert!(looks());
+        assert!(!looks());
+        ring(&wake);
+        assert_eq!(woken(), 2);
+        assert!(looks());
+    }
+}

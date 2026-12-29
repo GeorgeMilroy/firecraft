@@ -245,10 +245,34 @@ pub fn crashed(text: &str) {
     remove_canvas();
     status(text, true);
     mark(CRASHED);
+    // Last: a toolkit may hear that its field lost the keys.
+    remove_fields();
 }
 
-/// Takes the canvas out of the page, so that a message can take its place and nothing is drawn
-/// or receives input; or so that a toolkit that makes a canvas of its own finds the place free.
+/// Takes out of the page what a toolkit hears the keys through: a hidden field of its own, which
+/// has no ID, while everything of the page's own has one (`index.html`). Without it the app would
+/// go on typing, and answering its own questions, behind the message that it stopped.
+fn remove_fields() {
+    let body = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.body());
+    let mut next = body.and_then(|body| body.first_element_child());
+    while let Some(element) = next {
+        next = element.next_element_sibling();
+        let kind = element.tag_name();
+        if element.id().is_empty()
+            && ["textarea", "input"]
+                .iter()
+                .any(|field| kind.eq_ignore_ascii_case(field))
+        {
+            element.remove();
+        }
+    }
+}
+
+/// Takes the canvas out of the page, so that a message can take its place and the pointer reaches
+/// nothing of the app; or so that a toolkit that makes a canvas of its own finds the place free.
+/// The keys may still reach the app, through a field of the toolkit's beside the canvas.
 pub fn remove_canvas() {
     if let Ok(canvas) = element(CANVAS_ID) {
         canvas.remove();

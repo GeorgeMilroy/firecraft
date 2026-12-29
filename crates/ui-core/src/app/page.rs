@@ -44,12 +44,14 @@ pub fn start_failed() -> String {
     )
 }
 
-/// What the page says when the browser took the graphics away while the app ran.
+/// What the page says when the browser took the graphics away while the app ran. The app ends with
+/// them: what was typed is gone, and how a save ended that was under way is not known any more.
 #[must_use]
 pub fn graphics_lost() -> String {
     tr!(
-        "FireCraft stopped because the browser took away the graphics it draws with. Reload the \
-         page to start it again."
+        "FireCraft stopped because the browser took away the graphics it draws with. Changes that \
+         were not saved are lost, and a save that was under way may or may not have finished. \
+         Reload the page to start FireCraft again, and check what was saved last."
     )
 }
 

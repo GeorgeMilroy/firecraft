@@ -37,6 +37,17 @@ use crate::start::{self, Running, Settled};
 
 /// Starts the page with the toolkit over what `platform` gives, which is asked for once the page
 /// is known to run the app and to have graphics.
+///
+/// The platform that is handed over must be made in this way:
+///
+/// - It draws with WebGL 2 and does not try WebGPU first (`WebPlatform::new_with_backend` with
+///   `WebBackendPreference::WebGl`), until the toolkit tells its host that the graphics were lost.
+///   When a WebGPU device is lost the toolkit only writes a line to the console and stops drawing:
+///   the page would show a picture that no longer changes and still takes the keys. The browser
+///   itself says when WebGL 2 is lost.
+/// - It installs no panic hook, neither while it is made nor later: the toolkit's `init_logging`,
+///   and what calls it, prints a panic's message to the console and takes the place of the crash
+///   hook that is installed by then (SEC-043).
 pub fn start(platform: impl FnOnce() -> Rc<dyn Platform> + 'static) {
     let Some(opened) = start::open() else {
         return;
@@ -156,11 +167,25 @@ impl Page {
             _drops: take_drops(&app, window, cx),
             _connection: follow_connection(&app, online, cx),
             _preferences: follow_preferences(&app, preferences, cx),
-            // Nothing is drawn any more, and nothing typed can be saved: as after a crash.
-            _loss: Loss::watch(|| page::crashed(&texts::graphics_lost())),
+            _loss: end_when_lost(window, cx),
             app,
         }
     }
+}
+
+/// Ends the app when the browser takes the graphics away: nobody could see what it does with the
+/// keys. The page says so and takes them from it at once; then the window closes, and with it goes
+/// all that listens to the page for it. That is a task of its own, since what hears of the loss is
+/// among it. A request that was sent is not taken back.
+fn end_when_lost(window: &Window, cx: &App) -> Loss {
+    let (window, cx) = (window.window_handle(), cx.to_async());
+    Loss::watch(move || {
+        page::crashed(&texts::graphics_lost());
+        cx.spawn(async move |cx| {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        })
+        .detach();
+    })
 }
 
 /// Passes the files dragged over the page on to the window (CON-010), and lets go of those of a

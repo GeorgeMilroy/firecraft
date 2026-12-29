@@ -203,3 +203,4 @@ There is no telemetry, so success is judged by things that can be checked direct
 | PQ-1 | Is "FireCraft" clear to use as a name (OD-7)? A trademark search is the owner's call. | M0 |
 | PQ-2 | Which post-1.0 service comes first (OD-6)? | M13 |
 | PQ-3 | What default should the read volume threshold of PRD-015 (`safety.large_read_mib`) have? It decides how often a user is asked before a large read. Until the owner sets it, only the count of PRD-015 applies. | M2 |
+| PQ-4 | When may the web build on GPUI (ADR-0019) draw with WebGPU (PRD-002)? The toolkit tells nobody that a WebGPU device was lost, and a picture that no longer changes would still take input. Until it does, the program that starts the page asks for WebGL 2 alone, which is to be shown in a browser before that build ships; a browser that offers only WebGPU cannot run it. | M0 |

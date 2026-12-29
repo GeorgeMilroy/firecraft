@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_start_that_fails_is_told_once() {
-        covers!("PRD-002");
+        covers!("ARC-048", "PRD-002");
         // The toolkit takes its canvas away and says why, in one go or not, or says nothing.
         for steps in [
             &[CANVAS, REFUSED, NOTHING, REFUSED][..],
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_slow_start_is_not_a_failed_one() {
-        covers!("PRD-002");
+        covers!("ARC-048", "PRD-002");
         let mut start = Start::default();
         assert!(!start.sees(NOTHING));
         assert!(!start.sees(CANVAS));
@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn a_toolkit_that_never_made_a_canvas_did_not_start() {
-        covers!("PRD-002");
+        covers!("ARC-048", "PRD-002");
         let mut start = Start::default();
         assert!(!start.sees(NOTHING));
         assert!(start.waited(NOTHING));

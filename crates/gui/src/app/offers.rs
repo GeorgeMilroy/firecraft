@@ -216,6 +216,14 @@ impl Offer {
             Self::Line => Self::Line,
         }
     }
+
+    /// See [`Deed::shortcut`].
+    pub(super) fn shortcut(self, keys: Option<String>) -> Self {
+        match self {
+            Self::Do(deed) => deed.shortcut(keys).into(),
+            Self::Line => Self::Line,
+        }
+    }
 }
 
 /// `offers` as they are called away from `name`, which they are about.

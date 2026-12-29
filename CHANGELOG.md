@@ -1200,6 +1200,7 @@ All notable changes to FireCraft are recorded here. The format follows
   not copied as if it were whole, nor is a field of which only a part was read, and the menu says so.
   The same holds for the cells, blocks, rows and columns of a table and of a result of several targets.
   A copy of items of different documents says what was copied.
+  In a list of the panels the shortcut copies the same as the menu of the line, which now names it.
 - Escape while rows or nodes are dragged over selects again what was selected before, also when
   others were loaded in between, or a document was deleted or came back.
 - A comparison tells a screen reader which difference a step leads to and when nothing differs, and

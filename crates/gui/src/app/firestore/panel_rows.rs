@@ -4,12 +4,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use firecraft_model::firestore::{FieldPath, Value};
+use firecraft_model::firestore::{DatabaseName, FieldPath, Value};
 use firecraft_ui_core::app::front::firestore::collection::{Item, Panel, PanelItem, PanelOf};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
+use firecraft_ui_core::data_views::picked::{Pick, Picked, picked_text};
 use firecraft_ui_core::data_views::previews::one_line;
 use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::data_views::search::mark_of;
+use firecraft_ui_core::data_views::tree_nodes::Step;
 use firecraft_ui_core::data_views::value::{display_text, show, show_id};
 
 use super::show::{Showing, cell_of, id_cell, went};
@@ -225,6 +227,39 @@ impl Items {
         both.take_while(is_same).count()
     }
 
+    /// What `row` holds as Typed JSON, as the same item of a tree is copied: of a document its
+    /// fields, and a value under its name in what holds it. None for a collection and for a path
+    /// without a document.
+    pub(super) fn typed_text(&self, row: usize, this: &DatabaseName) -> Option<String> {
+        let (document, there) = self.document(row)?;
+        if self.is_document(row) && !there {
+            return None;
+        }
+        let step = |item: &Item| match item {
+            Item::Index(at) => Step::Index(*at),
+            Item::Document(name) | Item::Collection(name) | Item::Field(name) => {
+                Step::Field(name.clone())
+            }
+        };
+        let steps: Vec<Step> = match &self.panel.of {
+            PanelOf::Documents(_) | PanelOf::Absent => Vec::new(),
+            PanelOf::Document { .. } => vec![step(&self.item(row)?)],
+            PanelOf::Value { steps, .. } => {
+                steps.iter().chain([&self.item(row)?]).map(step).collect()
+            }
+        };
+        let pick = if self.is_document(row) {
+            Pick::Document
+        } else {
+            Pick::Value(&steps)
+        };
+        let picked = Picked {
+            row: document,
+            picks: vec![pick],
+        };
+        Some(picked_text(&[picked], this))
+    }
+
     /// The path of the field that `row` is; none for what is in an array.
     pub(super) fn path(&self, row: usize) -> Option<FieldPath> {
         let steps: &[Item] = match &self.panel.of {
@@ -275,7 +310,6 @@ impl Rows for Items {
 mod tests {
     use std::rc::Rc;
 
-    use firecraft_model::firestore::DatabaseName;
     use firecraft_ports::UnknownTimeFormat;
     use firecraft_testkit::covers;
     use firecraft_ui_core::app::front::firestore::collection::PanelView;

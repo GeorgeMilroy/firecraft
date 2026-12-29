@@ -1032,7 +1032,9 @@ impl Nodes {
         let mut picked: Vec<Picked<'_>> = Vec::new();
         let mut without = 0_usize;
         for row in rows {
-            let Some(document) = self.document(*row).filter(|it| it.there) else {
+            // A value of a document that was deleted is still shown.
+            let holds = self.document(*row).filter(|it| it.there || !it.itself);
+            let Some(document) = holds else {
                 without = without.saturating_add(1);
                 continue;
             };

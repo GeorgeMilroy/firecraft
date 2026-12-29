@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use firecraft_i18n::tr;
-use firecraft_model::firestore::{FieldPath, Reference, Value};
+use firecraft_model::firestore::{DatabaseName, FieldPath, Reference, Value};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{
@@ -29,6 +29,7 @@ use firecraft_ui_core::data_views::json_state::{
     EditOffer, JsonForm, JsonSource, JsonViewInput, JsonViewState, Prepared,
 };
 use firecraft_ui_core::data_views::layout::ColumnKey;
+use firecraft_ui_core::data_views::picked::picked_text;
 use firecraft_ui_core::data_views::previews::RecordPreview;
 use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::data_views::settings::DisplaySettings;
@@ -199,6 +200,19 @@ impl Held {
         match self {
             Self::Nodes(nodes) => nodes.value(row),
             Self::Items(items) => items.value(row),
+            Self::Documents(_) | Self::Lines(_) => None,
+        }
+    }
+
+    /// What that line holds as Typed JSON, under its name in what holds it; none where it holds no
+    /// value.
+    pub(super) fn typed_text(&self, row: usize, this: &DatabaseName) -> Option<String> {
+        match self {
+            Self::Nodes(nodes) => {
+                let (picked, _) = nodes.picked(&[row]);
+                (!picked.is_empty()).then(|| picked_text(&picked, this))
+            }
+            Self::Items(items) => items.typed_text(row, this),
             Self::Documents(_) | Self::Lines(_) => None,
         }
     }

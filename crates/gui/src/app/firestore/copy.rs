@@ -16,7 +16,7 @@ use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::firestore::writing::WriteDeed;
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::copy::Copied;
-use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text, value_text};
+use firecraft_ui_core::data_views::json::{fields_text, plain_fields_text};
 use firecraft_ui_core::data_views::layout::ColumnKey;
 use firecraft_ui_core::data_views::rows::SortKey;
 use firecraft_ui_core::data_views::value;
@@ -298,12 +298,11 @@ impl AppView {
                 let (Some(this), Some(row)) = (self.this_of(tab), rows.first()) else {
                     return;
                 };
-                if typed && self.is_value_in_part(tab, way, held, *row) {
-                    self.say_briefly(value_in_part_words(), window, cx);
+                if typed {
+                    self.copy_line_typed((tab, way), held, *row, window, cx);
                     return;
                 }
                 let text = match items.value(*row) {
-                    Some(value) if typed => value_text(value, &this),
                     Some(value) => copied(Some(value), &self.showing(&this)),
                     None => items.raw_name(*row),
                 };
@@ -1295,11 +1294,11 @@ impl AppView {
             copy_made(label, icon, move |this| {
                 let value = held.value_of(row)?;
                 let this_database = this.this_of(tab)?;
-                Some(if typed {
-                    value_text(value, &this_database)
+                if typed {
+                    held.typed_text(row, &this_database)
                 } else {
-                    copied(Some(value), &this.showing(&this_database))
-                })
+                    Some(copied(Some(value), &this.showing(&this_database)))
+                }
             })
         };
         let plain = copies(tr!("Copy the value"), Icon::Copy, false);

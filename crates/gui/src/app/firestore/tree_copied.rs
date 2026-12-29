@@ -1,5 +1,5 @@
 //! What the keys copy from a tree (UX-105): what is shown of the selected items, or Typed JSON that
-//! can be read back.
+//! can be read back; and the Typed JSON of the active line of a list of a panel (UX-214).
 
 use std::rc::Rc;
 
@@ -35,6 +35,11 @@ pub(super) fn value_in_part_words() -> String {
     )
 }
 
+/// Why a collection, and a path without a document, are not copied as Typed JSON.
+fn no_value_words() -> String {
+    tr!("It holds no value, so nothing was copied.")
+}
+
 /// Why the cells of a table are not copied when only a part was read of the field `name`.
 pub(super) fn column_in_part_words(name: &str) -> String {
     tr!(
@@ -56,6 +61,35 @@ impl AppView {
     pub(super) fn is_in_part(&self, tab: TabId, way: Way, row: usize) -> bool {
         let spot = self.document_at(tab, way, row);
         spot.is_some_and(|spot| self.front.firestore.is_in_part(tab, &spot))
+    }
+
+    /// Copies the line at `row` of a list as Typed JSON: a document as its fields, as its menu does,
+    /// and a value under its name in what holds it.
+    pub(super) fn copy_line_typed(
+        &self,
+        (tab, way): (TabId, Way),
+        held: &Held,
+        row: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let said = if held.value_of(row).is_some() {
+            let in_part = self.is_value_in_part(tab, way, held, row);
+            in_part.then(value_in_part_words)
+        } else {
+            let in_part = held.document(row).is_some() && self.is_in_part(tab, way, row);
+            in_part.then(|| in_part_words(1))
+        };
+        if let Some(said) = said {
+            self.say_briefly(said, window, cx);
+            return;
+        }
+        let text = self.this_of(tab).and_then(|it| held.typed_text(row, &it));
+        if let Some(text) = text {
+            clipboard::write(text, cx).detach();
+        } else {
+            self.say_briefly(no_value_words(), window, cx);
+        }
     }
 
     /// Copies the `rows` of a tree, of which the active cell is in `column`.
@@ -115,8 +149,7 @@ impl AppView {
             ((!lines.is_empty()).then(|| lines.join("\n")), 0)
         };
         let Some(text) = text else {
-            let said = tr!("It holds no value, so nothing was copied.");
-            self.say_briefly(said, window, cx);
+            self.say_briefly(no_value_words(), window, cx);
             return;
         };
         clipboard::write(text, cx).detach();

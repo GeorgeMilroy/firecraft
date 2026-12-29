@@ -267,6 +267,86 @@ fn the_tree_of_a_panel_and_of_a_document_copy_the_same() {
     assert_eq!(copied[0]["age"], 36);
 }
 
+/// The line of a list is copied as the same item of a tree is, by the key and by the entry of its
+/// menu that names the key.
+#[test]
+fn a_line_of_a_list_is_copied_as_typed_json_under_its_name() {
+    covers!(UI: "UX-105", "UX-214");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada"], PanelView::List);
+    let of_document = "Copy the document as Typed JSON";
+    let of_value = "Copy the value as Typed JSON";
+    let ada = json!({"$geopoint": {"latitude": 38.72, "longitude": -9.14}});
+    for (chosen, line, entry, text) in [
+        (None, "age: ", of_value, json!([{"age": 36}])),
+        (
+            Some("address"),
+            "geo: ",
+            of_value,
+            json!([{"address": {"geo": ada}}]),
+        ),
+        (
+            Some("tags"),
+            "[1]: ",
+            of_value,
+            json!([{"tags": ["newsletter"]}]),
+        ),
+        (
+            Some("orders"),
+            "o-02",
+            of_document,
+            json!({"total": {"$double": 2}}),
+        ),
+    ] {
+        if let Some(chosen) = chosen {
+            choose(&rig, &mut stage, chosen);
+        }
+        choose(&rig, &mut stage, line);
+        rig.network.forget_sent();
+        assert_eq!(typed(&rig, &mut stage), text, "{line}");
+        let by_key = stage.clipboard();
+        stage.set_clipboard("nothing");
+        menu_of(&rig, &mut stage, "GridCell", line);
+        assert_eq!(stage.node("MenuItem", entry).shortcut, "Ctrl+Shift+C");
+        rig.click(&mut stage, "MenuItem", entry);
+        assert_eq!(stage.clipboard(), by_key, "{line}");
+        assert!(rig.network.sent().is_empty(), "{line}");
+    }
+    // A collection holds nothing of its own, and neither does a document that is gone.
+    let holds_nothing = |stage: &mut Stage<AppView>| {
+        stage.set_clipboard("before");
+        rig.press(stage, TYPED);
+        assert_says(stage, "It holds no value, so nothing was copied.");
+        assert_eq!(stage.clipboard().as_deref(), Some("before"));
+    };
+    choose(&rig, &mut stage, "orders");
+    holds_nothing(&mut stage);
+    rig.click(&mut stage, "Button", "Dismiss");
+    act(&rig, &mut stage, "o-02", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    choose(&rig, &mut stage, "o-02");
+    holds_nothing(&mut stage);
+}
+
+/// The menu of a value of a tree names the key, and copies what the key does.
+#[test]
+fn the_menu_of_a_value_of_a_tree_copies_what_its_key_does() {
+    covers!(UI: "UX-105", "UX-120");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    on(&rig, &mut stage, "ada", "right");
+    on(&rig, &mut stage, "address", "right");
+    select(&rig, &mut stage, "city");
+    let by_key = typed(&rig, &mut stage);
+    assert_eq!(by_key, json!([{"address": {"city": "Lisbon"}}]));
+    menu_of(&rig, &mut stage, "GridCell", "city");
+    let entry = "Copy the value as Typed JSON";
+    assert_eq!(stage.node("MenuItem", entry).shortcut, "Ctrl+Shift+C");
+    rig.click(&mut stage, "MenuItem", entry);
+    let of_menu: Value = serde_json::from_str(&stage.clipboard().unwrap()).unwrap();
+    assert_eq!(of_menu, by_key);
+}
+
 /// Dragging over the nodes selects them, and Escape gives back what was selected before it.
 #[test]
 fn nodes_are_dragged_over_and_escape_gives_back_what_was_selected() {

@@ -1408,7 +1408,9 @@ impl AppView {
         offers.extend(Self::name_copies(&spot));
         let pointed = self.pointed(tab, way, row).filter(|_| !missing);
         if let Some(pointed) = pointed {
-            offers.extend(self.copy_document_offers(&pointed, &name));
+            let [typed, plain] = self.copy_document_offers(&pointed, &name);
+            // The key copies the line, which is the document.
+            offers.extend([typed.shortcut(Some(self.copy_json_keys())), plain]);
         }
         offers
     }

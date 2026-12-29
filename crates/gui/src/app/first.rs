@@ -91,7 +91,7 @@ impl AppView {
             .gap(theme.space.l)
             .py(theme.space.xl)
             .children(notices)
-            .children(self.not_read_aloud(theme))
+            .children(self.web_limits(theme))
             .children(
                 blocked
                     .as_deref()
@@ -124,7 +124,6 @@ impl AppView {
                     ),
             )
             .children(self.outcomes(theme, cx))
-            .children(self.safer(theme))
             .child(ways)
             .children(found)
             // Those that run are listed; otherwise it says how to get them.

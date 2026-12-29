@@ -20,7 +20,7 @@ use firecraft_ui_core::app::google::{
 };
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::overview::credential_label;
-use firecraft_ui_core::app::page::accessibility_notice;
+use firecraft_ui_core::app::page::web_limits;
 use firecraft_ui_core::app::view::Load;
 use firecraft_ui_core::app::{capability, connections, front, vault};
 use firecraft_ui_core::dates;
@@ -115,7 +115,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(theme.space.l)
-            .children(self.safer(theme))
+            .children(self.web_limits(theme))
             .child(
                 div()
                     .w_full()
@@ -128,7 +128,6 @@ impl AppView {
             )
             .when(listed && compact, |el| el.child(search()))
             .children(self.web_notices(theme))
-            .children(self.not_read_aloud(theme))
             .children(self.outcomes(theme, cx));
         page = match self.front.connections.load() {
             None => page.children(self.not_open(theme)),
@@ -178,11 +177,12 @@ impl AppView {
         })
     }
 
-    /// That assistive technology cannot read the web version (UX-132).
-    pub(super) fn not_read_aloud(&self, theme: &Theme) -> Option<AnyElement> {
+    /// The same in one notice with that assistive technology cannot read the web version (UX-132),
+    /// for the start screens. Two notices would fill half of a phone.
+    pub(super) fn web_limits(&self, theme: &Theme) -> Option<AnyElement> {
         (self.front.platform == PlatformKind::Web).then(|| {
-            let text = accessibility_notice();
-            banner("not-read-aloud", Status::Info, &text, Vec::new(), theme).into_any_element()
+            let text = web_limits();
+            banner("web-limits", Status::Info, &text, Vec::new(), theme).into_any_element()
         })
     }
 

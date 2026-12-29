@@ -15,6 +15,17 @@ pub fn accessibility_notice() -> String {
     )
 }
 
+/// What the web version falls short of, in one notice for the first screen: that assistive
+/// technology cannot read it (UX-132), and where production credentials are safer (SEC-074).
+#[must_use]
+pub fn web_limits() -> String {
+    tr!(
+        "Screen readers and other assistive technology cannot read this web version yet; the \
+         desktop app works with them. For production credentials, the desktop app or a copy of \
+         FireCraft that you host yourself is the safer choice."
+    )
+}
+
 /// Why the app does not start inside a frame of another site (SEC-075).
 #[must_use]
 pub fn framed_refusal() -> String {

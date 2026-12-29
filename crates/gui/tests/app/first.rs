@@ -110,6 +110,14 @@ fn the_web_says_first_where_production_is_safer_and_that_it_is_not_read_aloud() 
     for (words, before) in [(SAFER, "Add project"), (UNREAD, "Add project")] {
         assert!(is_above(&mut stage, words, "Button", before), "{words}");
     }
+    // On a phone the two are one notice, which leaves the first screen to the welcome.
+    let rig = Rig::over(PlatformKind::Web, Some(&Saved::new()));
+    let mut stage = rig.mount(window(360.0, 800.0));
+    let tree = stage.tree();
+    let mut told = tree.nodes.iter().filter(|node| node.role == "Status");
+    let notice = told.find(|node| node.name.contains(SAFER)).unwrap();
+    assert!(notice.name.contains(UNREAD), "{}", notice.name);
+    assert!(notice.height() < 200.0, "{}", notice.height());
     let rig = Rig::new();
     let mut stage = rig.mount(window(1_280.0, 2_000.0));
     assert!(!says(&mut stage, SAFER));

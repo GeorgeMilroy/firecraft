@@ -100,8 +100,13 @@ fn a_host_hears_whether_a_file_of_a_drop_is_opened() {
     // The dialog that adds a project is open now.
     assert!(!opened(&mut stage, &["4/0/a.json", "4/1/b.json"]));
     assert!(opened(&mut stage, &["5/0/key.json"]));
-    // The settings take no files.
+    // Another page takes one too, right after a key was pressed, and a question takes none.
     rig.press(&mut stage, "escape");
     rig.press(&mut stage, "f1");
-    assert!(!opened(&mut stage, &["6/0/key.json"]));
+    assert!(opened(&mut stage, &["6/0/key.json"]));
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "Button", "Reset all settings");
+    let tree = stage.tree();
+    assert!(tree.nodes.iter().any(|it| it.role.ends_with("Dialog")));
+    assert!(!opened(&mut stage, &["7/0/key.json"]));
 }

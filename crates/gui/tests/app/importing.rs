@@ -204,8 +204,8 @@ fn an_imported_connection_asks_for_what_its_method_needs_on_this_device() {
             "gcloud",
             &someone,
             "The Google Cloud CLI it runs is not confirmed on this device",
-            "Confirm the location again",
-            "Confirm the Google Cloud CLI again",
+            "Confirm the location",
+            "Google Cloud CLI for Imported",
         ),
         (
             "pastedToken",
@@ -259,6 +259,7 @@ fn an_imported_connection_to_emulators_asks_for_no_credential() {
         "Replace credential",
         "Paste token",
         "Sign in",
+        "Confirm the location",
         "Confirm the location again",
     ] {
         assert!(!offers.iter().any(|it| it == credential), "{offers:?}");

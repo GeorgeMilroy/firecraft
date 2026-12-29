@@ -44,6 +44,7 @@ pub enum Key {
     F1,
     F2,
     F3,
+    F6,
     F10,
 }
 

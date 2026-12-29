@@ -76,6 +76,8 @@ ways! {
         Action::AddFound(_) => In("start"),
         Action::ToggleNavigator => In("regions"),
         Action::ToggleInspector => In("regions"),
+        Action::NextArea => In("regions"),
+        Action::PreviousArea => In("regions"),
         Action::OpenLink(_) => In("regions"),
         Action::OpenConnection(_) => In("home"),
         Action::ShowTab(_) => In("tabs"),

@@ -425,6 +425,7 @@ the stage of the feature a shortcut invokes, and the shortcut is due from that s
 | New window | `Mod+Shift+N` | not offered (UX-302) | M11 |
 | Split pane | `Mod+\` | `Mod+\` | M2 |
 | Toggle navigator / inspector | `Mod+B` / `Mod+I` | `Mod+B` / `Mod+I` | M0 |
+| Go to the next / previous area of the window (UX-390) | `F6` / `Shift+F6` | `Alt+Shift+]` / `Alt+Shift+[` | M2 |
 | Context menu of the focused item | `Shift+F10` or the Menu key | same | M2 |
 | Run | `Mod+Enter` | `Mod+Enter` | M2 |
 | Refresh the view | `Mod+R` | `Alt+R` | M2 |
@@ -465,6 +466,7 @@ Activity view and in the command palette.
 | UX-350 | The user MUST be able to assign one or more shortcuts to any command and interface action, including a command with fixed parameters (for example "switch to connection *shop-prod*" or "open bookmark *Unpaid orders*"), remove a default, and reset one or all. A conflict with another binding or, on the web, with a combination the browser reserves MUST be shown before it is saved. It details UX-143. | M11 | U, UI |
 | UX-351 | Custom shortcuts MUST be part of the settings export and import (LOC-040). | M11 | U |
 | UX-352 | **Reload all** MUST refresh every loaded view in the current window, re-establish live updates and re-check each connection's credential, and say what it reloaded. | M11 | UI |
+| UX-390 | **Go to the next area of the window** and **Go to the previous area of the window** MUST move the keyboard focus through the areas that are shown, round and round, in this order: the navigator, the tabs, the toolbar of the tab, its query while the builder or the history in its place is open, what the tab shows, the details beside that, and the status bar. A place without tabs has what it shows in their stead. With several panes the areas are those of the pane in use; the other panes have keys of their own (UX-310). From the top bar the next area is the first of them and the previous one the last. An area that is not shown, or in which nothing takes the focus, is passed over. In an area the focus goes back to where it was last. Where that is not there any more, or it was not there yet, it goes to the tab in front, to the table, the tree, the text or the cards, to the panel in use, and otherwise to the first control. The panels of a panel view (UX-214) are one stop, which is the one in use, and going on from it brings no other into use. The drawer of the navigator counts as the navigator while it is open; going from there to what it covers closes it, as a press beside it does. While a dialog, a menu or anything else lies over the window, the focus stays in it and the keys do nothing. After either command the focus shows its ring, and what takes it says what it says after Tab, such as why it is disabled (UX-083). Both are in the command palette and in the list of shortcuts (UX-142). On the web the page leaves `F6` to the browser, whose own bars a keyboard user reaches with it (KC-205), and takes `Alt+Shift+]` and `Alt+Shift+[`. | M2 | UI |
 
 ## 11. Feedback, settings and first run
 

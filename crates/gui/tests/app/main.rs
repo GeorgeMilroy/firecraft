@@ -13,6 +13,7 @@ mod activity;
 mod adding;
 mod announcing;
 mod appearance;
+mod areas;
 mod behind;
 mod below;
 mod blocks;

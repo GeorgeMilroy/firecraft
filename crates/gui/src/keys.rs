@@ -23,7 +23,7 @@ thread_local! {
     static MAC: Cell<bool> = const { Cell::new(cfg!(target_os = "macos")) };
 }
 
-/// What Tab or Shift+Tab moved the focus to last, until it was asked for.
+/// What Tab or Shift+Tab, or going to another area, moved the focus to last, until it was asked for.
 #[derive(Default)]
 struct Reached(Option<FocusHandle>);
 
@@ -46,7 +46,7 @@ pub(crate) fn others(cx: &App) -> u64 {
     cx.try_global::<Others>().map_or(0, |others| others.0)
 }
 
-/// Remembers that Tab or Shift+Tab moved the focus from `before` to where it is now. Nothing was
+/// Remembers that the user moved the focus from `before` to where it is now. Nothing was
 /// reached where it stays on the only stop there is.
 pub(crate) fn reached(before: Option<&FocusHandle>, window: &Window, cx: &mut App) {
     let now = window.focused(cx).filter(|now| before != Some(now));
@@ -55,8 +55,8 @@ pub(crate) fn reached(before: Option<&FocusHandle>, window: &Window, cx: &mut Ap
     cx.set_global(Reached(now));
 }
 
-/// Whether it was Tab or Shift+Tab that brought the focus to `focus`, and not a dialog that gave
-/// it back or a window that came to the front again. True once.
+/// Whether it was the user who brought the focus to `focus` with Tab, Shift+Tab or going to another
+/// area, and not a dialog that gave it back or a window that came to the front again. True once.
 pub(crate) fn was_reached(focus: &FocusHandle, cx: &mut App) -> bool {
     cx.default_global::<Reached>().0.take().as_ref() == Some(focus)
 }
@@ -215,6 +215,7 @@ fn named(key: Key) -> (&'static str, String) {
         Key::F1 => same("f1"),
         Key::F2 => same("f2"),
         Key::F3 => same("f3"),
+        Key::F6 => same("f6"),
         Key::F10 => same("f10"),
     }
 }

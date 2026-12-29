@@ -300,8 +300,8 @@ impl Palette {
             )
             .child(
                 div()
-                    .flex_none()
-                    .max_w_full()
+                    // It gives way to the keys, and only when nothing is left of what is beside it.
+                    .min_w_0()
                     .truncate()
                     .typeset(Type::Small, theme)
                     .child(inert(&entry.label)),

@@ -37,6 +37,7 @@ impl AppView {
         );
         // What a browser keeps for itself has no shortcut there.
         let own = |shortcut| (!web).then_some(shortcut);
+        let [next_area, previous_area] = shortcuts::areas(web);
         let mut list = vec![
             (tr!("Open the command palette"), Some(shortcuts::PALETTE)),
             (tr!("Open Settings"), Some(shortcuts::SETTINGS)),
@@ -48,6 +49,11 @@ impl AppView {
             (
                 tr!("Show or hide the details"),
                 Some(shortcuts::TOGGLE_INSPECTOR),
+            ),
+            (tr!("Go to the next area of the window"), Some(next_area)),
+            (
+                tr!("Go to the previous area of the window"),
+                Some(previous_area),
             ),
             (tr!("Go to a path"), Some(shortcuts::GO_TO_PATH)),
             (tr!("Choose a database"), own(shortcuts::DATABASE_PICKER)),

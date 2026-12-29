@@ -122,6 +122,7 @@ tables! {
         ]),
         // Which regions are shown is kept for the next start.
         Action::ToggleNavigator | Action::ToggleInspector => Commands(&["settings.set"]),
+        Action::NextArea | Action::PreviousArea => InterfaceOnly("moves the keyboard focus"),
         Action::OpenLink(_) => InterfaceOnly(
             "asks, and then hands an address of the user's data to the system's browser (SEC-032)",
         ),

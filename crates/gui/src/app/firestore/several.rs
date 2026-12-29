@@ -34,11 +34,12 @@ use firecraft_ui_core::shortcuts;
 use firecraft_ui_core::wire;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, KeyDownEvent, Role, SharedString, Subscription,
-    Window, div, px, relative,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Role,
+    SharedString, Subscription, Window, div, px, relative,
 };
 
 use super::super::AppView;
+use super::super::areas::held;
 use super::super::home::guarded;
 use super::super::offers::{Deed, Offer, about};
 use super::super::parts::{empty, environment_tag, loading, say, short, told};
@@ -1282,6 +1283,12 @@ impl AppView {
         Some(view.into_any_element())
     }
 
+    /// The table of the result in `tab`, for the focus.
+    pub(super) fn result_focus(&self, tab: TabId, cx: &App) -> Option<FocusHandle> {
+        let (table, ..) = self.results.get(&tab)?.table.as_ref()?;
+        Some(table.focus_handle(cx))
+    }
+
     fn result_bar(
         &self,
         tab: TabId,
@@ -1359,7 +1366,7 @@ impl AppView {
             move |this| this.result_here(tab),
             cx,
         );
-        div()
+        let bar = div()
             .id("tab-bar")
             .semantics(Role::Toolbar, tr!("Query and targets"), States::default())
             .flex_none()
@@ -1385,8 +1392,9 @@ impl AppView {
             )
             .children(targets)
             .children(columns)
-            .child(actions)
-            .into_any_element()
+            .child(actions);
+        let focus = (self.tab_in_front() == Some(tab)).then_some(&self.areas.toolbar);
+        held(focus, bar).w_full().into_any_element()
     }
 
     fn result_not_loaded(

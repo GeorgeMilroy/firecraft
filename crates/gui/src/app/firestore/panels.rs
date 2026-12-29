@@ -909,9 +909,27 @@ impl AppView {
         }
     }
 
+    /// Whether `focus` is in a panel that is not the one in use, which it would bring into use.
+    pub(in crate::app) fn is_in_another_panel(&self, focus: &FocusHandle, window: &Window) -> bool {
+        let Some(tab) = self.tab_in_front() else {
+            return false;
+        };
+        let Some((pane, Way::Panel(used))) = self.pane(tab).zip(self.current_way(tab)) else {
+            return false;
+        };
+        let levels = pane.panels.levels.iter().enumerate();
+        let mut others = levels.filter(|(level, _)| *level != used);
+        others.any(|(_, it)| it.area.contains(focus, window))
+    }
+
     /// What has the focus while `tab` draws panels: something in the panel in use. A tab that is of
     /// another project now, or that waits for something, keeps its panels and draws none.
-    fn focus_in_panels(&self, tab: TabId, window: &Window, cx: &App) -> Option<FocusHandle> {
+    pub(super) fn focus_in_panels(
+        &self,
+        tab: TabId,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
         let Way::Panel(level) = self.current_way(tab)? else {
             return None;
         };

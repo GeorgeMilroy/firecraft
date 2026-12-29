@@ -1,0 +1,320 @@
+//! The areas of the window that a key leads through (UX-390): in their order and round, each with
+//! the focus where it was, and none under what lies over the window.
+
+use firecraft_gui::app::AppView;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_ui_core::app::front::firestore::collection::PanelView;
+
+use crate::below::deep;
+use crate::editing::select;
+use crate::firestore::{collection, menu_of, stocked, tabs};
+use crate::panel_views::{along, shows};
+use crate::panels::{heads, in_use};
+use crate::pictures::first;
+use crate::pressing::in_a_browser;
+use crate::querying::building;
+use crate::rig::{Rig, window};
+use crate::say::has;
+
+/// Each area as the tree has it. One that lies in another comes before that.
+const AREAS: [(&str, &str, &str); 7] = [
+    ("Navigation", "Navigator", "navigator"),
+    ("Group", "Tab bar", "tabs"),
+    ("Toolbar", "Path and view", "toolbar"),
+    ("Form", "Query", "query"),
+    ("Group", "Inspector", "details"),
+    ("ContentInfo", "Status bar", "status bar"),
+    ("Main", "Workspace", "view"),
+];
+
+/// The area that has the focus in it, whose ring can be seen.
+fn area(stage: &mut Stage<AppView>) -> &'static str {
+    assert!(!stage.rings().is_empty(), "no ring is seen");
+    let tree = stage.tree();
+    let owner = tree.focus_owner().expect("something has the focus");
+    let is_around = |(role, name, _): &&(&str, &str, &str)| {
+        let mut nodes = tree.nodes.iter();
+        nodes.any(|it| it.role == *role && it.name == *name && tree.is_inside(owner, it))
+    };
+    let found = AREAS.iter().find(is_around);
+    found.map_or("none", |(.., called)| called)
+}
+
+/// The areas that `key` leads to, one press after the other.
+fn led(rig: &Rig, stage: &mut Stage<AppView>, key: &str, times: usize) -> Vec<&'static str> {
+    let step = |_| {
+        rig.press(stage, key);
+        area(stage)
+    };
+    (0..times).map(step).collect()
+}
+
+fn focused(stage: &mut Stage<AppView>) -> String {
+    let tree = stage.tree();
+    tree.focus_owner()
+        .map(ToString::to_string)
+        .unwrap_or_default()
+}
+
+/// Users, ada and her orders in panels, the last one in use as a table, with the details open.
+fn beside_panels(rig: &Rig) -> Stage<AppView> {
+    let mut stage = along(rig, &["ada", "orders"], PanelView::Table);
+    rig.click(&mut stage, "Button", "Details");
+    select(rig, &mut stage, "o-03");
+    rig.network.forget_sent();
+    stage
+}
+
+#[test]
+fn a_key_goes_through_the_areas_in_their_order_and_round() {
+    covers!(UI: "UX-390", "UX-121");
+    let rig = deep();
+    let mut stage = beside_panels(&rig);
+    let mut round = [
+        "details",
+        "status bar",
+        "navigator",
+        "tabs",
+        "toolbar",
+        "view",
+        "details",
+    ];
+    assert_eq!(led(&rig, &mut stage, "f6", 7), round);
+    round.reverse();
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 6), round[1..]);
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["view"]);
+    // It is for the document of the same panel all the while, and asks for nothing.
+    assert_eq!(in_use(&mut stage), "orders");
+    assert!(has(&mut stage, "Complementary", "users/ada/orders/o-03"));
+    assert_eq!(heads(&mut stage), ["users", "ada", "orders"]);
+    assert_eq!(rig.network.sent(), Vec::<String>::new());
+}
+
+#[test]
+fn the_panel_in_use_is_one_stop_and_stays_in_use() {
+    covers!(UI: "UX-390", "UX-214");
+    let rig = deep();
+    let mut stage = beside_panels(&rig);
+    // Where a row of a table is current, the panels after it stay.
+    shows(&rig, &mut stage, 0, PanelView::Table);
+    // An earlier one, with others between it and the details.
+    select(&rig, &mut stage, "berto");
+    for (key, there) in [("f6", "details"), ("shift-f6", "view"), ("f6", "details")] {
+        assert_eq!(led(&rig, &mut stage, key, 1), [there]);
+        assert!(has(&mut stage, "Complementary", "users/berto"), "{key}");
+    }
+    // Another one comes into use with the pointer: the focus goes there, and not to what had it.
+    select(&rig, &mut stage, "o-02");
+    assert_eq!(led(&rig, &mut stage, "f6", 1), ["details"]);
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["view"]);
+    assert_eq!(in_use(&mut stage), "orders");
+}
+
+#[test]
+fn each_area_has_the_focus_again_where_it_was() {
+    covers!(UI: "UX-390");
+    let rig = deep();
+    let mut stage = beside_panels(&rig);
+    rig.click(&mut stage, "SearchInput", "Filter orders");
+    let filter = focused(&mut stage);
+    assert_eq!(led(&rig, &mut stage, "f6", 1), ["details"]);
+    rig.press(&mut stage, "tab");
+    let second = focused(&mut stage);
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["view"]);
+    assert_eq!(focused(&mut stage), filter);
+    assert_eq!(led(&rig, &mut stage, "f6", 1), ["details"]);
+    assert_eq!(focused(&mut stage), second);
+    // Also when it left the area in another way.
+    let line = stage.tree().starting("GridCell", "o-01");
+    stage.click(&line);
+    rig.settle(&mut stage);
+    let _ = led(&rig, &mut stage, "f6", 1);
+    assert_eq!(focused(&mut stage), second);
+}
+
+#[test]
+fn what_is_not_shown_is_passed_over() {
+    covers!(UI: "UX-390");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada");
+    let shown = ["status bar", "navigator", "tabs", "toolbar", "view"];
+    assert_eq!(led(&rig, &mut stage, "f6", 5), shown);
+    assert_eq!(stage.tree().focused().unwrap().name, "ada");
+    rig.press(&mut stage, "secondary-b");
+    assert!(!has(&mut stage, "Navigation", "Navigator"));
+    assert_eq!(led(&rig, &mut stage, "f6", 2), ["status bar", "tabs"]);
+    // The builder of the query comes after the toolbar.
+    let mut stage = building(&rig);
+    select(&rig, &mut stage, "ada");
+    let back = ["query", "toolbar", "tabs"];
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 3), back);
+}
+
+#[test]
+fn home_and_the_top_bar_lead_into_the_round_too() {
+    covers!(UI: "UX-390");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    rig.press(&mut stage, "f6");
+    assert_eq!(area(&mut stage), "view");
+    collection(&rig, &mut stage, "users");
+    for (key, there) in [("f6", "navigator"), ("shift-f6", "status bar")] {
+        // Its menu gives the focus back to the button.
+        rig.click(&mut stage, "Button", "Menu");
+        rig.press(&mut stage, "escape");
+        assert_eq!(led(&rig, &mut stage, key, 1), [there]);
+    }
+}
+
+#[test]
+fn the_drawer_is_the_navigator_and_closes_when_the_focus_goes_under_it() {
+    covers!(UI: "UX-390", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(window(800.0, 900.0));
+    rig.open_project(&mut stage, "Shop, live");
+    rig.press(&mut stage, "secondary-b");
+    assert_eq!(area(&mut stage), "navigator");
+    // It does not cover the status bar.
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["status bar"]);
+    assert!(has(&mut stage, "Navigation", "Navigator"));
+    assert_eq!(led(&rig, &mut stage, "f6", 2), ["navigator", "tabs"]);
+    assert!(!has(&mut stage, "Navigation", "Navigator"));
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["status bar"]);
+}
+
+#[test]
+fn one_area_at_a_time_is_shown_in_a_narrow_window() {
+    covers!(UI: "UX-390", "UX-041");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada", "orders"], PanelView::Table);
+    rig.adapt(&mut stage, window(360.0, 760.0));
+    rig.press(&mut stage, "f6");
+    let round = led(&rig, &mut stage, "f6", 4);
+    for area in ["tabs", "toolbar", "view", "status bar"] {
+        assert!(round.contains(&area), "{area}: {round:?}");
+    }
+    assert_eq!(heads(&mut stage), ["orders"]);
+}
+
+#[test]
+fn nothing_happens_under_a_dialog_or_a_menu() {
+    covers!(UI: "UX-390", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada");
+    let stays = |stage: &mut Stage<AppView>, what: &str| {
+        let before = focused(stage);
+        for key in ["f6", "shift-f6"] {
+            rig.press(stage, key);
+            assert_eq!(focused(stage), before, "{what}: {key}");
+        }
+    };
+    rig.press(&mut stage, "secondary-k");
+    stays(&mut stage, "the palette");
+    rig.press(&mut stage, "escape");
+    menu_of(&rig, &mut stage, "GridCell", "ada");
+    stays(&mut stage, "a menu");
+    rig.press(&mut stage, "escape");
+    rig.press(&mut stage, "delete");
+    let mut dialogs = stage.tree().nodes.into_iter();
+    assert!(dialogs.any(|it| it.role.ends_with("Dialog")));
+    stays(&mut stage, "a question");
+}
+
+#[test]
+fn a_browser_keeps_f6_and_has_other_keys() {
+    covers!(UI: "UX-390", "UX-140");
+    let rig = in_a_browser();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada");
+    let (before, count) = (focused(&mut stage), tabs(&mut stage).len());
+    rig.press(&mut stage, "f6");
+    rig.press(&mut stage, "shift-f6");
+    assert_eq!(focused(&mut stage), before);
+    assert_eq!(led(&rig, &mut stage, "alt-shift-[", 1), ["toolbar"]);
+    assert_eq!(led(&rig, &mut stage, "alt-shift-]", 1), ["view"]);
+    // As a browser reports them: by the sign that they write.
+    assert_eq!(led(&rig, &mut stage, "alt-{", 1), ["toolbar"]);
+    assert_eq!(led(&rig, &mut stage, "alt-}", 1), ["view"]);
+    assert_eq!(tabs(&mut stage).len(), count);
+}
+
+#[test]
+fn a_key_that_is_held_goes_on_by_one_area() {
+    covers!(UI: "UX-390", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada");
+    stage.hold("f6");
+    stage.repeat("f6");
+    stage.repeat("f6");
+    stage.let_go("f6");
+    assert_eq!(area(&mut stage), "status bar");
+}
+
+#[test]
+fn the_palette_has_both_commands() {
+    covers!(UI: "UX-390", "UX-025");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada");
+    for (way, keys, there) in [("previous", "Shift+F6", "toolbar"), ("next", "F6", "view")] {
+        let title = format!("Go to the {way} area of the window");
+        rig.press(&mut stage, "secondary-k");
+        stage.enter(&format!(">{title}"));
+        rig.settle(&mut stage);
+        assert_eq!(
+            stage.tree().starting("ListBoxOption", &title).shortcut,
+            keys
+        );
+        rig.press(&mut stage, "enter");
+        assert_eq!(area(&mut stage), there);
+    }
+}
+
+#[test]
+fn what_it_leads_to_says_what_it_says_after_tab() {
+    covers!(UI: "UX-390", "UX-083");
+    let rig = stocked();
+    let mut stage = rig.mount(Setup::new(1_280.0, 800.0));
+    collection(&rig, &mut stage, "users");
+    select(&rig, &mut stage, "ada");
+    // There is nothing to go forward to.
+    rig.press(&mut stage, "shift-f6");
+    rig.press(&mut stage, "tab");
+    rig.press(&mut stage, "f6");
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["toolbar"]);
+    let owner = stage.tree().focus_owner().cloned().unwrap();
+    assert!(owner.disabled && !owner.description.is_empty(), "{owner}");
+    let shown = stage.picture();
+    rig.press(&mut stage, "tab");
+    rig.press(&mut stage, "shift-tab");
+    assert!(shown == stage.picture(), "it says the same");
+    rig.press(&mut stage, "escape");
+    assert!(shown != stage.picture(), "it said something");
+}
+
+#[test]
+fn of_several_panes_only_the_one_in_use_is_gone_through() {
+    covers!(UI: "UX-390", "UX-310");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    rig.press(&mut stage, "secondary-\\");
+    rig.press(&mut stage, "secondary-alt-]");
+    for _ in 0..8 {
+        rig.press(&mut stage, "f6");
+        let tree = stage.tree();
+        let owner = tree.focus_owner().unwrap();
+        let other = tree.get("Group", "Pane 2 of 2");
+        assert!(!tree.is_inside(owner, other), "{owner}");
+        assert!(!other.description.contains("in use"));
+    }
+}

@@ -12,7 +12,7 @@ use firecraft_ui_core::app::front::firestore::document::{Section, size_of};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::{Action, Front};
 use firecraft_ui_core::app::layout::LayoutClass;
-use firecraft_ui_core::app::shell::Which;
+use firecraft_ui_core::app::shell::{Region, Which};
 use firecraft_ui_core::app::workspace::model::TabId;
 use firecraft_ui_core::data_views::json_state::{JsonForm, JsonSource, JsonViewState, Prepared};
 use firecraft_ui_core::data_views::rows::DataRow;
@@ -26,7 +26,8 @@ use gpui::{
 };
 
 use super::super::AppView;
-use super::super::parts::facts;
+use super::super::areas::held;
+use super::super::parts::{facts, region};
 use super::document::{facts_of, near_said, section_icon, section_id};
 use super::panes::{Pane, Shows, Way, input, wide};
 use super::show::{LINE, Lines, Showing};
@@ -448,14 +449,18 @@ impl AppView {
             }),
         )
         .child(
-            // The edge is drawn over the details, half of it over the table.
-            div()
-                .relative()
-                .flex_none()
-                .w(width)
-                .h_full()
-                .child(shown)
-                .child(self.inspector_edge(tab, edge.clone(), theme, cx)),
+            held(
+                (self.tab_in_front() == Some(tab)).then_some(&self.areas.details),
+                // The edge is drawn over the details, half of it over the table.
+                region("inspector", Region::Inspector, Role::Group)
+                    .relative()
+                    .flex_none()
+                    .w(width)
+                    .h_full()
+                    .child(shown)
+                    .child(self.inspector_edge(tab, edge.clone(), theme, cx)),
+            )
+            .h_full(),
         )
     }
 

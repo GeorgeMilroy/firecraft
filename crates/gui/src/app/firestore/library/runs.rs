@@ -129,6 +129,7 @@ impl AppView {
         div()
             // As the query itself, in whose place it is, so that the focus stays on the ways.
             .id("query-builder")
+            .track_focus(&pane.builder)
             .semantics(Role::Group, tr!("Query history"), States::default())
             .flex_none()
             .w_full()

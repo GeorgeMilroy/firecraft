@@ -38,6 +38,30 @@ fn what_lies_around_the_workspace() {
     w.press("enter");
     let details = there("Splitter", "Width of the details");
     w.does("Action::ToggleInspector", press("secondary-i"), details);
+    let in_area = |role: &'static str, name: &'static str| {
+        move |w: &mut Walk| {
+            let tree = w.stage.tree();
+            let area = tree
+                .nodes
+                .iter()
+                .find(|it| it.role == role && it.name == name);
+            let owner = tree.focus_owner();
+            area.zip(owner)
+                .is_some_and(|(area, owner)| tree.is_inside(owner, area))
+        }
+    };
+    let [bar, details] = [
+        in_area("ContentInfo", "Status bar"),
+        in_area("Group", "Inspector"),
+    ];
+    if details(w) {
+        w.press("f6");
+    }
+    while !bar(w) {
+        w.press("f6");
+    }
+    w.does("Action::PreviousArea", press("shift-f6"), details);
+    w.does("Action::NextArea", press("f6"), bar);
     let meter = "2 reads from the database (default)";
     w.does(
         "Reading::ResetMeter",

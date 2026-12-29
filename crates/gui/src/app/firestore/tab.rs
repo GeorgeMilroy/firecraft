@@ -19,6 +19,7 @@ use gpui::{
 };
 
 use super::super::AppView;
+use super::super::areas::held;
 use super::super::parts::{banner, empty, failure, heading, id_of, loading, say};
 use super::path::is_roomy;
 use crate::clipboard;
@@ -618,7 +619,7 @@ impl AppView {
                         .children(controls),
                 )
             });
-        div()
+        let bar = div()
             .id("tab-bar")
             .semantics(Role::Toolbar, tr!("Path and view"), States::default())
             .flex_none()
@@ -628,7 +629,8 @@ impl AppView {
             .border_b(theme.hairline)
             .border_color(theme.colors.border)
             .child(line)
-            .children(self.path_refusal(tab, theme).filter(|_| !stacked))
-            .into_any_element()
+            .children(self.path_refusal(tab, theme).filter(|_| !stacked));
+        let focus = (self.tab_in_front() == Some(tab)).then_some(&self.areas.toolbar);
+        held(focus, bar).w_full().into_any_element()
     }
 }

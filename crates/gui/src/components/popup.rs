@@ -89,7 +89,7 @@ pub(crate) fn typeahead<'a>(
 }
 
 /// More stops than any window has.
-const MOST_STOPS: usize = 10_000;
+pub(crate) const MOST_STOPS: usize = 10_000;
 
 /// Moves the focus to the next or the previous stop inside `focus`, round and round.
 pub(crate) fn walk(focus: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {

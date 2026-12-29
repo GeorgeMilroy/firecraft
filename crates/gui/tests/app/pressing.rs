@@ -283,6 +283,8 @@ fn every_key_is_listed_that_the_platform_answers() {
         "Ctrl+Alt+Shift+]",
         "Ctrl+\\",
         "Ctrl+B",
+        "F6",
+        "Shift+F6",
         "Shift+F10",
         "Ctrl+Enter",
         "Ctrl+R",
@@ -316,8 +318,18 @@ fn every_key_is_listed_that_the_platform_answers() {
     let rig = in_a_browser();
     let mut stage = rig.mount(window(1_280.0, 4_000.0));
     let all = listed(&rig, &mut stage).join("\n");
-    assert!(all.contains("Alt+N") && all.contains("Ctrl+Enter"), "{all}");
-    for keys in ["Ctrl+N", "Ctrl+Shift+T", "Ctrl+Shift+P", "F3", "Ctrl+T"] {
+    for keys in ["Alt+N", "Ctrl+Enter", "Alt+Shift+]", "Alt+Shift+["] {
+        assert!(all.contains(keys), "{keys}: {all}");
+    }
+    for keys in [
+        "F6",
+        "Shift+F6",
+        "Ctrl+N",
+        "Ctrl+Shift+T",
+        "Ctrl+Shift+P",
+        "F3",
+        "Ctrl+T",
+    ] {
         let there = all.lines().any(|line| line.ends_with(&format!(": {keys}")));
         assert!(!there, "{keys}: {all}");
     }

@@ -151,6 +151,9 @@ pub enum Action {
     ToggleNavigator,
     /// The details of the table in front. The view does it: which documents are meant is its.
     ToggleInspector,
+    /// Moves the focus to the next area of the window (UX-390), which the view does as well.
+    NextArea,
+    PreviousArea,
     OpenConnection(String),
     ShowTab(TabId),
     CloseTab(TabId),
@@ -1100,7 +1103,7 @@ impl Front {
                 sides.navigator.open = !sides.navigator.open;
             }
             // The view did it before.
-            Action::ToggleInspector => {}
+            Action::ToggleInspector | Action::NextArea | Action::PreviousArea => {}
             Action::OpenConnection(id) => {
                 self.open(&id);
                 self.go(Destination::Overview, class);

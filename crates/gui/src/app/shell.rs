@@ -20,11 +20,11 @@ use firecraft_ui_core::tokens::breakpoint;
 use gpui::prelude::*;
 use gpui::{Context, Div, ExternalPaths, Role, SharedString, Stateful, Window, div, px};
 
-use super::AppView;
 use super::home::guarded;
 use super::offers::{Deed, Offer};
 use super::overview::is_offline;
 use super::parts::{banner, id_of, region, say, tone, words};
+use super::{AppView, areas};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::menu;
 use crate::components::scroll::ScrollArea;
@@ -204,7 +204,7 @@ impl AppView {
         }
     }
 
-    fn status_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn status_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let c = theme.colors;
         let compact = self.class == LayoutClass::Compact;
         let shown = self.front.shown();
@@ -336,7 +336,7 @@ impl AppView {
                 count = self.front.connections.listed().len(),
             )));
         }
-        region("status-bar", Region::StatusBar, Role::ContentInfo)
+        let bar = region("status-bar", Region::StatusBar, Role::ContentInfo)
             .flex_none()
             .min_h(px(theme.shell.status_bar))
             .flex()
@@ -384,7 +384,8 @@ impl AppView {
                             .child(words(&text, Type::Caption, c.text_secondary, theme))
                     })),
             )
-            .children(right)
+            .children(right);
+        areas::held(Some(&self.areas.status), bar)
     }
 
     /// Whether everything in front is of emulators, which apply no Security Rules to what

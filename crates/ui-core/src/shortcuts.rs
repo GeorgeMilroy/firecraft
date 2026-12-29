@@ -19,6 +19,14 @@ pub const PALETTE: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::K);
 pub const TOGGLE_NAVIGATOR: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::B);
 /// Opens or closes the inspector.
 pub const TOGGLE_INSPECTOR: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::I);
+/// Goes to the next and the previous area of the window (UX-390); on the web, where the browser goes
+/// to its own bars with `F6`, `Alt+Shift+]` and `Alt+Shift+[`.
+pub const NEXT_AREA: Shortcut = Shortcut::new(Modifiers::NONE, Key::F6);
+pub const PREVIOUS_AREA: Shortcut = Shortcut::new(Modifiers::SHIFT, Key::F6);
+pub const NEXT_AREA_WEB: Shortcut =
+    Shortcut::new(Modifiers::ALT.plus(Modifiers::SHIFT), Key::CloseBracket);
+pub const PREVIOUS_AREA_WEB: Shortcut =
+    Shortcut::new(Modifiers::ALT.plus(Modifiers::SHIFT), Key::OpenBracket);
 /// Opens Settings.
 pub const SETTINGS: Shortcut = Shortcut::new(Modifiers::COMMAND, Key::Comma);
 /// Lists the shortcuts (UX-142).
@@ -143,4 +151,14 @@ pub fn numbered_tab(number: usize, web: bool) -> Option<Shortcut> {
 #[must_use]
 pub const fn last_tab(web: bool) -> Shortcut {
     Shortcut::new(tab_modifiers(web), Key::Num9)
+}
+
+/// The keys to the next and to the previous area of the window.
+#[must_use]
+pub const fn areas(web: bool) -> [Shortcut; 2] {
+    if web {
+        [NEXT_AREA_WEB, PREVIOUS_AREA_WEB]
+    } else {
+        [NEXT_AREA, PREVIOUS_AREA]
+    }
 }

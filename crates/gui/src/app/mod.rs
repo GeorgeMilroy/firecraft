@@ -7,6 +7,7 @@
 
 mod activity;
 mod adding;
+mod areas;
 mod bar;
 mod dialogs;
 mod firestore;
@@ -145,6 +146,7 @@ pub struct AppView {
     /// Where the part of the path that names the database was drawn.
     picker_at: Bounds<Pixels>,
     handles: Handles,
+    areas: areas::Areas,
     _woken: Task<()>,
     _watched: [Subscription; 5],
 }
@@ -298,6 +300,7 @@ impl AppView {
                 splitter: cx.focus_handle(),
                 workspace: cx.focus_handle(),
             },
+            areas: areas::Areas::new(cx),
             _woken: woken,
             _watched: [appearance, searched, filtered, unfocused, resized],
         };
@@ -667,12 +670,12 @@ impl AppView {
         if event.is_held && !repeats {
             return;
         }
-        if action == Action::ToggleInspector {
-            self.toggle_inspector(window, cx);
-        } else if action == Action::ToggleNavigator {
-            self.toggle_navigator(window, cx);
-        } else {
-            self.perform(action, window, cx);
+        match action {
+            Action::ToggleInspector => self.toggle_inspector(window, cx),
+            Action::ToggleNavigator => self.toggle_navigator(window, cx),
+            Action::NextArea => self.go_to_area(true, window, cx),
+            Action::PreviousArea => self.go_to_area(false, window, cx),
+            action => self.perform(action, window, cx),
         }
     }
 
@@ -689,6 +692,13 @@ impl AppView {
         }
         if pressed(shortcuts::TOGGLE_INSPECTOR) && self.has_inspector() {
             return Some(Action::ToggleInspector);
+        }
+        let [next, previous] = shortcuts::areas(web);
+        if pressed(next) {
+            return Some(Action::NextArea);
+        }
+        if pressed(previous) {
+            return Some(Action::PreviousArea);
         }
         if pressed(shortcuts::SETTINGS) {
             return Some(Action::OpenSettings(None));
@@ -811,6 +821,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.front.note_views();
+        self.note_focus(window, cx);
         let theme = Theme::of(cx);
         self.class = theme.layout(window.viewport_size().width);
         self.note_side(window, cx);

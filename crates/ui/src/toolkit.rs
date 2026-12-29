@@ -77,6 +77,7 @@ const fn key(key: Key) -> egui::Key {
         Key::F1 => egui::Key::F1,
         Key::F2 => egui::Key::F2,
         Key::F3 => egui::Key::F3,
+        Key::F6 => egui::Key::F6,
         Key::F10 => egui::Key::F10,
     }
 }

@@ -38,7 +38,8 @@ use firecraft_ui_core::dates::{SystemTime, number};
 use firecraft_ui_core::tokens::data::CARD_FIELDS;
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, FocusHandle, ScrollHandle, SharedString, Subscription, Window, point, px,
+    App, Context, Entity, FocusHandle, Focusable as _, ScrollHandle, SharedString, Subscription,
+    Window, point, px,
 };
 
 use super::super::AppView;
@@ -1361,6 +1362,27 @@ impl AppView {
 
     fn current_surface(&self, tab: TabId) -> Option<&Surface> {
         self.pane(tab)?.surface(self.current_way(tab)?)
+    }
+
+    /// What has the focus when the user goes to what the tab in front shows: its table, tree, text
+    /// or cards, or the panel in use.
+    pub(in crate::app) fn data_focus(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let tab = self.tab_in_front()?;
+        if self.is_result(tab) {
+            return self.result_focus(tab, cx);
+        }
+        if let Some(Way::Panel(_)) = self.current_way(tab) {
+            return self.focus_in_panels(tab, window, cx);
+        }
+        Some(match self.current_surface(tab)? {
+            Surface::Grid(table) => table.focus_handle(cx),
+            Surface::Cards(cards) => cards.focus_handle(cx),
+        })
+    }
+
+    /// What is around the query of `tab` while its builder, or the history in its place, is open.
+    pub(in crate::app) fn query_builder(&self, tab: TabId) -> Option<&FocusHandle> {
+        self.pane(tab).map(|pane| &pane.builder)
     }
 
     fn on_details(

@@ -184,6 +184,25 @@ impl AppView {
                 .shortcut(Some(keys::shown(keys_of)))
                 .into(),
         );
+        let [next, previous] = shortcuts::areas(self.is_web()).map(keys::shown);
+        offers.push(
+            Deed::does(
+                tr!("Go to the next area of the window"),
+                Some(Icon::ChevronRight),
+                |this, window, cx| this.go_to_area(true, window, cx),
+            )
+            .shortcut(Some(next))
+            .into(),
+        );
+        offers.push(
+            Deed::does(
+                tr!("Go to the previous area of the window"),
+                Some(Icon::ChevronLeft),
+                |this, window, cx| this.go_to_area(false, window, cx),
+            )
+            .shortcut(Some(previous))
+            .into(),
+        );
         offers.extend(self.place_offers());
         offers.extend(self.undo_offer());
         all.offers(Group::Commands, wire!("app"), "", offers);

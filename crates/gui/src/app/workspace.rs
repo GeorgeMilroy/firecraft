@@ -34,7 +34,7 @@ use gpui::{
 use super::firestore::navigator;
 use super::offers::{Deed, Offer};
 use super::parts::{banner, empty, plus, tone};
-use super::{AppView, switcher};
+use super::{AppView, areas, switcher};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Dragged, Item};
 use crate::components::menu::Place;
@@ -851,9 +851,10 @@ impl AppView {
                 ))
         });
         let measured = cx.entity();
-        Some(
-            div()
+        let is_in_use = pane.is_none_or(|pane| self.front.workspace.focused_pane() == pane);
+        let bar = div()
                 .id("strip")
+                .semantics(Role::Group, tr!("Tab bar"), States::default())
                 .relative()
                 .flex_none()
                 .w_full()
@@ -891,9 +892,9 @@ impl AppView {
                     .top_0()
                     .left_0()
                     .size_full(),
-                )
-                .into_any_element(),
-        )
+                );
+        let focus = is_in_use.then_some(&self.areas.tabs);
+        Some(areas::held(focus, bar).w_full().into_any_element())
     }
 
     fn open_tab_menu(

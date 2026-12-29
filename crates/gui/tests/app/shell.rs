@@ -426,6 +426,65 @@ fn escape_closes_the_navigator_and_leaves_a_focus_that_is_outside_of_it() {
     }
 }
 
+/// Whether the control in focus shows its tooltip: Escape changes the picture, and leaves the focus
+/// and the navigator as they were.
+fn escape_puts_a_tooltip_away(stage: &mut Stage<AppView>) -> bool {
+    let (focus, open) = (in_focus(stage), navigator_shown(stage));
+    let shown = stage.picture();
+    stage.press("escape");
+    let away = stage.picture();
+    shown != away && in_focus(stage) == focus && navigator_shown(stage) == open
+}
+
+/// The command that opened the navigator is over once the user goes on with Tab.
+#[test]
+fn a_control_that_tab_comes_back_to_shows_its_tooltip_after_a_command() {
+    covers!(UI: "UX-083", "UX-372");
+    let rig = furnished();
+    for (width, name) in [(800.0, "Close navigator"), (360.0, "Back")] {
+        let mut stage = rig.mount(window(width, 800.0));
+        rig.open_project(&mut stage, "Shop, live");
+        rig.click(&mut stage, "Tab", "Shop, live");
+        rig.press(&mut stage, "secondary-b");
+        assert_eq!(in_focus(&mut stage), name);
+        rig.press(&mut stage, "tab");
+        assert_ne!(in_focus(&mut stage), name);
+        rig.press(&mut stage, "shift-tab");
+        assert_eq!(in_focus(&mut stage), name);
+        if width > 500.0 {
+            assert!(escape_puts_a_tooltip_away(&mut stage), "{width}");
+        }
+        // The page's button says "Back" on itself and has no tooltip: one press closes it.
+        stage.press("escape");
+        assert!(!navigator_shown(&mut stage), "{width}");
+        assert_eq!(in_focus(&mut stage), "Shop, live", "{width}");
+    }
+}
+
+/// Shortcuts of the app, a letter and an answered palette do not end what Tab shows.
+#[test]
+fn tab_shows_tooltips_after_the_shortcuts_of_the_app() {
+    covers!(UI: "UX-083");
+    let rig = furnished();
+    for keys in [
+        "secondary-b",
+        "secondary-k escape",
+        "a",
+        "escape",
+        "f9",
+        "enter",
+    ] {
+        let mut stage = rig.mount(window(1_280.0, 800.0));
+        rig.open_project(&mut stage, "Shop, live");
+        rig.click(&mut stage, "Tab", "Shop, live");
+        for key in keys.split(' ') {
+            rig.press(&mut stage, key);
+        }
+        tab_to(&mut stage, "Home");
+        assert!(escape_puts_a_tooltip_away(&mut stage), "{keys}");
+    }
+}
+
 #[test]
 fn what_the_navigator_covers_is_not_reached_with_tab() {
     covers!(UI: "UX-121", "UX-372");

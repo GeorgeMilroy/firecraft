@@ -99,13 +99,14 @@ pub(crate) fn escape(window: &mut Window, cx: &mut App) -> bool {
     open
 }
 
-/// A key was pressed: one that goes to another control, or one that may do something that does.
+/// A key was pressed: one that goes to another control, or one that may do something that does. See
+/// [`focus_moves`] for Tab.
 pub(crate) fn key(event: &KeyDownEvent, window: &Window, cx: &mut App) {
     let held = event.keystroke.modifiers;
     let goes = !(held.control || held.alt || held.platform)
         && matches!(
             event.keystroke.key.as_str(),
-            "tab" | "up" | "down" | "left" | "right" | "home" | "end"
+            "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown"
         );
     let now = window.focused(cx).map(|focus| focus.downgrade());
     cx.default_global::<Tips>().commanded = (!goes).then_some(now);
@@ -116,9 +117,11 @@ pub(crate) fn pointer(cx: &mut App) {
     cx.default_global::<Tips>().commanded = None;
 }
 
-/// The focus moves: what was put away comes back.
+/// The focus moves, by Tab: what was put away comes back. Tab is bound to an action, and [`key`]
+/// does not hear of it, because the toolkit tells no listener of a key that an action took.
 pub(crate) fn focus_moves(cx: &mut App) {
     let tips = cx.default_global::<Tips>();
+    tips.commanded = None;
     tips.shown = None;
     tips.seen = false;
     tips.away = None;

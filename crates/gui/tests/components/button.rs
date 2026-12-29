@@ -78,6 +78,62 @@ fn a_disabled_or_busy_button_does_nothing_and_says_why() {
     assert!(stage.node("Button", "Load").busy);
 }
 
+/// Keys that go to no other control, each in a run that ends with everything closed again.
+const NO_MOVE: [&str; 13] = [
+    "a",
+    "enter",
+    "space",
+    "escape",
+    "f9",
+    "delete",
+    "backspace",
+    "insert",
+    "shift-a",
+    "alt-a",
+    "secondary-b",
+    "secondary-k escape",
+    "secondary-left",
+];
+
+/// Whichever key was pressed before, a control that Tab reaches says what it is, and one that
+/// cannot be used says why.
+#[test]
+fn a_tooltip_shows_on_the_control_that_tab_reaches_after_any_other_key() {
+    covers!(UI: "UX-083");
+    for key in NO_MOVE {
+        // The disabled one, and the last one, whose name is shown nowhere else.
+        for (there, name) in [("tab", "Delete"), ("shift-tab shift-tab", "Settings")] {
+            let mut stage = bar(&Log::default());
+            stage.press("tab");
+            assert_eq!(stage.tree().focused().unwrap().name, "Save");
+            stage.press(key);
+            stage.press(there);
+            if stage.tree().focused().unwrap().name != name {
+                stage.press("tab");
+            }
+            assert_eq!(stage.tree().focused().unwrap().name, name, "{key}");
+            assert!(tells(&mut stage, name), "{name} after {key}");
+            // Escape puts it away, and it is there when Tab comes back.
+            stage.press("escape");
+            assert!(!tells(&mut stage, name), "{name} after {key}");
+            stage.press("tab shift-tab");
+            assert!(tells(&mut stage, name), "{name} again after {key}");
+        }
+    }
+}
+
+/// Whether something is drawn below the button `name`, where its tooltip goes.
+fn tells(stage: &mut Stage<Scene>, name: &str) -> bool {
+    let [_, _, _, bottom] = stage.node("Button", name).bounds.unwrap_or_default();
+    let picture = stage.picture();
+    let ground = *picture.get_pixel(5, 190);
+    let drawn = picture
+        .enumerate_pixels()
+        .filter(|(_, y, pixel)| *y as f32 > bottom + 4.0 && **pixel != ground)
+        .count();
+    drawn > 500
+}
+
 #[test]
 fn every_button_is_a_tab_stop_with_a_role_and_a_name() {
     covers!(UI: "UX-081", "UX-121");

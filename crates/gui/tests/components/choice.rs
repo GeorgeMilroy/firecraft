@@ -34,6 +34,33 @@ fn stage(make: Make, log: &Log) -> Stage<Scene> {
     })
 }
 
+/// An arrow, Home and End go to an item as Tab goes to a control: it says why it cannot be used.
+#[test]
+fn an_item_that_a_key_reaches_says_why_it_is_disabled() {
+    covers!(UI: "UX-083");
+    for (before, keys) in [
+        ("escape", "right right"),
+        ("a", "end left"),
+        ("secondary-b", "left left"),
+        ("enter", "home right right"),
+    ] {
+        let mut stage = stage(
+            |at| Choice::segments("view", "View", items(), at),
+            &Log::default(),
+        );
+        stage.press("tab");
+        stage.press(before);
+        stage.press(keys);
+        let focus = stage.tree().focused().unwrap().name.clone();
+        assert_eq!(focus, "JSON", "{before}, {keys}");
+        let shown = stage.picture();
+        stage.press("escape");
+        let away = stage.picture();
+        assert_eq!(stage.tree().focused().unwrap().name, "JSON");
+        assert_ne!(shown, away, "{before}, {keys}");
+    }
+}
+
 #[test]
 fn a_group_is_one_tab_stop_and_the_arrows_choose_in_it() {
     covers!(UI: "UX-081", "UX-121");

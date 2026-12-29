@@ -139,7 +139,9 @@ the command line answers it in the same run.
   `answer` is `null` when no decision was needed.
 - Google Cloud CLI. `connections.confirm_gcloud_location` does it in one run: `--confirm`
   carries the program's full path, and the parameters carry the account you expect, the project
-  and the tag. If `gcloud` shows another account, nothing is saved.
+  and the tag. If `gcloud` shows another account, nothing is saved. This adds a connection. One
+  that you imported gets its program and its account in the desktop app, with **Confirm the
+  location** in its menu.
 
   ```json
   {

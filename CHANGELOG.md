@@ -946,6 +946,7 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- The title of an open dialog that names a connection follows the connection when it is renamed.
 - A change of how a tab is shown, such as its view, the width of a panel or what is chosen in it, is
   saved within about a second, as other changes are. It was written only with the next thing that
   happened, and could be lost in a browser or after a crash.

@@ -8,6 +8,7 @@ use firecraft_engine::commands::data::DataFamily;
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag as Environment};
 use firecraft_engine::firestore::PAGE_SIZES;
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::confirming::leads_elsewhere;
 use firecraft_ui_core::app::data::clear_title;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::accounts::TAGS;
@@ -393,6 +394,7 @@ impl AppView {
                 shown.again = again;
             }
         }
+        self.sync_title(cx);
         self.sync_settings(window, cx);
         self.sync_passphrase(cx);
         self.sync_save_key(cx);
@@ -407,6 +409,35 @@ impl AppView {
             self.leave_confirm(&shown, window, cx);
             self.dialog = Some(shown);
         }
+    }
+
+    /// Names the connection as it is called now in the title of a dialog that stays open when its
+    /// connection is renamed meanwhile. A question about it is asked anew instead.
+    fn sync_title(&self, cx: &mut Context<Self>) {
+        let Some(shown) = &self.dialog else {
+            return;
+        };
+        let about = match &shown.kind {
+            Kind::Add => None,
+            Kind::Settings(_) => self.edited(),
+            Kind::SaveKey(_) => self.front.saving.target.as_ref(),
+            _ => return,
+        };
+        // What took the place of the connection is not what the dialog was opened for.
+        let now = about.and_then(|view| Some((view, self.front.connections.get(&view.id)?)));
+        if now.is_some_and(|(view, now)| leads_elsewhere(view, now)) {
+            return;
+        }
+        let (title, ..) = self.dialog_words(&shown.kind);
+        shown
+            .dialog
+            .update(cx, |dialog, cx| dialog.retitle(&title, cx));
+    }
+
+    /// What `view`, a connection as a dialog was opened for it, is called now.
+    fn name_now<'a>(&'a self, view: &'a ConnectionView) -> &'a str {
+        let now = self.front.connections.get(&view.id);
+        now.unwrap_or(view).name.as_str()
     }
 
     fn change_dialog(&mut self, wanted: Option<Kind>, window: &mut Window, cx: &mut Context<Self>) {
@@ -796,7 +827,7 @@ impl AppView {
             },
             Kind::Settings(_) => plain(tr!(
                 "Settings of {name}",
-                name = self.edited().map_or("", |view| view.name.as_str())
+                name = self.edited().map_or("", |view| self.name_now(view))
             )),
             Kind::Weaken(_)
                 if (front.editing.settings.asks.as_ref()).is_some_and(|asks| asks.costs_only()) =>
@@ -896,7 +927,7 @@ impl AppView {
             Kind::SaveKey(_) => (
                 tr!(
                     "Save the key of {name} on this device?",
-                    name = (front.saving.target.as_ref()).map_or("", |view| view.name.as_str())
+                    name = (front.saving.target.as_ref()).map_or("", |view| self.name_now(view))
                 ),
                 tr!(
                     "FireCraft holds the key in a form it cannot read, so it needs the key file \

@@ -72,20 +72,52 @@ impl Start {
     /// The title of the dialog, which says what was asked for.
     fn title(&self) -> String {
         match self {
-            Self::Credential(view) if takes_account(view) => {
-                tr!("Google account for {name}", name = view.name.as_str())
-            }
-            Self::Credential(view) => {
-                tr!("New credential for {name}", name = view.name.as_str())
-            }
             Self::Google(Begin::Again { .. }) => tr!("Sign in again"),
             Self::Google(Begin::Grant { .. }) => tr!("Grant access"),
             Self::Google(Begin::SupplyClient { .. }) => tr!("Supply the client"),
-            Self::GcloudFor(view) if missing(view) => {
-                tr!("Google Cloud CLI for {name}", name = view.name.as_str())
-            }
-            Self::GcloudFor(_) => tr!("Confirm the Google Cloud CLI again"),
-            _ => tr!("Add connection"),
+            Self::GcloudFor(view) if !missing(view) => tr!("Confirm the Google Cloud CLI again"),
+            _ => self
+                .names()
+                .map_or_else(|| tr!("Add connection"), |named| named.title()),
+        }
+    }
+
+    /// The connection that the title names; `None` when it names none.
+    fn names(&self) -> Option<Named> {
+        let (asks, view) = match self {
+            Self::Credential(view) if takes_account(view) => (Asks::Account, view),
+            Self::Credential(view) => (Asks::Credential, view),
+            Self::GcloudFor(view) if missing(view) => (Asks::Program, view),
+            _ => return None,
+        };
+        Some(Named {
+            asks,
+            view: view.clone(),
+        })
+    }
+}
+
+/// What is asked for a connection whose name is in the title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asks {
+    Account,
+    Credential,
+    Program,
+}
+
+/// The connection that the title names, as it was when the title was made.
+struct Named {
+    asks: Asks,
+    view: Box<ConnectionView>,
+}
+
+impl Named {
+    fn title(&self) -> String {
+        let name = self.view.name.as_str();
+        match self.asks {
+            Asks::Account => tr!("Google account for {name}", name = name),
+            Asks::Credential => tr!("New credential for {name}", name = name),
+            Asks::Program => tr!("Google Cloud CLI for {name}", name = name),
         }
     }
 }
@@ -208,6 +240,8 @@ type Reading = Mailbox<Result<Option<Read>, Error>>;
 /// See the module documentation.
 pub struct Adding {
     title: String,
+    /// The connection in the title.
+    named: Option<Named>,
     /// Whether it began with the choice of a method, and showed it.
     chooses: bool,
     flow: Flow,
@@ -315,6 +349,7 @@ impl Adding {
     fn new(start: Start, front: &mut Front) -> Self {
         let mut adding = Self {
             title: start.title(),
+            named: start.names(),
             chooses: matches!(start, Start::Methods),
             flow: Flow::Choose,
             stage: Stage::Supply,
@@ -1244,8 +1279,24 @@ impl Adding {
         }
     }
 
+    /// The title names the connection as it is called now, unless it leads elsewhere: what took its
+    /// place is not what the dialog was opened for.
+    fn follow_title(&mut self, front: &Front) {
+        let Some(named) = &mut self.named else {
+            return;
+        };
+        let now = front.connections.get(&named.view.id);
+        let renamed =
+            now.filter(|now| now.name != named.view.name && !leads_elsewhere(&named.view, now));
+        if let Some(now) = renamed {
+            named.view.name.clone_from(&now.name);
+            self.title = named.title();
+        }
+    }
+
     /// Takes in what the commands and the reading have brought.
     fn follow(&mut self, front: &mut Front) {
+        self.follow_title(front);
         self.suggestions.follow();
         self.follow_old_key(front);
         if let Some(result) = self.reading.as_ref().and_then(Mailbox::take) {

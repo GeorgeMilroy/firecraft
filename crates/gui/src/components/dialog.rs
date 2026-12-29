@@ -319,6 +319,14 @@ impl Dialog {
         self
     }
 
+    /// Gives it another title, when what it names is called something else now.
+    pub fn retitle(&mut self, title: &str, cx: &mut Context<Self>) {
+        if self.title != title {
+            self.title = title.to_owned().into();
+            cx.notify();
+        }
+    }
+
     /// Another step of it begins: its content is shown from the start, and Enter waits again.
     pub fn next_step(&mut self, cx: &mut App) {
         self.scroll.set_offset(gpui::Point::default());

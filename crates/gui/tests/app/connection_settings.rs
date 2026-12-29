@@ -608,3 +608,18 @@ fn a_typed_name_that_hides_something_or_is_too_long_says_why_it_is_refused() {
     }
     assert_eq!(serde_json::to_value(rig.connections()).unwrap(), before);
 }
+
+/// The settings that are open are of the connection as it is called now (SEC-051).
+#[test]
+fn the_title_of_open_settings_follows_the_name_of_the_connection() {
+    covers!(UI: "SEC-051");
+    let (rig, mut stage) = alpha(false);
+    assert!(has(&mut stage, "Dialog", SETTINGS));
+    changed(&rig, "Alpha", &json!({ "name": "Beta" }));
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Dialog", "Settings of Beta"));
+    crate::elsewhere::turned(&rig, "Beta");
+    changed(&rig, "Beta", &json!({ "name": "Other" }));
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Dialog", "Settings of Beta"), "no other's");
+}

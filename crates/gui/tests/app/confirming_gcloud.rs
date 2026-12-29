@@ -218,7 +218,10 @@ fn a_connection_changed_meanwhile_is_given_nothing() {
             rig.read(&mut stage);
             match &change {
                 Some(change) => changed(&rig, NAME, change),
-                None => turned(&rig, NAME),
+                None => {
+                    turned(&rig, NAME);
+                    changed(&rig, NAME, &json!({ "name": "Other" }));
+                }
             }
             if !seen {
                 stage.click(&button);
@@ -239,6 +242,10 @@ fn a_connection_changed_meanwhile_is_given_nothing() {
             let runs = rig.process.runs().len();
             rig.with_gcloud(true);
             rig.click(&mut stage, "Button", "Start again");
+            // The title names it as it is called now, but never what took its place.
+            let name = change.as_ref().and_then(|it| it["name"].as_str());
+            let title = format!("Google Cloud CLI for {}", name.unwrap_or(NAME));
+            assert!(has(&mut stage, "Dialog", &title), "{title}");
             if change.is_none() {
                 assert_eq!(only(&rig).project_id, OTHER_PROJECT);
                 assert_says(&mut stage, "leads elsewhere now");

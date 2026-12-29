@@ -540,49 +540,72 @@ impl Rig {
         self.call::<List>(ListParams {}).unwrap().connections
     }
 
-    /// The Google Cloud CLI is on `PATH`; with `account`, its next runs check the version and
+    /// The Google Cloud CLI is on `PATH`; with `signed_in`, its next runs check the version and
     /// print a token.
     pub fn with_gcloud(&self, signed_in: bool) {
-        let entry = |owner| EntryFacts {
-            owner,
-            writable_by_everyone: false,
-            writable_by_group: false,
-        };
         self.process.set_inputs(SearchInputs {
             system: HostSystem::Linux,
             path: Some(String::from("/home/someone/google-cloud-sdk/bin")),
             home: None,
         });
+        self.gcloud_at(GCLOUD, false, 4096);
+        if signed_in {
+            self.gcloud_tells_its_version();
+            for _ in 0..4 {
+                self.gcloud_prints();
+            }
+        }
+    }
+
+    /// The program at `path` is a Google Cloud CLI of `size` bytes, whose folder a group of others
+    /// can write to with `by_group`.
+    pub fn gcloud_at(&self, path: &str, by_group: bool, size: u64) {
+        let entry = |owner, writable_by_group| EntryFacts {
+            owner,
+            writable_by_everyone: false,
+            writable_by_group,
+        };
         self.process.put_file(
-            GCLOUD,
+            path,
             LocationFacts {
-                real_path: ProgramLocation::new(HostSystem::Linux, GCLOUD).unwrap(),
+                real_path: ProgramLocation::new(HostSystem::Linux, path).unwrap(),
                 ownership: Some((
-                    entry(Owner::User),
+                    entry(Owner::User, false),
                     vec![
-                        entry(Owner::User),
-                        entry(Owner::User),
-                        entry(Owner::User),
-                        entry(Owner::Root),
-                        entry(Owner::Root),
+                        entry(Owner::User, by_group),
+                        entry(Owner::User, false),
+                        entry(Owner::User, false),
+                        entry(Owner::Root, false),
+                        entry(Owner::Root, false),
                     ],
                 )),
                 fingerprint: Fingerprint {
                     owner: Some(1000),
                     mode: 0o755,
-                    size: 4096,
+                    size,
                     modified: Some(1_766_102_400_000_000_123),
                 },
             },
         );
-        if signed_in {
-            let version = br#"{"Google Cloud SDK": "500.0.0"}"#;
-            let token = b"synthetic-printed-token\n";
-            self.process.script(VERSION_ARGS, Some(0), version, b"");
-            for _ in 0..4 {
-                self.process.script(PRINT_TOKEN_ARGS, Some(0), token, b"");
-            }
-        }
+    }
+
+    /// The next run of the Google Cloud CLI that asks for its version is answered.
+    pub fn gcloud_tells_its_version(&self) {
+        let version = br#"{"Google Cloud SDK": "500.0.0"}"#;
+        self.process.script(VERSION_ARGS, Some(0), version, b"");
+    }
+
+    /// One more run of the Google Cloud CLI prints a token.
+    pub fn gcloud_prints(&self) {
+        let token = b"synthetic-printed-token\n";
+        self.process.script(PRINT_TOKEN_ARGS, Some(0), token, b"");
+    }
+
+    /// One more run of the Google Cloud CLI prints no token, since it is not signed in, and
+    /// writes `said`.
+    pub fn gcloud_refuses(&self, said: &str) {
+        let said = said.as_bytes();
+        self.process.script(PRINT_TOKEN_ARGS, Some(1), b"", said);
     }
 
     /// Mounts the application as `setup` says and runs the engine until it has nothing to do.

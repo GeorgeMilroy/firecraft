@@ -179,6 +179,15 @@ impl Network {
         self.state.lock().unwrap().listing_refused = true;
     }
 
+    /// From now on the account's list of projects does not hold `id`.
+    pub fn loses_the_project(&self, id: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .projects
+            .retain(|(it, _)| it != id);
+    }
+
     /// From now on `address` signs in on Google's page and is granted `scopes`. An empty one
     /// stands for an account that Google does not name.
     pub fn signs_in(&self, address: &str, scopes: &[&str]) {

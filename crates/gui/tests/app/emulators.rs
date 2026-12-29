@@ -50,7 +50,8 @@ fn another_computer_is_sent_nothing_before_the_answer_and_stays_marked() {
     press(&rig, &mut stage, "Add without encryption");
     assert_says(&mut stage, "Connection saved");
     assert!(is_asked(&rig));
-    assert_says(&mut stage, "Not encrypted");
+    // The row of Home behind the dialog says "not encrypted" as well, without the address.
+    assert_says(&mut stage, WARNING);
     press(&rig, &mut stage, "Done");
     assert_says(&mut stage, "Not encrypted");
     press(&rig, &mut stage, "Home");

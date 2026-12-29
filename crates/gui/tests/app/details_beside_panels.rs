@@ -139,6 +139,23 @@ fn the_panel_in_use_stays_in_view_when_there_is_less_room() {
 }
 
 #[test]
+fn the_panel_in_use_does_not_go_behind_them_in_a_narrower_window() {
+    covers!(UI: "UX-214", "UX-041");
+    let rig = deep();
+    let mut stage = both(&rig);
+    select(&rig, &mut stage, "o-03");
+    for width in [1_600.0, 1_280.0, 1_000.0, 800.0] {
+        rig.adapt(&mut stage, window(width, 900.0));
+        rig.settle(&mut stage);
+        let tree = stage.tree();
+        let panel = tree.starting("Splitter", "Width of the panel orders");
+        let details = tree.starting("Splitter", EDGE);
+        let [panel, details] = [panel, details].map(|it| it.bounds.unwrap());
+        assert!(panel[2] <= details[2], "{width}: {panel:?}, {details:?}");
+    }
+}
+
+#[test]
 fn a_panel_in_use_that_was_scrolled_away_stays_away() {
     covers!(UI: "UX-214");
     let rig = deep();

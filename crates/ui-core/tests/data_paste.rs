@@ -209,6 +209,31 @@ fn a_value_not_edited_is_found_at_any_depth_and_around_the_cell() {
     );
 }
 
+/// The type that the user chooses for a field that is not there does not let one in either.
+#[test]
+fn a_text_that_reads_as_a_value_not_edited_is_refused_in_an_absent_cell() {
+    covers!("UX-206", "FS-094");
+    let rows = [row(Map::new())];
+    let paste = |text: String, kind| {
+        let order = [0];
+        let keys = columns(&["f"]);
+        let laid = paste::lay_out(vec![vec![text]], (0, 0), &order, &keys, &rows).unwrap();
+        paste::parse_cells(laid.cells, kind, &this())
+    };
+    for (value, kind) in [
+        (Value::Vector(vec![1.0, 2.0]), Kind::Vector),
+        (reserved_map(), Kind::Map),
+    ] {
+        let Err(PasteError::Unparsed(refused)) = paste(exact(&value), kind) else {
+            panic!("{kind:?} is pasted");
+        };
+        assert_eq!(refused[0].reason, Refusal::NotEdited, "{kind:?}");
+    }
+    let open = Value::Map(map(&[("a", Value::Integer(1))]));
+    let taken = paste(exact(&open), Kind::Map).unwrap();
+    assert_eq!(taken[0].after, open);
+}
+
 #[test]
 fn an_empty_text_over_an_absent_field_writes_nothing() {
     covers!("UX-206");

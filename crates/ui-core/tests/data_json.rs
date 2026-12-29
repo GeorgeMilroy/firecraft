@@ -15,7 +15,9 @@ use firecraft_model::firestore::{
 };
 use firecraft_model::must_escape;
 use firecraft_testkit::covers;
-use firecraft_ui_core::data_views::json::{EditContext, check, fields_text, inert_json};
+use firecraft_ui_core::data_views::json::{
+    EditContext, Markers, Piece, check, fields_text, inert_json, lex_line,
+};
 
 fn this() -> DatabaseName {
     DatabaseName::new("demo-project", "(default)").unwrap()
@@ -254,4 +256,59 @@ fn invisible_characters_in_strings_are_written_as_escapes() {
     assert_eq!(check_against(&written, &fields).fields, Some(fields));
     // Outside a string nothing is changed: the model refuses it there.
     assert_eq!(inert_json("{}"), "{}");
+}
+
+/// What the colors go by.
+#[test]
+fn a_line_of_json_is_told_apart_into_names_markers_and_values() {
+    covers!("UX-111");
+    let markers = Markers::new(&this());
+    let pieces = |line: &str| {
+        lex_line(line, &markers)
+            .into_iter()
+            .filter(|token| !matches!(token.piece, Piece::Space | Piece::Punctuation))
+            .map(|token| (line.get(token.range).unwrap().to_owned(), token.piece))
+            .collect::<Vec<_>>()
+    };
+    let lines: [(&str, &[(&str, Piece)]); 5] = [
+        (
+            "  \"count\": -2.5e3,",
+            &[("\"count\"", Piece::Key), ("-2.5e3", Piece::Number)],
+        ),
+        (
+            "{\"$timestamp\": \"2024-05-01T12:34:56Z\"}",
+            &[
+                ("\"$timestamp\"", Piece::Marker),
+                ("\"2024-05-01T12:34:56Z\"", Piece::String),
+            ],
+        ),
+        // A name that only begins like a marker, and a value that is written as one.
+        (
+            "\"$timestamps\": \"$timestamp\"",
+            &[
+                ("\"$timestamps\"", Piece::Key),
+                ("\"$timestamp\"", Piece::String),
+            ],
+        ),
+        // A quote and a brace in a string end nothing.
+        (
+            "\"a\\\"}\": \"b, {\\\"c\"",
+            &[("\"a\\\"}\"", Piece::Key), ("\"b, {\\\"c\"", Piece::String)],
+        ),
+        (
+            "[true, false, null]",
+            &[
+                ("true", Piece::Literal),
+                ("false", Piece::Literal),
+                ("null", Piece::Literal),
+            ],
+        ),
+    ];
+    for (line, expected) in lines {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(text, piece)| ((*text).to_owned(), *piece))
+            .collect();
+        assert_eq!(pieces(line), expected, "{line}");
+    }
 }

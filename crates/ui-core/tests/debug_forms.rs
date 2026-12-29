@@ -7,12 +7,16 @@
     reason = "a failed unwrap or assertion is how a test reports"
 )]
 
-use firecraft_model::firestore::{DatabaseName, FieldPath, Kind, Map, Value};
+use firecraft_model::firestore::{
+    DatabaseName, DocumentPath, Edition, FieldPath, Kind, Map, Value,
+};
 use firecraft_testkit::covers;
 use firecraft_ui_core::data_views::copy::Copied;
-use firecraft_ui_core::data_views::diff_state::DiffInput;
-use firecraft_ui_core::data_views::editors::Outcome;
+use firecraft_ui_core::data_views::diff::{DiffPath, diff_fields, diff_lines};
+use firecraft_ui_core::data_views::diff_state::{DiffInput, DiffState};
+use firecraft_ui_core::data_views::editors::{Draft, Edited, Entry, Outcome, map_value};
 use firecraft_ui_core::data_views::find::FindState;
+use firecraft_ui_core::data_views::json::{EditContext, check};
 use firecraft_ui_core::data_views::json_state::{
     EditOffer, JsonSource, JsonViewInput, JsonViewState,
 };
@@ -169,6 +173,51 @@ fn no_debug_form_prints_an_identifier_a_name_or_a_value() {
         ),
     ];
     for form in forms {
+        assert!(!form.contains(SECRET), "{form}");
+    }
+}
+
+/// What is typed, compared and checked is data as well, before it is saved and after.
+#[test]
+fn no_debug_form_of_an_edit_or_a_comparison_prints_what_it_holds() {
+    covers!("SEC-091");
+    let this = DatabaseName::new("demo-project", "(default)").unwrap();
+    let held = Value::String(SECRET.to_owned());
+    let of = |value: Value| -> Map { [(SECRET.to_owned(), value)].into_iter().collect() };
+    let (opened, fields) = (of(Value::Integer(1)), of(held.clone()));
+    let path = DocumentPath::parse("orders/o1").unwrap();
+    let vector = of(Value::Vector(vec![0.5]));
+    let checked = check(
+        &format!("{{\"{SECRET}\": 1}}"),
+        &EditContext {
+            edition: Edition::Standard,
+            this: &this,
+            path: &path,
+            opened: &vector,
+        },
+    );
+    let problem = &checked.problems[0];
+    let field = problem.field.as_deref().unwrap_or_default();
+    assert!(field.contains(SECRET), "{field}");
+    let entry = Entry {
+        name: SECRET.to_owned(),
+        draft: Draft::Integer(SECRET.to_owned()),
+    };
+    let at = DiffPath::default();
+    let refused = map_value(std::slice::from_ref(&entry), &this, Edition::Standard, &at);
+    assert!(refused.is_err());
+    for form in [
+        format!("{:?}", Draft::of(&held, &this)),
+        format!("{:?}", Draft::of(&Value::Map(fields.clone()), &this)),
+        format!("{entry:?}"),
+        format!("{refused:?}"),
+        format!("{:?}", Edited::of(&opened, fields.clone())),
+        format!("{:?}", diff_fields(Some(&opened), Some(&fields))),
+        format!("{:?}", diff_lines(SECRET, "other")),
+        format!("{:?}", DiffState::records(Some(&opened), Some(&fields))),
+        format!("{:?}", DiffState::texts(SECRET, "other")),
+        format!("{checked:?}"),
+    ] {
         assert!(!form.contains(SECRET), "{form}");
     }
 }

@@ -119,6 +119,8 @@ pub struct AppView {
     finding: Option<firestore::finding::Open>,
     /// What the sidebar's tree shows.
     side: side::Side,
+    /// Where the focus goes from the sidebar.
+    leaving: side::Leaving,
     /// The tables and trees of the Firestore tabs.
     panes: HashMap<TabId, firestore::panes::Pane>,
     /// The tables of the queries that run on several targets.
@@ -206,8 +208,8 @@ impl AppView {
             cx.notify();
         });
         let unfocused = cx.on_focus_lost(window, |this, window, cx| {
-            // It went with the lines of a panel.
-            if !this.focus_panel(window, cx) {
+            // It went with the sidebar, or with the lines of a panel.
+            if !this.leave_side(window, cx) && !this.focus_panel(window, cx) {
                 this.focus_workspace(window, cx);
             }
         });
@@ -268,6 +270,7 @@ impl AppView {
             refreshed: None,
             finding: None,
             side: side::Side::default(),
+            leaving: side::Leaving::default(),
             panes: HashMap::new(),
             results: HashMap::new(),
             selected_gone: firestore::copying::SelectedGone::default(),
@@ -795,6 +798,7 @@ impl Render for AppView {
         self.front.note_views();
         let theme = Theme::of(cx);
         self.class = theme.layout(window.viewport_size().width);
+        self.note_side(window, cx);
         self.rows.clear();
         self.held.clear_rows();
         keys::root(

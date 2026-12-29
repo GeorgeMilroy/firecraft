@@ -114,6 +114,7 @@ impl AppView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.take_drop(paths, window, cx);
             }))
+            .map(|el| self.side_keys(el, cx))
             .child(layout)
             // An edge that shows, while a file is dragged over the window, that it takes one.
             .child(

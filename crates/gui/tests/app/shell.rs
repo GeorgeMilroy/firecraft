@@ -161,15 +161,14 @@ fn has_every_control(screen: &str, width: f32, stops: &[Node], stage: &mut Stage
     ];
     assert!(!stops.is_empty(), "{screen} at {width}");
     let tree = stage.tree();
-    // Under a dialog nothing can be reached, and beside the drawer of the navigator neither.
-    let is_over = |it: &&Node| {
-        let is_drawer = || stops.iter().all(|stop| stop.inside.contains(&it.id));
-        it.role.ends_with("Dialog") || (it.role == "Navigation" && is_drawer())
-    };
-    let over = tree.nodes.iter().rfind(is_over);
+    // Under a dialog nothing can be reached, and under the drawer of the navigator nothing of the
+    // workspace.
+    let over = (tree.nodes.iter()).rfind(|it| it.role.ends_with("Dialog"));
+    let covered = (tree.find("Button", "Close navigator")).and(tree.find("Main", "Workspace"));
     let missed: Vec<String> = (tree.nodes.iter())
         .filter(|it| CONTROLS.contains(&it.role.as_str()))
         .filter(|it| over.is_none_or(|over| tree.is_inside(it, over)))
+        .filter(|it| covered.is_none_or(|covered| !tree.is_inside(it, covered)))
         .filter(|it| stops.iter().all(|stop| stop.id != it.id))
         .map(ToString::to_string)
         .collect();
@@ -295,6 +294,200 @@ fn the_navigator_is_beside_the_workspace_over_it_or_in_its_place() {
     assert!(stage.tree().find("Main", "Workspace").is_none());
     stage.click_on("Button", "Back");
     assert!(stage.tree().find("Main", "Workspace").is_some());
+}
+
+fn navigator_shown(stage: &mut Stage<AppView>) -> bool {
+    stage.tree().find("Navigation", "Navigator").is_some()
+}
+
+fn in_focus(stage: &mut Stage<AppView>) -> String {
+    let tree = stage.tree();
+    let node = tree.focused().expect("nothing has the focus");
+    node.name.clone()
+}
+
+/// Presses Escape, and again where the first press puts away the tooltip of the button in focus.
+fn escape(stage: &mut Stage<AppView>) {
+    stage.press("escape");
+    if navigator_shown(stage) {
+        stage.press("escape");
+    }
+}
+
+/// Goes on with Tab until the control `name` has the focus.
+fn tab_to(stage: &mut Stage<AppView>, name: &str) {
+    for _ in 0..200 {
+        let tree = stage.tree();
+        if tree.focused().is_some_and(|node| node.name == name) {
+            return;
+        }
+        stage.press("tab");
+    }
+    panic!("{name} is not reached");
+}
+
+#[test]
+fn every_way_of_closing_the_navigator_gives_the_focus_back_to_what_opened_it() {
+    covers!(UI: "UX-121");
+    let rig = furnished();
+    // Over the workspace, and in its place. The tab had the focus when the shortcut was pressed.
+    for (width, inside) in [(800.0, "Close navigator"), (360.0, "Back")] {
+        let mut stage = rig.mount(window(width, 800.0));
+        rig.open_project(&mut stage, "Shop, live");
+        rig.click(&mut stage, "Tab", "Shop, live");
+        for close in ["escape", "button", "shortcut", "toggle", "class change"] {
+            rig.press(&mut stage, "secondary-b");
+            assert!(navigator_shown(&mut stage), "{width}, {close}");
+            assert_eq!(in_focus(&mut stage), inside, "{width}, {close}");
+            match close {
+                "escape" => escape(&mut stage),
+                "button" => rig.press(&mut stage, "enter"),
+                "shortcut" => rig.press(&mut stage, "secondary-b"),
+                "toggle" => rig.click(&mut stage, "Button", "Hide navigator"),
+                _ => stage.resize(if width > 500.0 { 360.0 } else { 800.0 }, 800.0),
+            }
+            rig.settle(&mut stage);
+            assert!(!navigator_shown(&mut stage), "{width}, {close}");
+            let back = if close == "toggle" {
+                // The press on it gave it the focus, which was not in the navigator any more.
+                "Show navigator"
+            } else {
+                "Shop, live"
+            };
+            assert_eq!(in_focus(&mut stage), back, "{width}, {close}");
+            if close == "toggle" {
+                rig.click(&mut stage, "Tab", "Shop, live");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_navigators_button_moves_the_focus_with_the_keyboard_and_not_with_the_pointer() {
+    covers!(UI: "UX-121");
+    let rig = furnished();
+    for (width, inside) in [
+        (360.0, Some("Back")),
+        (800.0, Some("Close navigator")),
+        (1_280.0, None),
+    ] {
+        let mut stage = rig.mount(window(width, 800.0));
+        rig.open_project(&mut stage, "Shop, live");
+        if inside.is_none() {
+            stage.click_on("Button", "Hide navigator");
+        }
+        // The pointer leaves the focus on what it pressed, and Escape closes from there.
+        stage.click_on("Button", "Show navigator");
+        assert!(navigator_shown(&mut stage), "{width}");
+        assert_eq!(in_focus(&mut stage), "Hide navigator", "{width}");
+        if inside.is_some() {
+            stage.press("escape");
+        } else {
+            stage.click_on("Button", "Hide navigator");
+        }
+        assert!(!navigator_shown(&mut stage), "{width}");
+        assert_eq!(in_focus(&mut stage), "Show navigator", "{width}");
+        for key in ["enter", "space"] {
+            rig.press(&mut stage, key);
+            assert!(navigator_shown(&mut stage), "{width}, {key}");
+            let expected = inside.unwrap_or("Hide navigator");
+            assert_eq!(in_focus(&mut stage), expected, "{width}, {key}");
+            // The second of two quick presses would do nothing.
+            stage.advance(std::time::Duration::from_millis(600));
+            rig.press(&mut stage, key);
+            assert!(!navigator_shown(&mut stage), "{width}, {key}");
+            assert_eq!(in_focus(&mut stage), "Show navigator", "{width}, {key}");
+            stage.advance(std::time::Duration::from_millis(600));
+        }
+    }
+}
+
+#[test]
+fn escape_closes_the_navigator_and_leaves_a_focus_that_is_outside_of_it() {
+    covers!(UI: "UX-121");
+    let rig = furnished();
+    for width in [360.0, 800.0] {
+        let mut stage = rig.mount(window(width, 800.0));
+        rig.open_project(&mut stage, "Shop, live");
+        stage.click_on("Button", "Show navigator");
+        for _ in 0..20 {
+            if in_focus(&mut stage) == "Home" {
+                break;
+            }
+            stage.press("shift-tab");
+        }
+        let before = in_focus(&mut stage);
+        assert!(navigator_shown(&mut stage));
+        escape(&mut stage);
+        assert!(!navigator_shown(&mut stage), "{width}");
+        let after = in_focus(&mut stage);
+        assert!(
+            after == before || after == "Show navigator",
+            "{width}: {after}"
+        );
+        // Nothing is left to close.
+        stage.press("escape");
+        assert_eq!(in_focus(&mut stage), after, "{width}");
+    }
+}
+
+#[test]
+fn what_the_navigator_covers_is_not_reached_with_tab() {
+    covers!(UI: "UX-121");
+    let rig = furnished();
+    let mut stage = rig.mount(window(800.0, 800.0));
+    rig.open_project(&mut stage, "Shop, live");
+    stage.click_on("Button", "Show navigator");
+    let navigator = stage.node("Navigation", "Navigator");
+    for forward in [true, false] {
+        let stops = stage.walk(forward);
+        let tree = stage.tree();
+        let workspace = tree.get("Main", "Workspace");
+        let covered = stops.iter().find(|stop| tree.is_inside(stop, workspace));
+        assert!(covered.is_none(), "{covered:?}");
+        // It is no trap either: the bar stays in reach.
+        for name in ["Close navigator", "Home"] {
+            assert!(stops.iter().any(|stop| stop.name == name), "{name}");
+        }
+        assert!(stops.iter().any(|stop| tree.is_inside(stop, &navigator)));
+    }
+}
+
+#[test]
+fn a_layout_that_hides_the_navigator_hands_its_focus_to_the_toggle() {
+    covers!(UI: "UX-040", "UX-121");
+    for hide in ["class change", "shortcut"] {
+        for from in ["Navigator width", "Filter the navigator"] {
+            let rig = furnished();
+            let mut stage = rig.mount(window(1_280.0, 800.0));
+            rig.open_project(&mut stage, "Shop, live");
+            if from == "Navigator width" {
+                tab_to(&mut stage, from);
+            } else {
+                stage.click_on("SearchInput", from);
+            }
+            if hide == "shortcut" {
+                rig.press(&mut stage, "secondary-b");
+            } else {
+                stage.resize(800.0, 800.0);
+            }
+            rig.settle(&mut stage);
+            assert!(!navigator_shown(&mut stage), "{hide}, {from}");
+            assert_eq!(in_focus(&mut stage), "Show navigator", "{hide}, {from}");
+        }
+    }
+    let rig = furnished();
+    // Its closing button is drawn over the workspace alone, and not beside it. What opened it
+    // is drawn there, and has the focus.
+    let mut stage = rig.mount(window(800.0, 800.0));
+    rig.open_project(&mut stage, "Shop, live");
+    rig.click(&mut stage, "Tab", "Shop, live");
+    rig.press(&mut stage, "secondary-b");
+    assert_eq!(in_focus(&mut stage), "Close navigator");
+    stage.resize(1_280.0, 800.0);
+    rig.settle(&mut stage);
+    assert!(navigator_shown(&mut stage));
+    assert_eq!(in_focus(&mut stage), "Shop, live");
 }
 
 fn left(node: &firecraft_testkit::gui::Node) -> f32 {

@@ -93,6 +93,25 @@ const MOST_STOPS: usize = 10_000;
 
 /// Moves the focus to the next or the previous stop inside `focus`, round and round.
 pub(crate) fn walk(focus: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+    let inside = |now: &FocusHandle, window: &Window| now != focus && focus.contains(now, window);
+    if !walk_to(inside, forward, window, cx) {
+        window.focus(focus, cx);
+    }
+}
+
+/// Moves the focus to the next or the previous stop that `covered` does not contain.
+pub(crate) fn walk_past(covered: &FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+    let outside = |now: &FocusHandle, window: &Window| !covered.contains(now, window);
+    walk_to(outside, forward, window, cx);
+}
+
+/// Moves the focus on until it is on a stop that is `meant`. Returns whether there is one.
+fn walk_to(
+    meant: impl Fn(&FocusHandle, &Window) -> bool,
+    forward: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     tooltip::focus_moves(cx);
     let start = window.focused(cx);
     for _ in 0..MOST_STOPS {
@@ -102,18 +121,15 @@ pub(crate) fn walk(focus: &FocusHandle, forward: bool, window: &mut Window, cx: 
             window.focus_prev(cx);
         }
         let now = window.focused(cx);
-        let inside = now
-            .as_ref()
-            .is_some_and(|now| now != focus && focus.contains(now, window));
-        if inside {
+        if now.as_ref().is_some_and(|now| meant(now, window)) {
             keys::reached(start.as_ref(), window, cx);
-            return;
+            return true;
         }
         if now == start || now.is_none() {
             break;
         }
     }
-    window.focus(focus, cx);
+    false
 }
 
 #[cfg(test)]

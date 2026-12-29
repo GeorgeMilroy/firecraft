@@ -26,6 +26,7 @@ use super::offers::Offer;
 use super::overview::{outcome_word, service_icon, service_name};
 use super::parts::{region, say, tone};
 use crate::components::button::{Button, Kind};
+use crate::components::popup::{Opener, walk_past};
 use crate::components::scroll::ScrollArea;
 use crate::components::tree::{Focused, Node, Section, Tree};
 use crate::components::{inner_ring, is_ringed};
@@ -107,6 +108,17 @@ pub(super) struct Side {
     focused: Focused,
 }
 
+/// Where the focus goes once the sidebar that has it is not drawn as it was (UX-121).
+#[derive(Default)]
+pub(super) struct Leaving {
+    /// What had the focus when the drawer or the page was opened.
+    opener: Opener,
+    /// The layout it was drawn in last, when it was.
+    drawn: Option<LayoutClass>,
+    /// It had the focus, and is now drawn in another way or not at all.
+    leaves: bool,
+}
+
 impl AppView {
     /// Gathers what the sidebar shows of the connection the workspace shows.
     pub(super) fn sync_side(&mut self, cx: &mut Context<Self>) {
@@ -173,19 +185,88 @@ impl AppView {
         }
     }
 
-    /// Opens or closes the sidebar, and moves the focus to where the user goes on. Home has none.
+    /// Opens or closes the sidebar. Home has none. Over the workspace or in its place it takes the
+    /// focus when it is opened with the keyboard. [`Self::leave_side`] gives it back.
     pub(super) fn toggle_navigator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.front.shown().is_none() {
             return;
         }
-        let held = self.handles.side.contains_focused(window, cx);
+        let opener = Opener::remember(window, cx);
         self.perform(Action::ToggleNavigator, window, cx);
         self.keep_panels(cx);
         let open = self.front.sides.get(self.class).navigator.open;
         if open && overlays(self.class) {
-            window.focus(&self.handles.close_side, cx);
-        } else if held && !open {
+            self.leaving.opener = opener;
+            if window.last_input_was_keyboard() {
+                window.focus(&self.handles.close_side, cx);
+            }
+        }
+    }
+
+    /// Notes, before the view is drawn, whether the sidebar has the focus and what is drawn of it
+    /// changes: by a press, or because the window has another layout.
+    pub(super) fn note_side(&mut self, window: &Window, cx: &Context<Self>) {
+        let shown = self.front.shown().is_some();
+        let open = self.front.sides.get(self.class).navigator.open;
+        let drawn = (shown && open).then_some(self.class);
+        let handles = &self.handles;
+        let held = handles.side.contains_focused(window, cx) || handles.splitter.is_focused(window);
+        let leaving = &mut self.leaving;
+        leaving.leaves = shown && held && drawn != leaving.drawn;
+        leaving.drawn = drawn;
+        if !leaving.leaves && !drawn.is_some_and(overlays) {
+            leaving.opener = Opener::default();
+        }
+    }
+
+    /// Moves a focus that went with the sidebar to what opened it, or to its button when that is
+    /// not drawn. So does a page that takes the place of what had the focus. Returns whether it was
+    /// so.
+    pub(super) fn leave_side(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let leaves = std::mem::take(&mut self.leaving.leaves);
+        let is_page = self.leaving.drawn == Some(LayoutClass::Compact);
+        if self.is_covered() || !(leaves || is_page) {
+            return false;
+        }
+        if leaves && self.leaving.opener.is_drawn(window) {
+            self.leaving.opener.give_back(window, cx);
+        } else {
             window.focus(&self.handles.toggle, cx);
+        }
+        true
+    }
+
+    /// Whether the sidebar is drawn over the workspace or in its place, with nothing over it.
+    fn side_is_over(&self) -> bool {
+        self.leaving.drawn.is_some_and(overlays) && !self.is_covered()
+    }
+
+    /// The keys of a sidebar over the workspace, wherever the focus is: Escape closes it, and Tab
+    /// goes to nothing that it covers (UX-121).
+    pub(super) fn side_keys(&self, app: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let app = app.on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            let escape = event.keystroke.key == "escape" && !event.keystroke.modifiers.modified();
+            if escape && !event.is_held && this.side_is_over() {
+                cx.stop_propagation();
+                this.toggle_navigator(window, cx);
+            }
+        }));
+        if self.leaving.drawn != Some(LayoutClass::Medium) {
+            return app;
+        }
+        app.on_action(cx.listener(|this, _: &keys::FocusNext, window, cx| {
+            this.walk_side(true, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::FocusPrevious, window, cx| {
+            this.walk_side(false, window, cx);
+        }))
+    }
+
+    fn walk_side(&self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.side_is_over() {
+            walk_past(&self.handles.workspace, forward, window, cx);
+        } else {
+            cx.propagate();
         }
     }
 
@@ -427,8 +508,6 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let c = theme.colors;
-        let focus = self.handles.side.clone();
-        let back = focus.clone();
         div()
             .absolute()
             .top_0()
@@ -438,18 +517,6 @@ impl AppView {
             .flex()
             .occlude()
             .bg(c.backdrop)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.toggle_navigator(window, cx);
-                }
-            }))
-            .on_action(move |_: &keys::FocusNext, window, cx| {
-                crate::components::popup::walk(&focus, true, window, cx);
-            })
-            .on_action(move |_: &keys::FocusPrevious, window, cx| {
-                crate::components::popup::walk(&back, false, window, cx);
-            })
             .child(
                 self.navigator(view, theme, px(self.side_width(theme, window)), cx)
                     .shadow(theme.dialog_shadow()),

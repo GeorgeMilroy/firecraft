@@ -23,7 +23,8 @@ use std::process::{Command, Stdio};
 /// - `CARGO_LLVM_COV_TARGET_DIR`: the coverage tool would leave its profiles in another folder than
 ///   the one that is searched for empty ones (QA-069).
 /// - `CARGO_BUILD_`: cargo's `[build]` settings, such as `CARGO_BUILD_RUSTFLAGS`, which can turn
-///   every lint off, or another compiler or target.
+///   every lint off, another compiler or target, or `CARGO_BUILD_BUILD_DIR`, a second folder that
+///   the search for paths of this machine does not know (SEC-089).
 /// - `TRUNK_`: the settings of the web build, which `Trunk.toml` decides.
 pub const REMOVED_PREFIXES: &[&str] = &[
     "NEXTEST_",
@@ -45,6 +46,7 @@ pub const REMOVED_PREFIXES: &[&str] = &[
 /// - Another compiler, rustdoc or rustfmt, or a program around the compiler, each of which answers
 ///   for the tool that the row is about; and `RUSTC_BOOTSTRAP`, with which the pinned compiler
 ///   takes what only a nightly one does.
+/// - `RUST_MIN_STACK`: with a larger stack a recursion that is too deep passes its test.
 pub const REMOVED_VARIABLES: &[&str] = &[
     "UPDATE_SNAPSHOTS",
     "RUSTFLAGS",
@@ -59,6 +61,7 @@ pub const REMOVED_VARIABLES: &[&str] = &[
     "RUSTC_BOOTSTRAP",
     "RUSTDOC",
     "RUSTFMT",
+    "RUST_MIN_STACK",
 ];
 
 /// How the names end of the variables for one target, `CARGO_TARGET_<TARGET>_`, that are removed:
@@ -69,14 +72,13 @@ const REMOVED_FOR_A_TARGET: &[&str] = &["_RUSTFLAGS", "_RUSTDOCFLAGS", "_RUNNER"
 /// debugger shows, how fast a build is or where it lies, and not what a check proves: how much
 /// debug information the builds of the tests have, without which a machine that is short of memory
 /// or disk space builds; how many programs build at once; whether builds are incremental; and the
-/// folders that cargo builds in.
+/// folder that cargo builds in, which [`target_directory`] follows.
 pub const KEPT_VARIABLES: &[&str] = &[
     "CARGO_PROFILE_DEV_DEBUG",
     "CARGO_PROFILE_TEST_DEBUG",
     "CARGO_BUILD_JOBS",
     "CARGO_BUILD_INCREMENTAL",
     TARGET_DIR_SETTING,
-    "CARGO_BUILD_BUILD_DIR",
 ];
 
 /// Cargo's setting `build.target-dir` as a variable, which `CARGO_TARGET_DIR` goes before.
@@ -121,15 +123,17 @@ pub fn workspace_root() -> Result<PathBuf, String> {
 /// Cargo's target directory: `CARGO_TARGET_DIR`, or the setting `CARGO_BUILD_TARGET_DIR`, or
 /// `target` in the workspace.
 pub fn target_directory() -> Result<PathBuf, String> {
-    let named =
-        std::env::var_os("CARGO_TARGET_DIR").or_else(|| std::env::var_os(TARGET_DIR_SETTING));
-    Ok(target_directory_of(&workspace_root()?, named.as_deref()))
+    let workspace = workspace_root()?;
+    Ok(target_directory_of(&workspace, |name| {
+        std::env::var_os(name)
+    }))
 }
 
-/// The target directory of `workspace` where the caller's environment has it `named`. Cargo is started in the
-/// workspace root, so a relative one is taken from there.
-fn target_directory_of(workspace: &Path, named: Option<&OsStr>) -> PathBuf {
-    workspace.join(named.unwrap_or(OsStr::new("target")))
+/// The target directory of `workspace` in the environment that `variable` reads. Cargo is started
+/// in the workspace root, so a relative one is taken from there.
+fn target_directory_of(workspace: &Path, variable: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    let named = variable("CARGO_TARGET_DIR").or_else(|| variable(TARGET_DIR_SETTING));
+    workspace.join(named.unwrap_or_else(|| OsString::from("target")))
 }
 
 /// A `cargo` command that runs in the workspace root.
@@ -336,6 +340,8 @@ mod tests {
             "CARGO_BUILD_RUSTC_WRAPPER",
             "CARGO_BUILD_TARGET",
             "CARGO_BUILD_WARNINGS",
+            "CARGO_BUILD_BUILD_DIR",
+            "RUST_MIN_STACK",
             "TRUNK_BUILD_RELEASE",
             // Windows' names ignore case.
             "nextest_retries",
@@ -359,7 +365,6 @@ mod tests {
             "CARGO_BUILD_JOBS",
             "CARGO_BUILD_INCREMENTAL",
             "CARGO_BUILD_TARGET_DIR",
-            "CARGO_BUILD_BUILD_DIR",
             "CARGO_INCREMENTAL",
             "CARGO_TARGET_DIR",
             "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER",
@@ -381,7 +386,7 @@ mod tests {
                 "TRUNK_"
             ]
         );
-        assert_eq!(REMOVED_VARIABLES.len(), 13);
+        assert_eq!(REMOVED_VARIABLES.len(), 14);
         assert_eq!(
             KEPT_VARIABLES,
             [
@@ -389,8 +394,7 @@ mod tests {
                 "CARGO_PROFILE_TEST_DEBUG",
                 "CARGO_BUILD_JOBS",
                 "CARGO_BUILD_INCREMENTAL",
-                "CARGO_BUILD_TARGET_DIR",
-                "CARGO_BUILD_BUILD_DIR"
+                "CARGO_BUILD_TARGET_DIR"
             ]
         );
     }
@@ -400,11 +404,22 @@ mod tests {
     fn the_target_directory_is_the_one_that_cargo_is_told() {
         covers!("QA-069");
         let workspace = std::env::temp_dir().join("firecraft");
-        let of = |named: Option<&OsStr>| super::target_directory_of(&workspace, named);
-        assert_eq!(of(None), workspace.join("target"));
-        assert_eq!(of(Some(OsStr::new("built"))), workspace.join("built"));
+        let of = |set: &[(&str, &OsStr)]| {
+            super::target_directory_of(&workspace, |name| {
+                let named = set.iter().find(|(of, _)| *of == name);
+                named.map(|(_, value)| value.to_os_string())
+            })
+        };
+        let (own, setting) = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR");
+        let built = OsStr::new("built");
         let elsewhere = std::env::temp_dir().join("elsewhere");
-        assert_eq!(of(Some(elsewhere.as_os_str())), elsewhere);
+        let away = elsewhere.as_os_str();
+        assert_eq!(of(&[]), workspace.join("target"));
+        for name in [own, setting] {
+            assert_eq!(of(&[(name, built)]), workspace.join("built"), "{name}");
+            assert_eq!(of(&[(name, away)]), elsewhere, "{name}");
+        }
+        assert_eq!(of(&[(setting, built), (own, away)]), elsewhere);
     }
 
     #[test]

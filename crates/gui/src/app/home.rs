@@ -726,7 +726,7 @@ impl AppView {
         if view.project_gone {
             lines.push(Line::of(
                 Status::Warning,
-                tr!("Not in the last project list"),
+                tr!("Not in the last project list."),
             ));
         }
         if view.principal.is_none()

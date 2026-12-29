@@ -390,7 +390,7 @@ fn a_project_that_left_the_list_is_marked_and_its_connection_stays() {
     assert_eq!(connections.len(), 1, "it is never removed");
     assert!(connections[0].project_gone);
     press(&rig, &mut stage, "Home");
-    assert_says(&mut stage, "Not in the last project list");
+    assert_says(&mut stage, "Not in the last project list.");
 
     rig.open_project(&mut stage, "demo-project");
     rig.network.has_projects(0);

@@ -36,6 +36,11 @@ fn number(text: &str) -> Value {
 /// Users below two of the users, with the same IDs and the same field.
 fn twins() -> Rig {
     let rig = stocked();
+    users_below(&rig);
+    rig
+}
+
+fn users_below(rig: &Rig) {
     rig.network.firestore(|firestore| {
         for (path, age) in [
             (format!("{BELOW}/ada"), "701"),
@@ -46,7 +51,6 @@ fn twins() -> Rig {
             firestore.put(DEFAULT, &path, json!({"age": number(age)}));
         }
     });
-    rig
 }
 
 fn field(rig: &Rig, path: &str, name: &str) -> Option<Value> {
@@ -486,6 +490,28 @@ fn what_a_browser_hands_over_goes_into_the_table_of_the_panel_in_use() {
     shows(&rig, &mut stage, 2, PanelView::List);
     hands(&mut stage);
     assert!(!has(&mut stage, "Dialog", DIALOG));
+}
+
+#[test]
+fn a_browser_asks_for_no_text_for_a_place_that_is_not_there_any_more() {
+    covers!(UI: "UX-206", "UX-214", "SEC-033");
+    let cases: [(Meanwhile, &str); 2] = [
+        (replaced, ELSEWHERE),
+        (
+            |rig, stage| view_last(rig, stage, PanelView::List),
+            "The table is not shown there any more, so nothing was pasted.",
+        ),
+    ];
+    for (meanwhile, refused) in cases {
+        let rig = in_a_browser();
+        users_below(&rig);
+        let mut stage = along(&rig, &["ada", "users"], PanelView::Table);
+        menu_of(&rig, &mut stage, "GridCell", "701");
+        meanwhile(&rig, &mut stage);
+        rig.click(&mut stage, "MenuItem", "Paste here…");
+        assert_says(&mut stage, refused);
+        assert!(!says(&mut stage, "to paste here."), "{refused}");
+    }
 }
 
 #[test]

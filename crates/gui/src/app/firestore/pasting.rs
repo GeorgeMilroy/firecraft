@@ -48,6 +48,10 @@ impl AppView {
                 return;
             };
             if web {
+                if let Err(why) = this.pasted_over(begins, cx) {
+                    this.say_briefly(why, window, cx);
+                    return;
+                }
                 // A page reads the clipboard only when the user pastes with the keys.
                 // The table took the cell over when the menu was opened on it.
                 if let Some(table) = this.table_shown(tab) {

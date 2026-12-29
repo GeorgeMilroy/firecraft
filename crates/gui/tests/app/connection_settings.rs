@@ -1,7 +1,10 @@
 //! The settings of a connection: what is asked before a protection changes, where the user goes on
 //! after the answer, and what says which setting was refused.
 
-use firecraft_engine::commands::connections::{AddProject, AddProjectParams, Remove, RemoveParams};
+use firecraft_engine::SecretText;
+use firecraft_engine::commands::connections::{
+    AddAccessToken, AddAccessTokenParams, AddProject, AddProjectParams, Remove, RemoveParams,
+};
 use firecraft_engine::connections::view::{QuotaProject, Tag};
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
@@ -17,6 +20,7 @@ use crate::say::{assert_says, enabled, fill, has, says};
 
 const PROTECTED: &str = "Change how Alpha is protected?";
 const SETTINGS: &str = "Settings of Alpha";
+const READ_ONLY: &str = "Read-only: refuse every change to this project's data";
 
 fn offer(rig: &Rig, stage: &mut Stage<AppView>, name: &str, offer: &str) {
     rig.click(stage, "Button", &format!("Actions for {name}"));
@@ -425,4 +429,137 @@ fn a_token_of_two_connections_is_removed_with_both() {
     rig.confirm(&mut stage);
     assert!(rig.connections().is_empty());
     assert!(!says(&mut stage, "Delta, project"));
+}
+
+/// Whether the control of `role` named `name` is on.
+fn is_on(stage: &mut Stage<AppView>, role: &str, name: &str) -> bool {
+    stage.node(role, name).toggled.as_deref() == Some("True")
+}
+
+/// Those that ask are named with what they were, and the others are named as saved with them.
+#[test]
+fn every_setting_is_saved_at_once_and_shown_again() {
+    covers!(UI: "CON-060", "CON-112", "SEC-131");
+    let rig = Rig::open();
+    rig.call::<AddAccessToken>(AddAccessTokenParams {
+        token: SecretText::new(String::from("synthetic-pasted-token")),
+        project_id: PROJECT.to_owned(),
+        name: Some(String::from("Gamma")),
+        label: None,
+        environment: Some(Tag::Staging),
+        read_only: false,
+    })
+    .unwrap();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    offer(&rig, &mut stage, "Gamma", "Settings");
+    fill(&rig, &mut stage, "Name", "Orders");
+    rig.click(&mut stage, "RadioButton", "Development");
+    rig.click(&mut stage, "CheckBox", READ_ONLY);
+    rig.click(&mut stage, "ComboBox", "Colour");
+    rig.click(&mut stage, "ListBoxOption", "Teal");
+    rig.click(&mut stage, "RadioButton", "Another project");
+    let typed = [
+        ("Default database", "orders-db"),
+        ("Quota project ID", "demo-quota"),
+        ("Request concurrency", "4"),
+        ("Notes", "Nightly exports"),
+    ];
+    for (field, text) in typed {
+        fill(&rig, &mut stage, field, text);
+    }
+    rig.click(&mut stage, "Button", "Save");
+    for said in [
+        "Environment: Staging to Development",
+        "Read-only: Off to On",
+        "Saved with it: Name, Colour, Default database, Quota project, Request concurrency, Notes.",
+    ] {
+        assert!(in_dialog(&mut stage, said), "{said}");
+    }
+    assert_eq!(rig.connections()[0].name, "Gamma");
+    rig.click(&mut stage, "Button", "Save settings");
+    assert_says(&mut stage, "The settings of Orders were saved.");
+
+    let saved = rig.connections().remove(0);
+    assert_eq!((&*saved.name, &*saved.notes), ("Orders", "Nightly exports"));
+    assert_eq!(
+        (saved.environment, saved.read_only),
+        (Tag::Development, true)
+    );
+    assert_eq!((saved.colour, saved.request_concurrency), (Some(6), 4));
+    assert_eq!(saved.default_database, "orders-db");
+    let project_id = String::from("demo-quota");
+    assert_eq!(saved.quota_project, QuotaProject::Project { project_id });
+
+    offer(&rig, &mut stage, "Orders", "Settings");
+    let tree = stage.tree();
+    for (field, text) in typed.into_iter().chain([("Name", "Orders")]) {
+        let mut nodes = tree.nodes.iter();
+        let shown = nodes.find(|node| node.name == field && node.role.ends_with("Input"));
+        assert_eq!(shown.unwrap().value, text, "{field}");
+    }
+    assert_eq!(stage.node("ComboBox", "Colour").value, "Teal");
+    assert!(is_on(&mut stage, "RadioButton", "Development"));
+    assert!(is_on(&mut stage, "RadioButton", "Another project"));
+    assert!(is_on(&mut stage, "CheckBox", READ_ONLY));
+}
+
+/// A key names no quota project, so its connection has no setting for one.
+#[test]
+fn the_settings_open_from_the_overview_and_save_nothing_when_left() {
+    covers!(UI: "CON-060");
+    let rig = Rig::open();
+    rig.add_key("Alpha", Tag::Production, PROJECT);
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    rig.open_project(&mut stage, "Alpha");
+    for left_by in ["Escape", "Cancel"] {
+        rig.click(&mut stage, "Button", "Connection settings");
+        assert!(has(&mut stage, "Dialog", SETTINGS), "{left_by}");
+        assert!(!says(&mut stage, "Quota project"), "{left_by}");
+        fill(&rig, &mut stage, "Name", "Changed");
+        if left_by == "Escape" {
+            rig.press(&mut stage, "escape");
+        } else {
+            rig.click(&mut stage, "Button", "Cancel");
+        }
+        assert!(!has(&mut stage, "Dialog", SETTINGS), "{left_by}");
+        assert_eq!(rig.connections()[0].name, "Alpha", "{left_by}");
+    }
+}
+
+#[test]
+fn the_project_and_the_hosts_are_shown_and_are_no_fields() {
+    covers!(UI: "CON-060");
+    let (_rig, mut stage) = alpha(false);
+    for said in [
+        "Project: demo-project",
+        "Hosts: Google's service hosts (googleapis.com)",
+        "The project and the hosts are fixed when a connection is created",
+    ] {
+        assert!(in_dialog(&mut stage, said), "{said}");
+    }
+    let tree = stage.tree();
+    let fields = tree.nodes.iter().filter(|it| it.role.ends_with("Input"));
+    let named: Vec<&str> = fields.map(|it| it.name.as_str()).collect();
+    assert!(named.contains(&"Name"), "{named:?}");
+    for fixed in ["Project", "Hosts"] {
+        assert!(!named.iter().any(|it| it.contains(fixed)), "{named:?}");
+    }
+}
+
+#[test]
+fn the_fields_wait_while_the_settings_are_saved_and_say_so() {
+    covers!(UI: "UX-160");
+    let (rig, mut stage) = alpha(false);
+    fill(&rig, &mut stage, "Name", "Alpha prime");
+    let save = stage.node("Button", "Save");
+    stage.click(&save);
+    // The engine has not run yet.
+    for field in ["Name", "Default database", "Request concurrency"] {
+        let shown = stage.node("TextInput", field);
+        assert!(shown.disabled, "{shown}");
+        let why = "Wait until the settings are saved.";
+        assert!(shown.description.contains(why), "{shown}");
+    }
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "The settings of Alpha prime were saved.");
 }

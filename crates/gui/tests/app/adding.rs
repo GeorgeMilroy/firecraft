@@ -177,6 +177,26 @@ fn the_web_says_where_production_is_safer_before_the_ways_to_add_a_credential() 
 }
 
 #[test]
+fn no_tag_is_chosen_for_the_user_and_read_only_is_saved_as_it_is_chosen() {
+    covers!(UI: "CON-003", "SEC-050");
+    let rig = Rig::open();
+    let mut stage = with_key(&rig, tall());
+    for tag in ["Production", "Staging", "Development"] {
+        let toggled = stage.node("RadioButton", tag).toggled;
+        assert_ne!(toggled.as_deref(), Some("True"), "{tag}");
+    }
+    assert!(stage.tree().find("RadioButton", "Local").is_none());
+    assert!(!enabled(&mut stage, ADD));
+    assert_says(&mut stage, "Choose an environment tag first.");
+    choose(&rig, &mut stage, "Staging");
+    let read_only = "Read-only: refuse every change to this project's data";
+    rig.click(&mut stage, "CheckBox", read_only);
+    press(&rig, &mut stage, ADD);
+    let saved = rig.connections().remove(0);
+    assert_eq!((saved.environment, saved.read_only), (Tag::Staging, true));
+}
+
+#[test]
 fn a_key_that_is_chosen_is_checked_added_tested_and_opened() {
     covers!(UI: "CON-010", "CON-002", "CON-003", "SEC-006", "UX-121", "UX-361");
     let rig = Rig::open();

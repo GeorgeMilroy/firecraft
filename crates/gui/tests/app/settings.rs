@@ -11,7 +11,7 @@ use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Pointer;
 use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKeyProtector};
-use firecraft_ports::{KeyUnavailable, PlatformKind, Table};
+use firecraft_ports::{ClockHours, KeyUnavailable, PlatformKind, Table};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::app::data::clear_action;
@@ -1485,4 +1485,25 @@ fn a_page_names_its_origin_and_its_build_and_how_little_that_proves() {
     let rig = Rig::open();
     let mut stage = open(&rig, tall(), "About");
     assert!(!says(&mut stage, "Served from"), "a desktop has no origin");
+}
+
+#[test]
+fn the_time_zone_that_the_system_reports_is_said_and_that_it_reports_none() {
+    covers!(UI: "ARC-072");
+    for (offset, clock, said) in [
+        (
+            Some(240),
+            Some(ClockHours::Twelve),
+            "Your system reports the time zone UTC+04:00 now.",
+        ),
+        (
+            None,
+            None,
+            "This system does not report its time zone, so times are shown in UTC.",
+        ),
+    ] {
+        let rig = Rig::open();
+        rig.time_format.set(offset, clock);
+        assert_says(&mut open(&rig, tall(), "Appearance"), said);
+    }
 }

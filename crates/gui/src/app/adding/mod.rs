@@ -302,8 +302,14 @@ impl AppView {
         if self.dialog.is_some() && self.front.adding.is_none() {
             return;
         }
-        self.front.drop_files(paths.paths().to_vec());
+        self.drop_opened = self.front.drop_files(paths.paths().to_vec());
         self.settle(window, cx);
+    }
+
+    /// Whether a file was opened of what was dropped since this was last asked. A host that holds
+    /// dropped files for the interface lets go of them where none was.
+    pub fn opened_of_drop(&mut self) -> bool {
+        std::mem::take(&mut self.drop_opened)
     }
 
     pub(super) fn add_inputs(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Inputs> {

@@ -76,3 +76,32 @@ fn a_file_whose_name_is_known_only_when_it_is_dropped_is_opened_once() {
     );
     assert_eq!(rig.picker.dropped_requests(), [path, other]);
 }
+
+/// A page holds the files of a drop until the interface has opened what it wants of them.
+#[test]
+fn a_host_hears_whether_a_file_of_a_drop_is_opened() {
+    covers!(UI: "CON-010", "UX-362");
+    let rig = Rig::open();
+    let mut stage = rig.mount(first());
+    let mut dragging = Dragging::default();
+    let mut opened = |stage: &mut Stage<AppView>, names: &[&str]| {
+        let at = point(px(620.0), px(400.0));
+        let paths = names.iter().map(PathBuf::from).collect();
+        let dropped = Dragged::Dropped { at, paths };
+        drags(&rig, stage, &mut dragging, dropped);
+        stage.change(|view, _, _| view.opened_of_drop())
+    };
+    assert!(!opened(&mut stage, &["1/0/notes.txt"]));
+    assert!(!opened(&mut stage, &["2/0/a.json", "2/1/b.json"]));
+    assert!(rig.picker.dropped_requests().is_empty());
+
+    assert!(opened(&mut stage, &["3/0/key.json"]));
+    assert!(!stage.change(|view, _, _| view.opened_of_drop()), "once");
+    // The dialog that adds a project is open now.
+    assert!(!opened(&mut stage, &["4/0/a.json", "4/1/b.json"]));
+    assert!(opened(&mut stage, &["5/0/key.json"]));
+    // The settings take no files.
+    rig.press(&mut stage, "escape");
+    rig.press(&mut stage, "f1");
+    assert!(!opened(&mut stage, &["6/0/key.json"]));
+}

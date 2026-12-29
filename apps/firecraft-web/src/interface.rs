@@ -153,7 +153,7 @@ impl Page {
         let online = is_online();
         app.update(cx, |app, cx| app.set_offline(!online, cx));
         Self {
-            _drops: take_drops(window, cx),
+            _drops: take_drops(&app, window, cx),
             _connection: follow_connection(&app, online, cx),
             _preferences: follow_preferences(&app, preferences, cx),
             // Nothing is drawn any more, and nothing typed can be saved: as after a crash.
@@ -163,8 +163,10 @@ impl Page {
     }
 }
 
-/// Passes the files dragged over the page on to the window (CON-010).
-fn take_drops(window: &Window, cx: &App) -> Drops {
+/// Passes the files dragged over the page on to the window (CON-010), and lets go of those of a
+/// drop of which the interface opens none.
+fn take_drops(app: &Entity<AppView>, window: &Window, cx: &App) -> Drops {
+    let app = app.downgrade();
     let (window, mut cx) = (window.window_handle(), cx.to_async());
     let mut dragging = Dragging::default();
     Drops::watch(move |dragged| {
@@ -183,16 +185,19 @@ fn take_drops(window: &Window, cx: &App) -> Drops {
             }
         };
         let events = dragging.events(dragged);
-        let taken = window.update(&mut cx, |_, window, cx| {
-            let mut taken = false;
-            for event in events {
-                taken = !window
-                    .dispatch_event(PlatformInput::FileDrop(event), cx)
-                    .propagate;
-            }
-            taken
-        });
-        if is_drop && !taken.unwrap_or(false) {
+        // An app that stopped has no canvas any more, and takes nothing.
+        let runs = page::canvas().is_ok();
+        let opened = runs
+            && window
+                .update(&mut cx, |_, window, cx| {
+                    for event in events {
+                        window.dispatch_event(PlatformInput::FileDrop(event), cx);
+                    }
+                    app.update(cx, |app, _| app.opened_of_drop())
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+        if is_drop && !opened {
             drops::forget();
         }
     })

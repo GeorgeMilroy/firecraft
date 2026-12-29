@@ -79,6 +79,8 @@ pub struct AppView {
     opening: Option<Task<()>>,
     menu: Option<OpenMenu>,
     dialog: Option<dialogs::Shown>,
+    /// Whether a file of the last drop is opened, until the host asked.
+    drop_opened: bool,
     /// The dialog that the question before the window closes took the place of.
     under: Option<dialogs::Shown>,
     switcher: Option<switcher::Open>,
@@ -251,6 +253,7 @@ impl AppView {
             opening: None,
             menu: None,
             dialog: None,
+            drop_opened: false,
             under: None,
             switcher: None,
             settings: None,

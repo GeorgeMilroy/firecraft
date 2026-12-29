@@ -371,11 +371,14 @@ impl Flow {
         self.step = Step::Services;
     }
 
-    pub(super) fn read(&mut self, path: PathBuf, front: &Front) {
-        if ready(front) {
+    /// Reads the file at `path`, unless nothing can be read now.
+    pub(super) fn read(&mut self, path: PathBuf, front: &Front) -> bool {
+        let reads = ready(front);
+        if reads {
             let reading = read_path(front, path);
             self.reads(reading);
         }
+        reads
     }
 
     pub(super) fn pick(&mut self, picker: Arc<dyn FilePicker>, front: &Front) {

@@ -697,33 +697,32 @@ impl Adding {
         }
     }
 
-    /// Takes the files dropped on the dialog.
-    fn drop_files(&mut self, mut paths: Vec<PathBuf>, front: &Front) {
+    /// Takes the files dropped on the dialog. Whether one is opened.
+    fn drop_files(&mut self, mut paths: Vec<PathBuf>, front: &Front) -> bool {
         let Some(path) = paths.pop() else {
-            return;
+            return false;
         };
         if !paths.is_empty() {
             self.problem = Some(tr!("Drop one key file at a time."));
-            return;
+            return false;
         }
         if let Some(flow) = self.google_mut()
             && flow.takes_file()
         {
-            flow.read(path, front);
-            return;
+            return flow.read(path, front);
         }
         if !self.takes_key() || self.is_busy() {
             self.problem = Some(tr!(
                 "The dropped file was not used: drop a key file while Add connection asks for \
                  one."
             ));
-            return;
+            return false;
         }
         if matches!(self.flow, Flow::Choose) {
             self.flow = Flow::Key;
         }
         self.stage = Stage::Supply;
-        self.read_key(path, front);
+        self.read_key(path, front)
     }
 
     /// Forgets the key that was given, before another one.
@@ -737,12 +736,15 @@ impl Adding {
         self.stage = Stage::Supply;
     }
 
-    fn read_key(&mut self, path: PathBuf, front: &Front) {
-        if ready(front) && !self.is_busy() {
+    /// Reads the file at `path`, unless nothing can be read now.
+    fn read_key(&mut self, path: PathBuf, front: &Front) -> bool {
+        let reads = ready(front) && !self.is_busy();
+        if reads {
             self.forget_key();
             let reading = read_path(front, path);
             self.reads(reading);
         }
+        reads
     }
 
     fn reads(&mut self, reading: Result<Reading, Error>) {
@@ -1522,14 +1524,16 @@ impl Front {
     }
 
     /// Takes files dropped on the window: the open dialog's, or a key that begins one.
-    pub fn drop_files(&mut self, paths: Vec<PathBuf>) {
+    /// Whether one of them is opened; the others are not needed any more.
+    pub fn drop_files(&mut self, paths: Vec<PathBuf>) -> bool {
         if self.adding.is_some() {
-            self.with_adding(|adding, front| adding.drop_files(paths, front));
-            return;
+            let mut opened = false;
+            self.with_adding(|adding, front| opened = adding.drop_files(paths, front));
+            return opened;
         }
         let mut paths = paths.into_iter();
         let Some(path) = paths.next() else {
-            return;
+            return false;
         };
         let name = view::file_name(
             &path
@@ -1561,9 +1565,11 @@ impl Front {
             .map(|refused| HomeOutcome::Failed(view::said(refused)))
             .into_iter()
             .collect();
-        if self.home.outcomes.is_empty() {
+        let opened = self.home.outcomes.is_empty();
+        if opened {
             self.begin_adding(Start::Dropped(path));
         }
+        opened
     }
 
     /// How the next credential of `view` is given.

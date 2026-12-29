@@ -91,6 +91,7 @@ impl AppView {
             .gap(theme.space.l)
             .py(theme.space.xl)
             .children(notices)
+            .children(self.not_read_aloud(theme))
             .children(
                 blocked
                     .as_deref()

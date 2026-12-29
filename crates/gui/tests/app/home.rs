@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::activity::creates;
 use crate::firestore::stocked;
-use crate::first::{SAFER, is_above};
+use crate::first::{SAFER, UNREAD, is_above};
 use crate::pictures::{first, furnished, pictures};
 use crate::querying::last;
 use crate::rig::network::Answer;
@@ -101,12 +101,13 @@ fn the_web_without_a_store_says_that_nothing_is_kept() {
 
 #[test]
 fn home_on_the_web_says_where_production_is_safer_and_that_it_is_not_read_aloud() {
-    covers!(UI: "SEC-074");
+    covers!(UI: "SEC-074", "UX-132");
     let rig = Rig::over(PlatformKind::Web, Some(&Saved::new()));
     let mut stage = rig.mount(window(1_280.0, 800.0));
     rig.press(&mut stage, "escape");
     assert!(!says(&mut stage, "Welcome to FireCraft"));
     assert!(is_above(&mut stage, SAFER, "Button", "Add project"));
+    assert!(says(&mut stage, UNREAD));
     // Not where nothing is added.
     rig.press(&mut stage, "secondary-,");
     assert!(!says(&mut stage, SAFER));
@@ -114,6 +115,7 @@ fn home_on_the_web_says_where_production_is_safer_and_that_it_is_not_read_aloud(
     let rig = furnished();
     let mut stage = rig.mount(window(1_280.0, 800.0));
     assert!(!says(&mut stage, SAFER));
+    assert!(!says(&mut stage, UNREAD));
 }
 
 #[test]

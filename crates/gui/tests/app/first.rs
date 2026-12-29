@@ -100,16 +100,20 @@ pub fn is_above(stage: &mut Stage<AppView>, words: &str, role: &str, name: &str)
 }
 
 pub const SAFER: &str = "is the safer choice";
+pub const UNREAD: &str = "cannot read this web version yet";
 
 #[test]
 fn the_web_says_first_where_production_is_safer_and_that_it_is_not_read_aloud() {
-    covers!(UI: "SEC-074", "UX-165");
+    covers!(UI: "SEC-074", "UX-132", "UX-165");
     let rig = Rig::over(PlatformKind::Web, Some(&Saved::new()));
     let mut stage = rig.mount(window(1_280.0, 2_000.0));
-    assert!(is_above(&mut stage, SAFER, "Button", "Add project"));
+    for (words, before) in [(SAFER, "Add project"), (UNREAD, "Add project")] {
+        assert!(is_above(&mut stage, words, "Button", before), "{words}");
+    }
     let rig = Rig::new();
     let mut stage = rig.mount(window(1_280.0, 2_000.0));
     assert!(!says(&mut stage, SAFER));
+    assert!(!says(&mut stage, UNREAD));
 }
 
 #[test]

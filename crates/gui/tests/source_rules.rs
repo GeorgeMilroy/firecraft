@@ -8,6 +8,11 @@
 //! identifier in small letters without a space, such as `"switcher-list"`, because the toolkit names its
 //! elements and keys with bare strings. Interface text starts with a capital letter, so it
 //! cannot hide in that form.
+//!
+//! `firecraft-ui-core` holds the words, the tokens and the numbers of every interface and names no
+//! element, so it is held to more: no letter in a literal outside the macros, no number but 0 and
+//! 1 and no color outside `tokens/`, and none of the ways out that an older interface had
+//! ([`strict`]).
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::path::{Path, PathBuf};
@@ -49,12 +54,10 @@ const NAMES: [&str; 10] = [
     "Delete",
 ];
 
-/// Whether `text` could be read by a person: it has a letter outside its placeholders and is
-/// not an identifier.
-fn has_words(text: &str) -> bool {
+/// The part of `text` outside its `{...}` placeholders.
+fn plain(text: &str) -> String {
     let mut depth = 0_u32;
-    let plain: String = text
-        .chars()
+    text.chars()
         .filter(|c| {
             match c {
                 '{' => depth = depth.saturating_add(1),
@@ -66,54 +69,79 @@ fn has_words(text: &str) -> bool {
             }
             depth == 0
         })
-        .collect();
+        .collect()
+}
+
+/// Whether `text` could be read by a person: it has a letter outside its placeholders and is
+/// not an identifier.
+fn has_words(text: &str) -> bool {
+    let plain = plain(text);
     let identifier = plain
         .chars()
         .all(|c| c.is_ascii_graphic() && !c.is_ascii_uppercase());
     plain.chars().any(char::is_alphabetic) && !identifier && !NAMES.contains(&text)
 }
 
+fn is_punct(tree: Option<&TokenTree>, c: char) -> bool {
+    matches!(tree, Some(TokenTree::Punct(p)) if p.as_char() == c)
+}
+
+/// Where the tokens go on after what is not read at `at`: an attribute, with the item it marks as
+/// a test, or a call of one of [`SKIPPED_MACROS`]. None when what is there is read.
+fn past(trees: &[TokenTree], at: usize) -> Option<usize> {
+    let next = at.saturating_add(1);
+    let after = at.saturating_add(2);
+    // Up to the end of the first group that `ends` accepts, or to a semicolon.
+    let through = |mut at: usize, ends: fn(Delimiter) -> bool| {
+        while let Some(tree) = trees.get(at) {
+            at = at.saturating_add(1);
+            let body = matches!(tree, TokenTree::Group(g) if ends(g.delimiter()));
+            if body || is_punct(Some(tree), ';') {
+                break;
+            }
+        }
+        at
+    };
+    match trees.get(at)? {
+        TokenTree::Punct(pound) if pound.as_char() == '#' => {
+            let group = if is_punct(trees.get(next), '!') {
+                after
+            } else {
+                next
+            };
+            let Some(TokenTree::Group(attribute)) = trees.get(group) else {
+                return None;
+            };
+            if attribute.delimiter() != Delimiter::Bracket {
+                return None;
+            }
+            let at = group.saturating_add(1);
+            let marks_a_test = attribute.stream().to_string().replace(' ', "") == "cfg(test)";
+            Some(if marks_a_test {
+                through(at, |delimiter| delimiter == Delimiter::Brace)
+            } else {
+                at
+            })
+        }
+        TokenTree::Ident(name)
+            if is_punct(trees.get(next), '!') && SKIPPED_MACROS.iter().any(|skip| name == skip) =>
+        {
+            Some(through(after, |_| true))
+        }
+        _ => None,
+    }
+}
+
 /// The literals with words in `tokens`, with their lines.
 fn words(tokens: TokenStream, found: &mut Vec<(usize, String)>) {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
-    let punct =
-        |at: usize, c: char| matches!(trees.get(at), Some(TokenTree::Punct(p)) if p.as_char() == c);
     let mut at = 0_usize;
     while let Some(tree) = trees.get(at) {
-        let next = at.saturating_add(1);
-        let after = at.saturating_add(2);
+        if let Some(on) = past(&trees, at) {
+            at = on;
+            continue;
+        }
         match tree {
-            TokenTree::Punct(pound) if pound.as_char() == '#' => {
-                let group = if punct(next, '!') { after } else { next };
-                if let Some(TokenTree::Group(attribute)) = trees.get(group)
-                    && attribute.delimiter() == Delimiter::Bracket
-                {
-                    at = group.saturating_add(1);
-                    if attribute.stream().to_string().replace(' ', "") == "cfg(test)" {
-                        // The item it marks ends with its body or its semicolon.
-                        while let Some(tree) = trees.get(at) {
-                            at = at.saturating_add(1);
-                            let body = matches!(tree, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace);
-                            if body || matches!(tree, TokenTree::Punct(p) if p.as_char() == ';') {
-                                break;
-                            }
-                        }
-                    }
-                    continue;
-                }
-            }
-            TokenTree::Ident(name)
-                if punct(next, '!') && SKIPPED_MACROS.iter().any(|skip| name == skip) =>
-            {
-                at = after;
-                while let Some(tree) = trees.get(at) {
-                    at = at.saturating_add(1);
-                    if matches!(tree, TokenTree::Group(_)) {
-                        break;
-                    }
-                }
-                continue;
-            }
             TokenTree::Group(group) => words(group.stream(), found),
             TokenTree::Literal(literal) => {
                 let text = match syn::Lit::new(literal.clone()) {
@@ -127,11 +155,75 @@ fn words(tokens: TokenStream, found: &mut Vec<(usize, String)>) {
             }
             _ => {}
         }
-        at = next;
+        at = at.saturating_add(1);
     }
 }
 
-/// Every source of the crate.
+/// The types whose constructors and constants are colors.
+const COLORS: [&str; 5] = ["Color", "Color32", "Rgba", "Hsla", "Hsva"];
+
+/// What the interface core may not hold, with the lines. `within` is what the tokens are enclosed
+/// in, and `declares` says that the file declares design tokens, where their literals belong and
+/// where an `ident!` may become a text, which is the name of a token.
+fn strict(
+    tokens: TokenStream,
+    within: Delimiter,
+    declares: bool,
+    found: &mut Vec<(usize, String)>,
+) {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut at = 0_usize;
+    while let Some(tree) = trees.get(at) {
+        let ahead = |by: usize| trees.get(at.saturating_add(by));
+        if let TokenTree::Ident(name) = tree {
+            let line = name.span().start().line;
+            let calls = is_punct(ahead(1), '!');
+            if calls && name == "data" {
+                found.push((line, String::from("data!")));
+            }
+            let as_text = is_punct(ahead(3), '.')
+                && matches!(ahead(4), Some(TokenTree::Ident(method)) if method == "as_str");
+            if calls && name == "ident" && as_text && !declares {
+                found.push((line, String::from("ident! as a text")));
+            }
+            let path = is_punct(ahead(1), ':') && is_punct(ahead(2), ':');
+            if path && !declares && COLORS.iter().any(|color| name == color) {
+                found.push((line, format!("{name}::")));
+            }
+        }
+        if let Some(on) = past(&trees, at) {
+            at = on;
+            continue;
+        }
+        match tree {
+            TokenTree::Group(group) => strict(group.stream(), group.delimiter(), declares, found),
+            TokenTree::Literal(literal) => {
+                // The length of an array or how often a value is repeated is no size.
+                let before = at.checked_sub(1).and_then(|at| trees.get(at));
+                let counts = within == Delimiter::Bracket && is_punct(before, ';');
+                let is_token = |digits: &str| {
+                    let value = digits.parse::<f64>().unwrap_or(f64::NAN);
+                    !declares && !counts && value != 0.0 && value != 1.0
+                };
+                let has_letters = |text: &str| plain(text).chars().any(char::is_alphabetic);
+                let is_fault = match syn::Lit::new(literal.clone()) {
+                    syn::Lit::Str(text) => has_letters(&text.value()),
+                    syn::Lit::Char(c) => c.value().is_alphabetic(),
+                    syn::Lit::Int(number) => is_token(number.base10_digits()),
+                    syn::Lit::Float(number) => is_token(number.base10_digits()),
+                    _ => false,
+                };
+                if is_fault {
+                    found.push((literal.span().start().line, literal.to_string()));
+                }
+            }
+            _ => {}
+        }
+        at = at.saturating_add(1);
+    }
+}
+
+/// Every source in `folder`.
 fn sources(folder: &Path, found: &mut Vec<(PathBuf, String)>) {
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -144,13 +236,12 @@ fn sources(folder: &Path, found: &mut Vec<(PathBuf, String)>) {
     }
 }
 
-fn all_sources() -> Vec<(PathBuf, String)> {
+/// Every source of the crate in `crates/name`.
+fn sources_of(name: &str) -> Vec<(PathBuf, String)> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut found = Vec::new();
-    sources(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut found,
-    );
-    assert!(!found.is_empty());
+    sources(&crates.join(name).join("src"), &mut found);
+    assert!(!found.is_empty(), "no source of {name} was read");
     found
 }
 
@@ -158,7 +249,7 @@ fn all_sources() -> Vec<(PathBuf, String)> {
 fn no_hard_coded_interface_text() {
     covers!("ARC-070", "ARC-074");
     let mut faults = Vec::new();
-    for (file, source) in all_sources() {
+    for (file, source) in sources_of("gui") {
         if SAMPLES.iter().any(|sample| file.ends_with(sample)) {
             continue;
         }
@@ -177,11 +268,79 @@ fn no_hard_coded_interface_text() {
 
 #[test]
 fn every_translation_call_is_well_formed() {
-    covers!("ARC-070");
-    for (file, source) in all_sources() {
-        let (_, problems) = find_calls(&file.display().to_string(), &source).unwrap();
-        assert!(problems.is_empty(), "{problems:#?}");
+    covers!("ARC-070", "ARC-071");
+    for name in ["gui", "ui-core"] {
+        let mut calls = 0_usize;
+        for (file, source) in sources_of(name) {
+            let (found, problems) = find_calls(&file.display().to_string(), &source).unwrap();
+            assert!(problems.is_empty(), "{problems:#?}");
+            calls = calls.saturating_add(found.len());
+        }
+        assert!(calls > 100, "only {calls} calls of tr! in {name}");
     }
+}
+
+/// The words and the numbers of the interface core come from the translation layer and from its
+/// tokens.
+#[test]
+fn the_interface_core_holds_no_text_and_no_design_literal() {
+    covers!("ARC-070", "ARC-074", "PRD-018", "UX-062");
+    let mut faults = Vec::new();
+    let mut declaring = 0_usize;
+    for (file, source) in sources_of("ui-core") {
+        // A module of tests in a folder or a file of its own.
+        let mut parts = file.components().map(|part| part.as_os_str());
+        if parts.any(|part| part == "tests" || part == "tests.rs") {
+            continue;
+        }
+        let declares = file.components().any(|part| part.as_os_str() == "tokens");
+        declaring = declaring.saturating_add(usize::from(declares));
+        let tokens = TokenStream::from_str(&source).unwrap();
+        let mut found = Vec::new();
+        strict(tokens, Delimiter::None, declares, &mut found);
+        for (line, what) in found {
+            faults.push(format!("{}:{line}: {what}", file.display()));
+        }
+    }
+    assert!(declaring > 0, "the tokens were not read");
+    assert!(
+        faults.is_empty(),
+        "use tr! or a token from src/tokens instead:\n{}",
+        faults.join("\n")
+    );
+}
+
+#[test]
+fn the_strict_rules_find_what_they_should_and_nothing_else() {
+    covers!("ARC-070", "UX-062");
+    let source = r#"
+        //! "Documentation" of 12 things
+        fn made() {
+            let _ = "lower-case";
+            let _ = tr!("Translated {n}", n = 12);
+            let _ = format!("{name}: {}", ident!("id").as_str());
+            let _ = ident!("fine");
+            let _ = data!("Ada");
+            let _ = 'x';
+            let _ = 12.5;
+            let _ = (0, 1_usize, 0.0, 1.0);
+            let _: [u8; 4] = [0; 4];
+            let _ = [0, 4];
+            let _ = Color::BLACK;
+            fn takes(_: Color) {}
+        }
+        #[cfg(test)]
+        mod tests { const TEXT: &str = "Allowed in tests"; const N: u8 = 42; }
+        const AFTER: u8 = 2;
+    "#;
+    let lines = |declares: bool| {
+        let mut found = Vec::new();
+        let tokens = TokenStream::from_str(source).unwrap();
+        strict(tokens, Delimiter::None, declares, &mut found);
+        found.iter().map(|(line, _)| *line).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(false), [4, 6, 8, 8, 9, 10, 13, 14, 19]);
+    assert_eq!(lines(true), [4, 8, 8, 9]);
 }
 
 #[test]

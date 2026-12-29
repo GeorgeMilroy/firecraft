@@ -13,6 +13,7 @@ use std::borrow::Cow;
 
 use firecraft_model::literal::must_escape;
 use firecraft_model::outside::{ELLIPSIS, MARK};
+use firecraft_ui_core::data_views::list::touch;
 use gpui::{App, FontWeight, Pixels, SharedString, Styled, px};
 
 use crate::theme::Theme;
@@ -207,9 +208,11 @@ pub fn spoken(text: &str) -> SharedString {
         .into()
 }
 
-/// As [`spoken`], for a text of several lines, whose line breaks are no marks.
+/// As [`spoken`], for a text of several lines, whose line breaks are no marks. It can be long, so
+/// that a debug build counts what is read of it.
 #[must_use]
 pub fn spoken_lines(text: &str) -> SharedString {
+    touch(text.len());
     let is_plain = |byte: u8| byte == b'\n' || byte == b' ' || byte.is_ascii_graphic();
     if text.bytes().all(is_plain) {
         return text.to_owned().into();

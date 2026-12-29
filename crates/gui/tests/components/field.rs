@@ -148,14 +148,76 @@ fn a_caret_in_a_text_that_is_told_does_not_go_through_the_text() {
     assert_eq!(reads(1_000), [0; 4]);
 }
 
+/// What a move of the caret did, counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Work {
+    frames: usize,
+    /// What our own code read of the text.
+    read: u64,
+    /// What a frame hands to the toolkit for assistive technology: so many nodes, with so many
+    /// bytes in their texts.
+    nodes: usize,
+    told: usize,
+}
+
+/// The work of a move of the caret with each of `keys` in a text of `count` lines that is told,
+/// without the one time that the text itself is told.
+fn work(count: usize, keys: [&str; 2]) -> [Work; 2] {
+    let text = lines(count);
+    let size = text.len();
+    let mut stage = form_of(Breaks::Kept, Setup::new(320.0, 400.0), |field| {
+        field.code(None, 100_000_000).text(text)
+    });
+    stage.press("ctrl-end");
+    assert!(stage.change(|_, window, _| window.is_a11y_active()));
+    keys.map(|key| {
+        let (place, frames, read) = (caret(&mut stage), stage.drawn(), touched());
+        stage.hold(key);
+        let (frames, read) = (
+            stage.drawn().saturating_sub(frames),
+            touched().saturating_sub(read),
+        );
+        assert!(caret(&mut stage) < place, "{key} moves the caret");
+        let tree = stage.tree();
+        let told = tree.nodes.iter().map(|node| {
+            let texts = [
+                &node.name,
+                &node.description,
+                &node.value,
+                &node.placeholder,
+                &node.shortcut,
+            ];
+            texts.map(String::len).iter().sum::<usize>()
+        });
+        let told: usize = told.sum();
+        assert!(told >= size, "the whole text is told");
+        Work {
+            frames,
+            read,
+            nodes: tree.nodes.len(),
+            told: told.saturating_sub(size),
+        }
+    })
+}
+
 /// While assistive technology listens, the toolkit is handed the whole text with each frame, and
-/// goes through it: four times the text takes about four times as long, and would take sixteen
-/// times as long if each piece looked at all others. The bound is twice the one and half the
-/// other. Both texts are larger than the caches of a processor: one that fits is quicker for its
-/// length, and two million bytes did or did not, whatever else the machine was doing.
+/// goes through it. A debug build counts what is handed over: the text once, in one node, however
+/// long it is, and our own code does not read it again.
+///
+/// What the toolkit does with it cannot be counted. An optimized build times it: four times the
+/// text takes about four times as long, and would take sixteen times as long if each piece looked
+/// at all others. The bound is twice the one and half the other. Both texts are larger than the
+/// caches of a processor: one that fits is quicker for its length.
 #[test]
 fn frame_time_of_a_caret_in_a_text_that_is_told_grows_no_faster_than_the_text() {
     covers!(UI: "UX-112");
+    if cfg!(debug_assertions) {
+        let short = work(1_000, ["left", "up"]);
+        println!("beside the text: {short:?}");
+        assert_eq!(work(4_000, ["left", "up"]), short);
+        assert!(short.iter().all(|work| work.frames > 0 && work.read == 0));
+        return;
+    }
     for [short, long] in quickest([800_000, 3_200_000].map(lines), true, ["left", "up"]) {
         println!("told: {long:?} in 3,200,000 lines, {short:?} in 800,000");
         assert!(

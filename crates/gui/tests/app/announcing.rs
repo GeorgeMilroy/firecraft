@@ -12,6 +12,7 @@ use crate::panel_views::along;
 use crate::pictures::first;
 use crate::querying::{building, condition, run};
 use crate::rig::window;
+use crate::say::fill;
 use crate::several::{LOCAL, asks_where, confirm, peopled};
 
 /// What is announced, in the order it stands on the screen.
@@ -156,4 +157,11 @@ fn a_node_of_a_tree_says_its_level_and_its_place_among_those_beside_it() {
     on(&rig, &mut stage, "o-02", "right");
     assert_eq!(place(&mut stage, "o-02"), of(1, 2, 10, Some(true)));
     assert_eq!(place(&mut stage, "total"), of(2, 1, 2, None));
+    // Of the fields of a document the filter of its panel leaves two, and its two collections go too.
+    drop(stage);
+    let mut stage = along(&rig, &["ada"], PanelView::Tree);
+    assert_eq!(place(&mut stage, "name"), of(1, 5, 10, None));
+    fill(&rig, &mut stage, "Filter ada", "am");
+    assert_eq!(place(&mut stage, "name"), of(1, 1, 2, None));
+    assert_eq!(place(&mut stage, "team"), of(1, 2, 2, None));
 }

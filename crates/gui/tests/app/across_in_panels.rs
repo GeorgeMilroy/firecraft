@@ -230,6 +230,23 @@ fn a_menu_acts_on_nothing_once_another_panel_is_in_use() {
     assert_says(&mut stage, "users/berto/bills/b-1");
     assert!(!says(&mut stage, "users/ada/orders/o-03"));
     assert_eq!(rig.network.commits(), 0);
+    // So is a change of a field.
+    let mut stage = both(&rig);
+    menu_of(&rig, &mut stage, "GridCell", "chidi");
+    rig.click(
+        &mut stage,
+        "MenuItem",
+        "At each of the 2 selected paths in users",
+    );
+    stage.change(|view, window, cx| view.use_in_panels(2, window, cx));
+    rig.click(&mut stage, "MenuItem", "Remove a field…");
+    assert_says(&mut stage, "At each of the 2 selected paths");
+    // Chidi has one, and neither of the two that are selected in the other panel.
+    stage.enter("age");
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "1 document is changed");
+    assert_says(&mut stage, "1 does not have the field");
+    assert_eq!(rig.network.commits(), 0);
 }
 
 #[test]

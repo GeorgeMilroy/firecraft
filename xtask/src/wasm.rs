@@ -25,23 +25,16 @@ const UNRELEASED_ARGS: &[&str] = &[
     "warnings",
 ];
 
-pub fn run() -> Result<(), String> {
-    let packages = layers::wasm_packages();
-    let mut args = vec!["clippy", "--target", TARGET, "--locked"];
-    for package in &packages {
-        args.push("--package");
-        args.push(package);
+/// Clippy's arguments for all that is compiled for the browser.
+fn checks() -> Vec<Vec<&'static str>> {
+    let mut crates = vec!["clippy", "--target", TARGET, "--locked"];
+    for package in layers::wasm_packages() {
+        crates.extend(["--package", package]);
     }
-    args.extend(["--", "-D", "warnings"]);
-    println!(
-        "Checking {} crates for {TARGET} with Clippy: {}",
-        packages.len(),
-        packages.join(", ")
-    );
-    process::cargo(&args)?;
+    crates.extend(["--", "-D", "warnings"]);
     // The browser probe of the browser tests is an example of the browser app, which the
     // command above does not reach: it gets the same lints for the same target.
-    process::cargo(&[
+    let probe = vec![
         "clippy",
         "--target",
         TARGET,
@@ -53,15 +46,25 @@ pub fn run() -> Result<(), String> {
         "--",
         "-D",
         "warnings",
-    ])?;
+    ];
     // The interface in the page that is not released yet, which only its feature compiles.
-    process::cargo(UNRELEASED_ARGS)
+    vec![crates, probe, UNRELEASED_ARGS.to_vec()]
+}
+
+pub fn run() -> Result<(), String> {
+    let packages = layers::wasm_packages();
+    println!(
+        "Checking {} crates for {TARGET} with Clippy: {}",
+        packages.len(),
+        packages.join(", ")
+    );
+    checks().iter().try_for_each(|args| process::cargo(args))
     // The release build and its checks (ARC-065, SEC-070 to SEC-072) are in `web`.
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TARGET, UNRELEASED_ARGS};
+    use super::{TARGET, UNRELEASED_ARGS, checks};
     use crate::layers::UNRELEASED_FEATURES;
     use firecraft_testkit::covers;
 
@@ -76,5 +79,22 @@ mod tests {
         assert!(UNRELEASED_FEATURES.contains(&(*package, *feature)));
         assert_eq!(after("--target"), Some(&TARGET));
         assert!(UNRELEASED_ARGS.ends_with(&["--", "-D", "warnings"]));
+        assert!(checks().iter().any(|args| args == UNRELEASED_ARGS));
+    }
+
+    #[test]
+    fn every_crate_for_the_browser_and_the_probe_are_linted() {
+        covers!("ARC-012", "SEC-088");
+        let checks = checks();
+        for args in &checks {
+            assert!(args.starts_with(&["clippy", "--target", TARGET, "--locked"]));
+            assert!(args.ends_with(&["--", "-D", "warnings"]));
+        }
+        let all: Vec<&str> = checks.concat();
+        for package in crate::layers::wasm_packages() {
+            assert!(all.windows(2).any(|pair| pair == ["--package", package]));
+        }
+        let probe = ["--example", crate::web::PROBE_EXAMPLE];
+        assert!(all.windows(2).any(|pair| pair == probe));
     }
 }

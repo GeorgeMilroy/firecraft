@@ -442,10 +442,27 @@ pub fn metadata() -> Result<Graph, String> {
     Ok(graph)
 }
 
+/// The violations of everything the check looks at: the workspace, what `cargo tree` prints for each
+/// of [`RELEASE_BUILDS`] and its target, and the files that `read` gives of the web build.
+fn every_violation(
+    graph: &Graph,
+    tree: impl Fn(&str, &str) -> Result<String, String>,
+    read: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<Violation>, String> {
+    let mut violations = check(graph);
+    for (app, target) in RELEASE_BUILDS {
+        violations.extend(release_violations(app, &tree(app, target)?)?);
+    }
+    violations.extend(web_build_violations(
+        &read(WEB_PAGE)?,
+        &read(crate::web::TRUNK_CONFIG)?,
+    )?);
+    Ok(violations)
+}
+
 pub fn run() -> Result<(), String> {
     let graph = metadata()?;
-    let mut violations = check(&graph);
-    for (app, target) in RELEASE_BUILDS {
+    let tree = |app: &str, target: &str| {
         let output = process::cargo_output(&[
             "tree",
             "--locked",
@@ -460,12 +477,9 @@ pub fn run() -> Result<(), String> {
             "--format",
             "{p}|{f}",
         ])?;
-        violations.extend(release_violations(app, &String::from_utf8_lossy(&output))?);
-    }
-    violations.extend(web_build_violations(
-        &repo::read(WEB_PAGE)?,
-        &repo::read(crate::web::TRUNK_CONFIG)?,
-    )?);
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    };
+    let violations = every_violation(&graph, tree, repo::read)?;
     if violations.is_empty() {
         println!(
             "layers: {} workspace crates follow ARC-010, ARC-011, ARC-014, ARC-021 and ARC-091 \
@@ -1357,7 +1371,8 @@ pub fn release_violations(app: &str, tree: &str) -> Result<Vec<Violation>, Strin
 const WEB_PAGE: &str = "apps/firecraft-web/index.html";
 
 /// ARC-091: a feature that the page or the configuration of Trunk turns on in the release build of
-/// the browser app, which the resolved features of [`RELEASE_BUILDS`] would not show.
+/// the browser app, which the resolved features of [`RELEASE_BUILDS`] would not show; or another
+/// page than [`WEB_PAGE`], which nobody would look at.
 fn web_build_violations(page: &str, config: &str) -> Result<Vec<Violation>, String> {
     let config: toml::Table = toml::from_str(config)
         .map_err(|error| format!("{} does not parse: {error}", crate::web::TRUNK_CONFIG))?;
@@ -1367,6 +1382,16 @@ fn web_build_violations(page: &str, config: &str) -> Result<Vec<Violation>, Stri
         .flat_map(toml::Table::keys)
         .filter(|key| key.contains("features"))
         .map(|key| format!("{} sets `{key}`", crate::web::TRUNK_CONFIG));
+    let page_built = set
+        .and_then(|set| set.get("target"))
+        .and_then(toml::Value::as_str);
+    let other = (page_built != Some("index.html")).then(|| {
+        format!(
+            "{} does not build `index.html`, but {}",
+            crate::web::TRUNK_CONFIG,
+            page_built.unwrap_or("names no page")
+        )
+    });
     let attributes = page
         .to_ascii_lowercase()
         .match_indices("data-cargo-")
@@ -1379,6 +1404,7 @@ fn web_build_violations(page: &str, config: &str) -> Result<Vec<Violation>, Stri
         .map(|name| format!("{WEB_PAGE} has `{name}`"))
         .collect::<Vec<_>>();
     Ok(keys
+        .chain(other)
         .chain(attributes)
         .map(|what| {
             violation(
@@ -2851,12 +2877,54 @@ mod tests {
         assert!(!args.iter().any(|arg| arg.contains("feature")), "{args:?}");
     }
 
+    /// The check itself, with a violation in one of the things it looks at.
+    #[test]
+    fn the_check_looks_at_the_workspace_every_release_build_and_the_web_build() {
+        covers!("ARC-010", "ARC-091");
+        let config = "[build]\ntarget = \"index.html\"\n";
+        let found = |specs: &[Spec<'_>], bad_tree: &str, page: &str, config: &str| {
+            let tree = |app: &str, _: &str| {
+                let more = if app == bad_tree {
+                    "\ngpui v0.3.0|"
+                } else {
+                    ""
+                };
+                Ok(format!("{app} v0.0.1 (/work/apps/{app})|{more}\n"))
+            };
+            let read = |path: &str| match path {
+                super::WEB_PAGE => Ok(page.to_owned()),
+                crate::web::TRUNK_CONFIG => Ok(config.to_owned()),
+                _ => Err(format!("{path} is not looked at")),
+            };
+            let found = super::every_violation(&graph(specs), tree, read).unwrap();
+            found.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&legal(), "", "", config), Vec::<String>::new());
+        for (app, _) in super::RELEASE_BUILDS {
+            assert_single(&found(&legal(), app, "", config), app, "ARC-091");
+        }
+        let page = "<link data-cargo-features=\"gpui-interface\">";
+        assert_single(
+            &found(&legal(), "", page, config),
+            "firecraft-web:",
+            "ARC-091",
+        );
+        let on = format!("{config}all_features = true\n");
+        assert_single(&found(&legal(), "", "", &on), "firecraft-web:", "ARC-091");
+        let mut specs = legal();
+        let model = specs
+            .iter_mut()
+            .find(|(name, ..)| *name == "firecraft-model");
+        model.unwrap().1.push("firecraft-engine");
+        assert!(!found(&specs, "", "", config).is_empty());
+    }
+
     /// `cargo tree` is asked for the build without features, so nothing else may add one.
     #[test]
     fn the_page_and_the_configuration_of_the_web_build_turn_no_feature_on() {
         covers!("ARC-091");
         let page = r#"<link data-trunk rel="rust" data-cargo-profile="release-web">"#;
-        let config = "[build]\nrelease = true\n";
+        let config = "[build]\ntarget = \"index.html\"\n";
         let found = |page: &str, config: &str| {
             let found = super::web_build_violations(page, config).unwrap();
             found.iter().map(ToString::to_string).collect::<Vec<_>>()
@@ -2872,6 +2940,20 @@ mod tests {
         for key in ["features = [\"gpui-interface\"]", "all_features = true"] {
             let on = format!("{config}{key}\n");
             assert_single(&found(page, &on), "firecraft-web:", "ARC-091");
+        }
+        // Another page would not be looked at.
+        for other in [
+            "",
+            "[build]\n",
+            "[build]\ntarget = \"other.html\"\n",
+            "[build]\ntarget = 1\n",
+        ] {
+            let found = found(page, other);
+            assert_single(&found, "firecraft-web:", "ARC-091");
+            assert!(
+                found[0].contains("does not build `index.html`"),
+                "{found:?}"
+            );
         }
         assert!(super::web_build_violations(page, "[build").is_err());
         // Those of the repository, which Trunk is started with alone.

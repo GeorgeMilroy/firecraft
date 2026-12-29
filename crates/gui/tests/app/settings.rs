@@ -65,6 +65,19 @@ fn import(rig: &Rig, stage: &mut Stage<AppView>, contents: &str) {
     rig.click(stage, "Button", "Import settings");
 }
 
+/// Whether the dialog that is open says `text`.
+fn in_dialog(stage: &mut Stage<AppView>, text: &str) -> bool {
+    let tree = stage.tree();
+    let is_dialog = |role: &str| role == "Dialog" || role == "AlertDialog";
+    let dialog = tree.nodes.iter().rfind(|node| is_dialog(&node.role));
+    let dialog = dialog.expect("a dialog is open");
+    let mut inside = tree
+        .nodes
+        .iter()
+        .filter(|node| tree.is_inside(node, dialog));
+    inside.any(|node| node.name.contains(text) || node.description.contains(text))
+}
+
 fn no_dialog(stage: &mut Stage<AppView>) -> bool {
     let tree = stage.tree();
     tree.all("Dialog").chain(tree.all("AlertDialog")).count() == 0
@@ -256,16 +269,28 @@ fn a_verbose_log_is_said_wherever_the_user_is_until_it_is_off() {
 
 #[test]
 fn the_diagnostics_are_copied_without_an_identifier() {
-    covers!(UI: "SEC-041");
+    covers!(UI: "ARC-082", "SEC-041");
     let rig = furnished();
     let mut stage = open(&rig, tall(), "About");
     // What draws the window is the host's to say.
     stage.change(|view, _, _| view.set_renderer("gpui, Metal".to_owned()));
     rig.click(&mut stage, "Button", "Copy diagnostics");
     let copied = stage.clipboard().expect("something was copied");
-    assert!(copied.contains("9.8.7"), "{copied}");
+    for fact in [
+        "Version: 9.8.7",
+        "Build: ",
+        "Platform: Desktop",
+        "Verbose logging: off",
+        "- Network requests: available",
+        "Recent errors by category:",
+    ] {
+        assert!(copied.contains(fact), "{fact} not in {copied}");
+    }
     assert!(copied.contains("Renderer: gpui, Metal\n"), "{copied}");
-    for identifier in [PROJECT, ACCOUNT, "Shop"] {
+    let connections = rig.connections();
+    assert!(!connections.is_empty());
+    let ids = connections.iter().map(|view| view.id.as_str());
+    for identifier in [PROJECT, ACCOUNT, "Shop"].into_iter().chain(ids) {
         assert!(!copied.contains(identifier), "{identifier}");
     }
     assert_says(&mut stage, "Copied.");
@@ -370,6 +395,7 @@ fn a_reset_names_what_it_weakens_and_what_it_deletes() {
     let kept = rig.add_key("Shop", Tag::Development, PROJECT);
     rig.set("safety.large_read_items", 10);
     rig.set("appearance.density", "compact");
+    rig.set("undo.capture_items", 100);
     change_elsewhere(&rig, "retention.query_history_days", json!(90));
     let mut stage = open(&rig, tall(), "Appearance");
     rig.click(&mut stage, "Button", "Reset section");
@@ -381,6 +407,9 @@ fn a_reset_names_what_it_weakens_and_what_it_deletes() {
     rig.click(&mut stage, "Button", "Reset all settings");
     assert_says(&mut stage, &format!("{LARGE_READ}: 10 to 1000"));
     assert_says(&mut stage, "Days the query history is kept: 90 to 30");
+    // A limit that rises is no loss: more is kept for Undo.
+    assert!(!in_dialog(&mut stage, "Items one change keeps"));
+    assert_eq!(stage.tree().focused().unwrap().name, "Cancel");
     assert_says(
         &mut stage,
         "Every query in the history that is older than the new period is deleted at once.",
@@ -393,6 +422,7 @@ fn a_reset_names_what_it_weakens_and_what_it_deletes() {
     rig.confirm(&mut stage);
     assert_eq!(rig.setting("safety.large_read_items"), 1_000);
     assert_eq!(rig.setting("retention.query_history_days"), 30);
+    assert_eq!(rig.setting("undo.capture_items"), 500);
     assert_eq!(rig.connections().remove(0).id, kept);
 }
 
@@ -855,8 +885,19 @@ fn everything_is_erased_only_with_the_word_and_the_first_start_follows() {
     covers!(UI: "SEC-124", "SEC-112");
     covers!("SEC-092", "LOC-042");
     let rig = furnished();
+    rig.set("safety.large_read_items", 10);
     let mut stage = open(&rig, tall(), "Data");
     rig.click(&mut stage, "Button", "Erase all data");
+    // What goes is said, down to what no other screen shows.
+    for what in [
+        "your settings, connections and credentials",
+        "the key that protects them",
+        "the copy kept while saved data is updated",
+        "the log files with the notes of earlier crashes",
+        "This cannot be undone.",
+    ] {
+        assert_says(&mut stage, what);
+    }
     assert_says(&mut stage, "not revoked at Google");
     assert_eq!(
         stage.tree().focused().unwrap().name,
@@ -864,16 +905,18 @@ fn everything_is_erased_only_with_the_word_and_the_first_start_follows() {
     );
     pictures(&rig, &mut stage, "data-erase", true);
     rig.adapt(&mut stage, tall());
-    for wrong in ["Erase", "erase all", "settings"] {
+    for wrong in ["Erase", "ERASE", "erase all", "settings", ""] {
         fill(&rig, &mut stage, "Type erase to confirm", wrong);
         rig.confirm(&mut stage);
         assert!(!no_dialog(&mut stage), "{wrong} was accepted");
     }
     assert_eq!(rig.connections().len(), 4);
+    assert_eq!(rig.setting("safety.large_read_items"), 10);
     fill(&rig, &mut stage, "Type erase to confirm", "erase");
     rig.confirm(&mut stage);
     assert!(no_dialog(&mut stage));
     assert!(rig.connections().is_empty());
+    assert_eq!(rig.setting("safety.large_read_items"), 1_000);
     assert!(has(&mut stage, "Heading", "Welcome to FireCraft"));
     // The place to revoke the sign-in stays until it was read.
     assert_says(&mut stage, "myaccount.google.com");
@@ -1054,6 +1097,7 @@ fn a_file_is_shown_before_it_changes_anything_and_holds_no_credential() {
     let mut stage = open(&rig, tall(), "Data");
     let file = export(&rig, &mut stage);
     assert_says(&mut stage, "exported");
+    assert_eq!(rig.picker.save_requests(), ["firecraft-settings.json"]);
     for secret in ["PRIVATE KEY", "synthetic-pasted-token", "synthetic-client"] {
         assert!(!file.contains(secret), "{secret}");
     }
@@ -1073,6 +1117,8 @@ fn a_file_is_shown_before_it_changes_anything_and_holds_no_credential() {
         &mut stage,
         "Import settings and connections from laptop.json?",
     );
+    // The safe choice has the focus.
+    assert_eq!(stage.tree().focused().unwrap().name, "Cancel");
     assert_says(&mut stage, "Density: Comfortable to Compact");
     assert_says(&mut stage, "workspaces");
     assert_says(&mut stage, "is one this version does not know");
@@ -1106,6 +1152,10 @@ fn a_file_is_shown_before_it_changes_anything_and_holds_no_credential() {
     assert_eq!(rig.setting("appearance.density"), "compact");
     assert_eq!(rig.connections().len(), 4);
     assert_says(&mut stage, "1 setting imported from laptop.json.");
+    // The setting that this version does not know was left out.
+    let again = export(&rig, &mut stage);
+    assert!(again.contains("\"appearance.density\": \"compact\""));
+    assert!(!again.contains("appearance.sparkle"), "{again}");
 }
 
 /// What the file is to hold is asked first; the saved queries, which may hold values from the

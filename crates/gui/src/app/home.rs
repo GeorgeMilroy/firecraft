@@ -613,13 +613,19 @@ impl AppView {
                 );
             line.child(names).children(when).child(tag)
         };
+        let trouble = self.trouble(view);
         let body = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
             .child(facts)
-            .children(self.trouble(view, theme));
+            .children(
+                (trouble.iter())
+                    .map(|(status, text)| status_line(*status, text, theme).pt(theme.space.xs)),
+            );
+        // The row is one control, so what stands in it is read as its description.
+        let trouble: Vec<String> = trouble.into_iter().map(|(_, text)| text).collect();
         let mark = div()
             .flex_none()
             .flex()
@@ -648,6 +654,7 @@ impl AppView {
         .gap(theme.space.m)
         .px(theme.space.s)
         .py(theme.space.xs)
+        .when(!trouble.is_empty(), |el| el.described(trouble.join(" ")))
         .child(mark)
         .child(body)
         .on_mouse_down(
@@ -693,7 +700,7 @@ impl AppView {
     }
 
     /// What keeps a connection from being used, and what it says of its project and account.
-    fn trouble(&self, view: &ConnectionView, theme: &Theme) -> Vec<Div> {
+    fn trouble(&self, view: &ConnectionView) -> Vec<(Status, String)> {
         let mut lines: Vec<(Status, String)> = Vec::new();
         if let Some(said) = connections::said(view) {
             lines.push((
@@ -728,9 +735,6 @@ impl AppView {
             ));
         }
         lines
-            .into_iter()
-            .map(|(status, text)| status_line(status, &text, theme).pt(theme.space.xs))
-            .collect()
     }
 
     fn connection_keys(
@@ -938,6 +942,9 @@ impl AppView {
             .gap(theme.space.m)
             .px(theme.space.s)
             .py(theme.space.xs)
+            .when_some(state.as_ref(), |el, (_, text, _)| {
+                el.described(text.clone())
+            })
             .child(
                 div()
                     .flex_none()

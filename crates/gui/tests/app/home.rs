@@ -749,3 +749,27 @@ fn settings_that_were_not_saved_are_saved_by_the_next_press() {
         );
     }
 }
+
+/// A row is one control, so what stands under its name is read after it (UX-120).
+#[test]
+fn a_row_says_why_it_needs_attention_and_what_to_do_to_a_screen_reader_too() {
+    covers!(UI: "CON-053", "CON-130", "UX-120");
+    let rig = Rig::open();
+    rig.add_key("Shop", Tag::Production, PROJECT);
+    rig.sign_in();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    let row = |stage: &mut Stage<AppView>, name| stage.tree().starting("Button", name).description;
+    assert_eq!(row(&mut stage, "Shop, project "), "");
+    assert_eq!(row(&mut stage, "someone@example.com, "), "");
+    rig.network.answer(Answer::RefuseTokens);
+    rig.clock.advance(std::time::Duration::from_secs(7_200));
+    rig.click(&mut stage, "Button", "Show projects");
+    rig.open_project(&mut stage, "Shop");
+    rig.click(&mut stage, "Button", "Test again");
+    rig.click(&mut stage, "Button", "Home");
+    let shop = row(&mut stage, "Shop, project ");
+    assert!(shop.starts_with("Needs attention: "), "{shop}");
+    assert!(shop.contains("replace it with a new key"), "{shop}");
+    let account = row(&mut stage, "someone@example.com, ");
+    assert!(account.contains("sign in again to use them"), "{account}");
+}

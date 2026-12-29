@@ -17,6 +17,7 @@ use firecraft_testkit::gui::{Setup, Stage};
 use serde_json::json;
 
 use crate::elsewhere::{changed, turned};
+use crate::first::{SAFER, is_above};
 use crate::pictures::{everywhere, is_brief, picture};
 use crate::rig::browser::Browsing;
 use crate::rig::key::{key_file, key_file_in};
@@ -159,6 +160,16 @@ fn the_choice_says_what_each_method_needs_and_what_a_browser_cannot_do() {
     assert!(!has(&mut stage, "Use the Google Cloud CLI sign-in"));
     assert_says(&mut stage, "arrives in the web version in a later release");
     assert_says(&mut stage, "Not available here:");
+}
+
+#[test]
+fn the_web_says_where_production_is_safer_before_the_ways_to_add_a_credential() {
+    covers!(UI: "SEC-074");
+    let web = Rig::over(PlatformKind::Web, Some(&Saved::new()));
+    let mut stage = open(&web, tall(), "");
+    // The first way, and the first of all that can be pressed.
+    let first = "Use a service account key";
+    assert!(is_above(&mut stage, SAFER, "Button", first));
 }
 
 #[test]

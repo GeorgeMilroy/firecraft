@@ -89,6 +89,29 @@ fn leaving_it_moves_the_focus_to_the_way_on_that_home_has() {
     add(&rig, &mut stage, "without saved data");
 }
 
+/// Where what `role` and `name` are is above another control.
+pub fn is_above(stage: &mut Stage<AppView>, words: &str, role: &str, name: &str) -> bool {
+    let tree = stage.tree();
+    let said = tree.nodes.iter().find(|node| node.name.contains(words));
+    let said = said.unwrap_or_else(|| panic!("nothing says {words}"));
+    let [_, _, _, bottom] = said.bounds.unwrap();
+    let [_, top, _, _] = tree.starting(role, name).bounds.unwrap();
+    bottom <= top
+}
+
+pub const SAFER: &str = "is the safer choice";
+
+#[test]
+fn the_web_says_first_where_production_is_safer_and_that_it_is_not_read_aloud() {
+    covers!(UI: "SEC-074", "UX-165");
+    let rig = Rig::over(PlatformKind::Web, Some(&Saved::new()));
+    let mut stage = rig.mount(window(1_280.0, 2_000.0));
+    assert!(is_above(&mut stage, SAFER, "Button", "Add project"));
+    let rig = Rig::new();
+    let mut stage = rig.mount(window(1_280.0, 2_000.0));
+    assert!(!says(&mut stage, SAFER));
+}
+
 #[test]
 fn it_leads_to_the_methods_and_to_the_emulators() {
     covers!(UI: "UX-165");

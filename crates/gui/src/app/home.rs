@@ -114,6 +114,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap(theme.space.l)
+            .children(self.safer(theme))
             .child(
                 div()
                     .w_full()
@@ -164,6 +165,15 @@ impl AppView {
             Some(reason) => button.disabled(reason),
             None => button,
         }
+    }
+
+    /// Where production credentials are safer than in a browser (SEC-074). It stands above what
+    /// adds one.
+    pub(super) fn safer(&self, theme: &Theme) -> Option<AnyElement> {
+        (self.front.platform == PlatformKind::Web).then(|| {
+            let text = capability::safer_choice();
+            banner("safer", Status::Info, &text, Vec::new(), theme).into_any_element()
+        })
     }
 
     pub(super) fn web_notices(&self, theme: &Theme) -> Vec<AnyElement> {

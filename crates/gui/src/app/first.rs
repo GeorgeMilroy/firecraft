@@ -3,9 +3,7 @@
 
 use firecraft_engine::StoreState;
 use firecraft_i18n::tr;
-use firecraft_ports::PlatformKind;
 use firecraft_ui_core::app::add::methods::Method;
-use firecraft_ui_core::app::capability::safer_choice;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::privacy;
 use firecraft_ui_core::status::Status;
@@ -82,7 +80,6 @@ impl AppView {
         let found = self.suggested(&front.suggestions, blocked.as_deref(), theme, cx);
         let emulators = (!front.connections.found().is_empty())
             .then(|| self.found_emulators(blocked.as_deref(), theme, cx));
-        let web = front.platform == PlatformKind::Web;
         let notices = self.web_notices(theme);
         let told = *front.store_state() == StoreState::Absent && !notices.is_empty();
         let column = div()
@@ -126,6 +123,7 @@ impl AppView {
                     ),
             )
             .children(self.outcomes(theme, cx))
+            .children(self.safer(theme))
             .child(ways)
             .children(found)
             // Those that run are listed; otherwise it says how to get them.
@@ -137,7 +135,6 @@ impl AppView {
                 .text_center()
             }))
             .children(emulators.into_iter().flatten())
-            .when(web, |el| el.child(quiet(&safer_choice())))
             .child(titled(
                 &tr!("What FireCraft keeps and sends"),
                 rows_of(sent, theme),

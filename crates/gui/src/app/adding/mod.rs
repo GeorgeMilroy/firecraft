@@ -20,7 +20,6 @@ use firecraft_ui_core::app::add::methods::{self, Method};
 use firecraft_ui_core::app::add::{
     KEY_FILE_LIMIT, no_page_for, principal_shown, service_accounts_page, words as said,
 };
-use firecraft_ui_core::app::capability::safer_choice;
 use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::emulators::service_name;
 use firecraft_ui_core::app::front::Action;
@@ -827,11 +826,9 @@ impl AppView {
                 .when(at > 0, |el| el.child(line(theme)))
                 .child(div().w_full().p(theme.space.xs).child(row));
         }
-        body.children(self.suggested(adding.suggestions(), blocked.as_deref(), theme, cx))
+        body.children(self.safer(theme))
+            .children(self.suggested(adding.suggestions(), blocked.as_deref(), theme, cx))
             .child(list)
-            .when(front.platform == PlatformKind::Web, |el| {
-                el.child(note(&safer_choice(), theme))
-            })
             .child(note(&said::rules_do_not_apply(), theme))
             .child(note(&said::firebase_cli_not_used(front.platform), theme))
     }

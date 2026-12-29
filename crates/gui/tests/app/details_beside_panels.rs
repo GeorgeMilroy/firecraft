@@ -146,21 +146,28 @@ fn the_panel_in_use_stays_in_view_when_the_zoom_takes_room() {
     covers!(UI: "UX-214");
     let rig = deep();
     let mut stage = along(&rig, &["ada", "orders"], PanelView::Table);
-    rig.adapt(&mut stage, window(1_280.0, 900.0));
+    // It fits as it is, and no longer from the first step of the zoom on.
+    rig.adapt(&mut stage, window(800.0, 900.0));
     select(&rig, &mut stage, "o-03");
-    let mut widths = Vec::new();
-    for _ in 0..5 {
+    let edges = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        ["users", "orders"].map(|name| {
+            let edge = tree.starting("Splitter", &format!("Width of the panel {name}"));
+            edge.bounds.unwrap()[2]
+        })
+    };
+    let [mut first, last] = edges(&mut stage);
+    assert!((700.0..=801.0).contains(&last), "{last}");
+    // With one more there is room for one panel only.
+    for step in 1..=2 {
         rig.press(&mut stage, "secondary-=");
         rig.settle(&mut stage);
-        let tree = stage.tree();
-        let edge = tree.starting("Splitter", "Width of the panel orders");
-        let end = edge.bounds.unwrap()[2];
-        assert!(end <= 1_290.0, "{end} after {widths:?}");
-        widths.push(end);
+        let [users, orders] = edges(&mut stage);
+        // Half of the handle lies over the edge.
+        assert!((780.0..=808.0).contains(&orders), "{step}: {orders}");
+        assert!(users < first, "{step}: {users}, they were scrolled");
+        first = users;
     }
-    let all = stage.tree();
-    let first = all.starting("Splitter", "Width of the panel users");
-    assert!(first.bounds.unwrap()[2] < 500.0, "they were scrolled");
 }
 
 #[test]

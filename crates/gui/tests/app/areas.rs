@@ -3,6 +3,7 @@
 
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
+use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::app::front::firestore::collection::PanelView;
 
@@ -365,7 +366,11 @@ fn the_history_in_the_place_of_the_query_is_the_same_area() {
 fn a_result_of_several_targets_has_its_areas_too() {
     covers!(UI: "UX-390", "FS-211");
     let rig = peopled();
+    rig.network
+        .emulated(|firestore| firestore.mood = Mood::Refuses);
     let mut stage = result(&rig);
+    // It comes before the table, which has the focus all the same.
+    assert!(has(&mut stage, "Button", "Try again"));
     // From the top bar, so that nothing in the tab had the focus before.
     rig.click(&mut stage, "Button", "Menu");
     rig.press(&mut stage, "escape");
@@ -386,6 +391,11 @@ fn cards_have_the_focus_where_there_is_no_table() {
     let mut stage = rig.mount(first());
     collection(&rig, &mut stage, "users");
     rig.adapt(&mut stage, window(360.0, 760.0));
+    rig.network
+        .firestore(|firestore| firestore.mood = Mood::Refuses);
+    rig.press(&mut stage, "secondary-r");
+    // It comes before the cards, which have the focus all the same.
+    assert!(has(&mut stage, "Button", "Try again"));
     rig.click(&mut stage, "Button", "Menu");
     rig.press(&mut stage, "escape");
     assert_eq!(led(&rig, &mut stage, "f6", 3), ["tabs", "toolbar", "view"]);

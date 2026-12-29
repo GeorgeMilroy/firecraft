@@ -111,6 +111,7 @@ fn each_client_that_cannot_be_used_says_why_and_is_quoted_nowhere() {
     assert_says(&mut stage, why);
     assert_eq!(quoted(&mut stage), None);
     assert!(!has(&mut stage, "Button", "Save the client"));
+    assert_eq!(clients(&rig), 0);
 
     let rig = Rig::open();
     let mut stage = open(&rig, tall(), METHOD);
@@ -273,6 +274,12 @@ fn granting_the_listing_from_home_asks_for_it_and_takes_no_other_account() {
 #[test]
 fn an_account_comes_after_the_connections_and_showing_it_sends_nothing() {
     covers!(UI: "UX-360", "UX-363");
+    let none = "No projects yet";
+    let rig = Rig::open();
+    assert!(says(&mut rig.mount(tall()), none));
+    rig.sign_in();
+    assert!(!says(&mut rig.mount(tall()), none), "it has an account");
+
     let rig = Rig::open();
     connected(&rig);
     let mut stage = rig.mount(tall());
@@ -386,11 +393,14 @@ fn a_narrow_window_has_the_actions_of_an_account_in_its_menu() {
 #[test]
 fn signing_out_names_the_connection_that_goes_with_it_and_says_how_it_ended() {
     covers!(UI: "CON-106", "CON-109");
-    for answers in [true, false] {
+    for google in ["confirms", "refuses", "is silent"] {
+        let answers = google == "confirms";
         let rig = Rig::open();
         connected(&rig);
-        if !answers {
-            rig.network.never_answers_to_revoke();
+        match google {
+            "refuses" => rig.network.refuses_to_revoke(),
+            "is silent" => rig.network.never_answers_to_revoke(),
+            _ => {}
         }
         let mut stage = rig.mount(tall());
         press(&rig, &mut stage, "Sign out");
@@ -400,7 +410,7 @@ fn signing_out_names_the_connection_that_goes_with_it_and_says_how_it_ended() {
         assert_eq!(stage.tree().focused().unwrap().name, "Cancel");
         rig.confirm(&mut stage);
         assert_eq!(sent_to(&rig, "/revoke"), 1);
-        if !answers {
+        if google == "is silent" {
             rig.clock.advance(Duration::from_secs(10));
             rig.settle(&mut stage);
         }
@@ -410,7 +420,7 @@ fn signing_out_names_the_connection_that_goes_with_it_and_says_how_it_ended() {
             "Google did not confirm that its access ended"
         };
         assert_says(&mut stage, words);
-        assert_eq!(says(&mut stage, PAGE), !answers);
+        assert_eq!(says(&mut stage, PAGE), !answers, "{google}");
         assert!(rig.accounts().is_empty());
         assert!(rig.connections().is_empty());
     }

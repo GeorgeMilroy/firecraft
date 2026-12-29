@@ -299,6 +299,24 @@ fn an_account_that_changed_back_is_not_switched() {
     assert_eq!(account(&rig).as_deref(), Some(ADDRESS));
 }
 
+/// The program is signed in to a third account before the answer, which is for the second alone.
+#[test]
+fn a_third_account_named_meanwhile_is_not_used() {
+    covers!(UI: "CON-021");
+    let rig = Rig::open();
+    let mut stage = switching(&rig);
+    rig.network.signs_in("third@example.com", SCOPES);
+    later(&rig);
+    rig.gcloud_prints();
+    let connection = rig.connections().remove(0).id;
+    rig.call::<Test>(TestParams { connection }).unwrap();
+    rig.confirm(&mut stage);
+    assert!(!asks(&mut stage));
+    let meanwhile = "The accounts changed meanwhile, so the account was not switched.";
+    assert_says(&mut stage, meanwhile);
+    assert_eq!(account(&rig).as_deref(), Some(ADDRESS));
+}
+
 #[test]
 fn a_changed_program_is_not_run_until_its_location_is_confirmed_again() {
     covers!(UI: "CON-053", "SEC-126");
@@ -351,8 +369,8 @@ fn the_overview_says_what_the_sign_in_is_when_it_was_used_and_how_to_end_it() {
     rig.settle(&mut stage);
     let of = "The Google Cloud CLI's application default sign-in";
     assert_says(&mut stage, of);
-    assert_says(&mut stage, "2 hours ago (");
-    assert_says(&mut stage, "Last tested ");
+    assert_says(&mut stage, "2 hours ago (2025-12-19 00:00 UTC)");
+    assert_says(&mut stage, "Last tested 2025-12-19 00:00 UTC");
     assert_says(&mut stage, "gcloud auth application-default revoke");
 }
 
@@ -373,4 +391,10 @@ fn a_project_that_left_the_list_is_marked_and_its_connection_stays() {
     assert!(connections[0].project_gone);
     press(&rig, &mut stage, "Home");
     assert_says(&mut stage, "Not in the last project list");
+
+    rig.open_project(&mut stage, "demo-project");
+    rig.network.has_projects(0);
+    press(&rig, &mut stage, "Refresh the project list");
+    assert_says(&mut stage, "The credential reaches 0 projects.");
+    assert_eq!(rig.connections().len(), 1);
 }

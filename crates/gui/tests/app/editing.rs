@@ -218,6 +218,25 @@ fn a_field_is_removed_by_a_click_with_a_bar_beside_it() {
     }
 }
 
+/// What is typed into a Double is one, also where it reads as a whole number.
+#[test]
+fn a_whole_number_typed_into_a_double_stays_a_double() {
+    covers!(UI: "FS-082", "UX-113");
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    types(&rig, &mut stage, "score", "Value", "42");
+    assert!(!part(&mut stage, "score", "TextInput", "Value").invalid);
+    rig.press(&mut stage, "ctrl-s");
+    assert!(has(&mut stage, "ListItem", "Changed: score"));
+    rig.click(&mut stage, "Button", "Save");
+    let score = held(&rig, "users/ada").unwrap()["score"].clone();
+    assert_eq!(score.as_object().unwrap().len(), 1, "{score}");
+    assert_eq!(score["doubleValue"].as_f64(), Some(42.0), "{score}");
+    let tree = stage.tree();
+    let shown = tree.get("Label", "score");
+    assert_eq!((&*shown.value, &*shown.description), ("42.0", "Double"));
+}
+
 /// The one that is kept is the one whose note was pressed, with its own value.
 #[test]
 fn the_other_field_of_a_name_is_replaced_when_the_user_says_so() {
@@ -263,6 +282,33 @@ fn the_other_field_of_a_name_is_replaced_when_the_user_says_so() {
     let name = after.as_object_mut().unwrap().remove("name").unwrap();
     after["age"] = name;
     assert_eq!(held(&rig, "users/ada"), Some(after));
+}
+
+#[test]
+fn a_value_is_put_in_before_the_one_that_is_named_and_an_array_in_none() {
+    covers!(UI: "FS-081", "FS-084");
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    for ending in ["Move tags[0] up", "Move tags[1] down"] {
+        assert!(stage.node("Button", ending).disabled, "{ending}");
+    }
+    rig.click(&mut stage, "Button", "Insert a value before tags[1]");
+    types(&rig, &mut stage, "tags[1]", "Value", "between");
+    let select = last(&mut stage, "ComboBox", "Add a value of this type to tags");
+    stage.click(&select);
+    rig.settle(&mut stage);
+    let array = stage.node("ListBoxOption", "Array");
+    let why = "An array directly inside an array is not allowed on a Standard database.";
+    assert!(array.disabled && array.description.contains(why), "{array}");
+    assert!(!stage.node("ListBoxOption", "Map").disabled);
+    rig.press(&mut stage, "escape");
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    let tags = ["early", "between", "newsletter"].map(|tag| json!({"stringValue": tag}));
+    assert_eq!(
+        held(&rig, "users/ada").unwrap()["tags"],
+        json!({"arrayValue": {"values": tags}})
+    );
 }
 
 #[test]
@@ -312,6 +358,85 @@ fn pictures_of_names_that_cannot_be_saved() {
     pictures(&rig, &mut stage, "edit-wrong-name", true);
 }
 
+/// A vector has no control to type in or to change its type with, and Typed JSON takes no other
+/// one in its place; the whole field may go.
+#[test]
+fn a_vector_is_left_as_it_is_or_removed_and_nothing_else() {
+    covers!(UI: "FS-094", "FS-086", "UX-112");
+    let rig = stocked();
+    let vector = |second: f64| {
+        json!({"mapValue": {"fields": {
+            "__type__": {"stringValue": "__vector__"},
+            "value": {"arrayValue": {"values": [
+                {"doubleValue": 0.5}, {"doubleValue": second}]}},
+        }}})
+    };
+    let before = json!({"embedding": vector(1.5), "name": {"stringValue": "a"}});
+    rig.network
+        .firestore(|firestore| firestore.put(DEFAULT, "users/aaron", before.clone()));
+    let mut stage = editing(&rig, "aaron");
+    let tree = stage.tree();
+    let row = tree.get("Group", "embedding");
+    let inside = tree.nodes.iter().filter(|node| tree.is_inside(node, row));
+    let controls: Vec<&str> = inside
+        .filter(|node| ["ComboBox", "TextInput"].contains(&node.role.as_str()))
+        .map(|node| node.name.as_str())
+        .collect();
+    assert_eq!(controls, [""; 0]);
+    edit_as(&rig, &mut stage, "JSON");
+    let text = "Fields as Typed JSON";
+    let written = stage.node("MultilineTextInput", text).value;
+    let write = |stage: &mut Stage<AppView>, typed: &str| {
+        let field = stage.node("MultilineTextInput", text);
+        stage.click(&field);
+        stage.press("ctrl-a");
+        stage.enter(typed);
+        rig.settle(stage);
+    };
+    assert!(written.contains("1.5"), "{written}");
+    write(&mut stage, &written.replace("1.5", "2.5"));
+    let field = stage.node("MultilineTextInput", text);
+    assert!(field.invalid);
+    for part in ["embedding", "does not edit"] {
+        assert!(field.description.contains(part), "{}", field.description);
+    }
+    rig.press(&mut stage, "ctrl-s");
+    assert!(!has(&mut stage, "Dialog", "Save aaron?"));
+    assert_eq!(held(&rig, "users/aaron"), Some(before));
+    write(&mut stage, "{\"name\": \"a\"}");
+    rig.press(&mut stage, "ctrl-s");
+    assert!(has(&mut stage, "ListItem", "Removed: embedding"));
+    rig.click(&mut stage, "Button", "Save");
+    assert_eq!(
+        held(&rig, "users/aaron"),
+        Some(json!({"name": {"stringValue": "a"}}))
+    );
+}
+
+/// What is inside of it would be lost, and it cannot be written again by hand.
+#[test]
+fn a_map_that_holds_a_vector_is_offered_no_other_type() {
+    covers!(UI: "FS-094", "FS-085");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        let holder = json!({"mapValue": {"fields": {"embedding": {"mapValue": {"fields": {
+            "__type__": {"stringValue": "__vector__"},
+            "value": {"arrayValue": {"values": [{"doubleValue": 0.5}]}},
+        }}}}}});
+        let plain = json!({"mapValue": {"fields": {}}});
+        let fields = json!({"holder": holder, "plain": plain});
+        firestore.put(DEFAULT, "users/aaron", fields);
+    });
+    let mut stage = editing(&rig, "aaron");
+    assert!(has(&mut stage, "Group", "holder"));
+    assert!(!has(&mut stage, "ComboBox", "Type of holder"));
+    let select = part(&mut stage, "plain", "ComboBox", "Type of plain");
+    assert_eq!(select.value, "Map");
+    stage.click(&select);
+    rig.settle(&mut stage);
+    assert!(!stage.node("ListBoxOption", "String").disabled);
+}
+
 #[test]
 fn two_fields_of_one_name_are_not_saved() {
     covers!(UI: "FS-084");
@@ -333,6 +458,8 @@ fn a_type_changes_only_after_the_new_value_was_shown() {
     types(&rig, &mut stage, "score", "Value", "9.5");
     choose(&rig, &mut stage, "Type of score", "Integer");
     assert!(says(&mut stage, "part of the old one is lost"));
+    assert!(stage.node("Label", "Now").value.starts_with("9.5"));
+    assert_eq!(stage.node("Label", "Becomes").value, "9");
     assert_eq!(part(&mut stage, "score", "TextInput", "Value").value, "9.5");
     rig.click(&mut stage, "Button", "Keep the type");
     assert_eq!(

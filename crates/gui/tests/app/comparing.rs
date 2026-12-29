@@ -29,6 +29,10 @@ fn a_change_is_compared_line_by_line_and_side_by_side_as_the_user_chooses() {
     let rig = stocked();
     let mut stage = reviewed(&rig);
     assert_says(&mut stage, "Changed: age");
+    assert_eq!(
+        stage.node("ListItem", "Changed: age").description,
+        "As it was read: 36, Integer. Your version: 37, Integer"
+    );
     rig.click(&mut stage, "RadioButton", "By line");
     // The text is what is written, with its numbers of lines and the lines around.
     assert_says(&mut stage, "Removed: line 12");

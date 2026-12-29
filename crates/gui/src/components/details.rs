@@ -576,6 +576,18 @@ impl Details {
         }
     }
 
+    /// Why no field is shown. The filter is not named for a row that has nothing to filter, and one
+    /// that was read in part can have other fields.
+    fn none_said(&self) -> String {
+        if !self.fields.is_empty() {
+            tr!("No field matches.")
+        } else if self.in_part {
+            tr!("The document has none of the fields that were asked for.")
+        } else {
+            tr!("The document exists and holds no field.")
+        }
+    }
+
     /// What the panel is called.
     fn name(&self) -> SharedString {
         match &self.path {
@@ -875,12 +887,15 @@ impl Render for Details {
                             .children(fields)
                             .when(at_end, |el| el.child(inview::stay_at_end(&self.scroll)))
                             .when(none, |el| {
+                                let said = self.none_said();
                                 el.child(
                                     div()
+                                        .id("no-fields")
+                                        .semantics(Role::Label, said.clone(), States::default())
                                         .p(theme.space.m)
                                         .typeset(Type::Small, &theme)
                                         .text_color(c.text_muted)
-                                        .child(tr!("No field matches.")),
+                                        .child(said),
                                 )
                             }),
                     )

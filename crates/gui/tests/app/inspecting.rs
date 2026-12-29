@@ -13,8 +13,9 @@ use serde_json::json;
 use crate::editing::{beside, part, select, types};
 use crate::firestore::{DEFAULT, collection, menu_of, shop, stocked, tabs};
 use crate::pictures::{everywhere, pictures_with_room};
+use crate::querying::{building, run};
 use crate::rig::{Rig, window};
-use crate::say::{assert_says, has, says};
+use crate::say::{assert_says, fill, has, says};
 
 const EDGE: &str = "Width of the details";
 
@@ -40,6 +41,38 @@ pub fn drawn(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     let mut setups = everywhere();
     setups.retain(|setup| [800.0, 1_280.0].contains(&setup.width));
     pictures_with_room(rig, stage, name, &setups);
+}
+
+#[test]
+fn a_document_without_fields_is_not_said_to_be_filtered() {
+    covers!(UI: "FS-027", "FS-045");
+    const NONE: &str = "The document exists and holds no field.";
+    const NO_MATCH: &str = "No field matches.";
+    const NOT_ASKED: &str = "The document has none of the fields that were asked for.";
+    let rig = stocked();
+    rig.network
+        .firestore(|firestore| firestore.put(DEFAULT, "users/bare", json!({})));
+    let mut stage = beside(&rig, "bare");
+    assert_says(&mut stage, NONE);
+    assert!(!says(&mut stage, NO_MATCH));
+    // What is typed into the filter changes nothing of that.
+    fill(&rig, &mut stage, "Filter fields and values", "zzz");
+    assert_says(&mut stage, NONE);
+    // Another one has fields, which the filter holds back.
+    select(&rig, &mut stage, "ada");
+    assert_says(&mut stage, NO_MATCH);
+    assert!(!says(&mut stage, NONE));
+
+    // Of one that was read in part it is not known whether it has others.
+    let mut stage = building(&rig);
+    rig.click(&mut stage, "Button", "Add field");
+    stage.enter("name");
+    rig.settle(&mut stage);
+    run(&rig, &mut stage);
+    // The details are open, as they were left.
+    select(&rig, &mut stage, "bare");
+    assert_says(&mut stage, NOT_ASKED);
+    assert!(!says(&mut stage, NONE));
 }
 
 fn width(stage: &mut Stage<AppView>) -> f64 {

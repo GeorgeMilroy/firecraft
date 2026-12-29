@@ -953,6 +953,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - "Pasted token, not checked" stands before the label of a pasted token, so that a long label no
   longer cuts it off.
 - The title of an open dialog that names a connection follows the connection when it is renamed.
+- The details of a document without fields say that it holds none, and no longer that no field matches
+  a filter in which nothing was typed. Assistive technology is told as well.
 - A change of how a tab is shown, such as its view, the width of a panel or what is chosen in it, is
   saved within about a second, as other changes are. It was written only with the next thing that
   happened, and could be lost in a browser or after a crash.

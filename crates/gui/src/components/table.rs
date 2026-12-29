@@ -42,7 +42,7 @@ use firecraft_ui_core::tokens::shape::HALF;
 
 use crate::icons::{DataIcon, Draw as _, Icon, draw_glyph as glyph};
 use crate::keys;
-use crate::semantics::{Describe as _, States};
+use crate::semantics::{Describe as _, States, in_one_line};
 use crate::text::{Type, Typeset as _, capitals, inert, spoken};
 use crate::theme::Theme;
 
@@ -82,6 +82,8 @@ pub struct Cell {
     mark: Option<char>,
     is_label: bool,
     tip: Option<SharedString>,
+    /// The tip as it is told, where that is not how it is drawn.
+    told: Option<SharedString>,
 }
 
 /// `text` with the edge of a label that stands for an empty value. The edge is drawn over it and
@@ -229,6 +231,14 @@ impl Cell {
     pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
         self.tip = Some(tip.into());
         self
+    }
+
+    /// As [`Self::tip`], for a text of several lines that holds nothing of the user's.
+    #[must_use]
+    pub fn tip_lines(mut self, tip: impl Into<SharedString>) -> Self {
+        let tip = tip.into();
+        self.told = Some(in_one_line(&tip).into());
+        self.tip(tip)
     }
 
     /// Draws parts of the text, given as ranges of its bytes, in inks of their own.
@@ -2566,7 +2576,7 @@ impl Draw<'_> {
                 div().flex_none().ml_auto().child(mark)
             }))
             .map(|el| {
-                let about = match (leads, cell.tip.clone()) {
+                let about = match (leads, cell.told.or_else(|| cell.tip.clone())) {
                     (Some(leads), Some(tip)) => Some(SharedString::from(format!("{leads}. {tip}"))),
                     (leads, tip) => leads.or(tip),
                 };

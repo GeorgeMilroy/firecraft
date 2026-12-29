@@ -4,14 +4,14 @@
 use firecraft_gui::app::AppView;
 use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::Stage;
+use firecraft_testkit::gui::{Node, Stage};
 use gpui::Modifiers;
 use serde_json::json;
 
 use crate::below::{deep, expand, on, tree};
 use crate::columns::wide;
 use crate::editing::part;
-use crate::firestore::{cells, collection, menu_of, select, stocked};
+use crate::firestore::{DEFAULT, cells, collection, menu_of, select, stocked};
 use crate::pictures::{first, pictures};
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, fill, has};
@@ -314,6 +314,8 @@ fn previews_are_switched_for_one_view_which_keeps_that_over_a_restart() {
     assert_eq!(on.toggled.as_deref(), Some("True"));
     rig.click(&mut stage, "Button", PREVIEWS);
     assert!(!shows(&mut stage, "city"), "{:?}", cells(&mut stage));
+    // In their place is how much there is in them.
+    assert!(shows(&mut stage, "2 fields") && shows(&mut stage, "2 items"));
     // Another view follows Settings, and so does this one no longer.
     rig.set("appearance.inline_previews", false);
     rig.set("appearance.inline_previews", true);
@@ -403,4 +405,238 @@ fn the_numbers_of_the_interface_are_grouped_as_settings_says_and_those_of_data_a
     rig.settle(&mut stage);
     assert!(!crate::say::says(&mut stage, "1,000 "));
     assert_says(&mut stage, "1000 ");
+}
+
+/// A document for each type of value, and for text that could mislead, with what its cell says and
+/// what it says besides.
+fn every_type(rig: &Rig) -> Vec<(&'static str, &'static str, &'static str)> {
+    let of = |kind: &str, value: serde_json::Value| Some(json!({ kind: value }));
+    let bytes = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYX";
+    let long = "The quick brown fox jumps over the lazy dog. ".repeat(60);
+    let map = json!({"fields": {
+        "city": {"stringValue": "London"}, "zip": {"stringValue": "N1"}}});
+    let vector = json!({"fields": {
+        "__type__": {"stringValue": "__vector__"},
+        "value": {"arrayValue": {"values": [
+            {"doubleValue": 0.25}, {"doubleValue": -1.0}, {"doubleValue": 3.5}]}}}});
+    let list = json!({"values": [{"stringValue": "new"}, {"integerValue": "2"}]});
+    let refers = "projects/demo-project/databases/(default)/documents/customers/ada";
+    let rows = vec![
+        ("absent", None, "absent", ""),
+        ("null", of("nullValue", json!(null)), "null", ""),
+        (
+            "boolean",
+            of("booleanValue", json!(true)),
+            "true, Boolean",
+            "",
+        ),
+        (
+            "integer",
+            of("integerValue", json!("-9007199254740993")),
+            "-9007199254740993, Integer",
+            "",
+        ),
+        ("double", of("doubleValue", json!(42.0)), "42.0, Double", ""),
+        (
+            "negative-zero",
+            of("doubleValue", json!(-0.0)),
+            "-0.0, Double",
+            "",
+        ),
+        (
+            "not-a-number",
+            of("doubleValue", json!("NaN")),
+            "NaN, Double",
+            "",
+        ),
+        (
+            "timestamp",
+            of("timestampValue", json!("2024-05-01T12:34:56.789012Z")),
+            "2024-05-01T12:34:56.789012Z, Timestamp",
+            "2024-05-01T12:34:56.789012Z in UTC",
+        ),
+        (
+            "string",
+            of("stringValue", json!("Ada Lovelace")),
+            "Ada Lovelace, String",
+            "",
+        ),
+        (
+            "empty-string",
+            of("stringValue", json!("")),
+            "empty string, String",
+            "",
+        ),
+        (
+            "bytes",
+            of("bytesValue", json!(bytes)),
+            "24 bytes: 000102030405060708090a0b0c0d0e0f…, Bytes",
+            "",
+        ),
+        (
+            "reference",
+            of("referenceValue", json!(refers)),
+            "customers/ada, Reference",
+            "",
+        ),
+        (
+            "geopoint",
+            of(
+                "geoPointValue",
+                json!({"latitude": 51.5, "longitude": -0.12}),
+            ),
+            "51.5, -0.12, Geopoint",
+            "",
+        ),
+        ("array", of("arrayValue", list), "[\"new\", 2], Array", ""),
+        (
+            "map",
+            of("mapValue", map),
+            "{city: \"London\", zip: \"N1\"}, Map",
+            "",
+        ),
+        (
+            "vector",
+            of("mapValue", vector),
+            "3 dimensions: [0.25, -1, 3.5], Vector",
+            "",
+        ),
+        (
+            "right-to-left",
+            of("stringValue", json!("שלום")),
+            "שלום, String",
+            "Shown approximately. It holds right-to-left text",
+        ),
+        (
+            "control",
+            of("stringValue", json!("a\u{202e}b")),
+            "a□b, String",
+            "Shown approximately. It holds a character that no available font draws",
+        ),
+        (
+            "link",
+            of("stringValue", json!("https://example.com/orders/3")),
+            "https://example.com/orders/3, String",
+            "",
+        ),
+        ("long", of("stringValue", json!(long)), LONG, ""),
+    ];
+    rig.network.firestore(|firestore| {
+        for (id, value, _, _) in &rows {
+            let other = json!({"integerValue": "1"});
+            let fields = match value {
+                Some(value) => json!({"other": other, "value": value}),
+                None => json!({"other": other}),
+            };
+            firestore.put(DEFAULT, &format!("types/{id}"), fields);
+        }
+    });
+    rows.into_iter()
+        .map(|(id, _, said, besides)| (id, said, besides))
+        .collect()
+}
+
+/// How the name of the cell of a text of 2,700 characters ends.
+const LONG: &str = "lazy dog. The quick …, cut short; 2,700 characters in all, String";
+
+#[track_caller]
+fn assert_cell(cell: &Node, said: &str, besides: &str) {
+    if said == LONG {
+        assert!(cell.name.starts_with("The quick brown") && cell.name.ends_with(said));
+        assert!(cell.name.len() < 1_200, "{}", cell.name.len());
+    } else {
+        assert_eq!(cell.name, said);
+    }
+    let description = &cell.description;
+    assert!(description.starts_with(besides), "{description}");
+    assert!(
+        !besides.is_empty() || description.is_empty(),
+        "{description}"
+    );
+}
+
+#[test]
+fn every_type_of_value_is_shown_exactly_and_says_what_it_is() {
+    covers!(UI: "FS-024", "FS-023", "UX-102", "UX-066", "UX-346");
+    let rig = stocked();
+    let rows = every_type(&rig);
+    let mut stage = rig.mount(wide());
+    collection(&rig, &mut stage, "types");
+    let tree = stage.tree();
+    let ids = tree.get("ColumnHeader", "ID").column;
+    let column = tree.starting("ColumnHeader", "value").column;
+    for (id, said, besides) in rows {
+        let mut cells = tree.all("GridCell");
+        let row = cells.find(|cell| cell.column == ids && cell.name == id);
+        let row = row.unwrap().row;
+        let mut cells = tree.all("GridCell");
+        let cell = cells.find(|cell| cell.row == row && cell.column == column);
+        assert_cell(cell.unwrap(), said, besides);
+    }
+    // The details say it with the type.
+    rig.click(&mut stage, "Button", "Details");
+    select(&rig, &mut stage, "control", Modifiers::none());
+    let told = stage.node("Label", "value").description;
+    let whole = "String. Shown approximately. It holds a character";
+    assert!(told.starts_with(whole), "{told}");
+    rig.click(&mut stage, "Button", "Details");
+    pictures(&rig, &mut stage, "values-of-every-type", true);
+}
+
+/// The tree has a column for the type.
+#[test]
+fn every_type_of_value_is_shown_in_the_tree_too() {
+    covers!(UI: "FS-024", "UX-102", "UX-110", "UX-066");
+    let rig = stocked();
+    let mut rows = every_type(&rig);
+    let mut stage = rig.mount(window(1_280.0, 2_800.0));
+    collection(&rig, &mut stage, "types");
+    rig.click(&mut stage, "RadioButton", "Tree");
+    // From below, so that no opened document moves another out of reach.
+    rows.sort_unstable_by(|a, b| b.0.cmp(a.0));
+    for (id, _, _) in &rows {
+        on(&rig, &mut stage, id, "right");
+    }
+    let tree = stage.tree();
+    let at = |header: &str| tree.get("ColumnHeader", header).column;
+    let cell = |row: Option<u64>, column: Option<u64>| {
+        let mut cells = tree.all("GridCell");
+        cells
+            .find(|it| it.row == row && it.column == column)
+            .unwrap()
+    };
+    for (id, said, besides) in rows {
+        let mut names = tree.all("GridCell");
+        let document = names.find(|it| it.column == at("Name") && it.name == id);
+        // The document, the field "other", and the value.
+        let row = document.unwrap().row.map(|row| row.saturating_add(2));
+        if said == "absent" {
+            assert_ne!(cell(row, at("Name")).name, "value");
+            continue;
+        }
+        assert_eq!(cell(row, at("Name")).name, "value", "{id}");
+        let shown = cell(row, at("Value"));
+        let kind = &cell(row, at("Type")).name;
+        if id == "null" {
+            assert_eq!((&**kind, &*shown.name), ("Null", "null"));
+        } else {
+            let named = said.strip_suffix(kind).and_then(|it| it.strip_suffix(", "));
+            assert!(shown.name.ends_with(named.unwrap()), "{shown}");
+        }
+        assert!(shown.description.starts_with(besides), "{shown}");
+    }
+}
+
+#[test]
+fn pictures_of_values_in_the_tree() {
+    covers!(UI: "UX-046", "UX-066", "UX-110");
+    let rig = stocked();
+    every_type(&rig);
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(&rig, &mut stage, "types");
+    rig.click(&mut stage, "RadioButton", "Tree");
+    for id in ["vector", "right-to-left", "null", "map", "long", "control"] {
+        on(&rig, &mut stage, id, "right");
+    }
+    pictures(&rig, &mut stage, "values-of-the-tree", true);
 }

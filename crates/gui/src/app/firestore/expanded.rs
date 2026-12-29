@@ -344,7 +344,7 @@ impl AppView {
                 },
             )
             .described(if open.approximate {
-                format!("{}\n{}", open.kind, approximately_label())
+                format!("{}. {}", open.kind, approximately_label())
             } else {
                 open.kind.clone()
             })

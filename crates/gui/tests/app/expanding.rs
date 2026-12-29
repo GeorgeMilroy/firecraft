@@ -91,10 +91,7 @@ fn a_long_text_is_wrapped_and_hidden_characters_are_marked() {
     let cell = stage.tree().starting("GridCell", "one two");
     expand(&rig, &mut stage, &cell.name);
     let dialog = stage.tree().all("Dialog").next().unwrap().clone();
-    assert!(
-        dialog.description.contains("Shown approximately"),
-        "{dialog}"
-    );
+    assert_eq!(dialog.description, "String. Shown approximately");
     pictures(&rig, &mut stage, "expanded-text", true);
     let shown = lines(&mut stage);
     assert!(shown.len() > 5 && shown.iter().all(|line| line.len() < 200));

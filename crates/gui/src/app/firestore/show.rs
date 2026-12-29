@@ -137,7 +137,7 @@ pub(super) fn cell_of(shown: &Shown, typed: bool) -> Cell {
         cell = cell.label();
     }
     match shown.tooltip() {
-        Some(tip) => cell.tip(tip),
+        Some(tip) => cell.tip_lines(tip),
         None => cell,
     }
 }
@@ -177,7 +177,7 @@ pub(super) fn id_cell(row: &DataRow, missing: bool, show: &Showing) -> Cell {
     }
     let cell = Cell::new(shown.text.clone()).spoken(shown.accessible.clone());
     match shown.tooltip() {
-        Some(tip) => cell.mark(DataIcon::Approximate).tip(tip),
+        Some(tip) => cell.mark(DataIcon::Approximate).tip_lines(tip),
         None => cell,
     }
 }

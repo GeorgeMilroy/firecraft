@@ -25,7 +25,7 @@ use super::tooltip::{Tip, attach};
 use super::value::{Value, json};
 use crate::icons::{DataIcon, Draw as _, Icon};
 use crate::keys;
-use crate::semantics::{Describe as _, States};
+use crate::semantics::{Describe as _, States, in_one_line};
 use crate::text::{Type, Typeset as _, capitals, inert, inert_lines};
 use crate::theme::Theme;
 use firecraft_i18n::tr;
@@ -164,7 +164,8 @@ impl Field {
         }
     }
 
-    /// Says `about` of the value: the same time in another zone, for example.
+    /// Says `about` of the value: the same time in another zone, for example. It can have several
+    /// lines, and holds nothing of the user's.
     #[must_use]
     pub fn about(self, about: impl Into<SharedString>) -> Self {
         Self {
@@ -218,7 +219,7 @@ impl Field {
         let c = theme.colors;
         let mut said = self.kind.to_string();
         if let Some(about) = &self.about {
-            said = format!("{said}\n{about}");
+            said = in_one_line(&format!("{said}\n{about}"));
         }
         if found.contains(&Found::Current) {
             said = tr!("Current match. {about}", about = said.as_str());

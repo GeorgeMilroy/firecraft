@@ -1207,6 +1207,8 @@ All notable changes to FireCraft are recorded here. The format follows
   beside it.
 - A name that a field cannot have, and a name that two fields share, is marked at its own field, with the
   reason, in the form of a document and in its details. Only **Save** said it for a name against the rules.
+- A screen reader reads why a value is shown approximately in sentences. It read a sign for a hidden
+  character between them.
 
 ### Security
 

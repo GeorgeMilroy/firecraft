@@ -18,6 +18,20 @@ use gpui::{Role, SharedString, StatefulInteractiveElement};
 
 use crate::text::spoken;
 
+/// The `lines` of a text that FireCraft wrote itself as they are told: after each other, since a
+/// description has no lines and marks a line break as it does one in the user's data.
+#[must_use]
+pub fn in_one_line(lines: &str) -> String {
+    let mut told = String::with_capacity(lines.len());
+    for line in lines.lines() {
+        if !told.is_empty() {
+            told.push_str(if told.ends_with('.') { " " } else { ". " });
+        }
+        told.push_str(line);
+    }
+    told
+}
+
 /// The states of a node that the toolkit has no builder for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct States {

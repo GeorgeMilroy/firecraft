@@ -925,6 +925,58 @@ mod a_change {
     }
 
     #[test]
+    fn a_field_of_which_only_what_is_below_was_asked_for_is_known_in_part() {
+        covers!("FS-045");
+        let mut rig = Rig::new();
+        let home = json!({"mapValue": {"fields": {
+            "city": {"stringValue": "Oslo"}, "floor": {"integerValue": "2"},
+        }}});
+        rig.put(
+            ALICE,
+            json!({"home": home, "homely": {"booleanValue": true}}),
+        );
+        rig.put("users/alice/rooms/one", json!({"home": home}));
+        let tab = rig.open("users");
+        let path = |names: &[&str]| {
+            FieldPath::new(names.iter().map(|name| (*name).to_owned()).collect()).unwrap()
+        };
+        let of = rig.front.firestore.collection_mut(tab).unwrap();
+        let query = of.builder.checked(Default::default()).query.clone();
+        of.builder.put(&firecraft_model::firestore::query::Query {
+            projection: Some(vec![path(&["home", "city"]), path(&["homely"])]),
+            ..query.unwrap()
+        });
+        let spot = rig.root().at(ALICE);
+        let state = &rig.front.firestore;
+        assert!(
+            !state.is_field_in_part(tab, &spot, &path(&["home"])),
+            "not run yet"
+        );
+        rig.read(Reading::Run(tab));
+        let state = &rig.front.firestore;
+        let rows = state.collection(tab).unwrap().rows();
+        let Some(Value::Map(home)) = rows.get(0).unwrap().fields.get("home") else {
+            panic!("no map");
+        };
+        assert_eq!(home.len(), 1, "the floor was not asked for");
+        for (names, in_part) in [
+            (vec!["home"], true),
+            (vec!["home", "city"], false),
+            (vec!["home", "city", "below"], false),
+            (vec!["homely"], false),
+        ] {
+            let of = state.is_field_in_part(tab, &spot, &path(&names));
+            assert_eq!(of, in_part, "{names:?}");
+        }
+        // A document that this tab does not hold, and one that is held whole.
+        let other = rig.root().at("users/nobody");
+        assert!(!state.is_field_in_part(tab, &other, &path(&["home"])));
+        let whole = rig.open(ALICE);
+        let state = &rig.front.firestore;
+        assert!(!state.is_field_in_part(whole, &spot, &path(&["home"])));
+    }
+
+    #[test]
     fn does_not_go_through_a_connection_that_was_marked_read_only_meanwhile() {
         covers!("SEC-050");
         let (mut rig, tab, spot) = Rig::with_alice();

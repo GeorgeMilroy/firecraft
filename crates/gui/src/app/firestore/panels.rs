@@ -1223,7 +1223,7 @@ impl AppView {
         offers.extend(Self::name_copies(&spot));
         let pointed = self.pointed(tab, way, row).filter(|_| !missing);
         if let Some(pointed) = pointed {
-            offers.extend(Self::copy_document_offers(&pointed, &name));
+            offers.extend(self.copy_document_offers(&pointed, &name));
         }
         offers
     }

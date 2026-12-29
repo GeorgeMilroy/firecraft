@@ -151,6 +151,17 @@ fn set_rest_value(fields: &mut Value, segments: &[String], value: Option<Value>)
     }
 }
 
+/// Those of `fields` that are `asked` for, each inside the maps above it.
+fn projected(fields: &Value, asked: &[FieldPath]) -> Value {
+    let mut kept = json!({});
+    for path in asked {
+        if let Some(value) = rest_value(fields, path.segments()) {
+            set_rest_value(&mut kept, path.segments(), Some(value.clone()));
+        }
+    }
+    kept
+}
+
 /// Whether two of `paths` are the same or one is above the other.
 fn overlap(paths: &[FieldPath]) -> bool {
     paths.iter().enumerate().any(|(index, path)| {
@@ -811,16 +822,10 @@ impl Place<'_> {
             .iter()
             .filter_map(|document| {
                 let path = document.path.format();
-                let mut whole = Value::clone(fields.get(path.as_str())?);
-                if let (Some(kept), Some(members)) =
-                    (query.projected_fields(), whole.as_object_mut())
-                {
-                    // Of a path, the field at its top is kept whole: enough for these tests.
-                    members.retain(|name, _| {
-                        kept.iter()
-                            .any(|path| path.segments().first() == Some(name))
-                    });
-                }
+                let whole = *fields.get(path.as_str())?;
+                let whole = query
+                    .projected_fields()
+                    .map_or_else(|| whole.clone(), |asked| projected(whole, asked));
                 Some(json!({"document": self.written(&path, &whole), "readTime": read}))
             })
             .collect();

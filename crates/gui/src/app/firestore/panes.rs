@@ -275,7 +275,7 @@ pub(super) struct Pointed {
     /// Of a panel: what it was of, which may be something else by then.
     pub(super) of: Option<PlaceOf>,
     held: Held,
-    row: usize,
+    pub row: usize,
 }
 
 /// What a view was last brought in line with.

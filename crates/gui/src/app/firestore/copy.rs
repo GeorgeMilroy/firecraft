@@ -31,7 +31,7 @@ use super::copying::{Cells, Form};
 use super::meant::Meant;
 use super::panes::{Held, Pointed, Surface, Way, copied_name};
 use super::show::{Nodes, VALUE, copied};
-use super::tree_copied::in_part_words;
+use super::tree_copied::{in_part_words, value_in_part_words};
 use crate::clipboard;
 use crate::components::menu::Place;
 use crate::components::table::Rows as _;
@@ -258,6 +258,10 @@ impl AppView {
                 let (Some(this), Some(row)) = (self.this_of(tab), rows.first()) else {
                     return;
                 };
+                if typed && self.is_value_in_part(tab, way, held, *row) {
+                    self.say_briefly(value_in_part_words(), window, cx);
+                    return;
+                }
                 let text = match items.value(*row) {
                     Some(value) if typed => value_text(value, &this),
                     Some(value) => copied(Some(value), &self.showing(&this)),
@@ -938,7 +942,7 @@ impl AppView {
         offers.push(Offer::Line);
         offers.extend(Self::name_copies(&spot));
         if !missing {
-            offers.extend(Self::copy_document_offers(&pointed, &name));
+            offers.extend(self.copy_document_offers(&pointed, &name));
         }
         offers.extend(self.row_copies(tab, way, (row, column), &pointed, cx));
         offers
@@ -1060,7 +1064,8 @@ impl AppView {
     }
 
     /// The whole document of the row that is `pointed` at, whose name is `name`.
-    pub(super) fn copy_document_offers(pointed: &Pointed, name: &str) -> [Offer; 2] {
+    pub(super) fn copy_document_offers(&self, pointed: &Pointed, name: &str) -> [Offer; 2] {
+        let in_part = self.is_in_part(pointed.tab, pointed.way, pointed.row);
         [
             (tr!("Copy the document as Typed JSON"), true),
             (tr!("Copy as plain JSON, which loses types"), false),
@@ -1068,6 +1073,7 @@ impl AppView {
         .map(|(label, typed)| {
             let away = tr!("{menu}: {entry}", menu = name, entry = label.as_str());
             let pointed = pointed.clone();
+            let why = in_part.then(|| in_part_words(1));
             Deed::does(label, Some(Icon::Braces), move |this, window, cx| {
                 let (tab, way) = (pointed.tab, pointed.way);
                 if let Some(row) = this.found_again(&pointed, window, cx) {
@@ -1078,6 +1084,7 @@ impl AppView {
                     }
                 }
             })
+            .unless(why)
             .away(away)
             .into()
         })
@@ -1171,7 +1178,7 @@ impl AppView {
         offers.push(Offer::Line);
         offers.extend(Self::name_copies(&spot));
         let pointed = self.pointed(tab, way, row).filter(|_| !missing);
-        let copies = pointed.map(|pointed| Self::copy_document_offers(&pointed, &name));
+        let copies = pointed.map(|pointed| self.copy_document_offers(&pointed, &name));
         offers.extend(copies.into_iter().flatten());
         offers.push(Offer::Line);
         offers.extend(self.below_offers(tab, way, row));
@@ -1241,6 +1248,10 @@ impl AppView {
         };
         field.push(copies(tr!("Copy the value"), Icon::Copy, false).into());
         let typed = copies(tr!("Copy the value as Typed JSON"), Icon::Braces, true);
+        let why = self
+            .is_value_in_part(tab, way, held, row)
+            .then(value_in_part_words);
+        let typed = typed.unless(why);
         field.push(typed.shortcut(Some(self.copy_json_keys())).into());
         field.push(copy_text(tr!("Copy the name"), held.name_of(row)));
         let shown = path.map_or_else(|| held.name_of(row), |path| path.format());

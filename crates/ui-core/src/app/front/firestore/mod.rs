@@ -56,7 +56,7 @@ use firecraft_engine::{Changes, Invoker, LeadsTo, StoreState, Waiting};
 use firecraft_i18n::tr;
 use firecraft_model::UtcTime;
 use firecraft_model::firestore::query::{Answers, Query, Target};
-use firecraft_model::firestore::{DatabaseName, Edition, Map};
+use firecraft_model::firestore::{DatabaseName, Edition, FieldPath, Map};
 use firecraft_ports::LocalTimeFormat;
 
 use self::asking::{Asking, Then, ids_in, place_of};
@@ -692,6 +692,19 @@ impl Firestore {
     #[must_use]
     pub fn is_in_part(&self, tab: TabId, spot: &Spot) -> bool {
         self.held(tab, spot).is_some_and(|held| held.partial)
+    }
+
+    /// Whether what `tab` holds of the field at `path` of that document may be only a part of it,
+    /// since a field below it was asked for (FS-045).
+    #[must_use]
+    pub fn is_field_in_part(&self, tab: TabId, spot: &Spot, path: &FieldPath) -> bool {
+        let query = self.collection(tab).and_then(Collection::query);
+        let asked = query.and_then(Query::projected_fields).unwrap_or_default();
+        let goes_into = |asked: &FieldPath| {
+            asked.segments().len() > path.segments().len()
+                && asked.segments().starts_with(path.segments())
+        };
+        asked.iter().any(goes_into) && self.is_in_part(tab, spot)
     }
 
     /// What is shown over the tab in front, to be read only (UX-312).

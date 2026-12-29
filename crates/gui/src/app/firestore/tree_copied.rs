@@ -10,7 +10,7 @@ use firecraft_ui_core::data_views::picked::picked_text;
 use gpui::{Context, Window};
 
 use super::super::AppView;
-use super::panes::Way;
+use super::panes::{Held, Way};
 use super::show::{NAME, Nodes, copied};
 use crate::clipboard;
 use crate::components::table::Rows as _;
@@ -26,7 +26,22 @@ pub(super) fn in_part_words(count: usize) -> String {
     )
 }
 
+/// Why a field is not copied of which only a part was read.
+pub(super) fn value_in_part_words() -> String {
+    tr!(
+        "Only a part of the field was read, so nothing was copied. Open the document, and copy it \
+         from there."
+    )
+}
+
 impl AppView {
+    /// Whether only a part was read of the field that the line at `row` of `held` shows.
+    pub(super) fn is_value_in_part(&self, tab: TabId, way: Way, held: &Held, row: usize) -> bool {
+        let field = self.document_at(tab, way, row).zip(held.field_of(row));
+        let state = &self.front.firestore;
+        field.is_some_and(|(spot, path)| state.is_field_in_part(tab, &spot, &path))
+    }
+
     /// Whether what `tab` holds of the document at `row` is only some of its fields (FS-045).
     pub(super) fn is_in_part(&self, tab: TabId, way: Way, row: usize) -> bool {
         let spot = self.document_at(tab, way, row);
@@ -64,6 +79,12 @@ impl AppView {
             {
                 let count = documents.count().saturating_add(1);
                 self.say_briefly(in_part_words(count), window, cx);
+                return;
+            }
+            let held = Held::Nodes(nodes.clone());
+            let in_part = |row: &usize| self.is_value_in_part(tab, way, &held, *row);
+            if rows.iter().any(in_part) {
+                self.say_briefly(value_in_part_words(), window, cx);
                 return;
             }
             let (picked, without) = nodes.picked(&rows);

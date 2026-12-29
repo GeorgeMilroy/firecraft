@@ -12,8 +12,9 @@ use crate::across::{ACROSS, add, expanded};
 use crate::below::{deep, on, tree};
 use crate::changing::{act, select_to};
 use crate::editing::select;
-use crate::firestore::{DEFAULT, stocked};
+use crate::firestore::{DEFAULT, menu_of, stocked};
 use crate::panel_views::along;
+use crate::panels::choose;
 use crate::querying::{building, run, types};
 use crate::rig::Rig;
 use crate::say::{assert_says, says};
@@ -162,12 +163,67 @@ fn a_document_known_in_part_is_not_copied_as_if_it_were_whole() {
     rig.press(&mut stage, TYPED);
     assert_says(&mut stage, refused);
     assert_eq!(stage.clipboard().as_deref(), Some("before"));
-    act(&rig, &mut stage, "ada", "Copy the document as Typed JSON");
-    assert_eq!(stage.clipboard().as_deref(), Some("before"));
+    // The menu says so before anything is chosen.
+    menu_of(&rig, &mut stage, "GridCell", "ada");
+    let copies = [
+        "Copy the document as Typed JSON",
+        "Copy as plain JSON, which loses types",
+    ];
+    for copy in copies {
+        let entry = stage.node("MenuItem", copy);
+        assert!(entry.disabled, "{entry}");
+        assert!(entry.description.starts_with(refused), "{entry}");
+        stage.click(&entry);
+        rig.settle(&mut stage);
+        assert_eq!(stage.clipboard().as_deref(), Some("before"));
+    }
+    rig.press(&mut stage, "escape");
     // The field that was read is known.
     on(&rig, &mut stage, "ada", "right");
     select(&rig, &mut stage, "name");
     assert_eq!(typed(&rig, &mut stage), json!([{"name": "Ada Example"}]));
+}
+
+/// Of `address` only the city was asked for, and where that is was not.
+#[test]
+fn a_field_known_in_part_is_not_copied_as_if_it_were_whole() {
+    covers!(UI: "UX-105", "FS-045");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    for field in ["address.city", "name"] {
+        rig.click(&mut stage, "Button", "Add field");
+        types(&rig, &mut stage, field);
+    }
+    run(&rig, &mut stage);
+    rig.click(&mut stage, "RadioButton", "Tree");
+    on(&rig, &mut stage, "ada", "right");
+    stage.set_clipboard("before");
+    let refused = "Only a part of the field was read, so nothing was copied.";
+    for with in ["address", "name"] {
+        select_to(&rig, &mut stage, "address", with);
+        rig.press(&mut stage, TYPED);
+        assert_says(&mut stage, refused);
+        assert_eq!(stage.clipboard().as_deref(), Some("before"));
+        rig.click(&mut stage, "Button", "Dismiss");
+    }
+    select(&rig, &mut stage, "address");
+    menu_of(&rig, &mut stage, "GridCell", "address");
+    let entry = stage.node("MenuItem", "Copy the value as Typed JSON");
+    assert!(entry.disabled && entry.description.starts_with(refused));
+    rig.press(&mut stage, "escape");
+    // The city itself is known, and stands in what holds it.
+    on(&rig, &mut stage, "address", "right");
+    select(&rig, &mut stage, "city");
+    let city = json!([{"address": {"city": "Lisbon"}}]);
+    assert_eq!(typed(&rig, &mut stage), city);
+    // The panels show the same field.
+    rig.click(&mut stage, "RadioButton", "Panels");
+    choose(&rig, &mut stage, "ada");
+    choose(&rig, &mut stage, "address");
+    stage.set_clipboard("before");
+    rig.press(&mut stage, TYPED);
+    assert_says(&mut stage, refused);
+    assert_eq!(stage.clipboard().as_deref(), Some("before"));
 }
 
 #[test]

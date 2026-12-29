@@ -461,7 +461,11 @@ impl Collection {
         } else if let Some(path) = self.path_here(spot).map(str::to_owned)
             && let Some(sheet) = self.below.sheet_mut(&path)
         {
+            let current = current.and_then(|at| Some(spot.below(&sheet.rows().get(at)?.id)));
             sheet.selected = Selection { rows, all };
+            if let Some(level) = self.level_of(spot) {
+                self.point_in_panel(level, current);
+            }
         }
     }
 
@@ -481,7 +485,13 @@ impl Collection {
         }
         let stays: BTreeSet<usize> = table.selected.iter().copied().filter(shown).collect();
         let (all, stays) = (table.all, Arc::new(stays));
-        let current = self.current.filter(|at| stays.contains(at));
+        let current = if *spot == self.spot {
+            self.current
+        } else {
+            let current = self.level_of(spot).and_then(|level| self.current_in(level));
+            current.and_then(|current| rows.iter().position(|row| spot.below(&row.id) == *current))
+        };
+        let current = current.filter(|at| stays.contains(at));
         self.select_in(spot, stays, current, all);
     }
 

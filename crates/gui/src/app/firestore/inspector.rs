@@ -1,11 +1,13 @@
 //! The inspector: the details of the current document beside the table (FS-027 to FS-029), with
 //! its fields, its JSON and what is known of it; how wide it is, and opening it with the keyboard
-//! (UX-002). It shows what the rows hold and reads nothing.
+//! (UX-002). It shows what the rows hold and reads nothing. Beside panels it is of the current
+//! document of the panel in use, whose path it names.
 
 use std::rc::Rc;
 
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::firestore::Reading;
+use firecraft_ui_core::app::front::firestore::collection::DataView;
 use firecraft_ui_core::app::front::firestore::document::{Section, size_of};
 use firecraft_ui_core::app::front::firestore::spot::Spot;
 use firecraft_ui_core::app::front::{Action, Front};
@@ -26,7 +28,7 @@ use gpui::{
 use super::super::AppView;
 use super::super::parts::facts;
 use super::document::{facts_of, near_said, section_icon, section_id};
-use super::panes::{Pane, Way, input, wide};
+use super::panes::{Pane, Shows, Way, input, wide};
 use super::show::{LINE, Lines, Showing};
 use super::tab::read;
 use crate::clipboard;
@@ -126,7 +128,7 @@ pub(super) fn width_with(
 
 /// What the inspector shows was made of: the row, the state of the rows it is from, the section,
 /// which JSON, and how values are shown.
-type Of = (usize, u64, Section, JsonForm, DisplaySettings);
+type Of = (Shows, u64, Section, JsonForm, DisplaySettings);
 
 /// What the inspector shows besides the fields.
 #[derive(Default)]
@@ -173,7 +175,7 @@ impl AppView {
         tab: TabId,
         rest: &mut Rest,
         panel: &Entity<Details>,
-        (at, row, revision, partial): (usize, &DataRow, u64, bool),
+        (shows, row, revision, partial): (&Shows, &DataRow, u64, bool),
         spot: &Spot,
         show: &Showing,
         window: &Window,
@@ -183,11 +185,17 @@ impl AppView {
             return;
         };
         let (section, form) = (collection.looks.section, collection.looks.beside);
-        let of = (at, revision, section, form, show.settings.clone());
+        let of = (
+            shows.clone(),
+            revision,
+            section,
+            form,
+            show.settings.clone(),
+        );
         if rest.of.as_ref() == Some(&of) {
             return;
         }
-        let moved = rest.of.as_ref().map(|it| it.0) != Some(at);
+        let moved = rest.of.as_ref().map(|it| &it.0) != Some(shows);
         rest.of = Some(of);
         // The size of a document that was not read whole is not known.
         let edition = self.front.firestore.edition(spot);
@@ -364,16 +372,21 @@ impl AppView {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return;
         };
+        let of_panels = collection.looks.view == DataView::Panels;
         if self.class_in(tab) == LayoutClass::Compact {
-            let one = self.meant(tab, None, cx).and_then(|meant| meant.one);
+            let one = if of_panels {
+                collection.detailed().there().cloned()
+            } else {
+                self.meant(tab, None, cx).and_then(|meant| meant.one)
+            };
             if let Some(spot) = one {
                 self.perform(read(Reading::Open(spot)), window, cx);
             }
             return;
         }
-        let open =
-            collection.looks.details == Some(true) && self.current_way(tab) == Some(Way::Table);
-        if !open && let Some(collection) = self.front.firestore.collection_mut(tab) {
+        let has_place = matches!(self.current_way(tab), Some(Way::Table | Way::Panel(_)));
+        let open = collection.looks.details == Some(true) && has_place;
+        if !has_place && let Some(collection) = self.front.firestore.collection_mut(tab) {
             collection.looks.view = Default::default();
         }
         self.show_details(tab, !open, window, cx);
@@ -398,7 +411,7 @@ impl AppView {
     }
 
     /// How wide the inspector of `tab` is drawn: as the user left it, within what there is.
-    fn inspector_width(&self, tab: TabId) -> f32 {
+    pub(super) fn inspector_width(&self, tab: TabId) -> f32 {
         let [least, most] = self.inspector_range(tab);
         let wanted = self.front.sides.get(self.class).inspector.width;
         wanted.max(least).min(most)

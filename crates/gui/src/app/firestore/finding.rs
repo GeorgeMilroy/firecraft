@@ -308,7 +308,7 @@ impl AppView {
         }
         let pane = self.pane(tab)?;
         if in_details
-            && way == Way::Table
+            && matches!(way, Way::Table | Way::Panel(_))
             && self.edit_in(tab).is_none()
             && let Some(details) = pane.details()
         {

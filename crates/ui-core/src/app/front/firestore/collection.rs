@@ -4,6 +4,7 @@
 
 mod arranged;
 mod below;
+mod detailed;
 mod expanding;
 mod landing;
 mod loaded;
@@ -35,6 +36,7 @@ use firecraft_model::json::{Style, write};
 pub use self::arranged::Laid;
 pub(super) use self::arranged::{Arranged, Arranges, Ids};
 use self::below::{Below, Tops, tops_of};
+pub use self::detailed::Detailed;
 use self::expanding::Expanding;
 pub use self::expanding::{Expansion, TreeDeed};
 pub(super) use self::loaded::Tally;
@@ -1585,6 +1587,7 @@ impl Collection {
         self.selected = Arc::default();
         self.selected_all = false;
         self.current = None;
+        self.panels.currents.clear();
         self.looks.open.clear();
         self.below = Below::default();
         self.expanding = None;
@@ -2150,6 +2153,9 @@ impl Collection {
         self.selected = selected;
         self.selected_all = all;
         self.current = current;
+        // The first panel shows the same table.
+        let spot = self.current.and_then(|at| self.spot_of(at));
+        self.point_in_panel(0, spot);
     }
 
     fn retain_selected(&mut self, stays: impl Fn(usize) -> bool) {

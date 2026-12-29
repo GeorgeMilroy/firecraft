@@ -232,7 +232,8 @@ impl AppView {
         if is_roomy(self.class_in(tab)) {
             controls.push(self.columns_button(tab, laid, cx));
         }
-        if collection.looks.view == DataView::Panels {
+        let of_panels = collection.looks.view == DataView::Panels;
+        if of_panels && compact {
             return controls;
         }
         controls.push(if compact {
@@ -253,9 +254,11 @@ impl AppView {
             Button::new("details", tr!("Details"))
                 .icon(Icon::PanelRight)
                 .shortcut(keys::shown(shortcuts::TOGGLE_INSPECTOR))
-                .tip(tr!(
-                    "Shows the fields of the selected document beside the table"
-                ))
+                .tip(if of_panels {
+                    tr!("Shows the current document of the panel in use beside the panels")
+                } else {
+                    tr!("Shows the fields of the selected document beside the table")
+                })
                 .height(Height::Compact)
                 .pressed(details)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -356,7 +359,7 @@ impl AppView {
         let taker = (self.is_web() && matches!(way, Way::Table | Way::Panel(_)))
             .then(|| self.takes_cells(tab, cx));
         let edit = self.edit_in(tab);
-        let details = (way == Way::Table && collection.looks.details == Some(true))
+        let details = ((way == Way::Table || of_panels) && collection.looks.details == Some(true))
             .then(|| match (edit, pane.and_then(|pane| pane.details())) {
                 (Some(edit), _) => self.edit_panel(edit, true, theme, cx),
                 (None, Some(details)) => details.clone().into_any_element(),
@@ -365,7 +368,11 @@ impl AppView {
                     .bg(c.surface)
                     .p(theme.space.m)
                     .child(say(
-                        &tr!("Select a document to see its fields here."),
+                        &if of_panels {
+                            self.no_details(tab)
+                        } else {
+                            tr!("Select a document to see its fields here.")
+                        },
                         Type::Small,
                         c.text_secondary,
                         theme,

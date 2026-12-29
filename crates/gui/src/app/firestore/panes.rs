@@ -13,7 +13,7 @@ use firecraft_model::firestore::{FieldPath, Reference, Value};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{
-    Collection, Column as Known, DataView, PanelsSeen, Sort, TableView,
+    Collection, Column as Known, DataView, Detailed, PanelsSeen, Sort, TableView,
 };
 use firecraft_ui_core::app::front::firestore::columns::Arrange;
 use firecraft_ui_core::app::front::firestore::document::Section;
@@ -33,7 +33,7 @@ use firecraft_ui_core::data_views::previews::RecordPreview;
 use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::data_views::settings::DisplaySettings;
 use firecraft_ui_core::data_views::tree_nodes::NodePath;
-use firecraft_ui_core::data_views::value::characters_of;
+use firecraft_ui_core::data_views::value::{self, characters_of};
 use firecraft_ui_core::dates::{SystemTime, number};
 use firecraft_ui_core::tokens::data::CARD_FIELDS;
 use gpui::prelude::*;
@@ -341,13 +341,33 @@ struct Kept {
     _events: Subscription,
 }
 
+/// Which document the details show.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Shows {
+    /// The row at this place of the documents of the tab.
+    Row(usize),
+    /// The one of the panel in use.
+    At(Spot),
+}
+
+/// The document that the details of a tab show.
+struct Current {
+    of: Shows,
+    /// The state of what it is from.
+    revision: u64,
+    row: Arc<DataRow>,
+    spot: Option<Spot>,
+    /// Not all of its fields were asked for.
+    partial: bool,
+}
+
 /// The panel with the fields of the current document.
 struct Beside {
     panel: Entity<Details>,
     /// The ID of that document.
     id: String,
-    /// The row it shows, the state of the rows it is from, and how values are shown.
-    of: (usize, u64, DisplaySettings),
+    /// The row it shows, the state of what it is from, and how values are shown.
+    of: (Shows, u64, DisplaySettings),
     links: Vec<Option<Lead>>,
     /// Its other sections.
     rest: Rest,
@@ -483,6 +503,13 @@ impl Pane {
             None => {}
         }
     }
+}
+
+/// The ID of a document from `id`, which in a collection group is the whole path. That stays where
+/// the path does not stand beside it.
+fn last_of(id: &str, has_path: bool) -> &str {
+    let last = id.rsplit('/').next().filter(|_| has_path);
+    last.unwrap_or(id)
 }
 
 /// How wide `characters` are drawn in the face of data.
@@ -913,6 +940,10 @@ impl AppView {
             }
             None => {}
         }
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.look_up_detailed();
+        }
+        self.sync_room(tab, pane, cx);
         self.sync_details(tab, pane, window, cx);
         self.sync_query(tab, pane, window, cx);
         Some(())
@@ -1154,6 +1185,35 @@ impl AppView {
         self.grid(tab, way, pane, name, columns, lines, held, seen, window, cx)
     }
 
+    /// The document that the details of `tab` show, whether or not they are open: the current one of
+    /// the table, or beside panels that of the one in use.
+    fn detailed(&self, tab: TabId) -> Option<Current> {
+        let collection = self.front.firestore.collection(tab)?;
+        if collection.looks.view == DataView::Panels {
+            let Detailed::There { spot, row, partial } = collection.detailed() else {
+                return None;
+            };
+            return Some(Current {
+                of: Shows::At(spot.clone()),
+                revision: collection.detailed_revision(),
+                row: Arc::clone(row),
+                spot: Some(spot.clone()),
+                partial: *partial,
+            });
+        }
+        let (at, _) = collection.current()?;
+        if collection.missing().contains(&at) {
+            return None;
+        }
+        Some(Current {
+            of: Shows::Row(at),
+            revision: collection.revision(),
+            row: Arc::clone(collection.rows().get(at)?),
+            spot: collection.spot_of(at),
+            partial: collection.is_partial(),
+        })
+    }
+
     /// The details of the current document, while they are asked for and there is room.
     fn sync_details(
         &self,
@@ -1165,18 +1225,21 @@ impl AppView {
         let Some(collection) = self.front.firestore.collection(tab) else {
             return;
         };
-        let current = collection
-            .current()
-            .filter(|(at, _)| !collection.missing().contains(at))
-            .filter(|_| {
-                collection.looks.details == Some(true) && self.class_in(tab) != LayoutClass::Compact
-            });
-        let Some((at, row)) = current else {
+        let is_open =
+            collection.looks.details == Some(true) && self.class_in(tab) != LayoutClass::Compact;
+        let Some(current) = self.detailed(tab).filter(|_| is_open) else {
             pane.beside = None;
             return;
         };
-        let of = (at, collection.revision());
-        let usable = collection.spot_of(at).map(|spot| {
+        let Current {
+            of,
+            revision,
+            row,
+            spot,
+            partial,
+        } = current;
+        let row = row.as_ref();
+        let usable = spot.clone().map(|spot| {
             let writing = &self.front.firestore.writing;
             match self.why_not_written(&spot) {
                 Some(reason) => Use::Disabled(reason.into()),
@@ -1194,11 +1257,9 @@ impl AppView {
             offer(&beside.panel, cx);
         }
         let show = self.showing(collection.this());
-        let partial = collection.is_partial();
-        let spot = collection.spot_of(at);
         let rest = |beside: &mut Beside, window: &Window, cx: &mut Context<Self>| {
             if let Some(spot) = &spot {
-                let of = (at, row, of.1, partial);
+                let of = (&of, row, revision, partial);
                 self.sync_rest(
                     tab,
                     &mut beside.rest,
@@ -1211,7 +1272,11 @@ impl AppView {
                 );
             }
         };
-        let of = (of.0, of.1, show.settings.clone());
+        // Beside panels, documents of several collections are shown one after the other.
+        let path = spot.as_ref().filter(|_| matches!(of, Shows::At(_)));
+        let path = path.and_then(Spot::path).map(|path| value::inert(path).0);
+        let id = path.clone().unwrap_or_else(|| row.id.clone());
+        let of = (of.clone(), revision, show.settings.clone());
         if let Some(beside) = pane.beside.as_mut().filter(|beside| beside.of == of) {
             rest(beside, window, cx);
             return;
@@ -1219,28 +1284,30 @@ impl AppView {
         let (fields, links) = fields_of(row, &show);
         // The fields that were not asked for are not said to be missing.
         let title = if partial {
-            tr!("{id} (partial)", id = row.id.as_str())
+            tr!("{id} (partial)", id = last_of(&row.id, path.is_some()))
         } else {
-            row.id.clone()
+            last_of(&row.id, path.is_some()).to_owned()
         };
         if let Some(beside) = &mut pane.beside {
             beside.of = of;
             beside.links = links;
             // Another page and another order leave the document where it was read.
-            let same = beside.id == row.id;
-            beside.id.clone_from(&row.id);
+            let same = beside.id == id;
+            beside.id = id;
             beside.panel.update(cx, |panel, cx| {
                 if same {
                     panel.renew(fields, cx);
                 } else {
                     panel.set(title, fields, cx);
                 }
+                panel.set_path(path, cx);
             });
             rest(beside, window, cx);
             return;
         }
         let panel =
             cx.new(|cx| Details::new(title, fields, window, cx).opens(tr!("Open the document")));
+        panel.update(cx, |panel, cx| panel.set_path(path, cx));
         offer(&panel, cx);
         let shut = cx.subscribe_in(&panel, window, move |this, _, _: &Dismissed, window, cx| {
             this.show_details(tab, false, window, cx);
@@ -1254,7 +1321,7 @@ impl AppView {
         );
         let beside = pane.beside.insert(Beside {
             panel,
-            id: row.id.clone(),
+            id,
             of,
             links,
             rest: Rest::default(),
@@ -1303,11 +1370,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let current = self
-            .front
-            .firestore
-            .collection(tab)
-            .and_then(|collection| collection.spot_of(collection.current()?.0));
+        let current = self.detailed(tab).and_then(|current| current.spot);
         let lead = match event {
             Opened::Field(at) | Opened::Beside(at) | Opened::Peek(at) => self
                 .pane(tab)

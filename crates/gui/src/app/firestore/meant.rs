@@ -178,6 +178,10 @@ impl AppView {
             [one] => Some(one.clone()),
             _ => pointed.filter(|spot| all.contains(spot)).or_else(|| {
                 // The one whose fields stand beside the table.
+                if matches!(way, Way::Panel(_)) {
+                    let spot = collection.detailed().there();
+                    return spot.filter(|spot| all.contains(spot)).cloned();
+                }
                 let (at, _) = collection.current().filter(|_| way == Way::Table)?;
                 collection.spot_of(at).filter(|spot| all.contains(spot))
             }),

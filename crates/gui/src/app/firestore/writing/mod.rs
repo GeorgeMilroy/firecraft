@@ -42,6 +42,7 @@ use super::tab::{foot_strip, read, strip};
 use crate::components::Use;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::choice::{Choice, Item};
+use crate::components::details::PATH_LINES;
 use crate::components::fields::{self, FieldsEditor};
 use crate::components::table::Place;
 use crate::components::toast::{Acted, Toast, ToastId, Toasts};
@@ -195,16 +196,20 @@ impl AppView {
         }
     }
 
-    /// The document that `tab` shows whole: its own, or the one in the details of a table.
+    /// The document that `tab` shows whole: its own, or the one in the details of a table or of the
+    /// panel in use.
     pub(super) fn document_in(&self, tab: TabId) -> Option<Spot> {
         let state = &self.front.firestore;
         if let Some(document) = state.document(tab) {
             return Some(document.spot().clone());
         }
         let collection = state.collection(tab)?;
-        let beside = self.class_in(tab) != LayoutClass::Compact
-            && self.way_of(tab, collection) == Way::Table
-            && collection.looks.details == Some(true);
+        let is_open =
+            self.class_in(tab) != LayoutClass::Compact && collection.looks.details == Some(true);
+        if collection.looks.view == DataView::Panels {
+            return collection.detailed().there().filter(|_| is_open).cloned();
+        }
+        let beside = is_open && self.way_of(tab, collection) == Way::Table;
         let (at, _) = collection.current().filter(|_| beside)?;
         (!collection.missing().contains(&at))
             .then(|| collection.spot_of(at))
@@ -300,7 +305,8 @@ impl AppView {
     }
 
     /// Selects the row of the document at `spot` and opens the details beside it, where there is
-    /// room. With `switch` it leaves the tree or the text for the table. Whether it is shown then.
+    /// room. Beside panels it goes to one that shows the document. With `switch` it leaves the tree or
+    /// the text for the table. Whether it is shown then.
     fn show_beside(
         &mut self,
         tab: TabId,
@@ -312,6 +318,17 @@ impl AppView {
         let Some(collection) = self.front.firestore.collection_mut(tab) else {
             return false;
         };
+        if collection.looks.view == DataView::Panels {
+            let shown = collection.show_in_panels(spot).filter(|_| !narrow);
+            let Some((level, row)) = shown else {
+                return false;
+            };
+            collection.looks.details = Some(true);
+            if let Some(row) = row {
+                self.select_in_panel(tab, (level, row), cx);
+            }
+            return true;
+        }
         let place = collection.place_of(spot, &mut Sighting::default());
         let there = switch || collection.looks.view == DataView::Table;
         let Some(place) = place.filter(|_| there && !narrow) else {
@@ -336,6 +353,24 @@ impl AppView {
             });
         }
         true
+    }
+
+    /// Has the table of the panel at `level` show that `row` alone is selected.
+    fn select_in_panel(&self, tab: TabId, (level, row): (usize, usize), cx: &mut Context<Self>) {
+        let way = Way::Panel(level);
+        let place = self.table_place(tab, way);
+        let collection = self.front.firestore.collection(tab);
+        let table = place.and_then(|place| collection?.table_of(&place));
+        let Some((shown, grid)) = table.zip(self.table_of(tab, way)) else {
+            return;
+        };
+        let selected = shown.selected().clone();
+        grid.update(cx, |table, cx| {
+            let column = table.active().column;
+            table.set_selection(selected, false, cx);
+            let row = Some(row);
+            table.go_to(Place { row, column }, cx);
+        });
     }
 
     /// Goes to the document of the edit `number`, which `tab` does not show.
@@ -756,12 +791,21 @@ impl AppView {
         });
         let size = verdict.size.filter(|size| size.warn);
         let size = size.map(|size| known(near_words(size.size, size.limit)));
+        // Beside panels it can be of another collection than the panel in use.
+        let of_panels = self.front.firestore.collection(edit.tab);
+        let of_panels = of_panels.is_some_and(|it| it.looks.view == DataView::Panels);
+        let path = edit.spot().path().filter(|_| beside && of_panels);
         let bar = strip("edit-bar", theme)
             .semantics(Role::Toolbar, title.clone(), States::default())
             .border_b(theme.hairline)
             .when(beside, |el| {
                 el.child(say(&title, Type::Button, c.text, theme).w_full().truncate())
             })
+            .children(path.map(|path| {
+                say(path, Type::MonoSmall, c.text_secondary, theme)
+                    .w_full()
+                    .line_clamp(PATH_LINES)
+            }))
             .child(save)
             .child(leave)
             .children(forms)

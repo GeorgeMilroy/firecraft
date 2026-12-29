@@ -20,6 +20,7 @@ use super::super::running::Reader;
 use super::super::spot::{Spot, SpotKind};
 use super::Collection;
 use super::below::said;
+use super::detailed::Currents;
 use crate::data_views::find::matches;
 use crate::data_views::rows::{DataRow, More, SortKey};
 use crate::data_views::tree_nodes::Tail;
@@ -339,6 +340,7 @@ pub(super) struct Panels {
     revision: u64,
     /// What there was when each was last given its table.
     given: Option<PanelsSeen>,
+    pub(super) currents: Currents,
 }
 
 impl Panels {
@@ -611,7 +613,7 @@ impl Collection {
     /// What each panel is of. A chosen value that holds nothing has no panel, even where more was
     /// chosen in it when it was a map, and nothing follows an item that is not among what is
     /// loaded. What was chosen further on is kept, and is shown once that item comes.
-    fn places(&self) -> Vec<PanelOf> {
+    pub(super) fn places(&self) -> Vec<PanelOf> {
         let mut places = Vec::new();
         let mut here = PanelOf::Documents(self.spot.clone());
         for (level, item) in self.panels.path.chosen.iter().enumerate() {
@@ -806,6 +808,7 @@ impl Collection {
             path.end_at(level);
             path.chosen.extend(item);
             self.panels.filters.truncate(level.saturating_add(1));
+            self.panels.currents.end_at(level);
         }
         path.focus = level;
         self.panels.changed();

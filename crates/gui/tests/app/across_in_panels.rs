@@ -35,7 +35,7 @@ fn expanded(rig: &Rig) -> Stage<AppView> {
     stage
 }
 
-fn add(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
+pub fn add(rig: &Rig, stage: &mut Stage<AppView>, name: &str) {
     let cell = stage.tree().starting("GridCell", name);
     let held = Modifiers {
         control: true,

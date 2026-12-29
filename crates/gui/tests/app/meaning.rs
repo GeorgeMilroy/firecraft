@@ -158,7 +158,7 @@ fn the_palette_edits_the_document_that_is_pointed_at() {
 }
 
 /// What the palette offers to peek at, and with the keys.
-fn peeks(rig: &Rig, stage: &mut Stage<AppView>) -> Vec<(String, bool)> {
+pub fn peeks(rig: &Rig, stage: &mut Stage<AppView>) -> Vec<(String, bool)> {
     rig.press(stage, "secondary-k");
     stage.enter(">peek at");
     rig.settle(stage);

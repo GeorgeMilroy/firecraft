@@ -30,6 +30,7 @@ mod connection_settings;
 mod copying;
 mod creating_in_panels;
 mod deciding;
+mod details_beside_panels;
 mod document_files;
 mod dragging;
 mod editing;

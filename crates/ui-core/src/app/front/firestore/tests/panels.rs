@@ -3,6 +3,8 @@
 
 #[cfg(test)]
 mod the_panels_of_a_tab {
+    use std::sync::Arc;
+
     use firecraft_engine::commands::data_views::{List, ListOutput, ListParams};
     use firecraft_engine::commands::view_state::{Service, ViewState};
     use firecraft_engine::commands::workspace_session::{
@@ -13,7 +15,7 @@ mod the_panels_of_a_tab {
     use serde_json::json;
 
     use super::super::super::collection::{
-        Collection, DataView, Item, PanelItem, PanelOf, PanelView, TreeDeed,
+        Collection, DataView, Detailed, Item, PanelItem, PanelOf, PanelView, TreeDeed,
     };
     use super::super::super::many::Among;
     use super::super::super::query::form::Operator;
@@ -800,5 +802,173 @@ mod the_panels_of_a_tab {
         assert!(panels(&mut rig, tab).why_not_all().is_some());
         panels(&mut rig, tab).focus_panel(0);
         assert!(panels(&mut rig, tab).why_not_all().is_none());
+    }
+
+    /// What the details beside the panels are of, and how it stands.
+    fn detailed(rig: &mut Rig, tab: TabId) -> String {
+        let collection = panels(rig, tab);
+        collection.look_up_detailed();
+        let path = |spot: &Spot| spot.path().unwrap().to_owned();
+        match collection.detailed() {
+            Detailed::Nothing => String::from("nothing"),
+            Detailed::There { spot, partial, .. } => {
+                assert!(!partial);
+                path(spot)
+            }
+            Detailed::Missing { spot, gone: true } => format!("{} gone", path(spot)),
+            Detailed::Missing { spot, gone: false } => format!("{} missing", path(spot)),
+            Detailed::NotLoaded(spot) => format!("{} not loaded", path(spot)),
+        }
+    }
+
+    /// The row `at` of the table of `path` is the selected one.
+    fn points(rig: &mut Rig, tab: TabId, path: &str, at: usize) {
+        let spot = rig.root().at(path);
+        let rows = Arc::new([at].into());
+        panels(rig, tab).select_in(&spot, rows, Some(at), false);
+    }
+
+    #[test]
+    fn have_a_current_document_each_and_the_details_are_of_that_in_use() {
+        covers!("FS-027");
+        let (mut rig, tab) = ada(3);
+        assert_eq!(detailed(&mut rig, tab), "nothing");
+        let path = [document("ada"), group("orders")];
+        goes(&mut rig, tab, &path);
+        rig.forget();
+        // A list has what is chosen in it, a panel of a document has that.
+        assert_eq!(detailed(&mut rig, tab), "users/ada");
+        panels(&mut rig, tab).focus_panel(0);
+        assert_eq!(detailed(&mut rig, tab), "users/ada");
+        panels(&mut rig, tab).focus_panel(2);
+        assert_eq!(detailed(&mut rig, tab), "nothing");
+        // A table has the row that is selected in it, whatever the next panel shows.
+        panels(&mut rig, tab).view_panel(0, PanelView::Table);
+        panels(&mut rig, tab).view_panel(2, PanelView::Table);
+        points(&mut rig, tab, "users/ada/orders", 1);
+        points(&mut rig, tab, "users", 1);
+        assert_eq!(detailed(&mut rig, tab), "users/ada/orders/o01");
+        let revision = panels(&mut rig, tab).detailed_revision();
+        panels(&mut rig, tab).focus_panel(0);
+        assert_eq!(detailed(&mut rig, tab), "users/bo");
+        assert_ne!(panels(&mut rig, tab).detailed_revision(), revision);
+        panels(&mut rig, tab).focus_panel(2);
+        assert_eq!(detailed(&mut rig, tab), "users/ada/orders/o01");
+        // The same again is nothing new to draw.
+        let revision = panels(&mut rig, tab).detailed_revision();
+        panels(&mut rig, tab).focus_panel(2);
+        assert_eq!(detailed(&mut rig, tab), "users/ada/orders/o01");
+        assert_eq!(panels(&mut rig, tab).detailed_revision(), revision);
+        // A tree goes on to the documents below, for which a table has no row.
+        let deeper = rig.root().at("users/ada/orders/o02");
+        panels(&mut rig, tab).view_panel(0, PanelView::Tree);
+        panels(&mut rig, tab).point_in_panel(0, Some(deeper));
+        panels(&mut rig, tab).focus_panel(0);
+        assert_eq!(detailed(&mut rig, tab), "users/ada/orders/o02");
+        panels(&mut rig, tab).view_panel(0, PanelView::Table);
+        assert_eq!(detailed(&mut rig, tab), "nothing");
+        assert_eq!(rig.sent(), 0);
+    }
+
+    #[test]
+    fn say_of_a_current_document_that_it_went_and_never_show_another() {
+        covers!("FS-027");
+        let (mut rig, tab) = ada(12);
+        goes(&mut rig, tab, &[document("ada"), group("orders")]);
+        panels(&mut rig, tab).view_panel(2, PanelView::Table);
+        panels(&mut rig, tab).focus_panel(2);
+        points(&mut rig, tab, "users/ada/orders", 1);
+        // What the filter of the panel holds back is not what is current there.
+        panels(&mut rig, tab).filter_panel(2, "o00");
+        assert_eq!(detailed(&mut rig, tab), "nothing");
+        panels(&mut rig, tab).filter_panel(2, "");
+        points(&mut rig, tab, "users/ada/orders", 1);
+        assert_eq!(detailed(&mut rig, tab), "users/ada/orders/o01");
+        deletes(&mut rig, tab, "users/ada/orders/o01");
+        assert_eq!(detailed(&mut rig, tab), "users/ada/orders/o01 gone");
+        // Of the first panel too.
+        panels(&mut rig, tab).view_panel(0, PanelView::Table);
+        panels(&mut rig, tab).focus_panel(0);
+        points(&mut rig, tab, "users", 1);
+        assert_eq!(detailed(&mut rig, tab), "users/bo");
+        deletes(&mut rig, tab, "users/bo");
+        assert_eq!(detailed(&mut rig, tab), "users/bo gone");
+        // A tree keeps what is marked in it, and a filter can hold that back all the same.
+        panels(&mut rig, tab).view_panel(2, PanelView::Tree);
+        panels(&mut rig, tab).focus_panel(2);
+        let marked = rig.root().at("users/ada/orders/o02");
+        panels(&mut rig, tab).point_in_panel(2, Some(marked));
+        for (filter, of) in [("o00", "nothing"), ("", "users/ada/orders/o02")] {
+            panels(&mut rig, tab).filter_panel(2, filter);
+            assert_eq!(detailed(&mut rig, tab), of);
+        }
+        panels(&mut rig, tab).focus_panel(0);
+        // What was never loaded is not asked for.
+        rig.forget();
+        let other = rig.root().at("users/eve");
+        panels(&mut rig, tab).point_in_panel(0, Some(other));
+        assert_eq!(detailed(&mut rig, tab), "users/eve not loaded");
+        assert_eq!(rig.sent(), 0);
+        // Rows that are read again begin without a current one, and what was chosen is still so.
+        points(&mut rig, tab, "users", 0);
+        rig.read(Reading::Refresh(tab));
+        assert_eq!(detailed(&mut rig, tab), "nothing");
+        panels(&mut rig, tab).view_panel(0, PanelView::List);
+        assert_eq!(detailed(&mut rig, tab), "users/ada");
+    }
+
+    #[test]
+    fn have_no_current_document_of_another_connection_or_of_another_tab() {
+        covers!("FS-027", "UX-309");
+        let (mut rig, tab) = ada(3);
+        let there = rig.add_emulator("demo-other", "There");
+        rig.settle();
+        panels(&mut rig, tab).view_panel(0, PanelView::Table);
+        points(&mut rig, tab, "users", 1);
+        assert_eq!(detailed(&mut rig, tab), "users/bo");
+        rig.act(Action::DuplicateTab(tab));
+        let copy = rig.focused();
+        rig.read(Reading::Load(copy));
+        points(&mut rig, copy, "users", 0);
+        assert_eq!(detailed(&mut rig, copy), "users/ada");
+        assert_eq!(detailed(&mut rig, tab), "users/bo");
+        // The same path is another document there.
+        rig.act(Action::SetConnection(copy, there));
+        rig.put("users/ada", json!({"x": {"nullValue": null}}));
+        rig.read(Reading::Load(copy));
+        assert!(!panels(&mut rig, copy).rows().is_empty());
+        assert_eq!(detailed(&mut rig, copy), "nothing");
+        assert_eq!(detailed(&mut rig, tab), "users/bo");
+    }
+
+    #[test]
+    fn lead_to_a_document_only_where_one_of_them_shows_it() {
+        covers!("UX-365");
+        let (mut rig, tab) = ada(3);
+        goes(&mut rig, tab, &[document("ada"), group("orders")]);
+        rig.forget();
+        let shows = |rig: &mut Rig, path: &str| {
+            let spot = rig.root().at(path);
+            let led = panels(rig, tab).show_in_panels(&spot);
+            let focused = panels(rig, tab).focused_panel();
+            (led, focused, detailed(rig, tab))
+        };
+        // In a list another row is not chosen for it, which would end the path.
+        assert_eq!(shows(&mut rig, "users/bo").0, None);
+        assert_eq!(shown(&rig, tab).len(), 3);
+        let of = String::from("users/ada");
+        panels(&mut rig, tab).view_panel(2, PanelView::Table);
+        panels(&mut rig, tab).focus_panel(2);
+        assert_eq!(shows(&mut rig, "users/ada"), (Some((1, None)), 1, of));
+        let of = String::from("users/ada/orders/o02");
+        let there = (Some((2, Some(2))), 2, of);
+        assert_eq!(shows(&mut rig, "users/ada/orders/o02"), there);
+        let spot = rig.root().at("users/ada/orders");
+        let table = panels(&mut rig, tab).table_of(&spot).unwrap();
+        assert_eq!(*table.selected().as_ref(), [2].into());
+        // Nor is a filter taken away for it.
+        panels(&mut rig, tab).filter_panel(2, "o00");
+        assert_eq!(shows(&mut rig, "users/ada/orders/o02").0, None);
+        assert_eq!(rig.sent(), 0);
     }
 }

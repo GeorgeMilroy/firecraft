@@ -13,7 +13,7 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::Value;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{
-    DataView, Item, Panel, PanelOf, PanelPath, PanelView, ShownPanels,
+    Collection, DataView, Detailed, Item, Panel, PanelOf, PanelPath, PanelView, ShownPanels,
 };
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -95,6 +95,8 @@ pub(super) struct Panels {
     seen: Option<Seen>,
     focused: usize,
     scroll: ScrollHandle,
+    /// The details are open beside them.
+    has_details: bool,
 }
 
 /// How wide the first `count` panels are together, in points.
@@ -119,7 +121,16 @@ impl Panels {
     /// Scrolls sideways as little as shows the panel at `level`, and the one it leads to as far as
     /// there is room for both.
     fn reveal(&self, path: &PanelPath, level: usize, scale: f32) {
-        let view = f32::from(self.scroll.bounds().size.width);
+        self.reveal_in(
+            path,
+            level,
+            scale,
+            f32::from(self.scroll.bounds().size.width),
+        );
+    }
+
+    /// The same with `view` as the room that there is, in pixels.
+    fn reveal_in(&self, path: &PanelPath, level: usize, scale: f32, view: f32) {
         if view <= 0.0 {
             return;
         }
@@ -587,6 +598,25 @@ impl AppView {
         Some(pane.panels.scroll.bounds())
     }
 
+    /// The details open beside the panels of `tab`, or close: the one in use stays in view.
+    pub(super) fn sync_room(&self, tab: TabId, pane: &mut Pane, cx: &App) {
+        let Some(collection) = self.front.firestore.collection(tab) else {
+            return;
+        };
+        let has_details = collection.looks.view == DataView::Panels
+            && collection.looks.details == Some(true)
+            && self.class_in(tab) != LayoutClass::Compact;
+        let had = std::mem::replace(&mut pane.panels.has_details, has_details);
+        if has_details && !had {
+            let scale = Theme::of(cx).scale;
+            let room = f32::from(pane.panels.scroll.bounds().size.width);
+            // They were not drawn yet.
+            let room = room - self.inspector_width(tab) * scale;
+            let (path, level) = (collection.panel_path(), pane.panels.focused);
+            pane.panels.reveal_in(path, level, scale, room);
+        }
+    }
+
     /// Scrolls sideways to the panel at `level`.
     pub(super) fn reveal_panel(&self, tab: TabId, level: usize, cx: &App) {
         let collection = self.front.firestore.collection(tab);
@@ -1042,6 +1072,8 @@ impl AppView {
             && let Some(place) = self.table_place(tab, Way::Panel(level))
         {
             self.take_selection(tab, Way::Panel(level), &place, cx);
+        } else if matches!(event, Event::Selected) {
+            self.point_in_panel(tab, level, cx);
         }
         // What follows asks which panel is in use, and the focus tells it only with the next frame.
         self.use_panel(tab, level, window, cx);
@@ -1059,6 +1091,58 @@ impl AppView {
             _ => return false,
         }
         true
+    }
+
+    /// The document that the active line of the tree or the text at `level` is of is the current one
+    /// of that panel, while something is selected there.
+    fn point_in_panel(&mut self, tab: TabId, level: usize, cx: &App) {
+        let way = Way::Panel(level);
+        let Some(table) = self.table_of(tab, way) else {
+            return;
+        };
+        let table = table.read(cx);
+        let row = table.active().row.filter(|_| !table.selected().is_empty());
+        let held = self.pane(tab).and_then(|pane| pane.held(way));
+        let shown = row.zip(held).and_then(|(row, held)| held.document(row));
+        let collection = self.front.firestore.collection(tab);
+        let spot = shown.and_then(|(shown, _)| Some(collection?.spot_of_row(shown)));
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.point_in_panel(level, spot);
+        }
+    }
+
+    /// What the place of the details says while there is no document in the panel in use of `tab`
+    /// whose fields they could show.
+    pub(super) fn no_details(&self, tab: TabId) -> String {
+        let detailed = self
+            .front
+            .firestore
+            .collection(tab)
+            .map(Collection::detailed);
+        let path = |spot: &Spot| short_name(spot.path().unwrap_or_default());
+        match detailed {
+            Some(Detailed::Missing { spot, gone: true }) => tr!(
+                "The document {document} is gone. It was deleted since it was read.",
+                document = path(spot)
+            ),
+            Some(Detailed::Missing { spot, gone: false }) => {
+                tr!("There is no document at {path}.", path = path(spot))
+            }
+            Some(Detailed::NotLoaded(spot)) => tr!(
+                "The document {document} is not among what is loaded.",
+                document = path(spot)
+            ),
+            Some(Detailed::There { .. } | Detailed::Nothing) | None => {
+                let way = self.current_way(tab);
+                match way.and_then(|way| self.panel_name(tab, way)) {
+                    Some(name) => tr!(
+                        "Select a document in the panel {name} to see its fields here.",
+                        name = name
+                    ),
+                    None => tr!("Select a document to see its fields here."),
+                }
+            }
+        }
     }
 
     /// Left goes to the panel before, and Right into what the line leads to.

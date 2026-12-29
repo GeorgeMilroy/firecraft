@@ -36,6 +36,9 @@ use firecraft_ui_core::shortcuts;
 /// How many fields are measured for the height of all of them.
 const PAGE: usize = 60;
 
+/// How many lines the path of the row takes at most. It is said whole.
+pub(crate) const PATH_LINES: usize = 3;
+
 /// The user closed the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dismissed;
@@ -312,6 +315,8 @@ pub struct Details {
     /// The panel as a whole.
     place: FocusHandle,
     title: SharedString,
+    /// Where the row is, when it can be of more than one place.
+    path: Option<SharedString>,
     fields: Vec<Field>,
     /// The name of the button that opens the row itself.
     open: Option<SharedString>,
@@ -365,6 +370,7 @@ impl Details {
         Self {
             place: cx.focus_handle(),
             title: title.into(),
+            path: None,
             fits: (0..fields.len()).collect(),
             fields,
             open: None,
@@ -555,6 +561,15 @@ impl Details {
         }
     }
 
+    /// Says below the title that the row is at `path`, which then names the panel.
+    pub fn set_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        let path = path.map(SharedString::from);
+        if self.path != path {
+            self.path = path;
+            cx.notify();
+        }
+    }
+
     /// Without its own title and buttons, inside something that has them.
     #[must_use]
     pub fn bare(self) -> Self {
@@ -732,7 +747,11 @@ impl Render for Details {
         let panel = div()
             .id("details")
             .track_focus(&self.place)
-            .semantics(Role::Complementary, self.title.clone(), States::default())
+            .semantics(
+                Role::Complementary,
+                self.path.clone().unwrap_or_else(|| self.title.clone()),
+                States::default(),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -775,6 +794,19 @@ impl Render for Details {
                             .height(Height::Compact)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
                     )
+            }))
+            .children(self.path.clone().map(|path| {
+                div()
+                    .id("details-path")
+                    .semantics(Role::Label, path.clone(), States::default())
+                    .flex_none()
+                    .w_full()
+                    .px(theme.space.m)
+                    .typeset(Type::MonoSmall, &theme)
+                    .text_color(c.text_secondary)
+                    // The ID, at its end, is the title.
+                    .line_clamp(PATH_LINES)
+                    .child(inert(&path))
             }))
             .children(self.choice(&theme, cx))
             .children(self.warning.clone().map(|warning| {

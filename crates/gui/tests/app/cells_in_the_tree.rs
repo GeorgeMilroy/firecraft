@@ -151,14 +151,35 @@ fn what_is_not_typed_in_a_cell_of_the_tree_says_so() {
         ("none", "This value is not typed in its cell."),
         ("vector", "This value is not typed in its cell."),
     ] {
-        on(&rig, &mut stage, name, "enter");
-        assert_says(&mut stage, said);
-        assert!(!says(&mut stage, "of zoe, which"));
-        assert!(
-            !has(&mut stage, "Group", &format!("{name} of zoe")),
-            "{name}"
-        );
+        for key in ["enter", "f2"] {
+            on(&rig, &mut stage, name, key);
+            assert_says(&mut stage, said);
+            assert!(!says(&mut stage, "of zoe, which"));
+            assert!(
+                !has(&mut stage, "Group", &format!("{name} of zoe")),
+                "{name} {key}"
+            );
+            // The next one has to say it anew.
+            for _ in 0..stage
+                .tree()
+                .all("Button")
+                .filter(|it| it.name == "Dismiss")
+                .count()
+            {
+                let dismiss = last(&mut stage, "Button", "Dismiss");
+                stage.click(&dismiss);
+                rig.settle(&mut stage);
+            }
+            assert!(!says(&mut stage, said), "{name} {key}");
+        }
     }
+    menu_of(&rig, &mut stage, "GridCell", "[0]");
+    let edit = stage.node("MenuItem", "Edit the value");
+    assert!(
+        edit.disabled && edit.description.contains("It is in an array."),
+        "{edit}"
+    );
+    rig.press(&mut stage, "escape");
     // What holds others is closed and opened, as before.
     on(&rig, &mut stage, "list", "enter");
     assert!(!has(&mut stage, "GridCell", "[0]"));

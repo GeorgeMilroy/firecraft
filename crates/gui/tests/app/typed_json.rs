@@ -164,25 +164,22 @@ fn a_value_of_each_marker_is_put_in_where_the_caret_is() {
     write(&rig, &mut stage, "{\"at\": ");
     rig.click(&mut stage, "ComboBox", "Insert a typed value");
     let tree = stage.tree();
-    let names: Vec<String> = tree
+    let mut names: Vec<&str> = tree
         .all("ListBoxOption")
-        .map(|node| node.name.clone())
+        .map(|node| node.name.as_str())
         .collect();
-    for marker in [
-        "$int",
-        "$double",
-        "$timestamp",
-        "$geopoint",
-        "$reference",
+    names.sort_unstable();
+    let markers = [
         "$bytes",
-        "$vector",
+        "$double",
+        "$geopoint",
+        "$int",
         "$map",
-    ] {
-        assert!(
-            names.iter().any(|name| name == marker),
-            "{marker} {names:?}"
-        );
-    }
+        "$reference",
+        "$timestamp",
+        "$vector",
+    ];
+    assert_eq!(names, markers);
     rig.click(&mut stage, "ListBoxOption", "$timestamp");
     stage.enter("}");
     rig.settle(&mut stage);

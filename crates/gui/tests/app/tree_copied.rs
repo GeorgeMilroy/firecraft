@@ -224,6 +224,29 @@ fn a_field_known_in_part_is_not_copied_as_if_it_were_whole() {
     rig.press(&mut stage, TYPED);
     assert_says(&mut stage, refused);
     assert_eq!(stage.clipboard().as_deref(), Some("before"));
+    // And the document, of which not all was read either.
+    choose(&rig, &mut stage, "ada");
+    rig.press(&mut stage, TYPED);
+    assert_says(&mut stage, "Only some fields of the document were read");
+    assert_eq!(stage.clipboard().as_deref(), Some("before"));
+}
+
+/// It is still shown, and can be all that is left of it.
+#[test]
+fn a_value_of_a_deleted_document_is_copied_and_the_document_is_not() {
+    covers!(UI: "UX-105");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    act(&rig, &mut stage, "berto", "Delete the document…");
+    rig.click(&mut stage, "Button", "Delete the document");
+    on(&rig, &mut stage, "berto", "right");
+    select(&rig, &mut stage, "age");
+    assert_eq!(typed(&rig, &mut stage), json!([{"age": 41}]));
+    select(&rig, &mut stage, "berto");
+    stage.set_clipboard("before");
+    rig.press(&mut stage, TYPED);
+    assert_says(&mut stage, "It holds no value, so nothing was copied.");
+    assert_eq!(stage.clipboard().as_deref(), Some("before"));
 }
 
 #[test]

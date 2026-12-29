@@ -142,6 +142,28 @@ fn the_panel_in_use_stays_in_view_when_there_is_less_room() {
 }
 
 #[test]
+fn the_panel_in_use_stays_in_view_when_the_zoom_takes_room() {
+    covers!(UI: "UX-214");
+    let rig = deep();
+    let mut stage = along(&rig, &["ada", "orders"], PanelView::Table);
+    rig.adapt(&mut stage, window(1_280.0, 900.0));
+    select(&rig, &mut stage, "o-03");
+    let mut widths = Vec::new();
+    for _ in 0..5 {
+        rig.press(&mut stage, "secondary-=");
+        rig.settle(&mut stage);
+        let tree = stage.tree();
+        let edge = tree.starting("Splitter", "Width of the panel orders");
+        let end = edge.bounds.unwrap()[2];
+        assert!(end <= 1_290.0, "{end} after {widths:?}");
+        widths.push(end);
+    }
+    let all = stage.tree();
+    let first = all.starting("Splitter", "Width of the panel users");
+    assert!(first.bounds.unwrap()[2] < 500.0, "they were scrolled");
+}
+
+#[test]
 fn the_panel_in_use_does_not_go_behind_them_in_a_narrower_window() {
     covers!(UI: "UX-214", "UX-041");
     let rig = deep();
@@ -374,7 +396,7 @@ fn they_open_and_close_with_the_keyboard_and_the_panel_has_the_focus_again() {
 
 #[test]
 fn a_document_that_was_read_in_part_is_called_so() {
-    covers!(UI: "FS-045", "UX-044");
+    covers!(UI: "FS-045", "UX-120");
     let rig = deep();
     let mut stage = building(&rig);
     rig.click(&mut stage, "Button", "Add field");

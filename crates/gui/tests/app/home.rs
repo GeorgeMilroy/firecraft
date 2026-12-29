@@ -22,7 +22,7 @@ use crate::first::{SAFER, UNREAD, is_above};
 use crate::pictures::{first, furnished, pictures};
 use crate::querying::last;
 use crate::rig::network::Answer;
-use crate::rig::{ADDRESS, OTHER_PROJECT, PROJECT, Rig, Saved, window};
+use crate::rig::{ACCOUNT, ADDRESS, OTHER_PROJECT, PROJECT, Rig, Saved, window};
 
 /// The names of the connections listed, in their order.
 fn listed(stage: &mut Stage<AppView>) -> Vec<String> {
@@ -759,7 +759,10 @@ fn a_row_says_why_it_needs_attention_and_what_to_do_to_a_screen_reader_too() {
     rig.sign_in();
     let mut stage = rig.mount(window(1_280.0, 1_600.0));
     let row = |stage: &mut Stage<AppView>, name| stage.tree().starting("Button", name).description;
-    assert_eq!(row(&mut stage, "Shop, project "), "");
+    assert_eq!(
+        row(&mut stage, "Shop, project "),
+        format!("{ACCOUNT}, Used just now")
+    );
     assert_eq!(row(&mut stage, "someone@example.com, "), "");
     rig.network.answer(Answer::RefuseTokens);
     rig.clock.advance(std::time::Duration::from_secs(7_200));
@@ -768,8 +771,15 @@ fn a_row_says_why_it_needs_attention_and_what_to_do_to_a_screen_reader_too() {
     rig.click(&mut stage, "Button", "Test again");
     rig.click(&mut stage, "Button", "Home");
     let shop = row(&mut stage, "Shop, project ");
-    assert!(shop.starts_with("Needs attention: "), "{shop}");
+    assert!(shop.starts_with("Its credential stopped working"), "{shop}");
     assert!(shop.contains("replace it with a new key"), "{shop}");
-    let account = row(&mut stage, "someone@example.com, ");
-    assert!(account.contains("sign in again to use them"), "{account}");
+    // Then the account and the last use. The state is in the name, and is not said twice.
+    let after = format!(" {ACCOUNT}, Used just now");
+    assert!(shop.ends_with(&after), "{shop}");
+    assert!(!shop.contains("Needs attention"), "{shop}");
+    let account = stage.tree().starting("Button", "someone@example.com, ");
+    assert!(account.name.ends_with(", needs attention"), "{account}");
+    let why = account.description;
+    assert!(why.starts_with("Google ended its sign-in"), "{why}");
+    assert!(why.ends_with("sign in again to use them."), "{why}");
 }

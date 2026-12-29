@@ -92,14 +92,15 @@ pub enum Need {
     Grant(ServiceName),
 }
 
-/// The account's state in words, with its action, or `None` when there is nothing to say.
+/// Why the account is not of full use, with what to do and its action, or `None` when there is
+/// nothing to say. The state itself is in [`accessible_name`], and [`state_line`] puts it first.
 pub fn state_of(account: &AccountView) -> Option<(Status, String, Need)> {
     match &account.state {
         AccountState::NeedsAttention { next, .. } if *next == Some(wire!("supply_client")) => {
             Some((
                 Status::Danger,
                 tr!(
-                    "Needs attention: Google refused its OAuth client, or the client is no longer on \
+                    "Google refused its OAuth client, or the client is no longer on \
                  this device. Supply the client again."
                 ),
                 Need::SupplyClient,
@@ -108,7 +109,7 @@ pub fn state_of(account: &AccountView) -> Option<(Status, String, Need)> {
         AccountState::NeedsAttention { code, .. } => Some((
             Status::Danger,
             tr!(
-                "Needs attention: Google ended its sign-in (code {code}). Its connections and \
+                "Google ended its sign-in (code {code}). Its connections and \
                  their settings are kept; sign in again to use them.",
                 code = *code
             ),
@@ -123,6 +124,14 @@ pub fn state_of(account: &AccountView) -> Option<(Status, String, Need)> {
             Need::Grant(ServiceName::Projects),
         )),
         AccountState::Ready => None,
+    }
+}
+
+/// What [`state_of`] says as it is drawn, where nothing beside it names the state.
+pub fn state_line(why: &str, need: &Need) -> String {
+    match need {
+        Need::Grant(_) => why.to_owned(),
+        Need::SignInAgain | Need::SupplyClient => tr!("Needs attention: {why}", why = why),
     }
 }
 

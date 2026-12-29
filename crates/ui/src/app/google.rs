@@ -604,7 +604,7 @@ fn account_entry(
                                         ))
                                         .color(DETAIL.color(palette)),
                                 );
-                                if let Some((status, text, _)) = &state {
+                                if let Some((status, why, need)) = &state {
                                     ui.horizontal_wrapped(|ui| {
                                         a11y::icon_label(
                                             ui,
@@ -614,7 +614,7 @@ fn account_entry(
                                         );
                                         ui.label(
                                             Type::Small
-                                                .wrapped(text.as_str())
+                                                .wrapped(state_line(why, need))
                                                 .color(NAME.color(palette)),
                                         );
                                     });

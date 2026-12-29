@@ -16,7 +16,7 @@ use firecraft_ui_core::app::front::editing::{
 };
 use firecraft_ui_core::app::google::{
     Listing, Need, accessible_name, address, client_name, found, project_matches, project_name,
-    project_title, state_of,
+    project_title, state_line, state_of,
 };
 use firecraft_ui_core::app::layout::LayoutClass;
 use firecraft_ui_core::app::overview::credential_label;
@@ -620,12 +620,22 @@ impl AppView {
             .flex()
             .flex_col()
             .child(facts)
-            .children(
-                (trouble.iter())
-                    .map(|(status, text)| status_line(*status, text, theme).pt(theme.space.xs)),
-            );
-        // The row is one control, so what stands in it is read as its description.
-        let trouble: Vec<String> = trouble.into_iter().map(|(_, text)| text).collect();
+            .children((trouble.iter()).map(|line| {
+                let shown = line.state.as_ref().map_or_else(
+                    || line.text.clone(),
+                    |state| tr!("{state}: {next_step}", state = state, next_step = line.text),
+                );
+                status_line(line.status, &shown, theme).pt(theme.space.xs)
+            }));
+        // The row is one control, so what stands in it and not in its name is read as its
+        // description: first what to do, then the account and the last use. The state is in the
+        // name.
+        let facts = match used {
+            Some(used) => tr!("{account}, {used}", account = principal, used = used),
+            None => principal,
+        };
+        let mut said: Vec<String> = trouble.into_iter().map(|line| line.text).collect();
+        said.push(facts);
         let mark = div()
             .flex_none()
             .flex()
@@ -654,7 +664,7 @@ impl AppView {
         .gap(theme.space.m)
         .px(theme.space.s)
         .py(theme.space.xs)
-        .when(!trouble.is_empty(), |el| el.described(trouble.join(" ")))
+        .described(said.join(" "))
         .child(mark)
         .child(body)
         .on_mouse_down(
@@ -700,24 +710,24 @@ impl AppView {
     }
 
     /// What keeps a connection from being used, and what it says of its project and account.
-    fn trouble(&self, view: &ConnectionView) -> Vec<(Status, String)> {
-        let mut lines: Vec<(Status, String)> = Vec::new();
+    fn trouble(&self, view: &ConnectionView) -> Vec<Line> {
+        let mut lines = Vec::new();
         if let Some(said) = connections::said(view) {
-            lines.push((
-                said.status,
-                tr!(
-                    "{state}: {next_step}",
-                    state = said.state.as_str(),
-                    next_step = said.next_step.as_str()
-                ),
-            ));
+            lines.push(Line {
+                status: said.status,
+                state: Some(said.state),
+                text: said.next_step,
+            });
             lines.extend(
                 connections::state_clock_times(view, self.front.formatting())
-                    .map(|times| (Status::Info, times)),
+                    .map(|times| Line::of(Status::Info, times)),
             );
         }
         if view.project_gone {
-            lines.push((Status::Warning, tr!("Not in the last project list")));
+            lines.push(Line::of(
+                Status::Warning,
+                tr!("Not in the last project list"),
+            ));
         }
         if view.principal.is_none()
             && let Some(offered) = view
@@ -725,7 +735,7 @@ impl AppView {
                 .as_ref()
                 .and_then(|gcloud| gcloud.offered_principal.as_ref())
         {
-            lines.push((
+            lines.push(Line::of(
                 Status::Info,
                 tr!(
                     "The Google Cloud CLI now names {address}: open the connection to use it as \
@@ -910,6 +920,23 @@ pub(super) fn status_line(status: Status, text: &str, theme: &Theme) -> Div {
         .child(words(text, Type::Small, theme.colors.text, theme).flex_1())
 }
 
+/// A line below a row, with the state that it is drawn after.
+struct Line {
+    status: Status,
+    state: Option<String>,
+    text: String,
+}
+
+impl Line {
+    const fn of(status: Status, text: String) -> Self {
+        Self {
+            status,
+            state: None,
+            text,
+        }
+    }
+}
+
 /// The Google accounts.
 impl AppView {
     fn account(
@@ -927,54 +954,53 @@ impl AppView {
         let listing = self.front.accounts.listing(&account.id);
         let id = account.id.clone();
         let menu_id = id.clone();
-        let row =
-            rows::row(
-                "account-row".into(),
-                &accessible_name(account),
-                &self.rows,
-                theme,
-                window,
-                cx,
-            )
-            .flex_1()
-            .min_w_0()
-            .items_start()
-            .gap(theme.space.m)
-            .px(theme.space.s)
-            .py(theme.space.xs)
-            .when_some(state.as_ref(), |el, (_, text, _)| {
-                el.described(text.clone())
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(theme.control_compact)
-                    .child(Icon::User.draw(theme.icon_m, c.text_secondary)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(theme.space.xxs)
-                    .child(words(&address(account), Type::Button, c.text, theme).truncate())
-                    .child(words(
-                        &tr!(
-                            "Google account · client {client}",
-                            client = client_name(account)
-                        ),
-                        Type::Caption,
-                        c.text_muted,
-                        theme,
-                    ))
-                    .children(state.as_ref().map(|(status, text, _)| {
-                        status_line(*status, text, theme).pt(theme.space.xs)
-                    })),
-            )
-            .on_click(self.on(Action::ListProjects(id.clone()), cx));
+        let row = rows::row(
+            "account-row".into(),
+            &accessible_name(account),
+            &self.rows,
+            theme,
+            window,
+            cx,
+        )
+        .flex_1()
+        .min_w_0()
+        .items_start()
+        .gap(theme.space.m)
+        .px(theme.space.s)
+        .py(theme.space.xs)
+        .when_some(state.as_ref(), |el, (_, text, _)| {
+            el.described(text.clone())
+        })
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(theme.control_compact)
+                .child(Icon::User.draw(theme.icon_m, c.text_secondary)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(theme.space.xxs)
+                .child(words(&address(account), Type::Button, c.text, theme).truncate())
+                .child(words(
+                    &tr!(
+                        "Google account · client {client}",
+                        client = client_name(account)
+                    ),
+                    Type::Caption,
+                    c.text_muted,
+                    theme,
+                ))
+                .children(state.as_ref().map(|(status, why, need)| {
+                    status_line(*status, &state_line(why, need), theme).pt(theme.space.xs)
+                })),
+        )
+        .on_click(self.on(Action::ListProjects(id.clone()), cx));
         let busy = matches!(listing, Some(Listing::Running(_)));
         let listed = matches!(listing, Some(Listing::Listed(_)));
         let mut actions = Vec::new();

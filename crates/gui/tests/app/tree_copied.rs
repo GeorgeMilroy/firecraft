@@ -5,6 +5,7 @@ use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use firecraft_ui_core::app::front::firestore::collection::PanelView;
+use gpui::{Modifiers, MouseButton};
 use serde_json::{Value, json};
 
 use crate::across::expanded;
@@ -172,4 +173,23 @@ fn the_tree_of_a_panel_and_of_a_document_copy_the_same() {
     select_to(&rig, &mut stage, "active", "age");
     let copied = typed(&rig, &mut stage);
     assert_eq!(copied[0]["age"], 36);
+}
+
+/// Dragging over the nodes selects them, and Escape gives back what was selected before it.
+#[test]
+fn nodes_are_dragged_over_and_escape_gives_back_what_was_selected() {
+    covers!(UI: "UX-207");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    let selected = crate::across::selected;
+    select_to(&rig, &mut stage, "dana", "emil");
+    let at = |stage: &mut Stage<AppView>, id: &str| stage.tree().starting("GridCell", id).middle();
+    let (from, to) = (at(&mut stage, "ada"), at(&mut stage, "chidi"));
+    stage.push(from, MouseButton::Left, Modifiers::none(), 1);
+    stage.pull(to);
+    assert_eq!(selected(&mut stage), ["ada", "berto", "chidi"]);
+    rig.press(&mut stage, "escape");
+    assert_eq!(selected(&mut stage), ["dana", "emil"]);
+    stage.release(to, MouseButton::Left, Modifiers::none());
+    assert_eq!(selected(&mut stage), ["dana", "emil"]);
 }

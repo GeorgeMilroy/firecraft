@@ -2013,6 +2013,8 @@ impl Table {
             });
             return;
         }
+        // What Escape goes back to while the pointer is dragged from here.
+        let before = self.chosen();
         self.active = Place {
             row: Some(row),
             column,
@@ -2054,7 +2056,6 @@ impl Table {
             return;
         }
         let adds = keys::command(held);
-        let selected = self.selected.clone();
         if held.shift {
             if let Some(block) = block.filter(|_| !rows) {
                 from = block.from;
@@ -2084,11 +2085,6 @@ impl Table {
                 });
                 return;
             }
-        }
-        let mut before = self.chosen();
-        if adds {
-            // The rows that are dragged over come to those that were there.
-            before.selected = selected;
         }
         self.dragging = Some(Dragging {
             from,

@@ -185,18 +185,41 @@ fn escape_cancels_the_dragging() {
     covers!(UI: "UX-207", "UX-121");
     for blocks in [true, false] {
         let mut stage = stage(blocks);
+        // Two rows are selected, and the press alone would select another one.
+        let (first, last) = (at(&mut stage, "5/2"), at(&mut stage, "6/2"));
+        stage.click_at(first);
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        };
+        stage.click_with(last, MouseButton::Left, shift);
+        assert_eq!(
+            (block(&mut stage), selected(&mut stage)),
+            (None, vec![5, 6])
+        );
+        let was = active(&mut stage);
         let (from, to) = (at(&mut stage, "1/2"), at(&mut stage, "4/3"));
         stage.push(from, MouseButton::Left, Modifiers::none(), 1);
         stage.pull(to);
         assert_eq!(block(&mut stage).is_some(), blocks);
         stage.press("escape");
-        assert_eq!((block(&mut stage), selected(&mut stage)), (None, vec![1]));
-        assert_eq!(active(&mut stage).row, Some(1));
+        assert_eq!(
+            (block(&mut stage), selected(&mut stage)),
+            (None, vec![5, 6])
+        );
+        assert_eq!(active(&mut stage), was);
         // The button is still down, and what it is dragged over now is nothing.
         stage.pull(from);
         stage.pull(to);
         stage.release(to, MouseButton::Left, Modifiers::none());
-        assert_eq!((block(&mut stage), selected(&mut stage)), (None, vec![1]));
+        assert_eq!(
+            (block(&mut stage), selected(&mut stage)),
+            (None, vec![5, 6])
+        );
+        // A range goes on from where it began before.
+        let third = at(&mut stage, "7/2");
+        stage.click_with(third, MouseButton::Left, shift);
+        assert_eq!(selected(&mut stage), [5, 6, 7]);
     }
 }
 

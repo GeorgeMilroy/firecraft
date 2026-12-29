@@ -197,7 +197,7 @@ fn an_import_of_values_that_changed_meanwhile_imports_nothing() {
 #[test]
 fn an_imported_connection_asks_for_what_its_method_needs_on_this_device() {
     covers!(UI: "LOC-041");
-    covers!("CON-028", "CON-129");
+    covers!("CON-028");
     let someone = json!({"principal": "someone@example.com"});
     for (method, more, said, offer, next) in [
         (
@@ -272,7 +272,7 @@ fn an_imported_connection_to_emulators_asks_for_no_credential() {
 
 #[test]
 fn an_import_is_gone_through_with_the_keyboard_and_escape_imports_nothing() {
-    covers!(UI: "LOC-040", "UX-164", "PRD-010");
+    covers!(UI: "LOC-040", "PRD-010");
     let key = json!({"principal": "fc-test@demo-project.iam.gserviceaccount.com"});
     let file = file_of("serviceAccountKey", "production", &key);
     let rig = Rig::open();

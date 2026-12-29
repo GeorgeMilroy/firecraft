@@ -423,37 +423,82 @@ fn fault(line: &str) -> Option<String> {
     })
 }
 
-/// How a component would make a color of its own, or change one of the theme's.
-const MIXED: [&str; 8] = [
-    ".opacity(",
-    ".alpha(",
-    ".blend(",
-    ".fade_out(",
-    "Rgba {",
-    "Hsla {",
-    "Rgba::",
-    "Hsla::",
+/// The color types of the toolkit.
+const TYPES: [&str; 2] = ["Hsla", "Rgba"];
+
+/// The calls that change a color, or how strong something is drawn.
+const MIXES: [&str; 7] = [
+    "alpha",
+    "blend",
+    "fade_out",
+    "grayscale",
+    "mix",
+    "opacity",
+    "with_alpha",
 ];
+
+/// The parts of a color.
+const CHANNELS: [&str; 7] = ["a", "b", "g", "h", "l", "r", "s"];
 
 /// What may fade, since it is as strong as the theme has it once it stands still: a dialog that
 /// opens, and the dots of the spinner, one after the other.
-const FADES: [&str; 2] = [
-    "el.opacity(shown)",
-    "dot.opacity(FAINT + (1.0 - FAINT) * lit)",
-];
+const FADES: [&str; 2] = ["el.opacity(shown)", "dot.opacity(FAINT+(1.0-FAINT)*lit)"];
 
-/// The color in a line of code that is not one of the theme's as it is, if any. A picture is
-/// checked for its contrast (UX-064), and a color that is mixed on the way is easily one that no
-/// picture shows.
-fn mixed(line: &str) -> Option<String> {
-    if FADES.contains(&line.trim()) {
-        return None;
+/// Where `tokens` make a color that is not one of the theme's as it is: a color type that is built,
+/// a call that changes one, or a part of one that is set, however the code is laid out. A picture
+/// is checked for its contrast (UX-064), and a color that is mixed on the way is easily one that
+/// no picture shows.
+fn mixed(tokens: TokenStream, found: &mut Vec<(usize, String)>) {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let text = |from: usize, to: usize| {
+        let part = trees.get(from..to.min(trees.len())).unwrap_or_default();
+        let part = part.iter().map(ToString::to_string).collect::<String>();
+        part.replace(char::is_whitespace, "")
+    };
+    let mut at = 0_usize;
+    while let Some(tree) = trees.get(at) {
+        if let Some(on) = past(&trees, at) {
+            at = on;
+            continue;
+        }
+        let ahead = |by: usize| trees.get(at.saturating_add(by));
+        let behind = |by: usize| at.checked_sub(by).and_then(|at| trees.get(at));
+        let is_group = |tree: Option<&TokenTree>, delimiter: Delimiter| matches!(tree, Some(TokenTree::Group(group)) if group.delimiter() == delimiter);
+        if let TokenTree::Group(group) = tree {
+            mixed(group.stream(), found);
+        }
+        if let TokenTree::Ident(name) = tree {
+            let name_is = |names: &[&str]| names.iter().any(|it| name == it);
+            let path = is_punct(ahead(1), ':') && is_punct(ahead(2), ':');
+            let call = is_group(ahead(1), Delimiter::Parenthesis);
+            let declared = matches!(behind(1), Some(TokenTree::Ident(word)) if word == "fn");
+            let whole = text(at.saturating_sub(2), at.saturating_add(2));
+            // A color that a function returns stands before the body of the function.
+            let mut start = at;
+            while start >= 3 && is_punct(trees.get(start.saturating_sub(1)), ':') {
+                start = start.saturating_sub(3);
+            }
+            let before = |by: usize| start.checked_sub(by).and_then(|at| trees.get(at));
+            let returned = is_punct(before(1), '>') && is_punct(before(2), '-');
+            let built = is_group(ahead(1), Delimiter::Brace) && !returned;
+            let sets = {
+                let by = if is_punct(ahead(1), '=') { 1_usize } else { 2 };
+                let is_operator = by == 1
+                    || ['+', '-', '*', '/']
+                        .iter()
+                        .any(|it| is_punct(ahead(1), *it));
+                let is_equal = is_punct(ahead(by.saturating_add(1)), '=');
+                is_punct(behind(1), '.') && is_operator && is_punct(ahead(by), '=') && !is_equal
+            };
+            let is_fault = (name_is(&TYPES) && (path || built))
+                || (name_is(&MIXES) && call && !declared && !FADES.contains(&whole.as_str()))
+                || (name_is(&CHANNELS) && sets);
+            if is_fault {
+                found.push((name.span().start().line, whole));
+            }
+        }
+        at = at.saturating_add(1);
     }
-    let found = MIXED.iter().find(|made| {
-        let types = line.contains(&format!("-> {made}")) || line.contains(&format!("::{made}"));
-        line.contains(**made) && !types
-    })?;
-    Some((*found).to_owned())
 }
 
 /// The motion that a line of code begins and spec 006 does not know, if any. What moves lasts as
@@ -560,30 +605,50 @@ fn design_literals_only_in_the_theme() {
 #[test]
 fn a_component_takes_its_colors_from_the_theme_as_they_are() {
     covers!("UX-062", "UX-064");
-    let mut found = Vec::new();
-    scan(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        "theme.rs",
-        mixed,
-        &mut found,
-    );
-    assert!(found.is_empty(), "{}", found.join("\n"));
+    let in_code = |source: &str| {
+        let mut found = Vec::new();
+        mixed(TokenStream::from_str(source).unwrap(), &mut found);
+        found
+    };
+    let mut faults = Vec::new();
+    for (file, source) in sources_of("gui") {
+        if file.ends_with("theme.rs") {
+            continue;
+        }
+        for (line, what) in in_code(&source) {
+            faults.push(format!("{}:{line}: {what}", file.display()));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
     for bad in [
-        ".text_color(c.text.opacity(0.5))",
+        "el.text_color(c.text.opacity(0.5))",
         "let ink = c.accent.blend(c.wash);",
+        "let ink = c\n.accent\n.blend\n(c.wash);",
         "let ink = Rgba { a: 0.5, ..c.text };",
-        ".bg(Hsla::from(c.text))",
+        "let ink = Rgba\n{\na: 0.5,\n..c.text\n};",
+        "let ink = gpui::Hsla { a: 0.5, ..ink };",
+        "el.bg(Hsla::from(c.text))",
+        "el.bg(gpui::Hsla::from(c.text))",
         "div().opacity(shown)",
+        "div()\n.opacity(\nshown,\n)",
+        "bar.muted.a = 0.9;",
+        "bar.muted\n.a\n*= 0.9;",
+        "let ink = color::mix(c.text, c.canvas, 0.5);",
+        "let ink = mix(\nc.text,\nc.canvas,\n0.5);",
+        "fn ink() -> Rgba { Rgba { a: 0.5, ..c.text } }",
     ] {
-        assert!(mixed(bad).is_some(), "{bad}");
+        assert_eq!(in_code(bad).len(), 1, "{bad}: {:?}", in_code(bad));
     }
     for good in [
-        "fn ink(&self, theme: &Theme) -> Rgba {",
-        "fn ink(&self, theme: &Theme) -> gpui::Rgba {",
-        ".text_color(c.text)",
-        "    el.opacity(shown)",
+        "fn ink(&self, theme: &Theme) -> Rgba { theme.colors.text }",
+        "fn ink(&self, theme: &Theme) -> gpui::Rgba { theme.colors.text }",
+        "let is_clear = ink.a == 0.0;",
+        "el.text_color(c.text)",
+        "el\n.opacity(shown)",
+        "let ink: Rgba = c.text;",
+        "#[cfg(test)] mod tests { fn ink() { c.text.opacity(0.5); } }",
     ] {
-        assert_eq!(mixed(good), None, "{good}");
+        assert_eq!(in_code(good), [], "{good}");
     }
 }
 

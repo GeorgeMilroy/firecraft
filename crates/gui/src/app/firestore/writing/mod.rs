@@ -805,6 +805,7 @@ impl AppView {
                 say(path, Type::MonoSmall, c.text_secondary, theme)
                     .w_full()
                     .line_clamp(PATH_LINES)
+                    .text_ellipsis()
             }))
             .child(save)
             .child(leave)

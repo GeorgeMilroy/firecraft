@@ -816,6 +816,7 @@ impl Render for Details {
                     .text_color(c.text_secondary)
                     // The ID, at its end, is the title.
                     .line_clamp(PATH_LINES)
+                    .text_ellipsis()
                     .child(inert(&path))
             }))
             .children(self.choice(&theme, cx))

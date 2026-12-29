@@ -12,7 +12,7 @@ use firecraft_ui_core::app::data::clear_title;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::accounts::TAGS;
 use firecraft_ui_core::app::front::editing::{
-    COLOURS, CredentialRemoval, Field, Form, Naming, Quota, REAL_TAGS, User, colour_name,
+    COLOURS, CredentialRemoval, Field, Form, Naming, Quota, REAL_TAGS, Refusal, User, colour_name,
     colour_place, counts_cost, groups, hosts, takes_quota,
 };
 use firecraft_ui_core::app::front::firestore::collection::TreeDeed;
@@ -204,6 +204,8 @@ pub(super) struct Settings {
     quota_project: Entity<TextField>,
     concurrency: Entity<TextField>,
     notes: Entity<TextField>,
+    /// The refusal whose field was given the focus.
+    told: Option<Refusal>,
 }
 
 /// How often a question was asked anew, and what a large read was said to be.
@@ -391,7 +393,7 @@ impl AppView {
                 shown.again = again;
             }
         }
-        self.sync_settings(cx);
+        self.sync_settings(window, cx);
         self.sync_passphrase(cx);
         self.sync_save_key(cx);
         self.sync_adding(window, cx);
@@ -1017,6 +1019,7 @@ impl AppView {
             (Kind::Credential(_), _) => front.editing.credential.remove(&engine),
             (Kind::Settings(_), Fields::Settings(settings)) => {
                 let form = settings.filled(cx);
+                settings.told = None;
                 front.editing.settings.save(&engine, &form);
             }
             (Kind::Weaken(_), _) => front.editing.settings.confirm(&engine),
@@ -1817,14 +1820,16 @@ impl AppView {
                 quota_project,
                 concurrency,
                 notes,
+                told: None,
             },
             events,
         )
     }
 
-    /// Puts what was refused, and whether the form can be changed now, on its fields.
-    fn sync_settings(&self, cx: &mut Context<Self>) {
-        let Some(Fields::Settings(settings)) = self.dialog.as_ref().map(|shown| &shown.fields)
+    /// Puts what was refused, and whether the form can be changed now, on its fields. The one that
+    /// is refused takes the focus once (CON-060).
+    fn sync_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Fields::Settings(settings)) = self.dialog.as_mut().map(|shown| &mut shown.fields)
         else {
             return;
         };
@@ -1851,6 +1856,21 @@ impl AppView {
                 shown.set_usable(usable, cx);
             });
         }
+        if settings.told == flow.refusal {
+            return;
+        }
+        settings.told.clone_from(&flow.refusal);
+        let refused = flow.refusal.as_ref().and_then(|refusal| refusal.field);
+        let field = match refused {
+            Some(Field::Name) => &settings.name,
+            Some(Field::Database) => &settings.database,
+            Some(Field::Quota) if settings.form.quota == Quota::Another => &settings.quota_project,
+            Some(Field::Concurrency) => &settings.concurrency,
+            Some(Field::Notes) => &settings.notes,
+            // The rest is chosen from what there is.
+            _ => return,
+        };
+        field.update(cx, |field, cx| field.focus(window, cx));
     }
 
     fn settings_body(

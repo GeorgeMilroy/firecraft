@@ -1,7 +1,7 @@
 //! The settings of a connection: what is asked before a protection changes, where the user goes on
 //! after the answer, and what says which setting was refused.
 
-use firecraft_engine::connections::view::Tag;
+use firecraft_engine::connections::view::{QuotaProject, Tag};
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
@@ -11,7 +11,7 @@ use crate::editing::{editing, types};
 use crate::elsewhere::changed;
 use crate::firestore::stocked;
 use crate::questions::in_dialog;
-use crate::rig::{PROJECT, Rig, window};
+use crate::rig::{OTHER_PROJECT, PROJECT, Rig, window};
 use crate::say::{assert_says, fill, has};
 
 const PROTECTED: &str = "Change how Alpha is protected?";
@@ -121,4 +121,51 @@ fn the_form_outlives_whatever_closes_the_question_over_it() {
     rig.press(&mut stage, "escape");
     assert_eq!(stage.node("TextInput", "Name").value, "Beta");
     assert_eq!(focused(&mut stage), "Save");
+}
+
+/// Whoever judges it, the interface or the engine, the setting that is refused takes the focus, is
+/// marked and says why.
+#[test]
+fn a_refused_setting_takes_the_focus_and_says_why() {
+    covers!(UI: "CON-060", "UX-160");
+    let rig = Rig::open();
+    rig.add_token("Gamma");
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    offer(&rig, &mut stage, "Gamma", "Settings");
+    rig.click(&mut stage, "RadioButton", "Another project");
+    let before = serde_json::to_value(rig.connections()).unwrap();
+    for (field, refused, taken, reason) in [
+        ("Name", "  ", "Gamma", "Give the connection a name."),
+        ("Default database", "", "(default)", "Name the database"),
+        (
+            "Request concurrency",
+            "65",
+            "8",
+            "FireCraft does not take this value, so nothing was saved.",
+        ),
+        (
+            "Quota project ID",
+            "Not A Project!",
+            "",
+            "it is not a Google Cloud project ID, so nothing was saved.",
+        ),
+    ] {
+        fill(&rig, &mut stage, "Quota project ID", OTHER_PROJECT);
+        fill(&rig, &mut stage, field, refused);
+        // The second press leads there again.
+        for press in ["first", "second"] {
+            rig.click(&mut stage, "Button", "Save");
+            assert_eq!(focused(&mut stage), field, "{press}");
+            let node = stage.node("TextInput", field);
+            assert!(node.invalid, "{node}");
+            assert!(node.description.contains(reason), "{node}");
+        }
+        assert!(has(&mut stage, "Dialog", "Settings of Gamma"));
+        assert_eq!(serde_json::to_value(rig.connections()).unwrap(), before);
+        fill(&rig, &mut stage, field, taken);
+    }
+    assert_eq!(
+        rig.connections()[0].quota_project,
+        QuotaProject::ConnectionProject
+    );
 }

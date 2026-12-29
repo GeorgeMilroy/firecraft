@@ -113,7 +113,9 @@ pub(super) struct Side {
 pub(super) struct Leaving {
     /// What had the focus when the drawer or the page was opened.
     opener: Opener,
-    /// The layout it was drawn in last, when it was.
+    /// The layout the window had when it was drawn last.
+    class: Option<LayoutClass>,
+    /// The layout the sidebar was drawn in last, when it was.
     drawn: Option<LayoutClass>,
     /// It had the focus, and is now drawn in another way or not at all.
     leaves: bool,
@@ -197,15 +199,26 @@ impl AppView {
         let open = self.front.sides.get(self.class).navigator.open;
         if open && overlays(self.class) {
             self.leaving.opener = opener;
-            if window.last_input_was_keyboard() {
+            // What the drawer covers keeps no focus: its keys would act unseen.
+            let covers = self.handles.workspace.contains_focused(window, cx);
+            if covers || window.last_input_was_keyboard() {
                 window.focus(&self.handles.close_side, cx);
             }
         }
     }
 
     /// Notes, before the view is drawn, whether the sidebar has the focus and what is drawn of it
-    /// changes: by a press, or because the window has another layout.
-    pub(super) fn note_side(&mut self, window: &Window, cx: &Context<Self>) {
+    /// changes: by a press, or because the window has another layout. One over the workspace or in
+    /// its place closes with the layout it was opened in: it does not come back over what has the
+    /// focus by then.
+    pub(super) fn note_side(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let before = self.leaving.class.replace(self.class);
+        if let Some(before) = before.filter(|before| *before != self.class && overlays(*before))
+            && self.front.sides.get(before).navigator.open
+        {
+            self.front.close_sides(before);
+            self.keep_panels(cx);
+        }
         let shown = self.front.shown().is_some();
         let open = self.front.sides.get(self.class).navigator.open;
         let drawn = (shown && open).then_some(self.class);

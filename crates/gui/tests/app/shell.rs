@@ -10,7 +10,9 @@ use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Setup, Stage, Tree};
 
+use crate::firestore::stocked;
 use crate::pictures::furnished;
+use crate::querying::building;
 use crate::rig::network::Answer;
 use crate::rig::{PROJECT, Rig, window};
 
@@ -451,6 +453,57 @@ fn what_the_navigator_covers_is_not_reached_with_tab() {
         }
         assert!(stops.iter().any(|stop| tree.is_inside(stop, &navigator)));
     }
+}
+
+/// The drawer that was open when the window became wide does not lie over the field or the tab that
+/// has the focus when the window is narrow again: the keys would act on what nobody sees.
+#[test]
+fn a_navigator_that_a_layout_closed_does_not_come_back_over_what_has_the_focus() {
+    covers!(UI: "UX-040", "UX-372");
+    for narrow in [800.0, 360.0] {
+        for (role, name) in [("TextInput", "Limit"), ("Tab", "users")] {
+            let rig = stocked();
+            let mut stage = building(&rig);
+            stage.resize(narrow, 1_600.0);
+            rig.settle(&mut stage);
+            rig.press(&mut stage, "secondary-b");
+            assert!(navigator_shown(&mut stage));
+            stage.resize(1_280.0, 1_600.0);
+            rig.settle(&mut stage);
+            rig.click(&mut stage, role, name);
+            stage.resize(narrow, 1_600.0);
+            rig.settle(&mut stage);
+            assert!(!navigator_shown(&mut stage), "{narrow}, {name}");
+            assert_eq!(in_focus(&mut stage), name, "{narrow}");
+            // It opens as ever.
+            rig.press(&mut stage, "secondary-b");
+            assert!(navigator_shown(&mut stage), "{narrow}, {name}");
+        }
+    }
+}
+
+/// With the pointer it moves no focus, unless it lies over what has it.
+#[test]
+fn a_navigator_opened_over_a_field_with_the_pointer_takes_its_focus() {
+    covers!(UI: "UX-372");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    stage.resize(800.0, 1_600.0);
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "TextInput", "Limit");
+    rig.press(&mut stage, "secondary-k");
+    stage.enter("navigator");
+    rig.settle(&mut stage);
+    let offer = stage.tree();
+    let offer = (offer.nodes.iter())
+        .find(|node| node.name.starts_with("Show or hide the navigator"))
+        .expect("the palette offers it");
+    stage.click(offer);
+    rig.settle(&mut stage);
+    assert!(navigator_shown(&mut stage));
+    assert_eq!(in_focus(&mut stage), "Close navigator");
+    stage.press("escape");
+    assert_eq!(in_focus(&mut stage), "Limit");
 }
 
 #[test]

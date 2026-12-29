@@ -93,7 +93,7 @@ fn only_an_address_can_be_claimed_and_only_where_the_method_has_an_account() {
     for method in with_account {
         for good in [
             "you@example.com",
-            "first.o'neil+tag@example.co.uk",
+            "first.o'neil+tag@mail.example.com",
             "robot@demo-project.iam.gserviceaccount.com",
             longest.as_str(),
         ] {

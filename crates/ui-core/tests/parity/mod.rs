@@ -201,8 +201,10 @@ tables! {
             "connections.discover_emulators",
             "settings.set",
         ]),
-        // Another account can sign in there first (LOC-041).
+        // Another account can sign in there first, and the location of the Google Cloud CLI is
+        // looked at before it is confirmed again (LOC-041).
         Action::GiveCredential(_) => Commands(&[
+            "connections.add_gcloud",
             "connections.credential_users",
             "connections.check_credential",
             "connections.set_credential",

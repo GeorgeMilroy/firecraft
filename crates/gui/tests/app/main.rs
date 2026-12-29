@@ -57,6 +57,7 @@ mod home;
 mod hostile;
 mod idle;
 mod ids;
+mod importing;
 mod inspecting;
 mod json_viewed;
 mod keeping;

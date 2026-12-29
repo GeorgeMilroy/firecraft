@@ -343,6 +343,54 @@ fn a_name_against_the_rules_is_marked_at_its_field() {
     assert_eq!(rig.network.commits(), 0);
 }
 
+/// The names of the fields that are marked, each with the reason.
+fn marked_names(stage: &mut Stage<AppView>) -> Vec<String> {
+    let tree = stage.tree();
+    let fields = tree.all("TextInput");
+    let marked = fields.filter(|field| field.invalid && field.name.starts_with("Name of"));
+    marked.map(|field| field.description.clone()).collect()
+}
+
+/// Two fields without a name have the same one, but that is not what is wrong with them.
+#[test]
+fn a_new_field_is_marked_at_once_and_says_the_same_as_save() {
+    covers!(UI: "UX-113", "UX-129");
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    assert_eq!(marked_names(&mut stage), [""; 0]);
+    let rule = "A field name cannot be empty";
+    for count in 1..=2 {
+        choose(&rig, &mut stage, "Add a field of this type", "String");
+        let marked = marked_names(&mut stage);
+        assert_eq!(marked.len(), count, "{marked:?}");
+        assert!(
+            marked.iter().all(|said| said.starts_with(rule)),
+            "{marked:?}"
+        );
+        let save = stage.node("Button", "Save…");
+        assert!(save.disabled && save.description.contains(rule), "{save}");
+        assert!(!has(&mut stage, "Button", "Replace the other one"));
+    }
+    // With a name that both can have, it is.
+    for _ in 0..2 {
+        let tree = stage.tree();
+        let new = tree.all("TextInput").find(|field| {
+            field.invalid && field.name.starts_with("Name of") && field.value.is_empty()
+        });
+        stage.click(new.unwrap());
+        stage.enter("new");
+        rig.settle(&mut stage);
+    }
+    let marked = marked_names(&mut stage);
+    assert_eq!(marked.len(), 2, "{marked:?}");
+    let namesake = "Another field has this name.";
+    assert!(
+        marked.iter().all(|said| said.starts_with(namesake)),
+        "{marked:?}"
+    );
+    assert!(has(&mut stage, "Button", "Replace the other one"));
+}
+
 #[test]
 fn pictures_of_names_that_cannot_be_saved() {
     covers!(UI: "UX-129", "UX-046");

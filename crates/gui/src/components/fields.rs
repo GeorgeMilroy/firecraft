@@ -102,6 +102,16 @@ pub struct FieldsEditor {
 
 impl EventEmitter<Event> for FieldsEditor {}
 
+/// The rule that `name` breaks. Save looks at it before it looks for another field of that name.
+fn broken_rule(name: &str) -> Option<String> {
+    let rule = check_field_name(name).err()?;
+    Some(rule_text(WriteRule::FieldName(rule)))
+}
+
+fn namesake_words() -> String {
+    tr!("Another field has this name. Nothing is saved while both have it.")
+}
+
 /// The name and the draft at the index path `at`; the items of an array have no name.
 fn find<'a>(entries: &'a [Entry], at: &[usize]) -> Option<(Option<&'a str>, &'a Draft)> {
     let (first, rest) = at.split_first()?;
@@ -717,13 +727,7 @@ impl FieldsEditor {
 
     /// Why the field at `at` cannot be called `name`.
     fn wrong_name(&self, drafts: &Drafts, at: &[usize], name: &str) -> Option<String> {
-        if self.known.has_namesake(drafts, at) {
-            return Some(tr!(
-                "Another field has this name. Nothing is saved while both have it."
-            ));
-        }
-        let rule = check_field_name(name).err()?;
-        Some(rule_text(WriteRule::FieldName(rule)))
+        broken_rule(name).or_else(|| self.known.has_namesake(drafts, at).then(namesake_words))
     }
 
     /// Marks the names that cannot be saved. One that is typed may be that of another field, or may
@@ -1274,10 +1278,9 @@ impl FieldsEditor {
 
         let mut notes = Vec::new();
         if open {
-            let wrong = name.and_then(|name| self.wrong_name(&drafts, at, name));
-            if let Some(said) = &wrong
-                && self.known.has_namesake(&drafts, at)
-            {
+            if let Some(said) = name.and_then(broken_rule) {
+                notes.push(Self::note("name", Status::Danger, &said, None, theme));
+            } else if self.known.has_namesake(&drafts, at) {
                 let place = at.to_vec();
                 let action = Button::new("replace", tr!("Replace the other one"))
                     .about(self.made)
@@ -1287,12 +1290,10 @@ impl FieldsEditor {
                 notes.push(Self::note(
                     "namesake",
                     Status::Danger,
-                    said,
+                    &namesake_words(),
                     Some(action),
                     theme,
                 ));
-            } else if let Some(said) = &wrong {
-                notes.push(Self::note("name", Status::Danger, said, None, theme));
             } else if let Some(fault) = &verdict.fault
                 && fault.at.as_ref() == Some(&record_path(drafts.entries(), at))
                 && self.known.is_readable(&drafts, at, draft)

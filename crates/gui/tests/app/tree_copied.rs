@@ -19,7 +19,7 @@ use crate::querying::{building, run, types};
 use crate::rig::Rig;
 use crate::say::{assert_says, says};
 
-const TYPED: &str = "secondary-shift-c";
+pub const TYPED: &str = "secondary-shift-c";
 
 /// What the copy as Typed JSON writes, which has to be JSON.
 fn typed(rig: &Rig, stage: &mut Stage<AppView>) -> Value {
@@ -332,7 +332,7 @@ fn an_answer_comes_during_a_drag(in_a_panel: bool, held: Modifiers) {
 }
 
 /// The key that adds to what is selected.
-fn adds() -> Modifiers {
+pub fn adds() -> Modifiers {
     Modifiers {
         control: true,
         ..Modifiers::none()

@@ -284,6 +284,13 @@ impl Documents {
         rows.into_iter().filter_map(place).collect()
     }
 
+    /// The documents that were `chosen` in `before`, by the keys that they have here. One that was
+    /// deleted since is none of them.
+    pub(super) fn chosen_from(&self, before: &Self, chosen: &BTreeSet<usize>) -> BTreeSet<usize> {
+        let now = documents_from(&self.rows, &before.rows, chosen.iter().copied());
+        now.into_values().collect()
+    }
+
     /// Whether there is no document at the path that is the row `at`.
     pub(super) fn is_missing(&self, at: usize) -> bool {
         self.missing.contains(&at)

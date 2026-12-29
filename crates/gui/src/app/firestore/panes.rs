@@ -1036,7 +1036,14 @@ impl AppView {
                     places.selected = places.selected.map(|_| BTreeSet::new());
                     kept.folded = Folded::default();
                 }
-                let places = held.follow(&kept.held, places, &mut kept.folded);
+                let mut places = held.follow(&kept.held, places, &mut kept.folded);
+                // It knows nothing of those that Escape goes back to.
+                if let (Held::Documents(now), Held::Documents(was)) = (&held, &kept.held)
+                    && let Some(before) = &mut places.before
+                {
+                    let chosen = table.selected_before();
+                    before.selected = chosen.map(|chosen| now.chosen_from(was, chosen));
+                }
                 table.set_rows_at(rows, places, cx);
             });
             kept.held = held;

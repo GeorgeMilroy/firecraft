@@ -7,12 +7,17 @@ use firecraft_testkit::gui::Stage;
 use gpui::{Modifiers, MouseButton};
 use serde_json::{Value, json};
 
+use crate::across::selected;
+use crate::changing::{act, select_to, undo};
+use crate::editing::select as pick;
 use crate::firestore::{collection, menu_of, says, select, stocked};
 use crate::menus::{palette_offers, usable};
+use crate::panels::{panels, view_as};
 use crate::pictures::{first, pictures};
 use crate::rig::Rig;
 use crate::say::{assert_says, has};
 use crate::several::{peopled, result};
+use crate::tree_copied::adds;
 
 /// Drags from the first cell that begins with `from` to the first one that begins with `to`.
 pub fn drag(rig: &Rig, stage: &mut Stage<AppView>, from: &str, to: &str) {
@@ -204,4 +209,86 @@ fn pictures_of_a_block() {
     drag(&rig, &mut stage, "berto", "dana");
     rig.press(&mut stage, "shift-right shift-right");
     pictures(&rig, &mut stage, "firestore-block", false);
+}
+
+/// Rows are dragged over from ada to berto with the keys `held` while the answer to a change is on
+/// its way. Escape gives back the documents that were selected, not what stands in their places by
+/// then.
+fn a_change_is_answered_during_a_drag(undone: bool, in_a_panel: bool, held: Modifiers) {
+    let rig = stocked();
+    let mut stage = if in_a_panel {
+        let mut stage = panels(&rig, first());
+        view_as(&rig, &mut stage, 0, "Table");
+        stage
+    } else {
+        people(&rig)
+    };
+    act(&rig, &mut stage, "chidi", "Delete the document…");
+    if undone {
+        rig.click(&mut stage, "Button", "Delete the document");
+        rig.click(&mut stage, "Button", "Refresh");
+        assert!(!has(&mut stage, "GridCell", "chidi"));
+        rig.network.gate.hold();
+        undo(&rig, &mut stage);
+        select_to(&rig, &mut stage, "dana", "emil");
+    } else {
+        rig.network.gate.hold();
+        rig.click(&mut stage, "Button", "Delete the document");
+        select_to(&rig, &mut stage, "chidi", "dana");
+    }
+    assert_eq!(selected(&mut stage).len(), 2);
+    let at = |stage: &mut Stage<AppView>, id: &str| stage.tree().starting("GridCell", id).middle();
+    let (from, to) = (at(&mut stage, "ada"), at(&mut stage, "berto"));
+    let was = at(&mut stage, "dana");
+    stage.push(from, MouseButton::Left, held, 1);
+    stage.pull(to);
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert_eq!(at(&mut stage, "dana").1 > was.1, undone, "chidi is back");
+    rig.press(&mut stage, "escape");
+    let active = |stage: &mut Stage<AppView>| stage.tree().focused().unwrap().name.clone();
+    if undone {
+        assert_eq!(selected(&mut stage), ["dana", "emil"]);
+        assert_eq!(active(&mut stage), "emil");
+        // A range goes on from where the last one began.
+        stage.release(to, MouseButton::Left, Modifiers::none());
+        rig.press(&mut stage, "shift-up");
+        assert_eq!(selected(&mut stage), ["dana"]);
+    } else {
+        // The row of what is deleted stays until the next load, and is not selected any more.
+        assert_eq!(selected(&mut stage), ["dana"]);
+        assert_eq!(active(&mut stage), "dana");
+        stage.release(to, MouseButton::Left, Modifiers::none());
+    }
+}
+
+#[test]
+fn escape_after_a_drag_during_which_an_undo_was_answered() {
+    covers!(UI: "UX-207", "UX-121");
+    a_change_is_answered_during_a_drag(true, false, Modifiers::none());
+}
+
+#[test]
+fn escape_after_a_drag_during_which_an_undo_was_answered_with_the_key_that_adds() {
+    covers!(UI: "UX-207", "UX-121");
+    a_change_is_answered_during_a_drag(true, false, adds());
+}
+
+#[test]
+fn escape_after_a_drag_during_which_a_deletion_was_answered() {
+    covers!(UI: "UX-207", "UX-121");
+    a_change_is_answered_during_a_drag(false, false, Modifiers::none());
+}
+
+#[test]
+fn escape_after_a_drag_during_which_a_deletion_was_answered_with_the_key_that_adds() {
+    covers!(UI: "UX-207", "UX-121");
+    a_change_is_answered_during_a_drag(false, false, adds());
+}
+
+#[test]
+fn escape_after_a_drag_during_which_a_change_was_answered_in_the_table_of_a_panel() {
+    covers!(UI: "UX-207", "UX-121");
+    a_change_is_answered_during_a_drag(true, true, adds());
+    a_change_is_answered_during_a_drag(false, true, Modifiers::none());
 }

@@ -208,7 +208,7 @@ type Reading = Mailbox<Result<Option<Read>, Error>>;
 /// See the module documentation.
 pub struct Adding {
     title: String,
-    /// Whether it began with the choice of a method.
+    /// Whether it began with the choice of a method, and showed it.
     chooses: bool,
     flow: Flow,
     stage: Stage,
@@ -386,7 +386,7 @@ impl Adding {
     /// says where the dialog began with it (CON-107).
     #[must_use]
     pub const fn says_rules(&self) -> bool {
-        !self.chooses
+        !self.chooses && !matches!(self.flow, Flow::Choose)
     }
 
     /// The ID of the connection that was saved or got its credential, once one was.
@@ -1612,14 +1612,22 @@ impl Front {
     /// Does an action that opens the dialog.
     pub(super) fn perform_adding(&mut self, action: super::Action) {
         use super::Action;
+        // A method that is named from outside the dialog skips the choice, and what it says.
+        let is_open = self.adding.is_some();
         if let Action::AddWith(method) = action {
             self.begin_adding(Start::Methods);
-            self.with_adding(|adding, front| adding.choose(method, front));
+            self.with_adding(|adding, front| {
+                adding.chooses = is_open;
+                adding.choose(method, front);
+            });
             return;
         }
         if let Action::AddFound(chosen) = action {
             self.begin_adding(Start::Methods);
-            self.with_adding(|adding, front| adding.choose_found(chosen, front));
+            self.with_adding(|adding, front| {
+                adding.chooses = is_open;
+                adding.choose_found(chosen, front);
+            });
             return;
         }
         let view = |id: &str| self.connections.get(id).cloned().map(Box::new);

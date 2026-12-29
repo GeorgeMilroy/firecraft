@@ -11,6 +11,7 @@ use firecraft_gui::clipboard;
 use firecraft_gui::theme::Pointer;
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::fakes::FakeFileSource;
+use firecraft_ports::system::process::SignInFiles;
 use firecraft_ports::{BoxFuture, PlatformKind};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
@@ -31,9 +32,12 @@ use crate::shell::{WIDTHS, is_sound, is_walked, windows};
 const TOKEN: &str = "synthetic-pasted-token";
 const OTHER_ACCOUNT: &str = "fc-other@demo-project.iam.gserviceaccount.com";
 const ADD: &str = "Add and test";
+/// What is said once of every way to a real project (CON-107).
+const RULES: &str = "FireCraft acts with the IAM permissions of the connection's credential in \
+                     Google Cloud, so your Security Rules do not apply to what it reads or writes.";
 
 /// A window tall enough to show every step whole, so that a click finds what it wants.
-fn tall() -> Setup {
+pub fn tall() -> Setup {
     window(1_280.0, 3_000.0)
 }
 
@@ -73,7 +77,7 @@ fn enabled(stage: &mut Stage<AppView>, button: &str) -> bool {
     !stage.node("Button", button).disabled
 }
 
-fn press(rig: &Rig, stage: &mut Stage<AppView>, button: &str) {
+pub fn press(rig: &Rig, stage: &mut Stage<AppView>, button: &str) {
     rig.click(stage, "Button", button);
 }
 
@@ -92,11 +96,11 @@ pub fn paste(rig: &Rig, stage: &mut Stage<AppView>, label: &str, text: &str) {
     rig.settle(stage);
 }
 
-fn choose(rig: &Rig, stage: &mut Stage<AppView>, radio: &str) {
+pub fn choose(rig: &Rig, stage: &mut Stage<AppView>, radio: &str) {
     rig.click(stage, "RadioButton", radio);
 }
 
-fn open(rig: &Rig, setup: Setup, method: &str) -> Stage<AppView> {
+pub fn open(rig: &Rig, setup: Setup, method: &str) -> Stage<AppView> {
     let mut stage = rig.mount(setup);
     press(rig, &mut stage, "Add project");
     if !method.is_empty() {
@@ -105,7 +109,7 @@ fn open(rig: &Rig, setup: Setup, method: &str) -> Stage<AppView> {
     stage
 }
 
-fn pick(rig: &Rig, stage: &mut Stage<AppView>, button: &str, name: &str, text: &str) {
+pub fn pick(rig: &Rig, stage: &mut Stage<AppView>, button: &str, name: &str, text: &str) {
     rig.picker
         .choose_files(vec![FakeFileSource::new(name, text.as_bytes().to_vec())]);
     press(rig, stage, button);
@@ -444,6 +448,93 @@ fn a_refused_key_says_why_and_never_what_it_holds() {
 
     paste(&rig, &mut stage, "Key file text", &"x".repeat(1 << 20));
     assert_says(&mut stage, "What you pasted was not taken");
+}
+
+/// How often the open window says the whole sentence.
+fn rules(stage: &mut Stage<AppView>) -> usize {
+    let tree = stage.tree();
+    let texts = tree.nodes.iter().filter(|it| it.name.contains(RULES));
+    texts.count()
+}
+
+#[test]
+fn each_way_to_a_project_says_once_that_security_rules_do_not_apply() {
+    covers!(UI: "CON-107");
+    let rig = Rig::open();
+    rig.add_key("Shop", Tag::Staging, PROJECT);
+    let mut stage = open(&rig, tall(), "");
+    assert_eq!(rules(&mut stage), 1, "the choice of a method");
+    for method in ["Use a service account key", "Use a pasted access token"] {
+        press(&rig, &mut stage, method);
+        assert_eq!(rules(&mut stage), 0, "again after the choice: {method}");
+        rig.press(&mut stage, "escape");
+        press(&rig, &mut stage, "Add project");
+    }
+    rig.press(&mut stage, "escape");
+    for entry in [ANOTHER, REPLACE] {
+        offer(&rig, &mut stage, "Shop", entry);
+        assert_eq!(rules(&mut stage), 1, "{entry}");
+        rig.press(&mut stage, "escape");
+    }
+    let file = FakeFileSource::new("key.json", key_file(ACCOUNT, 9).into_bytes());
+    rig.picker.place_dropped("/home/someone/key.json", file);
+    stage.drag_files(&["/home/someone/key.json"], (640.0, 500.0), true);
+    rig.settle(&mut stage);
+    assert_eq!(rules(&mut stage), 1, "a dropped key");
+
+    // An account that signs in again.
+    let rig = Rig::open();
+    rig.sign_in();
+    rig.network.answer(Answer::RefuseTokens);
+    rig.clock.advance(std::time::Duration::from_secs(7_200));
+    let mut stage = rig.mount(tall());
+    press(&rig, &mut stage, "Show projects");
+    rig.network.answer(Answer::Reachable);
+    press(&rig, &mut stage, "Sign in again");
+    assert_says(&mut stage, &format!("{ADDRESS} is signed in again"));
+    assert_eq!(rules(&mut stage), 1, "a sign-in from Home");
+
+    // Emulators that Home found.
+    let rig = Rig::open();
+    rig.network.emulator_runs("127.0.0.1:8080", true);
+    let mut stage = open(&rig, tall(), "Connect to the emulators");
+    rig.press(&mut stage, "escape");
+    let found = stage.tree().starting("Button", "Add Cloud Firestore at");
+    stage.click(&found);
+    rig.settle(&mut stage);
+    assert_eq!(rules(&mut stage), 1, "emulators from Home");
+
+    // The first start, which skips the choice.
+    let rig = Rig::new();
+    rig.with_gcloud(false);
+    rig.process.set_sign_in_files(SignInFiles {
+        application_default_credentials: true,
+        credentials_file: None,
+    });
+    let mut stage = rig.mount(tall());
+    press(&rig, &mut stage, "Use the Google Cloud CLI found");
+    assert_eq!(rules(&mut stage), 1, "found at the first start");
+    let rig = Rig::new();
+    let mut stage = rig.mount(tall());
+    press(&rig, &mut stage, "Try it with the emulators");
+    assert_eq!(rules(&mut stage), 1, "the emulators of the first start");
+
+    // Home with nothing saved, which begins with a method.
+    let rig = Rig::open();
+    let mut stage = rig.mount(tall());
+    press(&rig, &mut stage, "Add a key file");
+    assert_eq!(rules(&mut stage), 1, "an empty Home");
+    rig.press(&mut stage, "escape");
+
+    // What was found is offered by the choice too, which says it then.
+    rig.with_gcloud(false);
+    rig.process.set_sign_in_files(SignInFiles {
+        application_default_credentials: true,
+        credentials_file: None,
+    });
+    press(&rig, &mut stage, "Add project");
+    press(&rig, &mut stage, "Use the Google Cloud CLI found");
+    assert_eq!(rules(&mut stage), 0, "again after what was found");
 }
 
 /// The keyboard was used last, and the pointer comes back with the file from another program.

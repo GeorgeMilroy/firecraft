@@ -1202,6 +1202,8 @@ All notable changes to FireCraft are recorded here. The format follows
   The same holds for the cells, blocks, rows and columns of a table and of a result of several targets.
   A copy of items of different documents says what was copied.
   In a list of the panels the shortcut copies the same as the menu of the line, which now names it.
+  There and in the tree **Copy the value as Typed JSON** gives the value under its name and in what
+  holds it, such as `[{"address": {"city": "Lisbon"}}]`. It gave the value alone.
 - Escape while rows or nodes are dragged over selects again what was selected before, also when
   others were loaded in between, or a document was deleted or came back.
 - A comparison tells a screen reader which difference a step leads to and when nothing differs, and

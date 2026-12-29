@@ -2018,6 +2018,28 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_whose_pane_is_gone_reopens_in_the_focused_pane() {
+        firecraft_testkit::covers!("UX-308");
+        let mut workspace = Workspace::new();
+        let left = workspace.focused_pane();
+        let first = opened(&mut workspace, document("alpha", "first"), true);
+        opened(&mut workspace, document("alpha", "last"), true);
+        let (gone, copy) = workspace.split(first, Direction::Right).unwrap();
+        // The only tab of its pane: the pane goes with it.
+        assert!(workspace.close(copy, "first".to_owned()));
+        assert!(workspace.pane(gone).is_none());
+        workspace.focus(first);
+        let again = workspace.reopen(0).unwrap();
+        assert_eq!(workspace.pane_order(), [left]);
+        assert_eq!(workspace.focused_pane(), left);
+        // It comes right after the tab in front, and is in front itself.
+        assert_eq!(titles(&workspace, left), ["first", "first", "last"]);
+        assert_eq!(workspace.locate(again), Some((left, 1)));
+        assert_eq!(workspace.pane(left).unwrap().focused(), Some(again));
+        assert!(workspace.closed().is_empty());
+    }
+
+    #[test]
     fn recently_closed_keeps_twenty_and_reopens_where_the_tab_was() {
         firecraft_testkit::covers!("UX-308");
         let mut workspace = Workspace::new();

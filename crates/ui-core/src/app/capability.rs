@@ -241,7 +241,70 @@ pub fn hub_and_database_unreached_notice() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Browser, can_reach_loopback, local_network_notice, safer_choice};
+    use firecraft_ports::capability::{operations, reasons};
+    use firecraft_ports::{CapabilityReport, PortKind, Support};
+
+    use super::{
+        Browser, can_reach_loopback, capability_name, local_network_notice, operation_name,
+        reason_text, safer_choice, why_not,
+    };
+
+    #[test]
+    fn every_reason_an_adapter_gives_is_put_into_words() {
+        firecraft_testkit::covers!("ARC-022", "PRD-003");
+        for (code, words) in [
+            (
+                reasons::NOT_BUILT_YET,
+                "this version of FireCraft does not have it yet",
+            ),
+            (
+                reasons::BROWSER_CANNOT_RUN_PROGRAMS,
+                "a web page cannot start programs on your computer",
+            ),
+            (
+                reasons::BROWSER_CANNOT_LISTEN,
+                "a web page cannot accept connections from other programs",
+            ),
+            (
+                reasons::REDIRECT_HIDDEN_BY_BROWSER,
+                "the browser follows a redirect before a web page can see its target",
+            ),
+        ] {
+            assert_eq!(reason_text(code), words);
+        }
+        for code in reasons::ALL {
+            let said = reason_text(code);
+            assert!(!said.contains(code.as_str()), "{said}");
+        }
+        for (port, operation) in operations::ALL {
+            let said = operation_name(port, operation);
+            assert!(!said.contains(operation), "{said}");
+            assert!(!said.contains(&capability_name(port)), "{said}");
+        }
+        // One that the interface does not know yet is not hidden.
+        let unknown = firecraft_model::error_code!("ports.unsupported.unheard_of");
+        assert!(reason_text(unknown).contains(unknown.as_str()));
+    }
+
+    #[test]
+    fn nothing_counts_as_working_without_the_adapter_saying_so() {
+        firecraft_testkit::covers!("ARC-022");
+        let report = CapabilityReport::new()
+            .with(PortKind::Clock, None, Support::Supported)
+            .with(
+                PortKind::Process,
+                None,
+                Support::Unsupported(reasons::NOT_BUILT_YET),
+            );
+        assert_eq!(why_not(&report, PortKind::Clock, None), None);
+        assert_eq!(
+            why_not(&report, PortKind::Process, None),
+            Some(reason_text(reasons::NOT_BUILT_YET))
+        );
+        assert!(why_not(&report, PortKind::Files, None).is_some());
+        // What a port does as a whole says nothing of one operation that it reports apart.
+        assert!(why_not(&report, PortKind::Clock, Some("other")).is_some());
+    }
 
     #[test]
     fn safari_on_an_https_page_cannot_reach_loopback_and_the_others_can_once_allowed() {

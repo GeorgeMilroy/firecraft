@@ -268,3 +268,55 @@ pub fn origin_note() -> String {
          first."
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Libraries, build_name, trademark_notice};
+
+    #[test]
+    fn the_trademark_notice_is_the_one_the_readme_carries() {
+        firecraft_testkit::covers!("PRD-041");
+        let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md");
+        let readme = std::fs::read_to_string(readme).unwrap();
+        // The README breaks its lines where it likes.
+        let readme = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+        let notice = trademark_notice();
+        assert!(readme.contains(&notice), "README.md does not say: {notice}");
+    }
+
+    #[test]
+    fn a_build_without_a_commit_is_a_development_build() {
+        firecraft_testkit::covers!(UI: "UX-166");
+        for none in ["unknown", ""] {
+            assert_eq!(build_name(none), "Development build", "{none:?}");
+        }
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(build_name(commit), "0123456789ab");
+        // Shorter than what is shown of one.
+        assert_eq!(build_name("abc"), "abc");
+    }
+
+    #[test]
+    fn a_damaged_line_of_the_list_of_libraries_is_left_out_and_counted() {
+        firecraft_testkit::covers!(UI: "UX-166");
+        let read = Libraries::parse(
+            "# a comment\n\nserde\t1.0.0\tMIT OR Apache-2.0\nno tabs here\n\t1.0\tMIT\n\
+             a\tb\tc\td\nx\t\tMIT\nlast\t2.0.0\tISC\textra\tcolumns\r\n",
+        );
+        let names: Vec<&str> = read.entries.iter().map(|one| one.name.as_str()).collect();
+        let licenses: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|one| one.license.as_str())
+            .collect();
+        assert_eq!(names, ["serde", "a", "last"]);
+        assert_eq!(licenses, ["MIT OR Apache-2.0", "c", "ISC"]);
+        assert_eq!(read.unreadable, 3);
+        let none = Libraries::parse("");
+        assert!(none.entries.is_empty() && none.unreadable == 0);
+        // The list that comes with this build is read whole.
+        let embedded = Libraries::embedded();
+        assert_eq!(embedded.unreadable, 0);
+        assert!(embedded.entries.len() > 100, "{}", embedded.entries.len());
+    }
+}

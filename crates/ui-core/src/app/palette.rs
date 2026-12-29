@@ -90,3 +90,58 @@ pub fn in_order<T>(
     found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     found.into_iter().map(|(_, _, entry)| entry).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{fuzzy, in_order};
+
+    #[test]
+    fn a_query_matches_its_characters_in_order_whatever_the_case() {
+        firecraft_testkit::covers!("UX-025");
+        for query in ["stgs", "OPSET", "open settings", "sett", "ngs"] {
+            assert!(fuzzy(query, "Open Settings").is_some(), "{query}");
+        }
+        // The same characters in another order, and one that is not there.
+        assert_eq!(fuzzy("gnittes", "Open Settings"), None);
+        assert_eq!(fuzzy("x", "Open Settings"), None);
+        // Nothing typed matches everything alike.
+        assert_eq!(fuzzy("", "anything"), Some(0));
+    }
+
+    #[test]
+    fn closer_and_earlier_matches_rank_higher() {
+        firecraft_testkit::covers!("UX-025");
+        assert!(fuzzy("set", "Settings") > fuzzy("set", "Show every tab"));
+        assert!(fuzzy("th", "Theme") > fuzzy("th", "Go to the shop"));
+        // The same letters together and apart, and at the start of a word and within one.
+        assert!(fuzzy("ab", "xab") > fuzzy("ab", "xaxb"));
+        assert!(fuzzy("b", "a b") > fuzzy("b", "aab"));
+    }
+
+    #[test]
+    fn what_was_used_lately_ranks_first_and_only_where_it_matches() {
+        firecraft_testkit::covers!("UX-025");
+        let entries = vec![
+            ("Settings", "Command"),
+            ("Shop, live", "Connection"),
+            ("Reset", "Command"),
+            ("Home", "Command"),
+        ];
+        let lately = |entry: &(&str, &str)| match entry.0 {
+            "Home" => Some(0),
+            "Reset" => Some(1),
+            _ => None,
+        };
+        let names = |query: &str| -> Vec<&str> {
+            in_order(entries.clone(), query, |entry| *entry, lately)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        assert_eq!(names(""), ["Home", "Reset", "Settings", "Shop, live"]);
+        // Home was used last, and does not match.
+        assert_eq!(names("set"), ["Reset", "Settings"]);
+        // A match in the kind alone counts, and for less than one in the name.
+        assert_eq!(names("connection"), ["Shop, live"]);
+    }
+}

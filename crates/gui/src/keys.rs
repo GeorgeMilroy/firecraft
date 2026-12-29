@@ -359,3 +359,97 @@ impl RenderOnce for Root {
             .child(self.content)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{KeyDownEvent, Keystroke, Modifiers};
+
+    use firecraft_ui_core::keys::Shortcut;
+    use firecraft_ui_core::shortcuts;
+
+    use super::{is, named, set_mac};
+
+    fn pressed(key: &str, modifiers: Modifiers) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers,
+                key: key.to_owned(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }
+    }
+
+    /// Every combination of the modifiers that the toolkit reports.
+    fn combinations() -> impl Iterator<Item = Modifiers> {
+        (0_u8..16).map(|bits| Modifiers {
+            control: bits & 1 != 0,
+            alt: bits & 2 != 0,
+            shift: bits & 4 != 0,
+            platform: bits & 8 != 0,
+            function: false,
+        })
+    }
+
+    /// The modifiers of `shortcut` as the keyboard of a Mac, or of another system, reports them.
+    fn own(shortcut: Shortcut, mac: bool) -> Modifiers {
+        let held = shortcut.modifiers;
+        Modifiers {
+            control: held.ctrl || (held.command && !mac),
+            alt: held.alt,
+            shift: held.shift,
+            platform: held.command && mac,
+            function: false,
+        }
+    }
+
+    #[test]
+    fn a_shortcut_acts_only_with_its_own_modifiers() {
+        firecraft_testkit::covers!(UI: "UX-121");
+        for mac in [false, true] {
+            set_mac(mac);
+            for shortcut in [
+                shortcuts::TOGGLE_NAVIGATOR,
+                shortcuts::TOGGLE_INSPECTOR,
+                shortcuts::PALETTE,
+                shortcuts::SETTINGS,
+                shortcuts::HELP,
+                shortcuts::ZOOM_OUT,
+                shortcuts::ZOOM_RESET,
+                shortcuts::CLOSE_TAB_WEB,
+                shortcuts::PREVIOUS_TAB,
+                shortcuts::COPY_JSON,
+                shortcuts::BACK,
+                shortcuts::CANCEL,
+            ] {
+                let (key, _) = named(shortcut.key);
+                for held in combinations() {
+                    assert_eq!(
+                        is(shortcut, &pressed(key, held)),
+                        held == own(shortcut, mac),
+                        "{shortcut:?} with {held:?}, mac: {mac}"
+                    );
+                }
+            }
+            // A layout may need Shift for the plus; no other modifier is let through with it.
+            let plus = own(shortcuts::ZOOM_IN, mac);
+            for held in combinations() {
+                let but_shift = Modifiers {
+                    shift: false,
+                    ..held
+                };
+                assert_eq!(
+                    is(shortcuts::ZOOM_IN, &pressed("+", held)),
+                    but_shift == plus,
+                    "plus with {held:?}, mac: {mac}"
+                );
+                assert_eq!(
+                    is(shortcuts::ZOOM_IN, &pressed("=", held)),
+                    held.shift && but_shift == plus,
+                    "the key of the plus with {held:?}, mac: {mac}"
+                );
+            }
+        }
+    }
+}

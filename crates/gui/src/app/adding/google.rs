@@ -8,6 +8,7 @@ use firecraft_ui_core::app::add::google::{
     API_LIBRARY_PAGE, CLIENTS_PAGE, Ending, PERSONAL_MODE_PAGE, SERVICES, allows, scopes_of,
     service_name, shown_address,
 };
+use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::front::Front;
 use firecraft_ui_core::app::front::adding::google::{Answered, Flow, Purpose, Step, Supplied};
 use firecraft_ui_core::app::front::adding::{Field, Secret};
@@ -282,7 +283,7 @@ impl AppView {
                 "The client {name} is used by {accounts}. Sign those accounts out first, from \
                  Home.",
                 name = client.name.as_str(),
-                accounts = accounts.join(", ")
+                accounts = connections::some_of(&accounts)
             )
         });
         body.child(

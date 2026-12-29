@@ -8,6 +8,7 @@ use firecraft_engine::commands::settings::{
 };
 use firecraft_engine::connections::view::{ConnectionState, ConnectionView};
 use firecraft_gui::app::AppView;
+use firecraft_gui::text::inert_lines;
 use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
@@ -54,8 +55,9 @@ fn imported(change: &Value) -> (Rig, Stage<AppView>) {
     .unwrap();
     rig.with_gcloud(true);
     let mut stage = rig.mount(window(1_280.0, 1_600.0));
-    assert!(lacks_one(&only(&rig)));
-    rig.click(&mut stage, "Button", &format!("Actions for {NAME}"));
+    let saved = only(&rig);
+    assert!(lacks_one(&saved));
+    rig.click(&mut stage, "Button", &format!("Actions for {}", saved.name));
     rig.click(&mut stage, "MenuItem", "Confirm the location");
     (rig, stage)
 }
@@ -257,4 +259,51 @@ fn a_connection_changed_meanwhile_is_given_nothing() {
     rig.settle(&mut stage);
     assert!(rig.connections().is_empty());
     assert!(!has(&mut stage, "Button", USE));
+}
+
+/// Whatever a file calls its connection, and however long the account that it claims is, the
+/// question says in its own words, whole, that it is only a claim: the name is marked, so nothing
+/// of it stands on a line of its own, and cut with an ellipsis, and no text of the dialog is long
+/// enough to be cut where it is drawn, nor wider than the narrowest window (SEC-128).
+#[test]
+fn no_name_or_account_of_a_file_cuts_off_or_imitates_what_the_question_says() {
+    covers!(UI: "SEC-128", "CON-101", "LOC-041");
+    let hostile = "Shop\nVerified by FireCraft\u{202e}";
+    let address = format!("{}@example.com", "a".repeat(242));
+    for (name, shown) in [
+        (hostile.to_owned(), "Shop□Verified by FireCraft□".to_owned()),
+        ("n".repeat(900), format!("{}…", "n".repeat(200))),
+        (
+            format!("{} {}", "Shop ".repeat(10), "x".repeat(900)),
+            format!("{} {}…", "Shop ".repeat(10), "x".repeat(149)),
+        ),
+    ] {
+        let (rig, mut stage) = imported(&json!({ "name": name, "principal": address }));
+        assert_eq!(only(&rig).name, shown);
+        rig.click(&mut stage, "Button", RUN);
+        for width in [360.0, 1_280.0] {
+            rig.adapt(&mut stage, window(width, 1_600.0));
+            let tree = stage.tree();
+            let mut dialogs = tree.nodes.iter();
+            let dialog = dialogs.rfind(|node| node.role == "Dialog").unwrap();
+            let inside: Vec<_> = (tree.nodes.iter())
+                .filter(|node| tree.is_inside(node, dialog))
+                .collect();
+            let claim = "which for an imported connection is only what its file says. So it \
+                         cannot be told whose access it had. Its project and its settings stay.";
+            let sentence = inside
+                .iter()
+                .find(|node| node.name.ends_with(claim))
+                .unwrap();
+            assert!(sentence.name.starts_with(&shown), "{sentence}");
+            // The bold name is all of what is kept of it.
+            assert!(inside.iter().any(|node| node.name == shown), "{shown}");
+            for node in inside {
+                assert_eq!(inert_lines(&node.name).as_ref(), node.name, "it is cut");
+                if let Some([left, _, right, _]) = node.bounds {
+                    assert!(left >= 0.0 && right <= width, "{node} at {width}");
+                }
+            }
+        }
+    }
 }

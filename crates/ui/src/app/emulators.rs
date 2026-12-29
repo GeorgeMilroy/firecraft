@@ -17,6 +17,7 @@ use firecraft_i18n::tr;
 
 use super::action::Action;
 use super::add::{Add, Prefill, Start};
+use super::connections;
 use super::screens::Screens;
 use super::shell::Via;
 use super::view;
@@ -303,7 +304,10 @@ fn found_row(ui: &mut Ui, screens: &Screens, emulator: &FoundView, palette: &Pal
             .collect();
         say(
             ui,
-            &tr!("Already reached by {names}.", names = names.join(", ")),
+            &tr!(
+                "Already reached by {names}.",
+                names = connections::some_of(&names)
+            ),
             DETAIL.color(palette),
         );
     }

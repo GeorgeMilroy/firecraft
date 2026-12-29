@@ -33,6 +33,7 @@ use super::links::address;
 use super::secret::{self, SecretField};
 use super::{DATA, SECONDARY, TEXT, fact, sentence, words};
 use crate::app::clipboard::{Emptying, Words};
+use crate::app::connections;
 use crate::app::kept::ended;
 use crate::app::screens::Screens;
 use crate::components::chip::{Status, Tone, chip};
@@ -814,7 +815,7 @@ impl Flow {
                 "The client {name} is used by {accounts}. Sign those accounts out first, from \
                  Home.",
                 name = client.name.as_str(),
-                accounts = addresses.join(", ")
+                accounts = connections::some_of(&addresses)
             )
         });
         if let Some(in_use) = &in_use {

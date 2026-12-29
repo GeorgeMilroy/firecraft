@@ -588,7 +588,7 @@ impl AppView {
                 tr!(
                     "{names}: {why} What was loaded of these targets stays in view, and nothing is \
                      asked of them until they can be read again.",
-                    names = names.collect::<Vec<_>>().join(", "),
+                    names = connections::some_of(&names.collect::<Vec<_>>()),
                     why = why
                 )
             } else {

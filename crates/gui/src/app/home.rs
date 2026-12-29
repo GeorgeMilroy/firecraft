@@ -1432,7 +1432,7 @@ impl AppView {
                             .when(!names.is_empty(), |el| {
                                 el.child(small(&tr!(
                                     "Already reached by {names}.",
-                                    names = names.join(", ")
+                                    names = connections::some_of(&names)
                                 )))
                             }),
                     )

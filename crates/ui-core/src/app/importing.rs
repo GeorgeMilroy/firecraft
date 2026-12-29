@@ -22,6 +22,7 @@ use firecraft_engine::connections::transfer::{
 };
 use firecraft_engine::connections::view::{MethodName, Shown, Tag};
 use firecraft_i18n::tr;
+use firecraft_model::outside::SHOWN_CHARACTERS;
 
 use crate::status::Environment;
 use crate::wire;
@@ -137,9 +138,20 @@ pub fn required(connection: &ConnectionImport) -> impl Iterator<Item = &String> 
         .chain(connection.drops_credential.as_ref())
 }
 
-/// The name of a copy of `connection`.
+/// The name of a copy of `connection`: no longer than a name may be (SEC-128), so of a long one
+/// only the start is taken.
 pub fn copy_name(connection: &ConnectionImport) -> String {
-    tr!("{name} (copy)", name = connection.name.details.as_str())
+    let copy_of = |name: &str| tr!("{name} (copy)", name = name);
+    let name = connection.name.shown.as_str();
+    let whole = copy_of(name);
+    let over = whole.chars().count().saturating_sub(SHOWN_CHARACTERS);
+    if over == 0 {
+        return whole;
+    }
+    // One less, for the ellipsis.
+    let kept = name.chars().count().saturating_sub(over.saturating_add(1));
+    let start: String = name.chars().take(kept).collect();
+    copy_of(&format!("{start}…"))
 }
 
 /// A choice, in words.
@@ -458,7 +470,44 @@ pub fn outcome(output: &ImportOutput) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::title_for;
+    use firecraft_engine::commands::settings::ConnectionImport;
+    use firecraft_engine::connections::texts::kept;
+    use firecraft_engine::connections::view::{MethodName, Shown, Tag};
+
+    use super::{copy_name, title_for};
+
+    /// The name of a copy is one that the engine keeps as it is, however long the file's name is,
+    /// and says that it is a copy (SEC-128, LOC-045).
+    #[test]
+    fn the_name_of_a_copy_is_one_that_a_connection_may_have() {
+        firecraft_testkit::covers!("SEC-128", "LOC-045");
+        let copy_of = |name: &str| {
+            copy_name(&ConnectionImport {
+                id: String::new(),
+                name: Shown::of(name),
+                project_id: String::new(),
+                method: MethodName::Gcloud,
+                environment: Tag::Staging,
+                saved_name: None,
+                offered: Vec::new(),
+                chosen: None,
+                differences: Vec::new(),
+                drops_credential: None,
+                weakening: Vec::new(),
+                unusable: None,
+                emulators: Vec::new(),
+            })
+        };
+        assert_eq!(copy_of("Shop"), "Shop (copy)");
+        assert_eq!(copy_of("a\nb"), "a□b (copy)");
+        for length in [193, 194, 199, 200, 201, 900] {
+            let name = copy_of(&"n".repeat(length));
+            assert_eq!(kept(&name), name, "{length}");
+            assert_eq!(name.chars().count(), 200, "{length}");
+            assert!(name.ends_with(" (copy)"), "{length}: {name}");
+            assert_eq!(name.contains('…'), length > 193, "{length}: {name}");
+        }
+    }
 
     #[test]
     fn the_title_names_what_the_file_holds() {

@@ -336,7 +336,7 @@ fn refusal(error: &Error) -> String {
     if code == wire!("egress.emulator_hosts_fixed") {
         return web_hosts();
     }
-    if code == wire!("connections.setting_invalid") {
+    if code == wire!("connections.setting_invalid") && words::text_refusal(error).is_none() {
         return tr!("The name cannot be blank: type a name, or leave it empty.");
     }
     if let Some(service) = error

@@ -1213,6 +1213,16 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Security
 
+- The name of a connection from a settings file is kept with a mark for every line break and hidden
+  character and cut at 200 characters, and so are its group and its label. Before, a name could put
+  a line of its own into a question of FireCraft, or be so long that the end of the question was cut
+  off. Connections that you imported earlier are shown in the same way, and the name to type for a
+  confirmation is the one that is shown. A name that you type with such a character, or that is
+  longer, is refused with the reason.
+- A settings file that names an account that cannot be an e-mail address is refused, so that no
+  sentence can stand where FireCraft shows the account that a connection claims.
+- `connections.confirm_gcloud_location` without a location runs only the program that was confirmed,
+  also when another one appears earlier on the `PATH` in that moment.
 - A request made with a connection's credential carries that connection's project, project
   number and resources, and the adapter that sends it refuses a Firestore path of another project,
   a Realtime Database instance or a Cloud Storage bucket that is not one of the connection's;

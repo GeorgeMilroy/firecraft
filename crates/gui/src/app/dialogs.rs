@@ -2151,6 +2151,8 @@ fn goes(going: &Going, name: &str, theme: &Theme) -> gpui::Stateful<Div> {
     let environment = connections::environment_of(going.environment);
     div()
         .id(id_of("named", &going.connection))
+        // A long name goes on below its first line rather than out of the dialog.
+        .w_full()
         .flex()
         .flex_wrap()
         .items_center()

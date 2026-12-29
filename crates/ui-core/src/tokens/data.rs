@@ -13,6 +13,9 @@ pub const RESIZE_GRIP: f32 = 6.0;
 
 /// A value longer than this many characters is shown cut, with an ellipsis (UX-107).
 pub const SHOWN_CHARACTERS: usize = 1_000;
+/// How many characters of names a sentence lists: with the longest name in it (SEC-128), the words
+/// around the list still have their place in what is drawn of a sentence.
+pub const LISTED_CHARACTERS: usize = 400;
 /// A value larger than this many bytes is shown in **Expand value** as the JSON view shows a
 /// large value: with a warning, without coloring (UX-107, UX-111).
 pub const LARGE_VALUE_BYTES: usize = 1_024 * 1_024;

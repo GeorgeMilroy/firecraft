@@ -31,7 +31,10 @@ use firecraft_engine::commands::google::{
     AddGoogle, AddGoogleParams, Answer as Decide, AnswerParams, AnswerSignIn, ListAccounts,
     ListAccountsParams, SetClient, SetClientParams, SignInOutput,
 };
-use firecraft_engine::commands::settings::{Get, GetParams, Set, SetParams};
+use firecraft_engine::commands::settings::{
+    Choice, ConnectionChoice, Export, ExportParams, FileSection, Get, GetParams, Import,
+    ImportParams, Set, SetParams,
+};
 use firecraft_engine::commands::store::{Open, OpenParams};
 use firecraft_engine::connections::emulators::EmulatorReach;
 use firecraft_engine::connections::gcloud::GcloudPorts;
@@ -510,6 +513,33 @@ impl Rig {
             .unwrap();
         self.network.forget_sent();
         added.connection.unwrap().id
+    }
+
+    /// Gives the only connection the name `name` through a settings file, which can hold one that
+    /// nobody can type, and returns the name as it is kept.
+    pub fn rename_by_file(&self, name: &str) -> String {
+        let id = self.connections().remove(0).id;
+        let sections = || vec![FileSection::Connections];
+        let exported = self.call::<Export>(ExportParams {
+            sections: Some(sections()),
+        });
+        let mut file: serde_json::Value =
+            serde_json::from_str(&exported.unwrap().contents).unwrap();
+        file["connections"][0]["name"] = name.into();
+        self.call::<Import>(ImportParams {
+            contents: file.to_string(),
+            sections: sections(),
+            apply: true,
+            confirmed: Vec::new(),
+            connections: vec![ConnectionChoice {
+                id,
+                choice: Choice::Replace,
+                name: None,
+            }],
+            queries: Default::default(),
+        })
+        .unwrap();
+        self.connections().remove(0).name
     }
 
     /// Saves a connection to the Firestore emulator and returns its ID.

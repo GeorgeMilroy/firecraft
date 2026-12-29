@@ -10,7 +10,7 @@ use firecraft_engine::StoreState;
 use firecraft_engine::commands::connections::Notice;
 use firecraft_engine::commands::connections::edit::NotGiven;
 use firecraft_engine::connections::google::{NO_SUCH_ACCOUNT, SIGNING_OUT};
-use firecraft_engine::connections::view::{ConnectionView, HAS_CREDENTIAL, Tag};
+use firecraft_engine::connections::view::{ConnectionView, HAS_CREDENTIAL, SETTING_INVALID, Tag};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue};
 use firecraft_ports::PlatformKind;
@@ -32,8 +32,43 @@ fn text<'a>(error: &'a Error, fact: &str) -> Option<&'a str> {
     error.fact(fact).and_then(|value| value.as_text())
 }
 
-/// The sentence of a failure that has no words of its own: its category and code.
+/// Why the engine refused a name, a group, a label or a database as it was typed (SEC-128), as a
+/// part of a sentence; `None` for any other refusal.
+#[must_use]
+pub fn text_refusal(error: &Error) -> Option<String> {
+    let rule = text(error, wire!("rule")).filter(|_| error.code() == SETTING_INVALID)?;
+    let what = text(error, wire!("setting"))?;
+    let what = if what == wire!("name") {
+        tr!("the name")
+    } else if what == wire!("group") {
+        tr!("the name of the group")
+    } else if what == wire!("default_database") {
+        tr!("the database")
+    } else {
+        tr!("the label")
+    };
+    if rule == wire!("hidden_character") {
+        Some(tr!(
+            "{text} holds a line break or another character that cannot be seen",
+            text = what
+        ))
+    } else if rule == wire!("too_long") {
+        Some(tr!(
+            "{text} is longer than {limit} characters",
+            text = what,
+            limit = number(error, wire!("limit"))?
+        ))
+    } else {
+        None
+    }
+}
+
+/// What failed, as a part of a sentence: the text that was refused, or the category and the code of
+/// a failure that has no words of its own.
 pub fn failure(error: &Error) -> String {
+    if let Some(refused) = text_refusal(error) {
+        return refused;
+    }
     tr!(
         "{problem}, code {code}",
         problem = view::category_name(error.category()).to_lowercase(),

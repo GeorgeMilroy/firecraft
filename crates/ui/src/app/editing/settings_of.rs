@@ -22,6 +22,7 @@ use firecraft_engine::connections::view::{
 use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
+use firecraft_ui_core::app::add::words::text_refusal;
 use firecraft_ui_core::app::confirming;
 
 use super::super::confirming::{Confirming, Statement};
@@ -326,7 +327,10 @@ impl Refusal {
             ),
             Some(field) => Self::at(
                 field,
-                tr!("FireCraft does not take this value, so nothing was saved."),
+                match text_refusal(error) {
+                    Some(refused) => tr!("{failure}, so nothing was saved.", failure = refused),
+                    None => tr!("FireCraft does not take this value, so nothing was saved."),
+                },
             ),
             None if code == SETTING_INVALID => Self {
                 field: None,

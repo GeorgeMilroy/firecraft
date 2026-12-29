@@ -12,6 +12,7 @@ use firecraft_engine::Invocation;
 use firecraft_engine::commands::connections::{Arrange, ArrangeOutput, ArrangeParams, Placement};
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::add::words::text_refusal;
 
 use super::super::connections;
 use super::super::kept::ended;
@@ -212,10 +213,15 @@ impl Arranging {
             Ok(_) => Outcome::Done(done),
             Err(error) => Outcome::Failed(view::stated(
                 &error,
-                tr!(
-                    "The order was not changed: {problem}, code {code}.",
-                    problem = view::category_name(error.category()).to_lowercase(),
-                    code = error.code().as_str()
+                text_refusal(&error).map_or_else(
+                    || {
+                        tr!(
+                            "The order was not changed: {problem}, code {code}.",
+                            problem = view::category_name(error.category()).to_lowercase(),
+                            code = error.code().as_str()
+                        )
+                    },
+                    |refused| tr!("Nothing was changed: {failure}.", failure = refused),
                 ),
             )),
         })

@@ -22,6 +22,7 @@ use super::following::ended;
 use super::view::{self, Load};
 use crate::dates;
 use crate::status::{Environment, Status};
+use crate::tokens::data::LISTED_CHARACTERS;
 use crate::wire;
 
 /// The saved connections, and the listing on its way.
@@ -381,6 +382,32 @@ pub fn claim(name: &str, account: &str) -> String {
         name = name,
         account = account
     )
+}
+
+/// `names` for a sentence: as many as leave room for its other words, the first always, and how
+/// many more there are.
+#[must_use]
+pub fn some_of(names: &[String]) -> String {
+    let mut length = 0_usize;
+    let fitting = names
+        .iter()
+        .take_while(|name| {
+            length = length.saturating_add(name.chars().count());
+            length <= LISTED_CHARACTERS
+        })
+        .count()
+        .max(1);
+    let listed: Vec<&str> = names.iter().take(fitting).map(String::as_str).collect();
+    let listed = listed.join(", ");
+    match names.len().saturating_sub(fitting) {
+        0 => listed,
+        more => tr!(
+            one: "{names} and {count} more",
+            other: "{names} and {count} more",
+            count = more,
+            names = listed,
+        ),
+    }
 }
 
 /// The account that `view` used before, in a sentence, or that it only claims; `None` when it names
@@ -1007,12 +1034,30 @@ fn apart(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use firecraft_engine::connections::view::QuotaProject;
 
+    /// A list of names leaves the words around it their place in what is drawn of a sentence: it
+    /// ends with how many more there are, and its first name is always whole (SEC-128).
+    #[test]
+    fn a_list_of_names_for_a_sentence_is_bounded_and_says_how_many_more_there_are() {
+        firecraft_testkit::covers!("SEC-128");
+        let short = |count: usize| vec!["Shop".to_owned(); count];
+        assert_eq!(some_of(&[]), "");
+        assert_eq!(some_of(&short(3)), "Shop, Shop, Shop");
+        let longest = format!("{}…", "n".repeat(200));
+        let long = |count: usize| vec![longest.clone(); count];
+        assert_eq!(some_of(&long(1)), longest);
+        assert_eq!(some_of(&long(2)), format!("{longest} and 1 more"));
+        for many in [some_of(&long(1_000)), some_of(&short(1_000))] {
+            assert!(many.chars().count() < 700, "{many}");
+            assert!(many.ends_with(" more"), "{many}");
+        }
+    }
+
     /// A key connection that needs attention for `code`, with the step `next`.
-    fn refused(code: &'static str, next: Option<&'static str>) -> ConnectionView {
+    pub(crate) fn refused(code: &'static str, next: Option<&'static str>) -> ConnectionView {
         ConnectionView {
             id: "c1".to_owned(),
             name: "Alpha".to_owned(),

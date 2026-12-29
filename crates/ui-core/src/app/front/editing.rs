@@ -373,7 +373,10 @@ impl Refusal {
             ),
             Some(field) => Self::at(
                 field,
-                tr!("FireCraft does not take this value, so nothing was saved."),
+                match words::text_refusal(error) {
+                    Some(refused) => tr!("{failure}, so nothing was saved.", failure = refused),
+                    None => tr!("FireCraft does not take this value, so nothing was saved."),
+                },
             ),
             None if code == SETTING_INVALID => Self {
                 field: None,
@@ -1045,7 +1048,7 @@ impl CredentialFlow {
         }
         let told =
             |(names, result): (Vec<String>, Result<RemoveCredentialOutput, Error>)| match result {
-                Ok(output) => Outcome::Done(removed_with(&output, names.join(", "))),
+                Ok(output) => Outcome::Done(removed_with(&output, connections::some_of(&names))),
                 Err(error) => Outcome::Failed(match overtaken(&error) {
                     Some(overtaken) => view::stated_alone(&error, overtaken),
                     None => view::stated(
@@ -1163,10 +1166,15 @@ impl Arranging {
             Ok(_) => Outcome::Done(done),
             Err(error) => Outcome::Failed(view::stated(
                 &error,
-                tr!(
-                    "The order was not changed: {problem}, code {code}.",
-                    problem = view::category_name(error.category()).to_lowercase(),
-                    code = error.code().as_str()
+                words::text_refusal(&error).map_or_else(
+                    || {
+                        tr!(
+                            "The order was not changed: {problem}, code {code}.",
+                            problem = view::category_name(error.category()).to_lowercase(),
+                            code = error.code().as_str()
+                        )
+                    },
+                    |refused| tr!("Nothing was changed: {failure}.", failure = refused),
                 ),
             )),
         })

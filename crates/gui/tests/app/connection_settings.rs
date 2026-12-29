@@ -309,7 +309,8 @@ fn a_hostile_name_adds_nothing_to_the_question() {
     covers!(UI: "SEC-131", "SEC-128");
     const NAME: &str = "Shop \u{202e}dorp\nRead-only: Off to On";
     let rig = Rig::open();
-    rig.add_key(NAME, Tag::Production, PROJECT);
+    rig.add_key("Shop", Tag::Production, PROJECT);
+    let kept = rig.rename_by_file(NAME);
     let mut stage = rig.mount(window(1_280.0, 1_600.0));
     let menu = stage.tree().starting("Button", "Actions for Shop");
     stage.click(&menu);
@@ -332,7 +333,7 @@ fn a_hostile_name_adds_nothing_to_the_question() {
     }
     rig.confirm(&mut stage);
     let now = rig.connections().remove(0);
-    assert_eq!((&*now.name, now.environment), (NAME, Tag::Development));
+    assert_eq!((now.name, now.environment), (kept, Tag::Development));
 }
 
 /// The form is closed before the engine has asked: that is no yes.
@@ -562,4 +563,48 @@ fn the_fields_wait_while_the_settings_are_saved_and_say_so() {
     }
     rig.settle(&mut stage);
     assert_says(&mut stage, "The settings of Alpha prime were saved.");
+}
+
+/// A name, a database or a group that hides something or is too long is refused with the reason,
+/// and never saved as something else than was typed (SEC-128).
+#[test]
+fn a_typed_name_that_hides_something_or_is_too_long_says_why_it_is_refused() {
+    covers!(UI: "SEC-128");
+    let rig = Rig::open();
+    rig.add_token("Gamma");
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    let before = serde_json::to_value(rig.connections()).unwrap();
+    let long = "n".repeat(201);
+    let cases = [
+        (
+            "a\u{200b}b",
+            "holds a line break or another character that cannot be seen",
+        ),
+        (long.as_str(), "is longer than 200 characters"),
+    ];
+    offer(&rig, &mut stage, "Gamma", "Settings");
+    for (field, what, taken) in [
+        ("Name", "the name", "Gamma"),
+        ("Default database", "the database", "(default)"),
+    ] {
+        for (typed, why) in cases {
+            fill(&rig, &mut stage, field, typed);
+            rig.click(&mut stage, "Button", "Save");
+            assert_eq!(focused(&mut stage), field);
+            let node = stage.node("TextInput", field);
+            assert!(node.invalid, "{node}");
+            let reason = format!("{what} {why}, so nothing was saved.");
+            assert!(node.description.contains(&reason), "{node}");
+        }
+        fill(&rig, &mut stage, field, taken);
+    }
+    rig.press(&mut stage, "escape");
+    for (typed, why) in cases {
+        offer(&rig, &mut stage, "Gamma", "Move to group…");
+        stage.enter(typed);
+        rig.press(&mut stage, "enter");
+        let said = format!("Nothing was changed: the name of the group {why}.");
+        assert_says(&mut stage, &said);
+    }
+    assert_eq!(serde_json::to_value(rig.connections()).unwrap(), before);
 }

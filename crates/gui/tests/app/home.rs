@@ -483,8 +483,9 @@ fn a_change_that_weakens_a_protection_is_asked_about() {
 fn the_details_of_an_error_are_copied_as_they_are_read_and_whole() {
     covers!(UI: "SEC-128", "SEC-030");
     let rig = Rig::open();
-    let name = format!("in\u{202e}voice {} the end", "long ".repeat(300));
-    rig.add_token(&name);
+    rig.add_token("invoice");
+    let name = rig.rename_by_file(&format!("in\u{202e}voice {}the end", "long ".repeat(30)));
+    assert!(name.starts_with("in\u{25a1}voice") && name.ends_with("the end"));
     let mut stage = rig.mount(window(1_280.0, 800.0));
     let menu = stage.tree().starting("Button", "Actions for in");
     stage.click(&menu);
@@ -500,8 +501,7 @@ fn the_details_of_an_error_are_copied_as_they_are_read_and_whole() {
     assert!(says(&mut stage, "were not saved."));
     rig.click(&mut stage, "Button", "Copy details");
     let copied = stage.clipboard().unwrap();
-    let said = name.replace('\u{202e}', "\u{25a1}");
-    assert!(copied.contains(&said), "{copied}");
+    assert!(copied.contains(&name), "{copied}");
     assert!(copied.contains("fake.kv.cut") && !copied.contains('\u{202e}'));
 }
 

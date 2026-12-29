@@ -164,7 +164,7 @@ impl Flow {
         }
         let (names, running) = self.running.as_mut()?;
         let result = ended(running)?;
-        let names = names.join(", ");
+        let names = connections::some_of(names);
         self.running = None;
         Some(match result {
             Ok(output) => Outcome::Done(removed_with(&output, names)),

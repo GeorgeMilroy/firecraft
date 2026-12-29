@@ -8,6 +8,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue};
 
 use super::words;
+use crate::app::connections;
 use crate::status::Status;
 use crate::{web_page, wire};
 
@@ -274,7 +275,7 @@ pub fn client_sentence(error: &Error, clients: &[ClientView], opening: &str) -> 
             accounts = if users.is_empty() {
                 tr!("a signed-in account")
             } else {
-                users.join(", ")
+                connections::some_of(&users)
             }
         );
     } else if code == wire!("connections.google.no_such_client") {

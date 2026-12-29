@@ -17,7 +17,10 @@ use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_engine::CredentialHome;
 use firecraft_engine::commands::connections::{AddProject, AddProjectParams, Update, UpdateParams};
-use firecraft_engine::commands::settings::{Set, SetParams};
+use firecraft_engine::commands::settings::{
+    Choice, ConnectionChoice, Export, ExportParams, FileSection, Import, ImportParams, Set,
+    SetParams,
+};
 use firecraft_engine::connections::view::{QuotaProject, Tag};
 use firecraft_ports::Table;
 use firecraft_testkit::covers;
@@ -398,9 +401,35 @@ fn turning_read_only_on_is_confirmed_too_and_a_change_of_the_name_alone_is_not()
 fn a_hostile_name_is_shown_inert_in_the_confirmation_and_confirmed_as_it_is() {
     covers!(UI: "SEC-131", "SEC-128");
     // It turns the direction of what follows it, and breaks the line.
-    const NAME: &str = "Shop \u{202e}dorp\nRead-only: Off to On";
+    const NAME: &str = r#""Shop \u202edorp\nRead-only: Off to On""#;
     let home = HomeRig::new();
-    let id = home.add_key(NAME, ACCOUNT, 3, Tag::Production);
+    let id = home.add_key("Shop", ACCOUNT, 3, Tag::Production);
+    // Nobody can type such a name, but a settings file can hold one.
+    let sections = || vec![FileSection::Connections];
+    let exported = home.call::<Export>(
+        ExportParams {
+            sections: Some(sections()),
+        },
+        None,
+    );
+    let contents = exported.unwrap().contents;
+    assert_eq!(contents.matches(r#""Shop""#).count(), 1);
+    home.call::<Import>(
+        ImportParams {
+            contents: contents.replace(r#""Shop""#, NAME),
+            sections: sections(),
+            apply: true,
+            confirmed: Vec::new(),
+            connections: vec![ConnectionChoice {
+                id: id.clone(),
+                choice: Choice::Replace,
+                name: None,
+            }],
+            queries: Default::default(),
+        },
+        None,
+    )
+    .unwrap();
     let mut harness = home.mount(WIDE, HIGH);
     harness
         .query_all_by_role(Role::Button)
@@ -439,7 +468,7 @@ fn a_hostile_name_is_shown_inert_in_the_confirmation_and_confirmed_as_it_is() {
     run(&home, &mut harness);
     let saved = home.view(&id);
     assert_eq!(saved.environment, Tag::Development);
-    assert_eq!(saved.name, NAME);
+    assert_eq!(saved.name, "Shop □dorp□Read-only: Off to On");
 }
 
 #[test]

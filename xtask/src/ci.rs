@@ -95,8 +95,8 @@ pub struct Inputs {
     /// The nextest profiles whose row ended "not proven here" so far, so that the trace knows why
     /// their reports are absent.
     pub unproven: Vec<&'static str>,
-    /// The tracked files that were changed when the run began, or why that is not known.
-    pub changed: Result<tracked::Changed, String>,
+    /// The files of the working tree that were changed when the run began.
+    pub changed: tracked::Changed,
 }
 
 struct Check {
@@ -536,13 +536,13 @@ pub fn not_applicable(check: &str, os: &str, completed: &[Milestone]) -> Option<
 }
 
 impl Inputs {
-    fn new(options: &Options, today: Date) -> Self {
+    fn new(options: &Options, today: Date, changed: tracked::Changed) -> Self {
         Self {
             today,
             strict: options.strict,
             since: options.since.clone(),
             unproven: Vec::new(),
-            changed: tracked::Changed::now(),
+            changed,
         }
     }
 }
@@ -584,6 +584,9 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
     if let Some(reason) = refused(|name| std::env::var_os(name), &pinned) {
         return Err(reason);
     }
+    // Without this look the row `tracked files` could say nothing, and only at the end.
+    let changed = tracked::Changed::now()
+        .map_err(|reason| format!("the state of the working tree is not known: {reason}"))?;
     // The trace of an earlier run must not stand in for this one.
     trace::remove_reports()?;
     for stale in ["target/trace/trace.json", "target/trace/trace.md"] {
@@ -593,7 +596,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
                 .map_err(|error| format!("cannot remove {stale}: {error}"))?;
         }
     }
-    let mut inputs = Inputs::new(&options, today);
+    let mut inputs = Inputs::new(&options, today, changed);
     // Unreadable milestones exempt nothing: every row then runs (the `specs` row reports why).
     let completed = repo::completed().ok();
     let mut results: Vec<(&Check, Outcome, Duration)> = Vec::new();
@@ -858,7 +861,7 @@ mod tests {
             strict: false,
             since: None,
             unproven: Vec::new(),
-            changed: Ok(crate::tracked::Changed::default()),
+            changed: crate::tracked::Changed::default(),
         };
         assert!(matches!(
             settle("dependencies", run_check(&action, &inputs), false),
@@ -936,7 +939,7 @@ mod tests {
                 strict,
                 ..Options::default()
             };
-            Inputs::new(&options, today)
+            Inputs::new(&options, today, crate::tracked::Changed::default())
         };
         let told = |inputs: &Inputs| {
             let told = std::cell::RefCell::new(Vec::new());

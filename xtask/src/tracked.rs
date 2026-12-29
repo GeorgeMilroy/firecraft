@@ -9,47 +9,75 @@ use sha2::{Digest, Sha256};
 use crate::ci::Ran;
 use crate::process;
 
-/// The files of a working tree that are not as a commit has them, each with the hash of what it
-/// holds, or none where it is gone: the tracked ones, and the untracked ones that git does not
-/// ignore.
+/// What a file holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Held {
+    /// The hash of it.
+    Bytes(Vec<u8>),
+    /// The file is gone.
+    Nothing,
+    /// It cannot be read, for the reason given: another program may keep it to itself.
+    Unknown(String),
+}
+
+/// The files of a working tree that are not as a commit has them, each with what it holds: the
+/// tracked ones, and the untracked ones that git does not ignore.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changed {
     /// The last commit when the run began. Both looks compare with it, so that a commit made
     /// meanwhile hides nothing, and is no change by itself.
     base: String,
-    files: BTreeMap<String, Option<Vec<u8>>>,
+    files: BTreeMap<String, Held>,
 }
 
 impl Changed {
-    /// Those of the workspace now, at the start of the run.
+    /// Those of the workspace now, at the start of the run. Fails when git does, or when one of them
+    /// cannot be read: nothing could be compared with it later.
     pub fn now() -> Result<Self, String> {
         Self::begin(&process::workspace_root()?)
     }
 
     fn begin(root: &Path) -> Result<Self, String> {
         let base = git(root, &["rev-parse", "--verify", "HEAD"])?;
-        Self::since(root, base.trim())
+        let changed = Self::since(root, base.trim())?;
+        for (name, held) in &changed.files {
+            if let Held::Unknown(why) = held {
+                return Err(format!("cannot read {name}: {why}"));
+            }
+        }
+        Ok(changed)
     }
 
     fn since(root: &Path, base: &str) -> Result<Self, String> {
-        let tracked = git(
-            root,
-            &["diff", "--name-only", "--no-renames", "-z", base, "--"],
-        )?;
+        let diff = |form| git(root, &["diff", form, "--no-renames", "-z", base, "--"]);
+        let tracked = diff("--name-only")?;
+        // Without a refreshed index that names files of which only the time changed too. Those are
+        // not counted: each line has the lines added, the lines removed and the name, with a tab
+        // between them. Git counts nothing when it cannot read one file, and then all stay.
+        let counted = diff("--numstat").ok();
+        let counted: Option<BTreeSet<&str>> = counted.as_ref().map(|lines| {
+            let names = lines.split('\0').map(|line| line.splitn(3, '\t').nth(2));
+            names.flatten().collect()
+        });
+        let tracked = tracked.split('\0').filter(|name| {
+            counted
+                .as_ref()
+                .is_none_or(|counted| counted.contains(name))
+        });
         let untracked = git(
             root,
             &["ls-files", "--others", "--exclude-standard", "-z", "--"],
         )?;
         let mut files = BTreeMap::new();
-        for name in tracked.split('\0').chain(untracked.split('\0')) {
+        for name in tracked.chain(untracked.split('\0')) {
             // Another repository inside this one is named as a folder, and is not looked into.
             if name.is_empty() || name.ends_with('/') {
                 continue;
             }
             let held = match std::fs::read(root.join(name)) {
-                Ok(bytes) => Some(Sha256::digest(&bytes).to_vec()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(format!("cannot read {name}: {error}")),
+                Ok(bytes) => Held::Bytes(Sha256::digest(&bytes).to_vec()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Held::Nothing,
+                Err(error) => Held::Unknown(error.to_string()),
             };
             files.insert(name.to_owned(), held);
         }
@@ -59,7 +87,8 @@ impl Changed {
         })
     }
 
-    /// The files that are not in `after` as they are here.
+    /// The files that are not in `after` as they are here, those that cannot be read there among
+    /// them.
     fn differing<'a>(&'a self, after: &'a Self) -> Vec<&'a str> {
         let names: BTreeSet<&String> = self.files.keys().chain(after.files.keys()).collect();
         names
@@ -71,10 +100,16 @@ impl Changed {
 }
 
 /// What `git <args>` prints in `root`. A monitor of the file system that says nothing would hide a
-/// change, so none is asked, and nothing is written to the index while others may use it. A
-/// failure is one line: git may add its whole usage text.
+/// change, so none is asked, and nothing is written to the index while others may use it: `diff`
+/// would, whatever `--no-optional-locks` says. A failure is one line: git may add its whole usage
+/// text.
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
-    let mut all = vec!["--no-optional-locks", "-c", "core.fsmonitor=false"];
+    let mut all = vec![
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "diff.autoRefreshIndex=false",
+    ];
     all.extend(args);
     let captured = process::git_capture_in(root, &all)?;
     if captured.success {
@@ -90,15 +125,11 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// The row `tracked files`: nothing changed since `before` was read, at the start of the run.
-pub fn row(before: &Result<Changed, String>) -> Result<Ran, String> {
+pub fn row(before: &Changed) -> Result<Ran, String> {
     look(before, &process::workspace_root()?)
 }
 
-fn look(before: &Result<Changed, String>, root: &Path) -> Result<Ran, String> {
-    let before = match before {
-        Ok(before) => before,
-        Err(reason) => return Ok(Ran::NotRun(reason.clone())),
-    };
+fn look(before: &Changed, root: &Path) -> Result<Ran, String> {
     let after = match Changed::since(root, &before.base) {
         Ok(after) => after,
         Err(reason) => return Ok(Ran::NotRun(reason)),
@@ -108,11 +139,19 @@ fn look(before: &Result<Changed, String>, root: &Path) -> Result<Ran, String> {
         println!("tracked files: as they were when the run began, and no file is new");
         return Ok(Ran::Passed);
     }
+    // One that cannot be read may be as it was; that is for the reader to find out.
+    let said: Vec<String> = names
+        .iter()
+        .map(|name| match after.files.get(*name) {
+            Some(Held::Unknown(why)) => format!("{name} (cannot be read: {why})"),
+            _ => String::from(*name),
+        })
+        .collect();
     Err(format!(
         "{} file(s) of the working tree changed while the checks ran, so what they proved is not \
          this tree: {}",
         names.len(),
-        names.join(", ")
+        said.join(", ")
     ))
 }
 
@@ -146,7 +185,7 @@ mod tests {
     fn a_tracked_file_that_is_not_as_it_was_fails_the_row() {
         covers!("QA-065", "QA-093");
         let repository = repository();
-        let begin = || Changed::begin(repository.path());
+        let begin = || Changed::begin(repository.path()).unwrap();
         let failure = |before: &_| look(before, repository.path()).unwrap_err();
         let passes = |before: &_| look(before, repository.path()) == Ok(Ran::Passed);
 
@@ -176,7 +215,7 @@ mod tests {
     fn a_commit_made_meanwhile_hides_no_change_and_is_none_by_itself() {
         covers!("QA-065", "QA-093");
         let repository = repository();
-        let begin = || Changed::begin(repository.path());
+        let begin = || Changed::begin(repository.path()).unwrap();
         write(&repository, "notes.md", "edited");
         write(&repository, "draft.md", "added later");
         let edited = begin();
@@ -194,7 +233,7 @@ mod tests {
     fn a_new_file_that_git_does_not_ignore_fails_the_row() {
         covers!("QA-065", "QA-093");
         let repository = repository();
-        let clean = Changed::begin(repository.path());
+        let clean = Changed::begin(repository.path()).unwrap();
         write(&repository, "drawn.new.png", "what a failed test draws");
         assert_eq!(look(&clean, repository.path()), Ok(Ran::Passed));
         // A picture that was missing, written by its own test.
@@ -204,16 +243,100 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_read_stops_the_start_and_hides_no_change_later() {
+        covers!("QA-065", "QA-093");
+        let repository = repository();
+        let clean = Changed::begin(repository.path()).unwrap();
+        write(&repository, "picture.png", "drawn");
+        // A folder in the place of a file: no system reads it as one.
+        let notes = repository.path().join("notes.md");
+        std::fs::remove_file(&notes).unwrap();
+        std::fs::create_dir(&notes).unwrap();
+        let said = look(&clean, repository.path()).unwrap_err();
+        assert!(said.contains(": notes.md (cannot be read: "), "{said}");
+        assert!(said.ends_with("), picture.png"), "{said}");
+        let refused = Changed::begin(repository.path()).unwrap_err();
+        assert!(refused.starts_with("cannot read notes.md: "), "{refused}");
+
+        // A file that another program holds: git itself fails to compare it.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            std::fs::remove_dir(&notes).unwrap();
+            write(&repository, "notes.md", "edited");
+            let mut alone = std::fs::File::options();
+            let held = alone.read(true).share_mode(0).open(&notes).unwrap();
+            let said = look(&clean, repository.path()).unwrap_err();
+            assert!(said.contains(": notes.md (cannot be read: "), "{said}");
+            assert!(said.ends_with("), picture.png"), "{said}");
+            assert!(Changed::begin(repository.path()).is_err());
+            drop(held);
+            assert!(Changed::begin(repository.path()).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_monitor_of_the_file_system_that_says_nothing_hides_no_change() {
+        covers!("QA-065", "QA-093");
+        let repository = repository();
+        let hook = repository.path().join(".git").join("quiet");
+        std::fs::write(&hook, "#!/bin/sh\nprintf 'token\\0'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let runs = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&hook, runs).unwrap();
+        }
+        repository.git(&["config", "core.fsmonitor", ".git/quiet"]);
+        repository.git(&["update-index", "--fsmonitor"]);
+        repository.git(&["status", "--porcelain"]);
+        let clean = Changed::begin(repository.path()).unwrap();
+        write(&repository, "picture.png", "drawn");
+        // Git itself believes the monitor.
+        assert_eq!(repository.git(&["diff", "--name-only", "HEAD"]), "");
+        let said = look(&clean, repository.path()).unwrap_err();
+        assert!(said.ends_with(": picture.png"), "{said}");
+    }
+
+    #[test]
+    fn a_look_writes_nothing_to_the_index() {
+        covers!("QA-093");
+        let repository = repository();
+        let index = || std::fs::read(repository.path().join(".git").join("index")).unwrap();
+        // The same bytes at another time: git reads the file, and would note the time.
+        write(&repository, "notes.md", "committed");
+        let notes = repository.path().join("notes.md");
+        let notes = std::fs::File::options().write(true).open(notes).unwrap();
+        notes.set_modified(std::time::UNIX_EPOCH).unwrap();
+        drop(notes);
+        let before = index();
+        let clean = Changed::begin(repository.path()).unwrap();
+        assert!(clean.files.is_empty(), "{clean:?}");
+        assert_eq!(look(&clean, repository.path()), Ok(Ran::Passed));
+        assert_eq!(index(), before);
+        repository.git(&["diff", "--name-only", "HEAD"]);
+        assert_ne!(index(), before, "git writes it when it may");
+    }
+
+    #[test]
+    fn another_repository_inside_is_not_looked_into() {
+        covers!("QA-093");
+        let repository = repository();
+        let clean = Changed::begin(repository.path()).unwrap();
+        repository.git(&["init", "--quiet", "nested"]);
+        write(&repository, "nested/file.txt", "its own");
+        let listed = repository.git(&["ls-files", "--others", "--exclude-standard"]);
+        assert_eq!(listed.trim(), "nested/");
+        assert_eq!(look(&clean, repository.path()), Ok(Ran::Passed));
+        assert!(Changed::begin(repository.path()).is_ok());
+    }
+
+    #[test]
     fn without_git_nothing_is_known_which_is_no_pass() {
         covers!("QA-093");
-        let unknown = Err(String::from("no git"));
         let repository = repository();
-        assert_eq!(
-            look(&unknown, repository.path()),
-            Ok(Ran::NotRun(String::from("no git")))
-        );
         // A folder that is no repository, and a base that is not there: one line each.
-        let before = Changed::begin(repository.path());
+        let before = Changed::begin(repository.path()).unwrap();
         std::fs::remove_dir_all(repository.path().join(".git")).unwrap();
         let Ok(Ran::NotRun(gone)) = look(&before, repository.path()) else {
             panic!("the repository is gone");

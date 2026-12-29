@@ -128,7 +128,8 @@ proves: compiler, rustdoc and Clippy flags, another compiler or a wrapper around
 and profile settings, and `TRUNK_*`. Those that change only speed, place or debug information are
 kept (`xtask/src/process.rs` lists both). A Cargo configuration file outside the repository, in a
 parent folder or in Cargo's home, cannot be shut out this way and can still weaken a check, so keep
-none there that sets environment variables, flags, lints, wrappers, runners or profiles.
+none there that sets environment variables, the build folder, flags, lints, wrappers, runners or
+profiles.
 
 `UPDATE_SNAPSHOTS=1` makes the picture tests write new pictures. Set it only for a `cargo nextest` run
 of your own: the gate does not start while it is set, and fails when a file of the working tree

@@ -25,6 +25,7 @@ mod cells_in_the_tree;
 mod changing;
 mod columns;
 mod comparing;
+mod confirming_gcloud;
 mod connection_settings;
 mod copying;
 mod creating_in_panels;

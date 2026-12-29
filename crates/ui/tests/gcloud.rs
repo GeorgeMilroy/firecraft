@@ -17,7 +17,7 @@ use common::gcloud::{Clouding, GCLOUD, Info, OTHER, PROJECT, USER};
 use common::{Shell, activate, copies, has};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use firecraft_engine::connections::view::{MethodName, Tag};
+use firecraft_engine::connections::view::{ConnectionState, MethodName, Tag};
 use firecraft_ports::PlatformKind;
 use firecraft_ports::system::process::{NamedFile, SignInFiles};
 use firecraft_testkit::covers;
@@ -720,6 +720,72 @@ fn a_changed_program_is_not_run_and_its_location_is_confirmed_again() {
     );
     assert!(has(&harness, Role::Button, "Done"));
     assert!(!has(&harness, Role::Button, "Cancel"), "Done stands alone");
+}
+
+/// An imported connection is given the program and its account in the same dialog, once both are
+/// confirmed; what its file says of the account is told as that, and No leaves it as it was.
+#[test]
+fn an_imported_connection_is_given_the_account_only_when_the_user_says_so() {
+    covers!(UI: "LOC-041", "CON-101", "CON-125");
+    for answer in ["Decline", "Use this account"] {
+        let clouding = Clouding::new();
+        let mut harness = clouding.mount(WIDE, HEIGHT);
+        clouding.import_one("Imported", OTHER);
+        clouding.settle(&mut harness);
+        let before = clouding.connections();
+        visible(&harness, Role::Button, "Actions for Imported").click_accesskit();
+        harness.run_ok();
+        activate(&mut harness, Role::MenuItem, "Confirm the location");
+        clouding.settle(&mut harness);
+        assert!(says(&harness, GCLOUD), "{}", everything(&harness));
+        assert!(clouding.process.runs().is_empty());
+        to_account(&clouding, &mut harness);
+        let shown = everything(&harness);
+        for wanted in [
+            "Give Imported this account?",
+            "is only what its file says",
+            "Not known",
+            OTHER,
+            USER,
+            PROJECT,
+            "Allowed, the connection is not read-only",
+        ] {
+            assert!(shown.contains(wanted), "{wanted}: {shown}");
+        }
+        assert_eq!(clouding.connections(), before);
+        press(&clouding, &mut harness, answer);
+        if answer == "Decline" {
+            assert!(says(&harness, "Nothing was kept."));
+            assert_eq!(clouding.connections(), before);
+            continue;
+        }
+        assert!(says(&harness, "uses the Google Cloud CLI's sign-in"));
+        assert!(has(&harness, Role::Button, "Done"));
+        let now = clouding.connections().remove(0);
+        assert_eq!(now.state, ConnectionState::Ready);
+        assert_eq!(now.principal.unwrap().shown, USER);
+    }
+}
+
+/// A connection that got another tag while the question was open is given nothing (SEC-051).
+#[test]
+fn an_imported_connection_that_changed_meanwhile_is_given_nothing() {
+    covers!(UI: "LOC-041", "SEC-051");
+    let clouding = Clouding::new();
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    clouding.import_one("Imported", OTHER);
+    clouding.settle(&mut harness);
+    visible(&harness, Role::Button, "Actions for Imported").click_accesskit();
+    harness.run_ok();
+    activate(&mut harness, Role::MenuItem, "Confirm the location");
+    clouding.settle(&mut harness);
+    to_account(&clouding, &mut harness);
+    clouding.becomes_production("Imported");
+    clouding.settle(&mut harness);
+    assert!(says(&harness, "Imported was changed or removed meanwhile"));
+    assert!(!has(&harness, Role::Button, "Use this account"));
+    let now = clouding.connections().remove(0);
+    assert!(now.credential.is_none());
 }
 
 #[test]

@@ -5,10 +5,16 @@
 
 use std::sync::{Arc, Mutex};
 
+use firecraft_engine::commands::connections::{Update, UpdateParams};
+use firecraft_engine::commands::settings::{
+    Choice, ConnectionChoice, FileSection, Import, ImportParams,
+};
 use firecraft_engine::connections::emulators::EmulatorReach;
 use firecraft_engine::connections::gcloud::GcloudPorts;
-use firecraft_engine::connections::view::ConnectionView;
-use firecraft_engine::{About, BuildInfo, Caller, Engine, NetworkPorts, Notify, Ports, commands};
+use firecraft_engine::connections::view::{ConnectionView, Tag};
+use firecraft_engine::{
+    About, BuildInfo, Caller, Command, Engine, NetworkPorts, Notify, Ports, commands,
+};
 use firecraft_model::Error;
 use firecraft_ports::fakes::{FakeLogSink, FakeOpener, FakeProcess, FakeSigner};
 use firecraft_ports::system::process::{
@@ -283,6 +289,58 @@ impl Clouding {
         );
         self.rig.spawner.run_until_stalled();
         finished(&mut invocation).unwrap().map(|_| ())
+    }
+
+    /// Runs the command `C` through the engine, confirmed with `text`, as another window would.
+    fn engine_runs<C: Command>(&self, params: C::Params, text: &str) {
+        let engine = self.engine.by(Caller::Interface);
+        let mut invocation = engine.call_confirming::<C>(params, vec![text.to_owned()]);
+        self.rig.spawner.run_until_stalled();
+        finished(&mut invocation).unwrap().unwrap();
+    }
+
+    /// Imports a connection of this method, which claims to be of `account`.
+    pub fn import_one(&self, name: &str, account: &str) {
+        let id = "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+        let contents = format!(
+            "{{\"firecraft\": \"settings\", \"formatVersion\": 1, \"connections\": [{{\"id\": \"{id}\", \
+             \"name\": \"{name}\", \"projectId\": \"{PROJECT}\", \"method\": \"gcloud\", \
+             \"environment\": \"development\", \"principal\": \"{account}\", \"quotaProject\": \
+             {{\"kind\": \"connectionProject\"}}, \"defaultDatabase\": \"(default)\", \
+             \"requestConcurrency\": 8}}]}}"
+        );
+        let params = ImportParams {
+            contents,
+            sections: vec![FileSection::Connections],
+            apply: true,
+            confirmed: Vec::new(),
+            connections: vec![ConnectionChoice {
+                id: id.to_owned(),
+                choice: Choice::Add,
+                name: None,
+            }],
+            queries: Default::default(),
+        };
+        self.engine_runs::<Import>(params, name);
+    }
+
+    /// Tags the first saved connection, called `name`, as Production.
+    pub fn becomes_production(&self, name: &str) {
+        let connection = self.connections().remove(0).id;
+        let params = UpdateParams {
+            connection,
+            environment: Some(Tag::Production),
+            name: None,
+            read_only: None,
+            quota_project: None,
+            colour: None,
+            notes: None,
+            default_database: None,
+            request_concurrency: None,
+            automatic_counts: None,
+            principal_label: None,
+        };
+        self.engine_runs::<Update>(params, name);
     }
 
     /// The saved connections, as `connections.list` gives them.

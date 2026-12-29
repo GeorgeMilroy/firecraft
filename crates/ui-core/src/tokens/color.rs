@@ -21,9 +21,15 @@
 //! - `accent-fill` fills the primary button, a switch that is on, and other filled accent
 //!   controls, with `accent-fill-ink` on it: Gold with Coal text in both themes. Gold reaches
 //!   only 1.43:1 on white, so filled accent controls draw their edge in `accent`; in the dark
-//!   theme the fill is `accent` itself and the edge disappears into it.
+//!   theme the fill is `accent` itself and the edge disappears into it. A primary button takes
+//!   the edge from `accent-fill-edge`, which is `accent` in the light theme and none in the dark
+//!   one, so that no line shows around its fill there while it is hovered or pressed.
 //! - `danger` is the color of error text, of status icons and of a destructive menu item.
 //! - `danger-fill` fills the destructive button, with `danger-ink` on it.
+//!
+//! Two more tokens differ from the one they are named after in the light theme alone, where that one
+//! is too weak on some ground: `success-text` is success as text on a hovered or selected row, and
+//! `border-stronger` a control edge on the top bar of a production connection.
 //!
 //! `shadow` and `backdrop` are the shadow of the two elevation levels and the dimming behind a
 //! dialog.
@@ -140,17 +146,23 @@ pub struct Palette {
     pub selected: Color,
     pub border: Color,
     pub border_strong: Color,
+    /// A control edge on a ground that `border-strong` is too weak on.
+    pub border_stronger: Color,
     pub text: Color,
     pub text_secondary: Color,
     pub text_muted: Color,
     pub accent: Color,
     pub accent_fill: Color,
     pub accent_fill_ink: Color,
+    /// The edge of a primary button, where its fill does not stand out by itself.
+    pub accent_fill_edge: Color,
     pub danger: Color,
     pub danger_fill: Color,
     pub danger_ink: Color,
     pub warning: Color,
     pub success: Color,
+    /// Success as text on any surface.
+    pub success_text: Color,
     pub info: Color,
     pub shadow: Color,
     pub backdrop: Color,
@@ -209,17 +221,20 @@ pub const DARK: Palette = Palette {
     selected: mix(GOLD, SLATE, shape::SELECTED_MIX_DARK),
     border: hex(0x36_3C_4C),
     border_strong: hex(0x7C_84_97),
+    border_stronger: hex(0x7C_84_97),
     text: SNOW,
     text_secondary: MIST,
     text_muted: hex(0xA0_A8_B8),
     accent: GOLD,
     accent_fill: GOLD,
     accent_fill_ink: COAL,
+    accent_fill_edge: CLEAR,
     danger: hex(0xFF_7B_80),
     danger_fill: CORAL,
     danger_ink: COAL,
     warning: ORANGE,
     success: hex(0x3F_BF_7F),
+    success_text: hex(0x3F_BF_7F),
     info: hex(0x4D_A3_FF),
     shadow: Color::black_alpha(110),
     backdrop: Color::black_alpha(shape::BACKDROP_ALPHA),
@@ -245,17 +260,20 @@ pub const LIGHT: Palette = Palette {
     selected: mix(GOLD, SNOW, shape::SELECTED_MIX_LIGHT),
     border: hex(0xDA_DD_E6),
     border_strong: hex(0x73_7A_8B),
+    border_stronger: hex(0x6B_72_83),
     text: COAL,
     text_secondary: ON_WHITE_SECONDARY,
     text_muted: hex(0x5E_65_75),
     accent: ON_WHITE_LINK,
     accent_fill: GOLD,
     accent_fill_ink: COAL,
+    accent_fill_edge: ON_WHITE_LINK,
     danger: ON_WHITE_DANGER,
     danger_fill: ON_WHITE_DANGER,
     danger_ink: WHITE,
     warning: hex(0x7A_5C_00),
     success: hex(0x1E_7F_4F),
+    success_text: hex(0x1B_74_4A),
     info: hex(0x1C_6D_D0),
     shadow: Color::black_alpha(46),
     backdrop: Color::black_alpha(shape::BACKDROP_ALPHA),
@@ -320,6 +338,8 @@ pub enum Token {
     Selected,
     Border,
     BorderStrong,
+    /// A control edge on a ground that `border-strong` is too weak on.
+    BorderStronger,
     Text,
     TextSecondary,
     TextMuted,
@@ -328,6 +348,8 @@ pub enum Token {
     AccentFill,
     /// Text and marks on `accent-fill`.
     AccentFillInk,
+    /// The edge of a primary button; none in the dark theme.
+    AccentFillEdge,
     /// A filled accent control under the pointer.
     AccentFillHover,
     /// A filled accent control being pressed.
@@ -343,6 +365,8 @@ pub enum Token {
     DangerFillPressed,
     Warning,
     Success,
+    /// Success as text on any surface.
+    SuccessText,
     Info,
     /// The background of a chip or banner that carries a status.
     DangerTint,
@@ -374,7 +398,9 @@ impl Token {
         Self::Connection8,
     ];
 
-    /// The tokens every screen is built from, in declaration order.
+    /// The tokens every screen is built from, in declaration order. Not here either are those that
+    /// take the place of one of these on some grounds: `border-stronger`, `accent-fill-edge` and
+    /// `success-text`.
     pub const ALL: [Self; 28] = [
         Self::Canvas,
         Self::Surface,
@@ -418,12 +444,14 @@ impl Token {
             Self::Selected => ident!("selected").as_str(),
             Self::Border => ident!("border").as_str(),
             Self::BorderStrong => ident!("border-strong").as_str(),
+            Self::BorderStronger => ident!("border-stronger").as_str(),
             Self::Text => ident!("text").as_str(),
             Self::TextSecondary => ident!("text-secondary").as_str(),
             Self::TextMuted => ident!("text-muted").as_str(),
             Self::Accent => ident!("accent").as_str(),
             Self::AccentFill => ident!("accent-fill").as_str(),
             Self::AccentFillInk => ident!("accent-fill-ink").as_str(),
+            Self::AccentFillEdge => ident!("accent-fill-edge").as_str(),
             Self::AccentFillHover => ident!("accent-fill-hover").as_str(),
             Self::AccentFillPressed => ident!("accent-fill-pressed").as_str(),
             Self::Danger => ident!("danger").as_str(),
@@ -433,6 +461,7 @@ impl Token {
             Self::DangerFillPressed => ident!("danger-fill-pressed").as_str(),
             Self::Warning => ident!("warning").as_str(),
             Self::Success => ident!("success").as_str(),
+            Self::SuccessText => ident!("success-text").as_str(),
             Self::Info => ident!("info").as_str(),
             Self::DangerTint => ident!("danger-tint").as_str(),
             Self::WarningTint => ident!("warning-tint").as_str(),
@@ -463,12 +492,14 @@ impl Palette {
             Token::Selected => self.selected,
             Token::Border => self.border,
             Token::BorderStrong => self.border_strong,
+            Token::BorderStronger => self.border_stronger,
             Token::Text => self.text,
             Token::TextSecondary => self.text_secondary,
             Token::TextMuted => self.text_muted,
             Token::Accent => self.accent,
             Token::AccentFill => self.accent_fill,
             Token::AccentFillInk => self.accent_fill_ink,
+            Token::AccentFillEdge => self.accent_fill_edge,
             Token::AccentFillHover => mix(self.text, self.accent_fill, shape::HOVER_MIX),
             Token::AccentFillPressed => mix(PRESS_SHADE, self.accent_fill, shape::PRESS_MIX),
             Token::Danger => self.danger,
@@ -478,6 +509,7 @@ impl Palette {
             Token::DangerFillPressed => mix(PRESS_SHADE, self.danger_fill, shape::PRESS_MIX),
             Token::Warning => self.warning,
             Token::Success => self.success,
+            Token::SuccessText => self.success_text,
             Token::Info => self.info,
             Token::DangerTint => mix(self.danger, self.surface, shape::STATUS_TINT),
             Token::WarningTint => mix(self.warning, self.surface, shape::STATUS_TINT),

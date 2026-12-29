@@ -16,6 +16,7 @@ use firecraft_ui_core::appearance::{Look, ThemeChoice};
 use firecraft_ui_core::data_views::settings::{DataFont, DataTextSize};
 use firecraft_ui_core::status::Environment;
 use firecraft_ui_core::tokens::color::{self, Color, DataInks, Palette, Token};
+use firecraft_ui_core::tokens::contrast::{EDGES, MUTED, Use, first_seen};
 use firecraft_ui_core::tokens::workbench::{self, control, home, icon, palette, radius, row, text};
 use firecraft_ui_core::tokens::{
     self, data, elevation, focus, motion, part, shape, shell, space, stroke, target,
@@ -160,6 +161,8 @@ pub struct Colors {
     pub accent_fill_hover: Rgba,
     pub accent_fill_pressed: Rgba,
     pub accent_fill_ink: Rgba,
+    /// The edge of a primary button: none in the dark theme, where its fill stands out.
+    pub accent_fill_edge: Rgba,
     pub danger: Rgba,
     pub danger_fill: Rgba,
     pub danger_fill_hover: Rgba,
@@ -167,6 +170,8 @@ pub struct Colors {
     pub danger_ink: Rgba,
     pub warning: Rgba,
     pub success: Rgba,
+    /// Success as text, which may lie on a hovered or selected row.
+    pub success_text: Rgba,
     pub info: Rgba,
     pub danger_tint: Rgba,
     pub warning_tint: Rgba,
@@ -174,7 +179,9 @@ pub struct Colors {
     pub info_tint: Rgba,
     pub connection: [Rgba; 8],
     /// The top bar while a connection is open, tinted by its environment.
-    bars: [Rgba; 4],
+    bars: [Bar; 4],
+    /// The top bar while none is.
+    plain_bar: Bar,
     /// The colors of data values by their type.
     pub data: Data,
     /// The wash behind selected text.
@@ -183,6 +190,15 @@ pub struct Colors {
     pub backdrop: Hsla,
     /// No color at all.
     pub clear: Hsla,
+}
+
+/// The top bar, and what is drawn on it in a color that has to be seen on that ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bar {
+    pub ground: Rgba,
+    pub muted: Rgba,
+    /// The edge of a control.
+    pub edge: Rgba,
 }
 
 /// The colors of data values, drawn beside the name or the icon of their type.
@@ -529,6 +545,16 @@ impl Colors {
         let palette = mode.palette();
         let data = DataInks::of(mode == Mode::Dark);
         let of = |token: Token| solid(palette.get(token));
+        let bar = |ground: Color| {
+            let ink = |inks: &[Token], usage: Use| {
+                of(first_seen(palette, inks, ground, usage).unwrap_or(Token::Text))
+            };
+            Bar {
+                ground: solid(ground),
+                muted: ink(&MUTED, Use::Text),
+                edge: ink(&EDGES, Use::Graphic),
+            }
+        };
         let black = |share: f32| Hsla::from(alpha(solid(Color::BLACK), share));
         Self {
             canvas: of(Token::Canvas),
@@ -552,6 +578,7 @@ impl Colors {
             accent_fill_hover: of(Token::AccentFillHover),
             accent_fill_pressed: of(Token::AccentFillPressed),
             accent_fill_ink: of(Token::AccentFillInk),
+            accent_fill_edge: of(Token::AccentFillEdge),
             danger: of(Token::Danger),
             danger_fill: of(Token::DangerFill),
             danger_fill_hover: of(Token::DangerFillHover),
@@ -559,6 +586,7 @@ impl Colors {
             danger_ink: of(Token::DangerInk),
             warning: of(Token::Warning),
             success: of(Token::Success),
+            success_text: of(Token::SuccessText),
             info: of(Token::Info),
             danger_tint: of(Token::DangerTint),
             warning_tint: of(Token::WarningTint),
@@ -570,8 +598,9 @@ impl Colors {
                 let tint = Environment::ALL
                     .get(at)
                     .map_or(palette.surface, |of| of.status().color(palette));
-                solid(color::mix(tint, palette.surface, share))
+                bar(color::mix(tint, palette.surface, share))
             }),
+            plain_bar: bar(palette.surface),
             data: Data {
                 string: solid(data.string),
                 number: solid(data.number),
@@ -586,16 +615,17 @@ impl Colors {
         }
     }
 
-    /// The top bar while a connection to `environment` is open. The bar says the environment in
-    /// words and with its icon as well (UX-123).
+    /// The top bar while a connection to `environment` is open, or none is. The bar says the
+    /// environment in words and with its icon as well (UX-123).
     #[must_use]
-    pub fn bar(&self, environment: Environment) -> Rgba {
+    pub fn bar(&self, environment: Option<Environment>) -> Bar {
         let [production, staging, development, local] = self.bars;
         match environment {
-            Environment::Production => production,
-            Environment::Staging => staging,
-            Environment::Development => development,
-            Environment::Local => local,
+            Some(Environment::Production) => production,
+            Some(Environment::Staging) => staging,
+            Some(Environment::Development) => development,
+            Some(Environment::Local) => local,
+            None => self.plain_bar,
         }
     }
 }
@@ -610,7 +640,7 @@ fn solid(color: Color) -> Rgba {
         r: share(color.r()),
         g: share(color.g()),
         b: share(color.b()),
-        a: 1.0,
+        a: share(color.a()),
     }
 }
 
@@ -620,7 +650,7 @@ fn alpha(color: Rgba, a: f32) -> Rgba {
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, Density, Mode, Pointer, Theme, px};
+    use super::{Appearance, Bar, Density, Mode, Pointer, Theme, px};
     use firecraft_testkit::covers;
     use firecraft_ui_core::tokens::color::Color;
     use firecraft_ui_core::tokens::contrast::contrast_ratio;
@@ -650,6 +680,16 @@ mod tests {
                 for text in [c.text, c.text_secondary, c.text_muted, c.accent, c.danger] {
                     pairs.push((text, ground, 4.5));
                 }
+                // An added line, and one that was changed.
+                for text in [c.success_text, c.warning] {
+                    pairs.push((text, ground, 4.5));
+                }
+                // A primary button is seen by its fill or by the edge around it.
+                for fill in [c.accent_fill, c.accent_fill_hover, c.accent_fill_pressed] {
+                    let is_edged = c.accent_fill_edge.a > 0.0;
+                    let seen = if is_edged { c.accent_fill_edge } else { fill };
+                    pairs.push((seen, ground, 3.0));
+                }
                 for mark in [c.border_strong, c.warning, c.success, c.info, c.danger_fill] {
                     pairs.push((mark, ground, 3.0));
                 }
@@ -677,11 +717,16 @@ mod tests {
             for fill in [c.danger_fill, c.danger_fill_hover, c.danger_fill_pressed] {
                 pairs.push((c.danger_ink, fill, 4.5));
             }
-            for bar in c.bars {
-                for text in [c.text, c.text_secondary] {
+            for bar in c.bars.into_iter().chain([c.plain_bar]) {
+                let Bar {
+                    ground: bar,
+                    muted,
+                    edge,
+                } = bar;
+                for text in [c.text, c.text_secondary, muted] {
                     pairs.push((text, bar, 4.5));
                 }
-                for mark in [c.accent, c.danger, c.warning, c.success, c.info] {
+                for mark in [c.accent, c.danger, c.warning, c.success, c.info, edge] {
                     pairs.push((mark, bar, 3.0));
                 }
             }

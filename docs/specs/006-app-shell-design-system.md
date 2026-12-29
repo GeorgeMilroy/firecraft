@@ -186,17 +186,20 @@ Coral itself stays the fill of a destructive button.
 | `selected` | Selected row or item | `accent-fill` at 14% over `surface` | `accent-fill` at 30% over `surface` |
 | `border` | Dividers, resting control edges | `#363C4C` | `#DADDE6` |
 | `border-strong` | Control edges that must reach 3:1 | `#7C8497` | `#737A8B` |
+| `border-stronger` | Control edges on a ground that `border-strong` does not reach 3:1 on: the top bar of a production connection | `#7C8497` | `#6B7283` |
 | `text` | Primary text | Snow `#F6F7FA` | Coal `#101116` |
 | `text-secondary` | Labels, secondary text | Mist `#B6BDCB` | `#525968` |
 | `text-muted` | Hints, placeholders, disabled | `#A0A8B8` | `#5E6575` |
 | `accent` | Accent text, icons and links, the focus ring, thin marks of selection | Gold `#FFD34D` | `#964000` |
 | `accent-fill` | Fill of the primary button, of a switch that is on and of other filled accent controls | Gold `#FFD34D` | Gold `#FFD34D` |
 | `accent-fill-ink` | Text and marks on `accent-fill` | Coal `#101116` | Coal `#101116` |
+| `accent-fill-edge` | Edge of the primary button | none | `accent` |
 | `danger` | Error text, icons of errors, destructive menu items | `#FF7B80` | `#B51E32` |
 | `danger-fill` | Fill of a destructive button | Coral `#FF5359` | `#B51E32` |
 | `danger-ink` | Text on `danger-fill` | Coal `#101116` | `#FFFFFF` |
 | `warning` | Warnings | Orange `#FF801F` | `#7A5C00` |
-| `success` | Success | `#3FBF7F` | `#1E7F4F` |
+| `success` | Success: icons, marks and fills | `#3FBF7F` | `#1E7F4F` |
+| `success-text` | Success as text that may lie on a hovered or selected row, such as an added line | `#3FBF7F` | `#1B744A` |
 | `info` | Neutral information | `#4DA3FF` | `#1C6DD0` |
 | `env-production` | Production tag | `danger` | `danger` |
 | `env-staging` | Staging tag | `warning` | `warning` |
@@ -211,6 +214,10 @@ the focus ring it must reach 4.5:1 on every surface, so the light `accent` is th
 color, a burnt orange. As the fill of the primary button it is Gold with Coal text in both themes.
 Gold does not reach 3:1 against the light surfaces around it, so a filled accent control draws its
 edge in `accent`. A view has one gold action.
+
+The top bar is tinted by the environment. Muted text on it takes the first of `text-muted`,
+`text-secondary` and `text` that reaches 4.5:1 there, and a control edge the first of `border-strong`
+and `border-stronger` that reaches 3:1.
 
 Some colors are derived from the tokens above, so that they follow any correction: the hover and
 pressed fills of filled buttons (a hover mixes 12% of `text` into the fill, a press 12% of black),

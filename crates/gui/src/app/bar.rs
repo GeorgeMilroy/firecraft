@@ -24,15 +24,15 @@ use crate::icons::{Draw as _, Icon};
 use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, spoken};
-use crate::theme::Theme;
+use crate::theme::{Bar, Theme};
 
 /// The brand's mark in one color, which has a clear ground (`brand/README.md`). It is drawn in
 /// the color of the text around it.
 pub(super) const MARK: &[u8] = include_bytes!("../../../../brand/logos/mono-dark.svg");
 
 /// What stands between two parts of the path.
-fn slash(theme: &Theme) -> Div {
-    words("/", Type::Small, theme.colors.text_muted, theme).flex_none()
+fn slash(bar: Bar, theme: &Theme) -> Div {
+    words("/", Type::Small, bar.muted, theme).flex_none()
 }
 
 pub(super) fn cannot_be_read() -> String {
@@ -46,7 +46,7 @@ impl AppView {
         let mixed = self.front.mixed_shown();
         let of_one = shown.map(connections::environment);
         let environment = mixed.as_ref().map(Mixed::environment).or(of_one);
-        let ground = environment.map_or(c.surface, |environment| c.bar(environment));
+        let bar = c.bar(environment);
         let open = self.front.sides.get(self.class).navigator.open;
         let toggle = shown.map(|_| {
             Button::icon_only(
@@ -84,14 +84,16 @@ impl AppView {
                     mixed.is_open(),
                     theme,
                 )),
-            (Some(view), None) => middle
-                .children(self.path(view, theme, cx))
-                .child(self.access(
-                    Some(connections::environment(view)),
-                    self.lock_shown(view),
-                    emulators::not_encrypted(view),
-                    theme,
-                )),
+            (Some(view), None) => {
+                middle
+                    .children(self.path(view, bar, theme, cx))
+                    .child(self.access(
+                        Some(connections::environment(view)),
+                        self.lock_shown(view),
+                        emulators::not_encrypted(view),
+                        theme,
+                    ))
+            }
             (None, _) if self.front.shows_unknown() => {
                 let name = super::firestore::several::unread_connection();
                 middle
@@ -114,7 +116,7 @@ impl AppView {
             .items_center()
             .gap(theme.space.xs)
             .px(theme.space.s)
-            .bg(ground)
+            .bg(bar.ground)
             .border_b(theme.hairline)
             .border_color(c.border)
             .children(toggle)
@@ -126,7 +128,7 @@ impl AppView {
                     .place(self.front.destination == Destination::Activity)
                     .on_click(self.on(Action::OpenActivity, cx))
             }))
-            .child(self.palette_button(cx))
+            .child(self.palette_button(bar, cx))
             .child(
                 Button::icon_only("menu", Icon::Menu, tr!("Menu"))
                     .height(Height::Compact)
@@ -138,6 +140,7 @@ impl AppView {
     fn path(
         &self,
         view: &ConnectionView,
+        bar: Bar,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
@@ -155,7 +158,7 @@ impl AppView {
                     .on_click(self.opens_menu(title.into(), Self::groups_offers, cx))
                     .into_any_element(),
             );
-            path.push(slash(theme).into_any_element());
+            path.push(slash(bar, theme).into_any_element());
         }
         path.extend(colour_mark(view, theme));
         path.push(switcher::button(
@@ -165,7 +168,7 @@ impl AppView {
             cx,
         ));
         if !compact {
-            path.push(slash(theme).into_any_element());
+            path.push(slash(bar, theme).into_any_element());
             if self.has_databases() {
                 path.push(super::firestore::picker::button(self, view, cx));
                 return path;

@@ -14,7 +14,7 @@
 use crate::ident;
 
 use super::color::{
-    Color, Shades,
+    Color, Palette, Shades,
     Token::{self, *},
 };
 
@@ -118,6 +118,8 @@ pub const PAIRS: &[Ink] = &[
     Ink::text(Warning, PANELS),
     Ink::text(Success, PANELS),
     Ink::text(Info, PANELS),
+    // Success as text where a row may be hovered or selected, such as an added line.
+    Ink::text(SuccessText, SURFACES),
     // Text on filled controls, in every state.
     Ink::text(
         AccentFillInk,
@@ -129,6 +131,7 @@ pub const PAIRS: &[Ink] = &[
     Ink::text(TextSecondary, TINTS),
     // Control edges against whatever a control can sit on.
     Ink::graphic(BorderStrong, GROUNDS),
+    Ink::graphic(BorderStronger, GROUNDS),
     // The focus ring, accent marks and the edge of filled accent controls, wherever a control
     // can be.
     Ink::graphic(Accent, SURFACES),
@@ -168,10 +171,23 @@ pub fn contrast_ratio(a: Color, b: Color) -> f64 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
+/// Muted text on a ground of any color: the weakest of the text tokens that can be read there.
+pub const MUTED: [Token; 3] = [TextMuted, TextSecondary, Text];
+/// A control edge on a ground of any color: the weakest that can be seen there.
+pub const EDGES: [Token; 2] = [BorderStrong, BorderStronger];
+
+/// The first of `inks`, which go from weak to strong, that is strong enough as `usage` on
+/// `ground`; the last one if none is.
+#[must_use]
+pub fn first_seen(palette: &Palette, inks: &[Token], ground: Color, usage: Use) -> Option<Token> {
+    let is_seen = |ink: &&Token| contrast_ratio(palette.get(**ink), ground) >= usage.minimum();
+    inks.iter().find(is_seen).or(inks.last()).copied()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::color::{Color, DARK, LIGHT, Palette};
-    use super::{PAIRS, contrast_ratio};
+    use super::super::color::{Color, DARK, LIGHT, Palette, Token};
+    use super::{EDGES, MUTED, PAIRS, Use, contrast_ratio, first_seen};
     use firecraft_testkit::covers;
 
     #[test]
@@ -212,6 +228,25 @@ mod tests {
         close(DARK.text, DARK.text, 1.0);
         // A known value.
         close(Color::rgb(0x77, 0x77, 0x77), Color::WHITE, 4.478);
+    }
+
+    #[test]
+    fn an_ink_on_any_ground_is_the_weakest_that_is_seen_there() {
+        covers!("UX-064");
+        let on = |ground: Color| {
+            [
+                first_seen(&LIGHT, &MUTED, ground, Use::Text),
+                first_seen(&LIGHT, &EDGES, ground, Use::Graphic),
+            ]
+        };
+        let weakest = [Some(Token::TextMuted), Some(Token::BorderStrong)];
+        assert_eq!(on(LIGHT.surface), weakest);
+        // The top bar of a production connection.
+        let stronger = [Some(Token::TextSecondary), Some(Token::BorderStronger)];
+        assert_eq!(on(Color::rgb(0xE9, 0xCC, 0xD2)), stronger);
+        // Where none is seen it is the strongest.
+        let strongest = [Some(Token::Text), Some(Token::BorderStronger)];
+        assert_eq!(on(Color::rgb(0x40, 0x40, 0x40)), strongest);
     }
 
     /// The ratio is that of opaque colors: a translucent one would be measured as another color

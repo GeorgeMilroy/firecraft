@@ -35,7 +35,7 @@ use crate::components::palette::{self, Event, Palette, Scope};
 use crate::components::popup::{self, Opener, walk};
 use crate::icons::Icon;
 use crate::keys::{self, FocusNext, FocusPrevious};
-use crate::theme::Theme;
+use crate::theme::{Bar, Theme};
 
 /// What choosing an entry does.
 type Does = (Vec<Action>, Option<Act>);
@@ -134,7 +134,7 @@ fn components(found: Vec<(Group, Vec<Entry<Does>>)>) -> Vec<palette::Group> {
 
 impl AppView {
     /// The button that opens the palette, with its name where there is room.
-    pub(super) fn palette_button(&self, cx: &mut Context<Self>) -> Button {
+    pub(super) fn palette_button(&self, bar: Bar, cx: &mut Context<Self>) -> Button {
         let name = tr!("Search or run a command");
         let narrow = matches!(self.class, LayoutClass::Compact | LayoutClass::Medium);
         if narrow {
@@ -143,6 +143,7 @@ impl AppView {
             Button::new("palette-open", name)
                 .icon(Icon::Search)
                 .kind(Kind::Secondary)
+                .edge(bar.edge)
         }
         .height(Height::Compact)
         .shortcut(keys::shown(shortcuts::PALETTE))

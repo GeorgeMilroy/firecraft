@@ -49,7 +49,7 @@ fn chosen(cx: &App) -> DiffLayout {
 fn ink_of(kind: ChangeKind, theme: &Theme) -> Rgba {
     let c = theme.colors;
     match kind {
-        ChangeKind::Added => c.success,
+        ChangeKind::Added => c.success_text,
         ChangeKind::Removed => c.danger,
         ChangeKind::Changed => c.warning,
     }
@@ -275,7 +275,7 @@ impl Differences {
                     .pl(theme.space.l)
                     .map(|el| {
                         let sides = sides.into_iter().map(|(which, excerpt)| {
-                            let ink = if which == 0 { c.danger } else { c.success };
+                            let ink = if which == 0 { c.danger } else { c.success_text };
                             excerpt.map(|excerpt| Self::side(which, excerpt, ink, theme))
                         });
                         if layout == DiffLayout::Inline {

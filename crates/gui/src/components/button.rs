@@ -5,8 +5,8 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyWeakEntity, App, Bounds, ClickEvent, ElementId, FocusHandle, Global, GlobalElementId, Hsla,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Role, SharedString,
-    WeakFocusHandle, Window, canvas, div, px, svg,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Rgba, Role,
+    SharedString, WeakFocusHandle, Window, canvas, div, px, svg,
 };
 
 use super::dialog;
@@ -392,6 +392,7 @@ pub struct Button {
     picture: Option<&'static [u8]>,
     trailing: Option<Icon>,
     kind: Kind,
+    edge: Option<Rgba>,
     height: Height,
     usable: Use,
     pressed: Option<bool>,
@@ -423,6 +424,7 @@ impl Button {
             picture: None,
             trailing: None,
             kind: Kind::default(),
+            edge: None,
             height: Height::default(),
             usable: Use::default(),
             pressed: None,
@@ -520,6 +522,16 @@ impl Button {
     #[must_use]
     pub fn kind(self, kind: Kind) -> Self {
         Self { kind, ..self }
+    }
+
+    /// Draws the edge of one of [`Kind::Secondary`] in `edge`, a color of the theme for the ground
+    /// that the button is on, where the usual one is too weak.
+    #[must_use]
+    pub fn edge(self, edge: Rgba) -> Self {
+        Self {
+            edge: Some(edge),
+            ..self
+        }
     }
 
     #[must_use]
@@ -680,7 +692,7 @@ impl Paint {
                 rest: c.accent_fill.into(),
                 hover: c.accent_fill_hover.into(),
                 press: c.accent_fill_pressed.into(),
-                edge: clear,
+                edge: c.accent_fill_edge.into(),
                 ink: c.accent_fill_ink.into(),
             },
             Kind::Danger => Self {
@@ -726,6 +738,12 @@ impl RenderOnce for Button {
         if self.place && on {
             paint.rest = theme.colors.hover.into();
             paint.edge = theme.colors.clear;
+        }
+        if let Some(edge) = self.edge {
+            let is_usual = self.kind == Kind::Secondary && !on;
+            if is_usual && !matches!(self.usable, Use::Disabled(_)) {
+                paint.edge = edge.into();
+            }
         }
         let ringed = is_ringed(&focus, self.look, window);
         let tip = self

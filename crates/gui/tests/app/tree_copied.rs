@@ -8,7 +8,7 @@ use firecraft_ui_core::app::front::firestore::collection::PanelView;
 use gpui::{Modifiers, MouseButton};
 use serde_json::{Value, json};
 
-use crate::across::expanded;
+use crate::across::{ACROSS, add, expanded};
 use crate::below::{deep, on, tree};
 use crate::changing::{act, select_to};
 use crate::editing::select;
@@ -16,7 +16,7 @@ use crate::firestore::{DEFAULT, stocked};
 use crate::panel_views::along;
 use crate::querying::{building, run, types};
 use crate::rig::Rig;
-use crate::say::assert_says;
+use crate::say::{assert_says, says};
 
 const TYPED: &str = "secondary-shift-c";
 
@@ -96,6 +96,42 @@ fn names_that_no_program_reads_well_are_copied_as_they_are() {
     assert_eq!(copied, json!([{name: name}]));
     // What turns the direction of a text is not in it as itself.
     assert!(!stage.clipboard().unwrap().contains('\u{202e}'));
+}
+
+#[test]
+fn a_copy_across_parents_says_what_it_copied() {
+    covers!(UI: "UX-218", "UX-105", "UX-127");
+    let rig = deep();
+    let mut stage = expanded(&rig);
+    rig.click(&mut stage, "Button", ACROSS);
+    // Under one parent there is nothing to say.
+    select_to(&rig, &mut stage, "o-02", "o-04");
+    assert_eq!(plain(&rig, &mut stage), "o-02\no-03\no-04");
+    assert!(!says(&mut stage, "Copied each"));
+    select(&rig, &mut stage, "age");
+    add(&rig, &mut stage, "o-02");
+    add(&rig, &mut stage, "berto");
+    assert_eq!(plain(&rig, &mut stage), "age\t36\no-02\nberto");
+    assert_says(&mut stage, "Copied each of the 3 selected items.");
+    let copied = typed(&rig, &mut stage);
+    assert_says(
+        &mut stage,
+        "Copied each of the 3 selected items as Typed JSON.",
+    );
+    assert_eq!(copied[0], json!({"age": 36}));
+    assert_eq!(
+        copied[1],
+        json!({"__id__": "o-02", "total": {"$double": 2}})
+    );
+    assert_eq!(copied[2]["__id__"], "berto");
+    // A collection holds nothing of its own.
+    add(&rig, &mut stage, "orders");
+    let copied = typed(&rig, &mut stage);
+    assert_eq!(copied.as_array().map(Vec::len), Some(3));
+    assert_says(
+        &mut stage,
+        "1 selected item holds no value and was left out.",
+    );
 }
 
 #[test]

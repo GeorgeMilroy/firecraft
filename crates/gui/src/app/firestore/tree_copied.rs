@@ -89,13 +89,34 @@ impl AppView {
             return;
         };
         clipboard::write(text, cx).detach();
+        let first = rows.first().copied().unwrap_or_default();
+        let across = rows.iter().any(|row| !nodes.are_siblings(first, *row));
+        let count = rows.len().saturating_sub(without);
+        let mut said = Vec::new();
+        if across || without > 0 {
+            said.push(if typed {
+                tr!(
+                    one: "Copied {count} selected item as Typed JSON.",
+                    other: "Copied each of the {count} selected items as Typed JSON.",
+                    count = count
+                )
+            } else {
+                tr!(
+                    one: "Copied {count} selected item.",
+                    other: "Copied each of the {count} selected items.",
+                    count = count
+                )
+            });
+        }
         if without > 0 {
-            let said = tr!(
+            said.push(tr!(
                 one: "{count} selected item holds no value and was left out.",
                 other: "{count} selected items hold no value and were left out.",
                 count = without
-            );
-            self.say_briefly(said, window, cx);
+            ));
+        }
+        if !said.is_empty() {
+            self.say_briefly(said.join(" "), window, cx);
         }
     }
 }

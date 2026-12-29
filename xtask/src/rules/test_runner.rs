@@ -36,6 +36,7 @@ const TIMED: &[(&str, &[&str])] = &[
         &[
             "frame_time_of_json_in_one_long_line_grows_no_faster_than_the_line",
             "frame_time_of_a_caret_in_the_app_is_less_than_four_times_as_long_in_four_times_the_text",
+            "frames_keep_their_time_while_a_command_runs_and_its_end_wakes_the_window",
         ],
     ),
     (

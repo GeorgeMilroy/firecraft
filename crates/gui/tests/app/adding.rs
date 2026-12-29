@@ -177,6 +177,35 @@ fn the_web_says_where_production_is_safer_before_the_ways_to_add_a_credential() 
 }
 
 #[test]
+fn a_method_that_this_build_lacks_is_named_and_cannot_be_chosen() {
+    covers!(UI: "CON-001");
+    let rig = Rig::without_sign_in(&Saved::new());
+    let mut stage = open(&rig, tall(), "");
+    for method in [
+        "Use a service account key",
+        "Use a pasted access token",
+        "Connect to the emulators",
+    ] {
+        assert!(enabled(&mut stage, method), "{method}");
+    }
+    for (method, name) in [
+        ("Sign in with a Google account", "Google account"),
+        (
+            "Use the Google Cloud CLI sign-in",
+            "Google Cloud CLI sign-in",
+        ),
+    ] {
+        assert!(!has(&mut stage, method), "{method}");
+        // It cannot be pressed, and is named to a screen reader all the same.
+        assert!(stage.tree().find("Label", name).is_some(), "{name}");
+    }
+    let tree = stage.tree();
+    let reason = "This build of FireCraft does not have this method yet.";
+    let said = tree.nodes.iter().filter(|it| it.name == reason).count();
+    assert_eq!(said, 2);
+}
+
+#[test]
 fn no_tag_is_chosen_for_the_user_and_read_only_is_saved_as_it_is_chosen() {
     covers!(UI: "CON-003", "SEC-050");
     let rig = Rig::open();

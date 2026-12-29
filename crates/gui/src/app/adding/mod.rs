@@ -799,12 +799,14 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap(theme.space.xxs)
-                            .child(words(
-                                &method.name(),
-                                Type::Button,
-                                if usable { c.text } else { c.text_secondary },
-                                theme,
-                            ))
+                            // A row that can be pressed is named as a whole.
+                            .child(if usable {
+                                words(&method.name(), Type::Button, c.text, theme)
+                                    .into_any_element()
+                            } else {
+                                say(&method.name(), Type::Button, c.text_secondary, theme)
+                                    .into_any_element()
+                            })
                             .child(note(&method.needs(), theme))
                             .children(reason.as_ref().map(|reason| note(reason, theme))),
                     )

@@ -252,7 +252,10 @@ fn capabilities(platform: PlatformKind) -> CapabilityReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Build {
     Whole,
-    /// No network, no programs and no other programs' connections.
+    /// Neither programs nor other programs' connections, so neither Google's sign-in nor the
+    /// Google Cloud CLI.
+    WithoutSignIn,
+    /// The same without a network.
     WithoutNetwork,
 }
 
@@ -310,6 +313,11 @@ impl Rig {
     /// The application on `platform` over `saved`, or without a store.
     pub fn over(platform: PlatformKind, saved: Option<&Saved>) -> Self {
         Self::built(platform, saved, Build::Whole)
+    }
+
+    /// A desktop build that can neither sign in with Google nor run programs, over `saved`.
+    pub fn without_sign_in(saved: &Saved) -> Self {
+        Self::built(PlatformKind::Desktop, Some(saved), Build::WithoutSignIn)
     }
 
     /// A desktop build that cannot reach the network, over `saved`.

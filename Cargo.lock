@@ -2199,6 +2199,7 @@ version = "0.0.1"
 dependencies = [
  "eframe",
  "firecraft-engine",
+ "firecraft-gui",
  "firecraft-model",
  "firecraft-platform-web",
  "firecraft-ports",
@@ -2206,6 +2207,7 @@ dependencies = [
  "firecraft-testkit",
  "firecraft-ui",
  "firecraft-ui-core",
+ "gpui",
  "js-sys",
  "serde_json",
  "wasm-bindgen",

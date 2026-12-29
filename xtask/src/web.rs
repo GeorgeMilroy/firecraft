@@ -51,7 +51,7 @@ const APP_DIR: &str = "apps/firecraft-web";
 /// Where Trunk writes the build, and where it is finished.
 pub const DIST_DIR: &str = "apps/firecraft-web/dist";
 /// The pinned versions of the tools.
-const TRUNK_CONFIG: &str = "apps/firecraft-web/Trunk.toml";
+pub const TRUNK_CONFIG: &str = "apps/firecraft-web/Trunk.toml";
 /// Trunk's lock file in the build directory, which it leaves behind and which is not served.
 const TRUNK_LOCK: &str = ".trunk-lock";
 

@@ -18,9 +18,9 @@
 //! - Interface libraries (ARC-011): `ui` may depend on them; so may the test kit, whose interface
 //!   test harness needs the toolkit's test library, but only through an optional dependency,
 //!   behind a feature that only tests turn on; the desktop and browser apps may depend directly
-//!   on `eframe` alone, which starts the application frame, and, while the desktop program on GPUI
-//!   is not released, the desktop app alone on the crates of [`UNRELEASED_FRAME`], behind its
-//!   feature of [`UNRELEASED_FEATURES`]. No other crate may depend on one,
+//!   on `eframe` alone, which starts the application frame, and, while the interface on GPUI is
+//!   not released, each on its crates of [`UNRELEASED_FRAME`], behind its feature of
+//!   [`UNRELEASED_FEATURES`]. No other crate may depend on one,
 //!   directly or through another crate. The rule covers normal and build dependencies,
 //!   transitively. A direct dev-dependency on an interface library is refused everywhere except
 //!   in `ui`, the two interface apps and the test kit.
@@ -56,7 +56,9 @@
 //!   which is held to the same rules as the test-only ones, so that a build or a package without
 //!   that feature does not hold it; every other program of a shipped app must be one of
 //!   [`crate::package::PROGRAMS`] or the app itself. No release build holds the interface or the
-//!   toolkit of such a program ([`UNRELEASED_PACKAGES`]).
+//!   toolkit of such a program ([`UNRELEASED_PACKAGES`]). Trunk builds the browser app from a page
+//!   and a configuration of its own, which could turn a feature on that `cargo tree` is not asked
+//!   for: neither may name any.
 //! - Every workspace crate inherits the workspace lints (`[lints] workspace = true`). Cargo only
 //!   warns when it does not, and the lints then silently stop applying (ARC-002, ARC-004).
 //!
@@ -68,7 +70,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-use crate::process;
+use crate::{process, repo};
 
 /// Which part of the architecture a workspace crate belongs to (spec 002, section 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,11 +153,25 @@ const MODEL: &str = "firecraft-model";
 /// The one interface library the interface apps may name directly: it starts the frame.
 const APP_FRAME: &str = "eframe";
 
-/// The interface libraries that start the frame of the desktop program on GPUI (ADR-0019), which
-/// only the app with that program may name, as optional dependencies that nothing but its feature
+/// The interface libraries that start the frame of the interface on GPUI (ADR-0019), which only the
+/// app for each platform may name, as optional dependencies that nothing but its feature
 /// of [`UNRELEASED_FEATURES`], or a feature that includes it, turns on. Not the toolkit's own
 /// choice of platform (`gpui_platform`): it also names the browser's.
-const UNRELEASED_FRAME: &[&str] = &["gpui", "gpui_platform_macos", "gpui_platform_windows"];
+const UNRELEASED_FRAME: &[(Platform, &[&str])] = &[
+    (
+        Platform::Native,
+        &["gpui", "gpui_platform_macos", "gpui_platform_windows"],
+    ),
+    // The page is handed its platform: the one for the browser cannot be locked beside egui.
+    (Platform::Web, &["gpui"]),
+];
+
+/// Whether an app of `platform` may name `library` behind its feature of [`UNRELEASED_FEATURES`].
+fn is_unreleased_frame(platform: Platform, library: &str) -> bool {
+    UNRELEASED_FRAME
+        .iter()
+        .any(|(of, libraries)| *of == platform && libraries.contains(&library))
+}
 
 /// Interface libraries (ARC-011): crates that draw an interface, or embed a browser to draw one.
 ///
@@ -367,7 +383,10 @@ pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
 
 /// Features that build a program which is not released yet (ARC-091): no release build turns one
 /// on. An entry goes when its program ships.
-pub const UNRELEASED_FEATURES: &[(&str, &str)] = &[("firecraft", "gpui-interface")];
+pub const UNRELEASED_FEATURES: &[(&str, &str)] = &[
+    ("firecraft", "gpui-interface"),
+    ("firecraft-web", "gpui-interface"),
+];
 
 /// The start of the names of the packages that only a program which is not released contains: the
 /// GPUI toolkit, its platforms and its renderers, and the interface drawn with it.
@@ -443,6 +462,10 @@ pub fn run() -> Result<(), String> {
         ])?;
         violations.extend(release_violations(app, &String::from_utf8_lossy(&output))?);
     }
+    violations.extend(web_build_violations(
+        &repo::read(WEB_PAGE)?,
+        &repo::read(crate::web::TRUNK_CONFIG)?,
+    )?);
     if violations.is_empty() {
         println!(
             "layers: {} workspace crates follow ARC-010, ARC-011, ARC-014, ARC-021 and ARC-091 \
@@ -1330,6 +1353,44 @@ pub fn release_violations(app: &str, tree: &str) -> Result<Vec<Violation>, Strin
     Ok(out)
 }
 
+/// The page that Trunk builds the browser app from.
+const WEB_PAGE: &str = "apps/firecraft-web/index.html";
+
+/// ARC-091: a feature that the page or the configuration of Trunk turns on in the release build of
+/// the browser app, which the resolved features of [`RELEASE_BUILDS`] would not show.
+fn web_build_violations(page: &str, config: &str) -> Result<Vec<Violation>, String> {
+    let config: toml::Table = toml::from_str(config)
+        .map_err(|error| format!("{} does not parse: {error}", crate::web::TRUNK_CONFIG))?;
+    let set = config.get("build").and_then(toml::Value::as_table);
+    let keys = set
+        .into_iter()
+        .flat_map(toml::Table::keys)
+        .filter(|key| key.contains("features"))
+        .map(|key| format!("{} sets `{key}`", crate::web::TRUNK_CONFIG));
+    let attributes = page
+        .to_ascii_lowercase()
+        .match_indices("data-cargo-")
+        .map(|(at, _)| {
+            let named = page.get(at..).unwrap_or_default();
+            let end = named.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'));
+            named.get(..end.unwrap_or(named.len())).unwrap_or_default()
+        })
+        .filter(|name| name.contains("features"))
+        .map(|name| format!("{WEB_PAGE} has `{name}`"))
+        .collect::<Vec<_>>();
+    Ok(keys
+        .chain(attributes)
+        .map(|what| {
+            violation(
+                "firecraft-web",
+                "",
+                "ARC-091",
+                format!("{what}; the release build of the browser app turns no feature on"),
+            )
+        })
+        .collect())
+}
+
 /// The rule a declared dependency on a crate outside the workspace breaks, if any.
 fn external_violation(
     from: &str,
@@ -1348,10 +1409,11 @@ fn external_violation(
                  behind a feature that only tests turn on (not a default feature)",
             ),
             Kind::App {
-                interface: true, ..
+                interface: true,
+                platform,
             } if dependency.dev
                 || to == APP_FRAME
-                || (UNRELEASED_FRAME.contains(&to)
+                || (is_unreleased_frame(platform, to)
                     && dependency.unreleased
                     && !dependency.default_on) =>
             {
@@ -1360,8 +1422,8 @@ fn external_violation(
             Kind::App {
                 interface: true, ..
             } => Some(
-                "an interface app may depend directly only on `eframe`, to start the frame, and the \
-                 desktop app on `gpui` and its desktop platforms, where only a feature of \
+                "an interface app may depend directly only on `eframe`, to start the frame, and on \
+                 `gpui`, the desktop app also on its desktop platforms, where only a feature of \
                  UNRELEASED_FEATURES turns them on; the interface itself belongs in `firecraft-ui` or `firecraft-gui`",
             ),
             _ => Some(
@@ -2097,7 +2159,7 @@ mod tests {
             Vec::<String>::new()
         );
         // The frame of the program that is not released, only where no default build holds it.
-        for library in super::UNRELEASED_FRAME {
+        for library in super::UNRELEASED_FRAME[0].1 {
             let found = with_edge("firecraft", library, false);
             assert_single(&found, &format!("firecraft -> {library}:"), "ARC-011");
             let optional = json!({ "name": library, "kind": null, "optional": true });
@@ -2121,14 +2183,30 @@ mod tests {
                 let found = with_declaration("firecraft", optional.clone(), table(json!([own])));
                 assert_single(&found, &format!("firecraft -> {library}:"), "ARC-011");
             }
-            // The desktop app only: not the browser app, whatever its feature is called, and no
-            // layer below the interface.
-            let new = json!({ "default": [], "new": [format!("dep:{library}")] });
-            for features in [off.clone(), new] {
+            // The browser app may name the toolkit in the same way, but no desktop platform; and
+            // neither behind a feature that a release may turn on, nor any layer below the
+            // interface.
+            let found = with_declaration("firecraft-web", optional.clone(), off.clone());
+            if *library == "gpui" {
+                assert_eq!(found, Vec::<String>::new());
+            } else {
+                assert_single(&found, &format!("firecraft-web -> {library}:"), "ARC-011");
+            }
+            for features in [
+                json!({ "default": [], "new": [format!("dep:{library}")] }),
+                json!({ "default": [format!("dep:{library}")] }),
+            ] {
                 let found = with_declaration("firecraft-web", optional.clone(), features);
                 assert_single(&found, &format!("firecraft-web -> {library}:"), "ARC-011");
             }
             assert!(!with_declaration("firecraft-engine", optional, off).is_empty());
+        }
+        // The platform for the browser is handed over, and named by neither app.
+        for app in ["firecraft", "firecraft-web"] {
+            let optional = json!({ "name": "gpui_platform_web", "kind": null, "optional": true });
+            let off = json!({ "default": [], "gpui-interface": ["dep:gpui_platform_web"] });
+            let found = with_declaration(app, optional, off);
+            assert_single(&found, &format!("{app} -> gpui_platform_web:"), "ARC-011");
         }
         // Their tests may drive the interface.
         assert_eq!(
@@ -2729,6 +2807,15 @@ mod tests {
             assert!(found[0].to_string().contains("not released"));
         }
 
+        // The browser app, whose feature is on, and what comes with it.
+        let web = "firecraft-web v0.0.1 (/work/apps/firecraft-web)|\n\
+                   firecraft-ui v0.0.1 (/work/crates/ui)|\n";
+        assert_eq!(release_violations("firecraft-web", web), Ok(Vec::new()));
+        let on = web.replace("firecraft-web)|", "firecraft-web)|gpui-interface")
+            + "firecraft-gui v0.0.1 (/work/crates/gui)|\ngpui v0.3.0|\n";
+        let found = release_violations("firecraft-web", &on).unwrap();
+        assert_eq!(found.len(), 3, "{found:?}");
+
         // The programs of a shipped app: its own, and another only behind such a feature.
         let checked = |target: Value| {
             let mut json = metadata(&legal());
@@ -2762,6 +2849,36 @@ mod tests {
         assert_eq!(crate::package::PROGRAMS, ["firecraft", "firecraft-cli"]);
         let args = crate::paths::release_build_args(None);
         assert!(!args.iter().any(|arg| arg.contains("feature")), "{args:?}");
+    }
+
+    /// `cargo tree` is asked for the build without features, so nothing else may add one.
+    #[test]
+    fn the_page_and_the_configuration_of_the_web_build_turn_no_feature_on() {
+        covers!("ARC-091");
+        let page = r#"<link data-trunk rel="rust" data-cargo-profile="release-web">"#;
+        let config = "[build]\nrelease = true\n";
+        let found = |page: &str, config: &str| {
+            let found = super::web_build_violations(page, config).unwrap();
+            found.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(found(page, config), Vec::<String>::new());
+        for attribute in [
+            "data-cargo-features=\"gpui-interface\"",
+            "DATA-cargo-all-features",
+        ] {
+            let on = page.replace("data-trunk", &format!("data-trunk {attribute}"));
+            assert_single(&found(&on, config), "firecraft-web:", "ARC-091");
+        }
+        for key in ["features = [\"gpui-interface\"]", "all_features = true"] {
+            let on = format!("{config}{key}\n");
+            assert_single(&found(page, &on), "firecraft-web:", "ARC-091");
+        }
+        assert!(super::web_build_violations(page, "[build").is_err());
+        // Those of the repository, which Trunk is started with alone.
+        let read = |path: &str| crate::repo::read(path).unwrap();
+        let (page, config) = (read(super::WEB_PAGE), read(crate::web::TRUNK_CONFIG));
+        assert!(page.contains("data-cargo-profile"));
+        assert_eq!(found(&page, &config), Vec::<String>::new());
     }
 
     /// The names a release build must not hold, each with the test-only feature an item that

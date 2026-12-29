@@ -3,7 +3,8 @@
 //!
 //! A host is a small program around it that names one interface toolkit: `src/web.rs` is the one on
 //! egui, which ships. This library names none, so that the host on GPUI (ADR-0019) starts the page
-//! by the same code. On other targets than WebAssembly it is empty.
+//! by the same code; that host is the module `interface`, which only the feature `gpui-interface`
+//! builds and no release does (ARC-091). On other targets than WebAssembly the library is empty.
 //!
 //! ## Start
 //!
@@ -42,6 +43,8 @@
 //! again out of the browser's back/forward cache (`pageshow` with `persisted`) loads again, so
 //! that it opens the store anew as any start does.
 
+#[cfg(all(target_arch = "wasm32", feature = "gpui-interface"))]
+pub mod interface;
 #[cfg(target_arch = "wasm32")]
 pub mod start;
 #[cfg(target_arch = "wasm32")]

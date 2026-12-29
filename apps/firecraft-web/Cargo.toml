@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 # The start of the page and the engine's adapters, without an interface toolkit: what a host of
-# any interface needs.
+# any interface needs. With `gpui-interface`, the host on GPUI beside it.
 [lib]
 name = "firecraft_web_host"
 path = "src/lib.rs"
@@ -28,6 +28,15 @@ firecraft-platform-web.workspace = true
 firecraft-ports.workspace = true
 firecraft-ui.workspace = true
 firecraft-ui-core.workspace = true
+# The host on GPUI (`src/interface.rs`), only with its feature.
+firecraft-gui = { workspace = true, optional = true }
+gpui = { workspace = true, optional = true }
+
+[features]
+# The interface on GPUI in the page (ADR-0019). Never in a release build while `firecraft-ui` ships,
+# which `cargo xtask layers` proves (ARC-091). It is handed the toolkit's platform and names none:
+# the platform for the browser cannot be in one lock file with egui.
+gpui-interface = ["dep:firecraft-gui", "dep:gpui"]
 
 [lints]
 workspace = true

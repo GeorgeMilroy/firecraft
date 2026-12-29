@@ -404,6 +404,7 @@ impl AppView {
             if let Fields::Writing(inputs) = &mut shown.fields {
                 self.sync_writing_inputs(inputs, window, cx);
             }
+            self.leave_confirm(&shown, window, cx);
             self.dialog = Some(shown);
         }
     }
@@ -493,15 +494,20 @@ impl AppView {
         }
     }
 
-    /// Goes on with a dialog that was hidden, where the focus was. A main button that cannot be used
-    /// any more does not take it: its reason would open over the dialog, and take the first Escape.
+    /// Moves the focus from the main button of `shown` to Cancel when it cannot be used any more:
+    /// its reason would open over the dialog, and take the first Escape.
+    fn leave_confirm(&self, shown: &Shown, window: &mut Window, cx: &mut Context<Self>) {
+        if shown.confirm.is_focused(window) && self.why_not_answered(&shown.kind).is_some() {
+            window.focus(&shown.cancel, cx);
+        }
+    }
+
+    /// Goes on with a dialog that was hidden, where the focus was.
     fn show_again(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         shown
             .dialog
             .update(cx, |dialog, cx| dialog.show(window, cx));
-        if shown.confirm.is_focused(window) && self.why_not_answered(&shown.kind).is_some() {
-            window.focus(&shown.cancel, cx);
-        }
+        self.leave_confirm(&shown, window, cx);
         self.dialog = Some(shown);
         cx.notify();
     }

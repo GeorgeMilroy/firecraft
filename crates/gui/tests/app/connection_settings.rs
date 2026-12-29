@@ -263,6 +263,24 @@ fn a_question_that_a_change_closed_is_asked_again_from_what_holds_now() {
     }
 }
 
+/// The same with the form alone and the focus on Save.
+#[test]
+fn a_form_whose_connection_is_removed_leaves_the_focus_on_cancel() {
+    covers!(UI: "SEC-131", "UX-121");
+    let (rig, mut stage) = alpha(false);
+    let id = rig.connections().remove(0).id;
+    while focused(&mut stage) != "Save" {
+        rig.press(&mut stage, "tab");
+    }
+    rig.call_confirming::<Remove>(RemoveParams { connection: id }, "Alpha")
+        .unwrap();
+    rig.settle(&mut stage);
+    assert!(!enabled(&mut stage, "Save"));
+    assert_eq!(focused(&mut stage), "Cancel");
+    rig.press(&mut stage, "escape");
+    assert!(stage.tree().all("Dialog").next().is_none());
+}
+
 #[test]
 fn turning_read_only_on_is_asked_too_and_a_name_alone_is_not() {
     covers!(UI: "SEC-131");

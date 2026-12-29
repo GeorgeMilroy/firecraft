@@ -409,7 +409,7 @@ impl Adding {
 
     /// Whether a secret is held here, beyond the masked fields: a key or a token from its check to
     /// the end of the command that uses it, and the secret of an OAuth client until it is saved
-    /// (CON-012).
+    /// (CON-012). The bytes of a file that was just read and is not taken over yet are not seen here.
     #[must_use]
     pub fn holds_secret(&self) -> bool {
         self.kept.is_some() || self.google().is_some_and(google::Flow::holds_secret)

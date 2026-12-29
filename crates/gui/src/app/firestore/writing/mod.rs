@@ -454,6 +454,11 @@ impl AppView {
             || document.is_some_and(|it| it.spot() == spot && it.found().is_none())
     }
 
+    /// The editor that was shown went with its tab, which takes care of the focus.
+    pub(in crate::app) const fn forget_editor(&mut self) {
+        self.editors.shown = None;
+    }
+
     fn focus_editor(&mut self, shown: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let writing = &self.front.firestore.writing;
         let begun = self.editors.begun.as_ref();

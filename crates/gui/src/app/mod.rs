@@ -533,6 +533,7 @@ impl AppView {
         self.sync_lock(window, cx);
         self.sync_palette(cx);
         self.sync_dialog(window, cx);
+        self.leave_answered(window, cx);
         self.sync_library(window, cx);
         self.sync_results(window, cx);
         self.sync_toasts(cx);

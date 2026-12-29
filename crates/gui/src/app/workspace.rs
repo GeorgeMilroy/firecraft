@@ -93,6 +93,10 @@ pub(super) struct Panes {
     /// The tab that got the focus because another one was closed, and since when, or since the last
     /// Delete that did nothing there (UX-369).
     came_to: Option<(TabId, Elapsed)>,
+    /// Whether to drop what is not saved was asked when the view was brought in line last.
+    asked: bool,
+    /// A tab was closed by the answer to that.
+    answered: bool,
 }
 
 impl Panes {
@@ -170,9 +174,27 @@ impl AppView {
         let mut tabs = self.workspace.tabs.iter();
         let had = tabs.find(|(_, focus)| focus.is_focused(window));
         let had = had.map(|(tab, _)| *tab);
+        let before: Vec<TabId> = self.workspace.tabs.keys().copied().collect();
         self.follow_panes(window, cx);
         let is_closed = |tab: &TabId| !self.workspace.tabs.contains_key(tab);
+        let closed = before.iter().any(is_closed);
+        let asks = self.front.leaving().is_some();
+        let asked = std::mem::replace(&mut self.workspace.asked, asks);
+        self.workspace.answered |= closed && asked && !asks;
         if had.as_ref().is_some_and(is_closed) {
+            self.focus_shown_tab(window, cx);
+        }
+    }
+
+    /// After a tab was closed by an answer, the focus is on the one that is shown now, and not
+    /// where it was before the question, which went with the tab.
+    pub(super) fn leave_answered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What is asked next keeps the focus until it is answered, too.
+        if self.is_covered() || !std::mem::take(&mut self.workspace.answered) {
+            return;
+        }
+        if self.front.destination == Destination::Overview {
+            self.forget_editor();
             self.focus_shown_tab(window, cx);
         }
     }

@@ -1023,6 +1023,46 @@ fn a_quick_second_delete_on_a_tab_does_not_close_the_one_that_has_the_focus_then
     assert_eq!(tabs(&mut stage), ["Shop, live"]);
 }
 
+/// The question whether to drop what is not saved gives the focus back to what went with the tab.
+#[test]
+fn a_tab_closed_by_an_answer_leaves_the_focus_on_the_tab_shown_then() {
+    covers!(UI: "UX-021", "UX-365", "UX-372");
+    for (from, answer) in [
+        ("tab", "Discard the changes"),
+        ("field", "Discard the changes"),
+        ("tab", "Save"),
+        ("field", "Save"),
+    ] {
+        let rig = stocked();
+        let mut stage = rig.mount(window(1_280.0, 1_600.0));
+        collection(&rig, &mut stage, "users");
+        menu_of(&rig, &mut stage, "GridCell", "ada");
+        rig.click(&mut stage, "MenuItem", "Open in a new tab");
+        let tab = stage.tree().starting("Tab", "ada");
+        stage.click(&tab);
+        rig.settle(&mut stage);
+        rig.click(&mut stage, "Button", "Edit");
+        types(&rig, &mut stage, "name", "Value", "Mine");
+        if from == "tab" {
+            let tab = stage.tree().starting("Tab", "ada");
+            stage.click(&tab);
+            rig.settle(&mut stage);
+        }
+        rig.press(&mut stage, "secondary-w");
+        assert!(says(&mut stage, "Leave changes that are not saved?"));
+        rig.click(&mut stage, "Button", answer);
+        if has(&mut stage, "Button", "Save") {
+            // What is written is asked for as ever.
+            rig.click(&mut stage, "Button", "Save");
+        }
+        assert!(
+            !tabs(&mut stage).iter().any(|name| name.starts_with("ada")),
+            "{from}, {answer}"
+        );
+        assert_eq!(tab_in_focus(&mut stage), "users", "{from}, {answer}");
+    }
+}
+
 #[test]
 fn a_fifth_pane_and_one_too_small_are_refused_with_the_reason() {
     covers!(UI: "UX-022", "UX-083");

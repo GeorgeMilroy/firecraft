@@ -948,7 +948,7 @@ fn tab_in_focus(stage: &mut Stage<AppView>) -> String {
 }
 
 /// Chooses `offer` in the menu of the tab `tab`, with the keyboard alone.
-fn choose_with_keys(rig: &Rig, stage: &mut Stage<AppView>, tab: &str, offer: &str) {
+pub fn choose_with_keys(rig: &Rig, stage: &mut Stage<AppView>, tab: &str, offer: &str) {
     rig.click(stage, "Tab", tab);
     rig.press(stage, "shift-f10");
     let word = offer.split(' ').next().unwrap_or(offer);

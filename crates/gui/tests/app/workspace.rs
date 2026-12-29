@@ -1,6 +1,8 @@
 //! Tabs and panes: opening, naming, moving and closing tabs, splitting, what stays from one start
 //! to the next, the path of a tab and changing its connection.
 
+use std::time::Duration;
+
 use firecraft_engine::commands::view_state::Service;
 use firecraft_engine::commands::workspace_session::{Panes, Save, SaveParams, SessionView, Tab};
 use firecraft_gui::app::AppView;
@@ -982,6 +984,43 @@ fn closing_a_tab_with_the_keyboard_keeps_the_focus_on_a_tab() {
     // The last of all: Home, which is shown then.
     rig.press(&mut stage, "secondary-w");
     assert_eq!(focused(&mut stage), "Home");
+}
+
+/// Three projects, each in a tab, with the focus on the last tab.
+fn three_tabs(rig: &Rig) -> Stage<AppView> {
+    let mut stage = rig.mount(first());
+    for name in ["Shop, live", "Analytics", "On this machine"] {
+        rig.click(&mut stage, "Button", "Home");
+        rig.open_project(&mut stage, name);
+    }
+    rig.click(&mut stage, "Tab", "On this machine");
+    stage
+}
+
+/// The focus goes to the next tab, which nobody asked to close.
+#[test]
+fn a_quick_second_delete_on_a_tab_does_not_close_the_one_that_has_the_focus_then() {
+    covers!(UI: "UX-369", "UX-021");
+    let rig = furnished();
+    let mut stage = three_tabs(&rig);
+    let half = Duration::from_millis(400);
+    rig.press(&mut stage, "delete delete delete");
+    assert_eq!(tabs(&mut stage), ["Shop, live", "Analytics"]);
+    assert_eq!(tab_in_focus(&mut stage), "Analytics");
+    // Each one that does nothing lets the time begin again.
+    for _ in 0..3 {
+        stage.advance(half);
+        rig.press(&mut stage, "delete");
+        assert_eq!(tabs(&mut stage), ["Shop, live", "Analytics"]);
+    }
+    stage.advance(Duration::from_millis(600));
+    rig.press(&mut stage, "delete");
+    assert_eq!(tabs(&mut stage), ["Shop, live"]);
+    // The shortcut closes the tab in front, one for each press.
+    let rig = furnished();
+    let mut stage = three_tabs(&rig);
+    rig.press(&mut stage, "secondary-w secondary-w");
+    assert_eq!(tabs(&mut stage), ["Shop, live"]);
 }
 
 #[test]

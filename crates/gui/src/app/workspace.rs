@@ -40,7 +40,7 @@ use crate::components::choice::{Choice, Dragged, Item};
 use crate::components::menu::Place;
 use crate::components::scroll::ScrollArea;
 use crate::components::tag::Tone;
-use crate::components::{Look, focus_of, inner_ring, is_ringed};
+use crate::components::{Elapsed, Look, focus_of, from_now, inner_ring, is_ringed};
 use crate::icons::Icon;
 use crate::keys;
 use crate::semantics::{Describe as _, States};
@@ -90,6 +90,9 @@ pub(super) struct Panes {
     front: Option<PaneId>,
     /// The layout class of the tab that is being drawn.
     drawn: Cell<Option<LayoutClass>>,
+    /// The tab that got the focus because another one was closed, and since when, or since the last
+    /// Delete that did nothing there (UX-369).
+    came_to: Option<(TabId, Elapsed)>,
 }
 
 impl Panes {
@@ -168,12 +171,33 @@ impl AppView {
         let had = tabs.find(|(_, focus)| focus.is_focused(window));
         let had = had.map(|(tab, _)| *tab);
         self.follow_panes(window, cx);
-        let shown = self.front.workspace.focused_tab().map(Tab::id);
-        if had.is_some_and(|tab| !self.workspace.tabs.contains_key(&tab))
-            && let Some(focus) = shown.and_then(|tab| self.workspace.tabs.get(&tab))
-        {
-            window.focus(focus, cx);
+        let is_closed = |tab: &TabId| !self.workspace.tabs.contains_key(tab);
+        if had.as_ref().is_some_and(is_closed) {
+            self.focus_shown_tab(window, cx);
         }
+    }
+
+    fn focus_shown_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.front.workspace.focused_tab().map(Tab::id);
+        let Some((tab, focus)) = shown.and_then(|tab| Some((tab, self.workspace.tabs.get(&tab)?)))
+        else {
+            return;
+        };
+        window.focus(focus, cx);
+        self.workspace.came_to = Some((tab, from_now(cx)));
+    }
+
+    /// Closes `tab` by its cross, the middle button or Delete. A quick second Delete was meant for
+    /// the tab that is gone, not for the one that has the focus now (UX-369).
+    fn close_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let settles = Theme::of(cx).dialog_settles;
+        let came = (self.workspace.came_to.as_ref())
+            .is_some_and(|(to, ago)| *to == tab && ago(cx) < settles);
+        if came && window.last_input_was_keyboard() {
+            self.workspace.came_to = Some((tab, from_now(cx)));
+            return;
+        }
+        self.perform(Action::CloseTab(tab), window, cx);
     }
 
     /// Moves the keyboard's focus into the pane that the user went to, too.
@@ -771,7 +795,7 @@ impl AppView {
             }))
             .on_close(cx.processor(move |this: &mut Self, at: usize, window, cx| {
                 if let Some(tab) = close.get(at) {
-                    this.perform(Action::CloseTab(*tab), window, cx);
+                    this.close_tab(*tab, window, cx);
                 }
             }))
             .on_menu({

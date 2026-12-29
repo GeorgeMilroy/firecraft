@@ -835,6 +835,8 @@ All notable changes to FireCraft are recorded here. The format follows
     collection. The dialog of a paste names the collection it writes to, and nothing is pasted when
     the panel shows something else by then. A panel that is shown in another way says where a paste
     is taken, and so do the tree and JSON of a collection and the tab of a document.
+  - `Mod+C` in a list copies the ID of a document, the name of a collection or the value of a field,
+    and the menu of the line names the key beside the entry that does the same.
   - **Columns** above the panels chooses the columns of the table in use and names its collection.
   - **Details** stand beside the panels as beside a table: they show the current document of the
     panel in use, name its path and read nothing. What is typed there stays with its document when

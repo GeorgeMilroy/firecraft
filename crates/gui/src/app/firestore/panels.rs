@@ -31,7 +31,7 @@ use gpui::{
 };
 
 use super::super::AppView;
-use super::super::offers::{Deed, Offer, about};
+use super::super::offers::{Deed, Does, Offer, about, with_keys};
 use super::super::parts::{loading, say, short, short_name, told, words};
 use super::copying::cells_words;
 use super::inspector::{edge, width_with};
@@ -1288,8 +1288,21 @@ impl AppView {
         Some(deed.into())
     }
 
-    /// What the menu of the line at `row` of the list `items` offers.
+    /// What the menu of the line at `row` of the list `items` offers. The key that copies takes the
+    /// name of the line or its value (UX-105), so it stands beside the entry that does.
     pub(super) fn list_offers(
+        &self,
+        tab: TabId,
+        way: Way,
+        row: usize,
+        items: &Rc<Items>,
+        meant: Option<Meant>,
+    ) -> Vec<Offer> {
+        let offers = self.offers_in_list(tab, way, row, items, meant);
+        with_keys(offers, &[Does::Copy], self.is_web())
+    }
+
+    fn offers_in_list(
         &self,
         tab: TabId,
         way: Way,

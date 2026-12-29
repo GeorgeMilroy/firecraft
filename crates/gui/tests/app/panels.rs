@@ -187,6 +187,42 @@ fn a_menu_and_a_key_mean_the_line_of_the_panel_in_use() {
 }
 
 #[test]
+fn a_line_of_a_list_is_copied_with_the_key_that_its_menu_names() {
+    covers!(UI: "UX-105", "UX-214", "UX-120");
+    let rig = deep();
+    rig.network.firestore(|firestore| {
+        firestore.put(DEFAULT, "users/zoe/orders/o-1", json!({}));
+    });
+    let mut stage = panels(&rig, window(1_600.0, 900.0));
+    rig.click(&mut stage, "Button", "Actions for users");
+    let shows_them = "Show paths without documents in users";
+    rig.click(&mut stage, "MenuItem", shows_them);
+    // The ID of a document, also where there is none any more, the name of a collection, a value.
+    for (line, entry, text) in [
+        ("zoe", "Copy ID", "zoe"),
+        ("ada", "Copy ID", "ada"),
+        ("orders", "Copy ID", "orders"),
+        ("o-02", "Copy ID", "o-02"),
+        ("total: ", "Copy the value", "2"),
+    ] {
+        choose(&rig, &mut stage, line);
+        let before = sent(&rig);
+        stage.set_clipboard("nothing");
+        rig.press(&mut stage, "ctrl-c");
+        assert_eq!(stage.clipboard().unwrap(), text, "{line}");
+        menu_of(&rig, &mut stage, "GridCell", line);
+        assert_eq!(stage.node("MenuItem", entry).shortcut, "Ctrl+C", "{line}");
+        let tree = stage.tree();
+        let named = tree.all("MenuItem").filter(|it| it.shortcut == "Ctrl+C");
+        assert_eq!(named.count(), 1, "{line}");
+        stage.set_clipboard("nothing");
+        rig.click(&mut stage, "MenuItem", entry);
+        assert_eq!(stage.clipboard().unwrap(), text, "{line}");
+        assert_eq!(sent(&rig), before, "{line}: nothing is read for it");
+    }
+}
+
+#[test]
 fn a_second_press_opens_the_line_that_was_pressed_first() {
     covers!(UI: "UX-041");
     let rig = deep();

@@ -54,7 +54,7 @@ pub(super) enum Does {
     New,
     Delete,
     RemoveField,
-    /// The query as a text.
+    /// The query as a text, or the active line of a list.
     Copy,
     Paste,
 }
@@ -205,6 +205,14 @@ impl Offer {
     pub(super) fn away(self, label: String) -> Self {
         match self {
             Self::Do(deed) => deed.away(label).into(),
+            Self::Line => Self::Line,
+        }
+    }
+
+    /// See [`Deed::doing`].
+    pub(super) fn doing(self, does: Does) -> Self {
+        match self {
+            Self::Do(deed) => deed.doing(does).into(),
             Self::Line => Self::Line,
         }
     }

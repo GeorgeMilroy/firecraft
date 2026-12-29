@@ -1302,7 +1302,8 @@ impl AppView {
                 })
             })
         };
-        field.push(copies(tr!("Copy the value"), Icon::Copy, false).into());
+        let plain = copies(tr!("Copy the value"), Icon::Copy, false);
+        field.push(plain.doing(Does::Copy).into());
         let typed = copies(tr!("Copy the value as Typed JSON"), Icon::Braces, true);
         let why = self
             .is_value_in_part(tab, way, held, row)

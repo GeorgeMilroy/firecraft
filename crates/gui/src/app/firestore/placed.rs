@@ -50,7 +50,8 @@ impl AppView {
         let name = short(spot.id());
         let mut offers = vec![
             copy_text(tr!("Copy ID"), spot.id().to_owned())
-                .away(tr!("Copy the ID of {name}", name = name.as_str())),
+                .away(tr!("Copy the ID of {name}", name = name.as_str()))
+                .doing(Does::Copy),
         ];
         if let Some(path) = spot.path() {
             offers.push(

@@ -493,11 +493,15 @@ impl AppView {
         }
     }
 
-    /// Goes on with a dialog that was hidden, where the focus was.
+    /// Goes on with a dialog that was hidden, where the focus was. A main button that cannot be used
+    /// any more does not take it: its reason would open over the dialog, and take the first Escape.
     fn show_again(&mut self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
         shown
             .dialog
             .update(cx, |dialog, cx| dialog.show(window, cx));
+        if shown.confirm.is_focused(window) && self.why_not_answered(&shown.kind).is_some() {
+            window.focus(&shown.cancel, cx);
+        }
         self.dialog = Some(shown);
         cx.notify();
     }

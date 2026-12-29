@@ -1,7 +1,7 @@
 //! The settings of a connection: what is asked before a protection changes, where the user goes on
 //! after the answer, and what says which setting was refused.
 
-use firecraft_engine::commands::connections::{AddProject, AddProjectParams};
+use firecraft_engine::commands::connections::{AddProject, AddProjectParams, Remove, RemoveParams};
 use firecraft_engine::connections::view::{QuotaProject, Tag};
 use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
@@ -13,7 +13,7 @@ use crate::elsewhere::changed;
 use crate::firestore::stocked;
 use crate::questions::in_dialog;
 use crate::rig::{OTHER_PROJECT, PROJECT, Rig, window};
-use crate::say::{assert_says, fill, has, says};
+use crate::say::{assert_says, enabled, fill, has, says};
 
 const PROTECTED: &str = "Change how Alpha is protected?";
 const SETTINGS: &str = "Settings of Alpha";
@@ -195,6 +195,31 @@ fn the_form_outlives_whatever_closes_the_question_over_it() {
         rig.press(&mut stage, "escape");
         assert!(stage.tree().all("Dialog").next().is_none(), "{case}");
     }
+}
+
+/// The connection is removed elsewhere while the question is open: nothing can be saved any more,
+/// so the focus is on Cancel, and one Escape closes the form.
+#[test]
+fn a_form_that_cannot_be_saved_any_more_is_left_with_one_key() {
+    covers!(UI: "SEC-131", "UX-121");
+    let (rig, mut stage) = alpha(false);
+    let id = rig.connections().remove(0).id;
+    read_only(&rig, &mut stage);
+    let save = stage.node("Button", "Save");
+    stage.click(&save);
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Dialog", PROTECTED));
+    rig.call_confirming::<Remove>(RemoveParams { connection: id }, "Alpha")
+        .unwrap();
+    rig.settle(&mut stage);
+    if has(&mut stage, "Dialog", PROTECTED) {
+        rig.press(&mut stage, "escape");
+    }
+    assert!(has(&mut stage, "Dialog", SETTINGS));
+    assert!(!enabled(&mut stage, "Save"));
+    assert_eq!(focused(&mut stage), "Cancel");
+    rig.press(&mut stage, "escape");
+    assert!(stage.tree().all("Dialog").next().is_none());
 }
 
 #[test]

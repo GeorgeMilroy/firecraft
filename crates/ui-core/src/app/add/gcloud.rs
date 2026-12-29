@@ -173,3 +173,95 @@ pub fn gives_done(connection: &ConnectionView) -> String {
         name = connection.name.as_str()
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use firecraft_engine::commands::connections::edit::PrincipalShown;
+    use firecraft_engine::connections::view::{MethodName, QuotaProject, Shown, Tag};
+    use firecraft_testkit::covers;
+
+    use super::*;
+    use crate::app::connections::tests::refused;
+
+    /// The question about a connection that a file brought, which claims to be of `claimed`.
+    fn gives(claimed: &str) -> Gives {
+        let nobody = || PrincipalShown {
+            address: None,
+            label: None,
+        };
+        let mut connection = refused("", None);
+        connection.method = MethodName::Gcloud;
+        Gives {
+            connection,
+            compared: CheckCredentialOutput {
+                old_method: MethodName::Gcloud,
+                old: nobody(),
+                claimed: Some(Shown::of(claimed)),
+                new: PrincipalShown {
+                    address: Some(Shown::of("someone@example.com")),
+                    label: None,
+                },
+                principals: Principals::OldUnknown,
+                asks_confirmation: true,
+                old_key: None,
+            },
+        }
+    }
+
+    /// The answer says everything that the question showed: whenever one of it is another, the
+    /// answer is another one, so that the engine can refuse it (CON-101, LOC-041).
+    #[test]
+    fn a_yes_says_every_fact_that_the_question_showed() {
+        covers!("CON-101", "LOC-041");
+        let asked = gives("you@example.com");
+        let said = gives_confirmed(&asked);
+        assert_eq!(said.texts(), std::slice::from_ref(&asked.connection.name));
+        assert!(said == gives_confirmed(&asked.clone()));
+        type Change = fn(&mut Gives);
+        let changes: [(&str, Change); 6] = [
+            ("the project", |it| {
+                it.connection.project_id = "demo-other".to_owned();
+            }),
+            ("the tag", |it| it.connection.environment = Tag::Production),
+            ("read-only", |it| it.connection.read_only = true),
+            ("the quota project", |it| {
+                it.connection.quota_project = QuotaProject::None;
+            }),
+            ("the account", |it| {
+                it.compared.new.address = Some(Shown::of("another@example.com"));
+            }),
+            ("what is known of the account before", |it| {
+                it.compared.principals = Principals::NeitherKnown;
+            }),
+        ];
+        for (what, change) in changes {
+            let mut other = asked.clone();
+            change(&mut other);
+            assert!(gives_confirmed(&other) != said, "{what} is not said");
+        }
+        // The name is what confirms, and it is also said as the name that was shown.
+        let unnamed = Given::of(
+            vec![asked.connection.name.clone()],
+            vec![StatedChange::credential(&asked.compared)],
+        )
+        .prepared_for(LeadsTo::of(&asked.connection))
+        .tagged(asked.connection.environment)
+        .read_only(asked.connection.read_only)
+        .quota(asked.connection.quota_project.clone());
+        assert!(said != unnamed, "the name is not said");
+        assert!(said == unnamed.named(asked.connection.name));
+    }
+
+    /// With the longest name and the longest address the sentence about what a file claims is far
+    /// below what is drawn of a text, so nothing of it is cut off (SEC-128).
+    #[test]
+    fn the_longest_claim_is_a_sentence_that_is_drawn_whole() {
+        covers!("SEC-128", "SEC-065");
+        let mut longest = gives(&format!("{}@example.com", "a".repeat(242)));
+        longest.connection.name = Shown::of(&"n".repeat(900)).shown;
+        let sentence = gives_sentence(&longest.connection, &longest.compared);
+        assert!(sentence.chars().count() < 700, "{sentence}");
+        assert!(sentence.contains("is only what its file says."));
+        assert!(sentence.ends_with("Its project and its settings stay."));
+    }
+}

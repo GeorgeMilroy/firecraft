@@ -229,3 +229,80 @@ fn nodes_are_dragged_over_and_escape_gives_back_what_was_selected() {
     stage.release(to, MouseButton::Left, Modifiers::none());
     assert_eq!(selected(&mut stage), ["dana", "emil"]);
 }
+
+/// An answer that comes while the nodes are dragged over moves what is below it. Escape gives back
+/// the documents that were selected, not what stands in their places by then.
+fn an_answer_comes_during_a_drag(in_a_panel: bool, held: Modifiers) {
+    let rig = deep();
+    let (mut stage, [first, second, opened, one, two]) = if in_a_panel {
+        let stage = along(&rig, &["ada", "orders"], PanelView::Tree);
+        (stage, ["o-02", "o-03", "o-04", "o-05", "o-06"])
+    } else {
+        (tree(&rig), ["ada", "berto", "chidi", "dana", "emil"])
+    };
+    // The panels before it say where the path goes.
+    let selected = |stage: &mut Stage<AppView>| {
+        let mut all = crate::across::selected(stage);
+        all.retain(|name| !in_a_panel || name.starts_with("o-"));
+        all
+    };
+    on(&rig, &mut stage, opened, "right");
+    rig.network.gate.hold();
+    on(&rig, &mut stage, "Collections", "enter");
+    assert_says(&mut stage, "Loading…");
+    select_to(&rig, &mut stage, one, two);
+    let at = |stage: &mut Stage<AppView>, id: &str| stage.tree().starting("GridCell", id).middle();
+    let was = at(&mut stage, one);
+    let (from, to) = (at(&mut stage, first), at(&mut stage, second));
+    stage.push(from, MouseButton::Left, held, 1);
+    stage.pull(to);
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    assert!(at(&mut stage, one).1 < was.1, "it moved up");
+    if held.modified() {
+        assert_eq!(selected(&mut stage), [first, second, one, two]);
+        // What is dragged over comes to what was selected, wherever that is now.
+        stage.pull(from);
+        assert_eq!(selected(&mut stage), [first, one, two]);
+    } else {
+        assert_eq!(selected(&mut stage), [first, second]);
+    }
+    rig.press(&mut stage, "escape");
+    assert_eq!(selected(&mut stage), [one, two]);
+    // A range goes on from where the last one began.
+    stage.release(to, MouseButton::Left, Modifiers::none());
+    rig.press(&mut stage, "shift-up");
+    assert_eq!(selected(&mut stage), [one]);
+}
+
+/// The key that adds to what is selected.
+fn adds() -> Modifiers {
+    Modifiers {
+        control: true,
+        ..Modifiers::none()
+    }
+}
+
+#[test]
+fn escape_after_a_drag_during_which_an_answer_came_in_a_tree() {
+    covers!(UI: "UX-207", "UX-121");
+    an_answer_comes_during_a_drag(false, Modifiers::none());
+}
+
+#[test]
+fn escape_after_a_drag_during_which_an_answer_came_in_a_tree_with_the_key_that_adds() {
+    covers!(UI: "UX-207", "UX-121");
+    an_answer_comes_during_a_drag(false, adds());
+}
+
+#[test]
+fn escape_after_a_drag_during_which_an_answer_came_in_a_panel() {
+    covers!(UI: "UX-207", "UX-121");
+    an_answer_comes_during_a_drag(true, Modifiers::none());
+}
+
+#[test]
+fn escape_after_a_drag_during_which_an_answer_came_in_a_panel_with_the_key_that_adds() {
+    covers!(UI: "UX-207", "UX-121");
+    an_answer_comes_during_a_drag(true, adds());
+}

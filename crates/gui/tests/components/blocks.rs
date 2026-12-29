@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use firecraft_gui::components::table::{Column, Event, Place, Places, Table};
+use firecraft_gui::components::table::{Before, Column, Event, Place, Places, Table};
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
@@ -267,6 +267,60 @@ fn a_block_is_of_the_cells_it_was_taken_of() {
         });
         let now = block(&mut stage);
         assert_eq!(now, taken.filter(|_| stays), "{steady} {order:?}");
+    }
+}
+
+/// What Escape goes back to is where the view says that it is by then.
+#[test]
+fn escape_goes_back_to_where_the_rows_are_that_were_chosen() {
+    covers!(UI: "UX-207", "UX-105");
+    for (said, rows, gives) in [
+        (Some(true), vec![8, 9], Some(([5, 6], [2, 2]))),
+        (Some(false), vec![8, 9], None),
+        (None, vec![], None),
+    ] {
+        for of_cells in [true, false] {
+            let mut stage = stage(true);
+            let (first, last) = (at(&mut stage, "5/2"), at(&mut stage, "6/2"));
+            if of_cells {
+                stage.drag(first, last);
+            } else {
+                stage.click_at(first);
+                stage.click_with(last, MouseButton::Left, Modifiers::shift());
+                assert_eq!(selected(&mut stage), [5, 6]);
+            }
+            let (from, to) = (at(&mut stage, "1/2"), at(&mut stage, "3/3"));
+            stage.push(from, MouseButton::Left, Modifiers::none(), 1);
+            stage.pull(to);
+            stage.change(|page, _, cx| {
+                page.table.update(cx, |table, cx| {
+                    let places = table.places(true);
+                    let before = places.before.clone().unwrap();
+                    assert_eq!(before.block, of_cells.then_some(5..=6));
+                    let before = said.map(|block_stays| Before {
+                        active: Some(8),
+                        anchor: 8,
+                        selected: before.selected.map(|_| rows.iter().copied().collect()),
+                        block: before.block.filter(|_| block_stays),
+                        ..before
+                    });
+                    let places = Places {
+                        steady: true,
+                        before,
+                        ..places
+                    };
+                    table.set_rows_at(Rc::new(Numbers::new(60)), places, cx);
+                });
+            });
+            stage.press("escape");
+            assert_eq!(block(&mut stage), gives.filter(|_| of_cells));
+            if !of_cells {
+                assert_eq!(selected(&mut stage), rows);
+            }
+            if said.is_some() {
+                assert_eq!(active(&mut stage).row, Some(8));
+            }
+        }
     }
 }
 

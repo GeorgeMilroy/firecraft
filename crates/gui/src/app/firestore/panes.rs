@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -49,7 +50,9 @@ use super::show::{Documents, KIND, LINE, Lead, Lines, NAME, Nodes, Showing, VALU
 use crate::components::Use;
 use crate::components::cards::{self, Cards, Line};
 use crate::components::details::{Details, Dismissed, Opened};
-use crate::components::table::{Column, Event, Order, Places, Rows, Table, near, to_f64, whole};
+use crate::components::table::{
+    Before, Column, Event, Order, Places, Rows, Table, near, to_f64, whole,
+};
 use crate::icons::DataIcon;
 use crate::theme::Theme;
 
@@ -119,10 +122,36 @@ impl Held {
             anchor: now(kept.anchor),
             pointed: kept.pointed && there,
             steady: kept.steady,
+            before: kept.before.map(|kept| self.follow_before(before, kept)),
             selected: kept
                 .selected
                 .map(|selected| self.selection_from(before, &selected, folded)),
         }
+    }
+
+    /// As [`Self::follow`], for what Escape goes back to while rows are dragged over. What is
+    /// folded away since is not selected again.
+    fn follow_before(&self, before: &Self, kept: Before) -> Before {
+        let ends = kept.active.into_iter().chain([kept.anchor]).collect();
+        let ends = self.places_from(before, &ends, true);
+        let now = |row: usize| ends.get(&row).copied().unwrap_or(row);
+        let selected = |rows| self.places_from(before, &rows, false).into_values();
+        Before {
+            active: kept.active.map(now),
+            anchor: now(kept.anchor),
+            pointed: kept.pointed && kept.active.is_some_and(|row| ends.contains_key(&row)),
+            selected: kept.selected.map(|rows| selected(rows).collect()),
+            block: kept
+                .block
+                .filter(|rows| self.is_steady(before, rows.clone())),
+        }
+    }
+
+    /// Whether the `rows` of `before` are all where they were.
+    fn is_steady(&self, before: &Self, rows: RangeInclusive<usize>) -> bool {
+        let rows: BTreeSet<usize> = rows.collect();
+        let now = self.places_from(before, &rows, false);
+        rows.iter().all(|row| now.get(row) == Some(row))
     }
 
     /// Where the selected `rows` of `before` are now, with those that were `folded` away and are
@@ -999,11 +1028,9 @@ impl AppView {
                 // The state knows which rows of the table are selected.
                 let mut places = table.places(!matches!(held, Held::Documents(_)));
                 places.steady = kept.seen.loads == seen.loads
-                    && table.taken().is_none_or(|taken| {
-                        let taken: BTreeSet<usize> = taken.collect();
-                        let now = held.places_from(&kept.held, &taken, false);
-                        taken.iter().all(|row| now.get(row) == Some(row))
-                    });
+                    && table
+                        .taken()
+                        .is_none_or(|taken| held.is_steady(&kept.held, taken));
                 if kept.seen.loads != seen.loads {
                     places.pointed = false;
                     places.selected = places.selected.map(|_| BTreeSet::new());

@@ -312,6 +312,21 @@ pub struct Places {
     pub selected: Option<BTreeSet<usize>>,
     /// The rows that are [taken](Table::taken) are all where they were.
     pub steady: bool,
+    /// While rows are dragged over: what Escape goes back to.
+    pub before: Option<Before>,
+}
+
+/// The rows that were chosen before the pointer went down, by their places (UX-207).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Before {
+    pub active: Option<usize>,
+    pub anchor: usize,
+    pub pointed: bool,
+    /// The selected rows, where their place is all they are known by.
+    pub selected: Option<BTreeSet<usize>>,
+    /// The rows of the block of cells there was. A block is given back only while all of them are
+    /// where they were.
+    pub block: Option<RangeInclusive<usize>>,
 }
 
 /// Cells beside and below each other, from one corner to the other (UX-105). They are cells, and no
@@ -1137,6 +1152,16 @@ impl Table {
             pointed: self.pointed,
             selected: by_place.then(|| self.selected_places()),
             steady: false,
+            before: self.dragging.as_ref().map(|dragging| {
+                let before = &dragging.before;
+                Before {
+                    active: before.active.row,
+                    anchor: before.anchor,
+                    pointed: before.pointed,
+                    selected: by_place.then(|| self.places_of(&before.selected)),
+                    block: before.block.map(|block| block.rows()),
+                }
+            }),
         }
     }
 
@@ -1164,6 +1189,26 @@ impl Table {
             self.dragging = None;
             self.drop_block(cx);
         }
+        if let Some(dragging) = &mut self.dragging {
+            let before = &mut dragging.before;
+            match places.before {
+                Some(now) => {
+                    if let Some(selected) = now.selected {
+                        before.selected = Arc::new(selected);
+                    }
+                    before.active.row = now.active;
+                    before.anchor = now.anchor;
+                    before.pointed = now.pointed;
+                    before.block = before.block.filter(|_| now.block.is_some());
+                }
+                // Nobody says where they are.
+                None => {
+                    before.selected = Arc::default();
+                    before.all = false;
+                    before.block = None;
+                }
+            }
+        }
         self.set_rows(rows, cx);
     }
 
@@ -1183,16 +1228,23 @@ impl Table {
         if let Some(at) = columns.iter().position(|column| column.is(&active)) {
             self.active.column = at;
         }
-        if let Some(block) = self.block {
-            let is_at = |at: usize| {
-                let of = |columns: &[Column]| columns.get(at).map(|column| column.id.clone());
-                of(&self.columns) == of(&columns)
-            };
-            // Only of the very columns that the user took.
-            if !block.columns().all(is_at) {
-                self.dragging = None;
-                self.drop_block(cx);
+        let is_at = |at: usize| {
+            let of = |columns: &[Column]| columns.get(at).map(|column| column.id.clone());
+            of(&self.columns) == of(&columns)
+        };
+        if let Some(dragging) = &mut self.dragging {
+            let before = &mut dragging.before;
+            let was = self.columns.get(before.active.column);
+            let is_it = |column: &Column| was.is_some_and(|was| column.is(&was.id));
+            if let Some(at) = columns.iter().position(is_it) {
+                before.active.column = at;
             }
+            before.block = before.block.filter(|block| block.columns().all(is_at));
+        }
+        // Only of the very columns that the user took.
+        if self.block.is_some_and(|block| !block.columns().all(is_at)) {
+            self.dragging = None;
+            self.drop_block(cx);
         }
         self.columns = columns;
         self.keep_active();
@@ -1284,10 +1336,20 @@ impl Table {
         &self.selected
     }
 
+    /// What was selected before rows were dragged over, by [`Rows::key_of`] too.
+    #[must_use]
+    pub fn selected_before(&self) -> Option<&Arc<BTreeSet<usize>>> {
+        self.dragging.as_ref().map(|it| &it.before.selected)
+    }
+
     /// Where the selected rows are, from the first on.
     #[must_use]
     pub fn selected_places(&self) -> BTreeSet<usize> {
-        let places = self.selected.iter();
+        self.places_of(&self.selected)
+    }
+
+    fn places_of(&self, keys: &BTreeSet<usize>) -> BTreeSet<usize> {
+        let places = keys.iter();
         places.filter_map(|key| self.rows.place_of(*key)).collect()
     }
 

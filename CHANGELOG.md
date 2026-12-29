@@ -1186,7 +1186,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - Copying from the tree as Typed JSON gives JSON that can be read back: a document's fields instead of
   its ID, and each selected value under its name. A document of which only some fields were read is
   not copied as if it were whole. A copy of items of different documents says what was copied.
-- Escape while rows or nodes are dragged over selects again what was selected before.
+- Escape while rows or nodes are dragged over selects again what was selected before, also when
+  others were loaded in between.
 - A comparison tells a screen reader which difference a step leads to and when nothing differs, and
   says when one of the two versions does not exist. A node of the tree tells its place among those
   beside it.

@@ -58,7 +58,7 @@ use crate::clipboard;
 use crate::components::button::{Button, Height, Kind};
 use crate::components::menu;
 use crate::components::scroll::ScrollArea;
-use crate::components::table::{Cell, Column, Event, Places, Rows, Table};
+use crate::components::table::{Before, Cell, Column, Event, Places, Rows, Table};
 use crate::components::tag::{Tag, Tone};
 use crate::icons::{DataIcon, Draw as _, Icon};
 use crate::keys;
@@ -1864,10 +1864,25 @@ fn read_state(line: &Line) -> String {
 fn follow(now: &Documents, before: &Documents, table: &Table, same: bool) -> Places {
     let kept = table.places(false);
     let place = |row: usize| now.found(before, before.key_of(row)).filter(|_| same);
-    let selected = table.selected().iter().copied();
-    let selected = selected.filter(|_| same);
-    let selected = selected.filter_map(|key| Some(now.key_of(now.found(before, key)?)));
+    let found = |keys: &BTreeSet<usize>| -> BTreeSet<usize> {
+        let keys = keys.iter().filter(|_| same);
+        let keys = keys.filter_map(|key| Some(now.key_of(now.found(before, *key)?)));
+        keys.collect()
+    };
     let active = kept.active.and_then(place);
+    // What Escape goes back to while rows are dragged over.
+    let was = kept.before.map(|kept| {
+        let active = kept.active.and_then(place);
+        Before {
+            active: active.or(kept.active),
+            anchor: place(kept.anchor).unwrap_or(kept.anchor),
+            pointed: kept.pointed && active.is_some(),
+            selected: table.selected_before().map(|keys| found(keys)),
+            block: kept
+                .block
+                .filter(|rows| rows.clone().all(|row| place(row) == Some(row))),
+        }
+    });
     Places {
         active: active.or(kept.active),
         anchor: place(kept.anchor).unwrap_or(kept.anchor),
@@ -1876,7 +1891,8 @@ fn follow(now: &Documents, before: &Documents, table: &Table, same: bool) -> Pla
             && table
                 .taken()
                 .is_none_or(|mut taken| taken.all(|row| place(row) == Some(row))),
-        selected: Some(selected.collect()),
+        selected: Some(found(table.selected())),
+        before: was,
     }
 }
 

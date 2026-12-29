@@ -8,6 +8,7 @@ use firecraft_gui::theme::Pointer;
 use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::{Node, Stage};
+use gpui::{Modifiers, MouseButton};
 use serde_json::json;
 
 use crate::editing::{has, held};
@@ -450,6 +451,45 @@ fn a_result_keeps_the_rows_of_a_connection_that_cannot_be_read() {
         assert!(says(&mut stage, "2 of 2 targets read"));
         assert!(again(&mut stage).is_none());
     }
+}
+
+/// More of the first target comes before the rows of the second while cells are dragged over.
+#[test]
+fn escape_goes_back_to_the_same_document_when_rows_came_during_a_drag() {
+    covers!(UI: "UX-207", "FS-211");
+    let rig = peopled();
+    rig.network.firestore(|firestore| {
+        for at in 0..30 {
+            let fields = json!({"age": {"integerValue": "50"}});
+            firestore.put("(default)", &format!("users/p{at:02}"), fields);
+        }
+    });
+    rig.set("behavior.firestore_page_size", 10);
+    let mut stage = result(&rig);
+    rig.adapt(&mut stage, window(1_280.0, 1_600.0));
+    let active = |stage: &mut Stage<AppView>| {
+        let on = stage.tree().focused().unwrap().clone();
+        (on.name, on.row)
+    };
+    rig.click(&mut stage, "GridCell", "zoe");
+    let (name, row) = active(&mut stage);
+    assert_eq!(name, "zoe");
+    rig.network.gate.hold();
+    let more = stage.tree().starting("Button", "Load more");
+    stage.click(&more);
+    rig.looks(&mut stage);
+    rig.click(&mut stage, "GridCell", "zoe");
+    let at = |stage: &mut Stage<AppView>, id: &str| stage.node("GridCell", id).middle();
+    let (from, to) = (at(&mut stage, "p00"), at(&mut stage, "p02"));
+    stage.push(from, MouseButton::Left, Modifiers::none(), 1);
+    stage.pull(to);
+    assert_ne!(active(&mut stage).0, "zoe");
+    rig.network.gate.release();
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "escape");
+    let now = active(&mut stage);
+    assert!(now.0 == "zoe" && now.1 > row, "{now:?} after {row:?}");
+    stage.release(to, MouseButton::Left, Modifiers::none());
 }
 
 /// A target that was left out is read by itself: only once no page of another one is on its way,

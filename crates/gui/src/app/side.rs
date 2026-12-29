@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use firecraft_engine::connections::view::{ConnectionView, MethodName, ServiceName};
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::connections;
 use firecraft_ui_core::app::emulators::{running_word, service_name as emulator_name};
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -43,7 +44,8 @@ impl Render for Edge {
     }
 }
 
-/// The services of a connection besides Firestore, with how each answered last.
+/// The services of a connection besides Firestore, with how each answered last: not while the
+/// connection is not ready, when that may be the opposite of what is so now (UX-361).
 fn services(view: &ConnectionView) -> Vec<Node> {
     if view.method == MethodName::Emulator {
         return view
@@ -66,6 +68,7 @@ fn services(view: &ConnectionView) -> Vec<Node> {
     let Some(last) = &view.last_test else {
         return Vec::new();
     };
+    let is_ready = connections::said(view).is_none();
     last.test
         .services
         .iter()
@@ -73,13 +76,16 @@ fn services(view: &ConnectionView) -> Vec<Node> {
         .filter(|(_, service)| service.service != ServiceName::Firestore)
         .map(|(at, service)| {
             let (status, word) = outcome_word(service.outcome);
-            Node::new(
+            let node = Node::new(
                 format!("service-{at}"),
                 service_name(service.service),
                 service_icon(service.service),
-            )
-            .tone(tone(status))
-            .detail(word)
+            );
+            if is_ready {
+                node.tone(tone(status)).detail(word)
+            } else {
+                node
+            }
         })
         .collect()
 }

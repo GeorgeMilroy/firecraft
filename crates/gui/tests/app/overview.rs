@@ -85,13 +85,20 @@ fn a_connection_that_is_not_ready_has_its_reason_in_place_of_the_results() {
             .filter(|it| it.name.starts_with("Cloud Firestore: "))
             .count()
     };
+    let beside = |stage: &mut Stage<AppView>| {
+        let item = stage.tree().starting("TreeItem", "Authentication");
+        format!("{} {}", item.name, item.description)
+    };
     assert_eq!(results(&mut stage), 0);
+    // The service is still listed in the sidebar, and nothing is said there of how it answered.
+    assert_eq!(beside(&mut stage).trim(), "Authentication");
     assert!(!says(&mut stage, "Not tested in this session."));
     // It can be tested again, which is how it becomes ready.
     rig.network.answer(Answer::Reachable);
     rig.click(&mut stage, "Button", "Test again");
     assert!(!says(&mut stage, "Needs attention. "));
     assert_eq!(results(&mut stage), 1);
+    assert!(beside(&mut stage).contains("Reachable"));
 }
 
 #[test]

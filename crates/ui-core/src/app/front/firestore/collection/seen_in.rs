@@ -390,16 +390,32 @@ impl Collection {
         let Some(place) = self.place_at(level) else {
             return 0;
         };
-        let own = if place.kind() == SpotKind::Collection {
-            self.unread_in(&place)
-        } else {
-            0
+        match self.panel_path().view(level) {
+            PanelView::Tree => self.unread_with_below(&place),
+            PanelView::List | PanelView::Table | PanelView::Json => self.unread_at(&place),
+        }
+    }
+
+    /// The same of the collection at `place` alone; none are of a document.
+    fn unread_at(&self, place: &Spot) -> u64 {
+        match self.deeper(Some(place)) {
+            None => self.unread(),
+            Some(place) if place.kind() == SpotKind::Collection => self.unread_in(place),
+            Some(_) => 0,
+        }
+    }
+
+    /// The same with all that is loaded below what is at `place`, however the tab shows it.
+    pub(super) fn unread_with_below(&self, place: &Spot) -> u64 {
+        let deeper = match self.deeper(Some(place)) {
+            None => self.below.unread(),
+            Some(place) => self.below.unread_in(place),
         };
-        let deeper = match (self.panel_path().view(level), self.deeper(Some(&place))) {
-            (PanelView::Tree, None) => self.below.unread(),
-            (PanelView::Tree, Some(place)) => self.below.unread_in(place),
-            (PanelView::List | PanelView::Table | PanelView::Json, _) => 0,
-        };
-        own.saturating_add(deeper)
+        self.unread_at(place).saturating_add(deeper)
+    }
+
+    /// Whether what is at `spot`, a collection or a document, is among what is loaded.
+    pub(in super::super) fn has_loaded(&self, spot: &Spot) -> bool {
+        self.has_documents_of(spot) || self.document_here(spot).is_some()
     }
 }

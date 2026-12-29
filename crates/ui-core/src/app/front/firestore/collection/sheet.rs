@@ -507,6 +507,17 @@ impl Collection {
         not_all(self.unread_in(spot))
     }
 
+    /// The same for documents that were chosen as `among` says of what is at `spot`, the collection or
+    /// the document of a panel. None where they stand for no more than themselves.
+    #[must_use]
+    pub fn why_not_among(&self, among: Among, spot: &Spot) -> Option<String> {
+        match among {
+            Among::Picked => None,
+            Among::AllSelected | Among::Loaded => self.why_not_all_in(spot),
+            Among::AllAcross => not_all(self.unread_with_below(spot)),
+        }
+    }
+
     /// Whether every document of the collection at `spot` is loaded and was read, so that the rows
     /// are all of it.
     #[must_use]

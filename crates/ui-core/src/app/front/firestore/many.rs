@@ -54,6 +54,9 @@ pub enum Among {
     Picked,
     /// All rows were selected at once.
     AllSelected,
+    /// The same in a tree in which those of every parent are selected together: with them what is
+    /// loaded below stands for everything.
+    AllAcross,
     /// All that are loaded.
     Loaded,
 }
@@ -62,7 +65,7 @@ impl Among {
     /// Whether they stand for everything that a result holds (SEC-061).
     #[must_use]
     pub const fn is_everything(self) -> bool {
-        matches!(self, Self::AllSelected | Self::Loaded)
+        !matches!(self, Self::Picked)
     }
 }
 

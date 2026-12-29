@@ -69,6 +69,7 @@ use self::edit::Edit;
 use self::library::{Found, InFront, Library, LibraryDeed, Naming, News, Origin};
 use self::listed::Listed;
 use self::logged::{Logged, Looking};
+use self::many::Among;
 use self::meter::Meter;
 use self::peek::{Peek, Shows};
 use self::query::local::Together;
@@ -1817,7 +1818,7 @@ impl Firestore {
                         return false;
                     }
                 }
-                let all = all_of.and_then(|(tab, _, of)| self.loaded(tab, of.as_ref()));
+                let all = all_of.and_then(|(tab, among, of)| self.loaded(tab, among, of.as_ref()));
                 if all_of.is_some() && all.is_none() {
                     // Without its result it cannot be judged.
                     self.writing.say(Status::Warning, writing::not_shown());
@@ -1937,13 +1938,14 @@ impl Firestore {
 
     /// Everything that `tab` holds of the collection at `of`, or of its own without one, and what is
     /// said of that now. None when it has no table of that any more.
-    fn loaded(&self, tab: TabId, of: Option<&Spot>) -> Option<Everything> {
+    fn loaded(&self, tab: TabId, among: Among, of: Option<&Spot>) -> Option<Everything> {
         let collection = self.collection(tab)?;
         let at = of.unwrap_or_else(|| collection.spot()).clone();
-        collection.has_documents_of(&at).then_some(())?;
+        collection.has_loaded(&at).then_some(())?;
         Some(Everything {
             tab,
-            why: collection.why_not_all_in(&at),
+            why: collection.why_not_among(among, &at),
+            among,
             of: collection.spot().clone(),
             at,
         })
@@ -1970,7 +1972,7 @@ impl Firestore {
         writing.judge(|all| {
             let collection = self.collection(all.tab);
             let collection = collection.filter(|it| *it.spot() == all.of);
-            collection.and_then(|it| it.why_not_all_in(&all.at))
+            collection.and_then(|it| it.why_not_among(all.among, &all.at))
         });
         self.writing = writing;
     }

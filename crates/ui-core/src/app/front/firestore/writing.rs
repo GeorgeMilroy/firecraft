@@ -430,8 +430,9 @@ pub(super) struct Everything {
     pub tab: TabId,
     /// The collection that the tab showed.
     pub of: Spot,
-    /// That collection, or the one below it whose documents a panel showed.
+    /// That collection, or what a panel showed: a collection below it, or a document.
     pub at: Spot,
+    pub among: Among,
     /// Why nothing is done with everything, once there was a reason.
     pub why: Option<String>,
 }

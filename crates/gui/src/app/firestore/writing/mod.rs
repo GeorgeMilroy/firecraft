@@ -997,10 +997,7 @@ impl AppView {
                 _ => tr!("A change of them is under way."),
             })
         };
-        let not_all = among.is_everything();
-        let not_all = not_all
-            .then(|| self.why_not_all_of(tab, of.as_ref()))
-            .flatten();
+        let not_all = self.why_not_among(tab, among, of.as_ref());
         let mut offers: Vec<Offer> = Vec::new();
         if let Some(spot) = one {
             let document = self.name_away(tab, &spot);
@@ -1123,8 +1120,7 @@ impl AppView {
         };
         let writing = &self.front.firestore.writing;
         let busy = all.iter().any(|spot| writing.is_changing(spot));
-        let not_all = among.is_everything();
-        let not_all = not_all.then(|| self.why_not_all_of(tab, None)).flatten();
+        let not_all = self.why_not_among(tab, *among, None);
         let deed = WriteDeed::Delete(tab, all.clone(), *among, *left_out, None);
         let delete = delete(vec![read(Reading::Write(deed))])
             .unless(self.why_not_written(first))
@@ -1208,11 +1204,17 @@ impl AppView {
         })
     }
 
-    /// Why nothing is done with everything that is loaded of the collection at `of`, or of that of
-    /// the tab (SEC-061).
-    pub(super) fn why_not_all_of(&self, tab: TabId, of: Option<&Spot>) -> Option<String> {
+    /// Why nothing is done with documents that were chosen as `among` says of the collection at `of`,
+    /// or of that of the tab: they stand for everything that is loaded, and not everything could be
+    /// read (SEC-061).
+    pub(super) fn why_not_among(
+        &self,
+        tab: TabId,
+        among: Among,
+        of: Option<&Spot>,
+    ) -> Option<String> {
         let collection = self.front.firestore.collection(tab)?;
-        collection.why_not_all_in(of.unwrap_or_else(|| collection.spot()))
+        collection.why_not_among(among, of.unwrap_or_else(|| collection.spot()))
     }
 
     /// What the palette offers for the documents of the tab in front, besides what its menus do.

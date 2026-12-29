@@ -495,6 +495,19 @@ fn nothing_is_done_with_everything_while_a_document_below_cannot_be_read() {
     select(&rig, &mut stage, "ada");
     rig.press(&mut stage, "secondary-a");
     assert_eq!(deletions(&rig, &mut stage), [""; 0]);
+    for keys in ["delete", "secondary-c", "secondary-shift-c"] {
+        rig.press(&mut stage, keys);
+        assert_eq!(stage.tree().all("AlertDialog").count(), 0, "{keys}");
+        assert_eq!(stage.clipboard(), None, "{keys}");
+    }
+    menu_of(&rig, &mut stage, "GridCell", "berto");
+    let offers = ["At each of the", "Delete document at each of"];
+    for offer in offers {
+        let offer = stage.tree().starting("MenuItem", offer).clone();
+        assert!(offer.disabled, "{offer:?}");
+        assert!(offer.description.contains("cannot be read"), "{offer:?}");
+    }
+    rig.click(&mut stage, "MenuItem", "Clear the selection");
     // Those that the user picks are known.
     select(&rig, &mut stage, "o-02");
     add(&rig, &mut stage, "berto");

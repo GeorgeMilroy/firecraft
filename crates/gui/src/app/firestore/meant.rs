@@ -147,7 +147,7 @@ impl AppView {
                 all: selected,
                 left_out,
                 among: if all_at_once {
-                    Among::AllSelected
+                    Among::AllAcross
                 } else {
                     Among::Picked
                 },

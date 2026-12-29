@@ -529,4 +529,44 @@ mod the_table_of_a_panel {
         let selected: Vec<_> = table(&rig, tab, &spot).selected().iter().copied().collect();
         assert_eq!(selected, [0]);
     }
+
+    /// What was selected under every parent in the tree of a panel stands for all that is loaded
+    /// below what the panel is of, however the tab shows it by the time it is answered.
+    #[test]
+    fn judges_what_was_selected_across_parents_with_all_that_is_below() {
+        covers!("SEC-061");
+        let (mut rig, tab, spot) = orders();
+        rig.put("users/bo/orders/b2", json!({"x": {"laterValue": 1}}));
+        let own = of(&mut rig, tab).spot().clone();
+        let (ada, bo) = (own.below("ada"), own.below("bo"));
+        goes(&mut rig, tab, &["bo", "orders"]);
+        let picked = vec![spot.below("o00"), spot.below("o01")];
+        let all = |among: Among, of: &Spot| {
+            WriteDeed::Delete(tab, picked.clone(), among, 0, Some(of.clone()))
+        };
+        // It is of what is below the users, and below bo, but not below ada.
+        for (place, refused) in [(&own, true), (&bo, true), (&ada, false), (&spot, false)] {
+            let why = |rig: &mut Rig, among| of(rig, tab).why_not_among(among, place).is_some();
+            assert_eq!(why(&mut rig, Among::AllAcross), refused);
+            assert!(!why(&mut rig, Among::Picked));
+            assert!(!why(&mut rig, Among::AllSelected), "they are of one parent");
+            rig.write(all(Among::AllAcross, place));
+            assert_eq!(rig.sheet().is_none(), refused);
+            if !refused {
+                rig.answer_sheet(Answer::No);
+            }
+        }
+        // It comes while the question is open, and the tab shows a table by then.
+        rig.write(all(Among::AllAcross, &ada));
+        assert!(rig.sheet().is_some());
+        rig.put(&format!("{ORDERS}/o99"), json!({"x": {"laterValue": 1}}));
+        goes(&mut rig, tab, &["ada", "orders"]);
+        rig.read(Reading::Panel(tab, 2));
+        of(&mut rig, tab).looks.view = DataView::Table;
+        rig.answer_sheet(Answer::Yes);
+        assert_eq!(rig.commits(), 0);
+        // Of a place that the tab has nothing of it cannot be judged.
+        rig.write(all(Among::AllAcross, &rig.root().at("users/nobody")));
+        assert!(rig.sheet().is_none());
+    }
 }

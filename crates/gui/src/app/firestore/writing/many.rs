@@ -231,13 +231,13 @@ pub(super) fn words(many: &Many) -> (String, String, Tone) {
             other: "It falls on {count} documents. Nothing is sent before you agree below.",
             count = count
         ),
-        Among::Picked | Among::AllSelected if many.is_apart() => tr!(
+        Among::Picked | Among::AllSelected | Among::AllAcross if many.is_apart() => tr!(
             one: "At the {count} selected path. Nothing is sent before you agree below.",
             other: "At each of the {count} selected paths, which are of different collections. \
                     Nothing is sent before you agree below.",
             count = count
         ),
-        Among::Picked | Among::AllSelected => tr!(
+        Among::Picked | Among::AllSelected | Among::AllAcross => tr!(
             one: "In the {count} selected document. Nothing is sent before you agree below.",
             other: "In the {count} selected documents. Nothing is sent before you agree below.",
             count = count
@@ -794,8 +794,7 @@ impl AppView {
         let first = spots.first()?;
         let writing = &self.front.firestore.writing;
         // What stands for everything leaves out no document in silence (SEC-061).
-        let not_all = among.is_everything();
-        let not_all = not_all.then(|| self.why_not_all_of(tab, of)).flatten();
+        let not_all = self.why_not_among(tab, among, of);
         let place = self.chosen_in(tab, of);
         let too_many = too_many(count);
         // What cannot be chosen names no documents.
@@ -846,7 +845,7 @@ impl AppView {
                 count = count,
                 collection = place.unwrap_or_default()
             ),
-            Among::Picked | Among::AllSelected => tr!(
+            Among::Picked | Among::AllSelected | Among::AllAcross => tr!(
                 one: "In the {count} selected document",
                 other: "In the {count} selected documents",
                 count = count

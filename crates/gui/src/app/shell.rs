@@ -310,7 +310,9 @@ impl AppView {
         }
         // What is about one connection has no place for several.
         if let Some(view) = shown.filter(|_| !compact && mixed.is_none()) {
-            if let Some(last) = &view.last_test {
+            // With the results, which are not said while it is not ready (UX-361).
+            let last = view.last_test.as_ref();
+            if let Some(last) = last.filter(|_| connections::said(view).is_none()) {
                 right.push(quiet(&tested_at(last, self.front.formatting())));
             }
             let testing = (self.front.overview.running(&view.id))

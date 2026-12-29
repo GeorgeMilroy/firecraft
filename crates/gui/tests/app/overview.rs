@@ -92,6 +92,8 @@ fn a_connection_that_is_not_ready_has_its_reason_in_place_of_the_results() {
     assert_eq!(results(&mut stage), 0);
     // The service is still listed in the sidebar, and nothing is said there of how it answered.
     assert_eq!(beside(&mut stage).trim(), "Authentication");
+    // Nor in the status bar of when.
+    assert!(!says(&mut stage, "Last tested "));
     assert!(!says(&mut stage, "Not tested in this session."));
     // It can be tested again, which is how it becomes ready.
     rig.network.answer(Answer::Reachable);
@@ -99,6 +101,7 @@ fn a_connection_that_is_not_ready_has_its_reason_in_place_of_the_results() {
     assert!(!says(&mut stage, "Needs attention. "));
     assert_eq!(results(&mut stage), 1);
     assert!(beside(&mut stage).contains("Reachable"));
+    assert!(says(&mut stage, "Last tested "));
 }
 
 #[test]

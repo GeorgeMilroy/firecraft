@@ -259,6 +259,11 @@ impl Flow {
         self.reading.is_some() || self.checking.is_some()
     }
 
+    /// Whether the secret of a client is held that is not saved yet.
+    pub(super) const fn holds_secret(&self) -> bool {
+        self.checking.is_some() || matches!(self.step, Step::Review(_))
+    }
+
     /// Whether the client has no name yet.
     #[must_use]
     pub fn is_unnamed(&self) -> bool {

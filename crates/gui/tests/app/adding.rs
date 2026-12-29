@@ -21,7 +21,9 @@ use crate::pictures::{everywhere, is_brief, picture};
 use crate::rig::browser::Browsing;
 use crate::rig::key::{key_file, key_file_in};
 use crate::rig::network::Answer;
-use crate::rig::{ACCOUNT, ADDRESS, CLIENT_ID, GCLOUD, OTHER_PROJECT, PROJECT, Rig, Saved};
+use crate::rig::{
+    ACCOUNT, ADDRESS, CLIENT_ID, CLIENT_SECRET, GCLOUD, OTHER_PROJECT, PROJECT, Rig, Saved,
+};
 use crate::rig::{client_file, window};
 use crate::shell::{WIDTHS, is_sound, is_walked, windows};
 
@@ -235,14 +237,19 @@ fn a_pasted_key_is_in_no_tree_and_its_field_is_a_new_one() {
     );
 }
 
-/// The key is held from its check to the end of the add and no longer, and a file that is refused
-/// leaves nothing behind.
+/// Whether the dialog itself holds a secret, beside its masked fields and the engine.
+fn holds(stage: &mut Stage<AppView>) -> bool {
+    stage.read(|view| {
+        let adding = view.front().adding.as_ref();
+        adding.is_some_and(|adding| adding.holds_secret())
+    })
+}
+
+/// The dialog's own copy of the key is there from the check to the end of the add and no longer,
+/// and none is left of a file that is refused.
 #[test]
-fn a_key_is_let_go_once_it_is_saved_or_refused() {
+fn the_dialogs_own_copy_of_a_key_is_let_go_once_saved_or_refused() {
     covers!(UI: "CON-012");
-    fn holds(stage: &mut Stage<AppView>) -> bool {
-        stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret())
-    }
     let key = key_file(ACCOUNT, 1);
     for pasted in [false, true] {
         let rig = Rig::open();
@@ -261,6 +268,84 @@ fn a_key_is_let_go_once_it_is_saved_or_refused() {
         press(&rig, &mut stage, ADD);
         assert_says(&mut stage, "Connection saved: demo-project.");
         assert!(!holds(&mut stage), "once saved, pasted: {pasted}");
+    }
+}
+
+/// A secret that was pasted and not used is gone with the dialog: neither the next one has it, nor
+/// what is undone there.
+#[test]
+fn escape_forgets_what_was_pasted_and_not_used() {
+    covers!(UI: "CON-012", "UX-120");
+    let key = key_file(ACCOUNT, 1);
+    for (method, field, text, used) in [
+        (
+            "Use a service account key",
+            "Key file text",
+            key.as_str(),
+            "Use the pasted key",
+        ),
+        (
+            "Sign in with a Google account",
+            "Client secret",
+            CLIENT_SECRET,
+            "Use this ID and secret",
+        ),
+    ] {
+        let rig = Rig::open();
+        let mut stage = open(&rig, tall(), method);
+        if field == "Client secret" {
+            paste(&rig, &mut stage, "Client ID", CLIENT_ID);
+        }
+        paste(&rig, &mut stage, field, text);
+        assert!(enabled(&mut stage, used), "{field}");
+        rig.press(&mut stage, "escape");
+        assert_closed(&mut stage);
+        assert_eq!(stage.tree().focused().unwrap().name, "Add project");
+        press(&rig, &mut stage, "Add project");
+        press(&rig, &mut stage, method);
+        if field == "Client secret" {
+            paste(&rig, &mut stage, "Client ID", CLIENT_ID);
+        }
+        assert!(!enabled(&mut stage, used), "{field}");
+        let empty = stage.tree();
+        let empty = empty.nodes.iter().find(|node| node.name == field).unwrap();
+        stage.click(empty);
+        rig.press(&mut stage, "secondary-z");
+        assert!(!enabled(&mut stage, used), "{field}");
+    }
+}
+
+/// The dialog's own copy of a client's secret is there until the client is saved, or another one is
+/// asked for, or the dialog is closed.
+#[test]
+fn the_dialogs_own_copy_of_a_client_secret_is_let_go_once_used_or_cancelled() {
+    covers!(UI: "CON-012", "CON-129");
+    for typed in [true, false] {
+        for end in ["Save the client", "Use another client", "Cancel"] {
+            let rig = Rig::open();
+            let mut stage = open(&rig, tall(), "Sign in with a Google account");
+            assert!(!holds(&mut stage));
+            if typed {
+                paste(&rig, &mut stage, "Client ID", CLIENT_ID);
+                paste(&rig, &mut stage, "Client secret", CLIENT_SECRET);
+                press(&rig, &mut stage, "Use this ID and secret");
+            } else {
+                let file = client_file();
+                pick(
+                    &rig,
+                    &mut stage,
+                    "Choose the client file",
+                    "client.json",
+                    &file,
+                );
+            }
+            assert!(holds(&mut stage), "typed: {typed}, {end}");
+            paste(&rig, &mut stage, "Name of the client", "My client");
+            press(&rig, &mut stage, end);
+            assert!(!holds(&mut stage), "typed: {typed}, {end}");
+            let is_open = stage.tree().all("Dialog").next().is_some();
+            assert_eq!(is_open, end != "Cancel", "typed: {typed}, {end}");
+        }
     }
 }
 

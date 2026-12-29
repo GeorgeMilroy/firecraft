@@ -222,6 +222,47 @@ fn a_form_that_cannot_be_saved_any_more_is_left_with_one_key() {
     assert!(stage.tree().all("Dialog").next().is_none());
 }
 
+/// The connection changes while the question is open: nothing is saved, the form says so, and to
+/// save again asks about the change from the connection as it is now.
+#[test]
+fn a_question_that_a_change_closed_is_asked_again_from_what_holds_now() {
+    covers!(UI: "SEC-131", "UX-162");
+    for (elsewhere, name, tag, line) in [
+        (
+            json!({ "environment": "staging" }),
+            "Alpha",
+            Tag::Staging,
+            "Environment: Staging to Development",
+        ),
+        (
+            json!({ "name": "Beta" }),
+            "Beta",
+            Tag::Production,
+            "Environment: Production to Development",
+        ),
+    ] {
+        let (rig, mut stage) = alpha(false);
+        rig.click(&mut stage, "RadioButton", "Development");
+        rig.click(&mut stage, "Button", "Save");
+        assert!(in_dialog(&mut stage, "Production to Development"));
+        changed(&rig, "Alpha", &elsewhere);
+        rig.settle(&mut stage);
+        assert!(!in_dialog(&mut stage, "to Development"), "{line}");
+        assert_says(
+            &mut stage,
+            "The connection changed while you were asked, so nothing was saved. Save again to see \
+             what your change does now.",
+        );
+        assert_eq!(rig.connections()[0].environment, tag);
+        rig.click(&mut stage, "Button", "Save");
+        assert!(in_dialog(&mut stage, line), "{line}");
+        let now = rig.connections().remove(0);
+        assert_eq!((&*now.name, now.environment), (name, tag));
+        rig.click(&mut stage, "Button", "Save settings");
+        assert_eq!(rig.connections()[0].environment, Tag::Development);
+    }
+}
+
 #[test]
 fn turning_read_only_on_is_asked_too_and_a_name_alone_is_not() {
     covers!(UI: "SEC-131");

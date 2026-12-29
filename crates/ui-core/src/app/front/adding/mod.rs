@@ -407,11 +407,12 @@ impl Adding {
         }
     }
 
-    /// Whether a secret is held beyond the masked fields: from the check of a key to the command
-    /// that uses it (CON-012).
+    /// Whether a secret is held here, beyond the masked fields: a key or a token from its check to
+    /// the end of the command that uses it, and the secret of an OAuth client until it is saved
+    /// (CON-012).
     #[must_use]
-    pub const fn holds_secret(&self) -> bool {
-        self.kept.is_some()
+    pub fn holds_secret(&self) -> bool {
+        self.kept.is_some() || self.google().is_some_and(google::Flow::holds_secret)
     }
 
     /// Ends what runs, and forgets the secrets.

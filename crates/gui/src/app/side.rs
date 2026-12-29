@@ -249,6 +249,11 @@ impl AppView {
         true
     }
 
+    /// Whether the sidebar lies over a part of the workspace.
+    pub(super) fn side_covers(&self) -> bool {
+        self.leaving.drawn == Some(LayoutClass::Medium)
+    }
+
     /// Whether the sidebar is drawn over the workspace or in its place, with nothing over it.
     fn side_is_over(&self) -> bool {
         self.leaving.drawn.is_some_and(overlays) && !self.is_covered()
@@ -264,7 +269,7 @@ impl AppView {
                 this.toggle_navigator(window, cx);
             }
         }));
-        if self.leaving.drawn != Some(LayoutClass::Medium) {
+        if !self.side_covers() {
             return app;
         }
         app.on_action(cx.listener(|this, _: &keys::FocusNext, window, cx| {

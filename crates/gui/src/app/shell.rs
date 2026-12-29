@@ -585,7 +585,14 @@ impl AppView {
 
     /// The workspace with its tabs, without what the tab in front shows.
     fn workspace_region(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        region("workspace", Region::Workspace, Role::Main)
+        // Under the drawer it cannot be used, nor read (UX-372).
+        let states = States {
+            hidden: self.side_covers(),
+            ..States::default()
+        };
+        div()
+            .id("workspace")
+            .semantics(Role::Main, Region::Workspace.name(), states)
             .track_focus(&self.handles.workspace)
             .flex_1()
             .min_w_0()

@@ -136,7 +136,10 @@ impl Tree {
             return;
         };
         let mut below = inside.to_vec();
-        let read = read(node, inside);
+        // Assistive technology is not told what is hidden, nor anything in it.
+        let Some(read) = read(node, inside) else {
+            return;
+        };
         if read.role != "Window" {
             below.push(read.id.clone());
             self.nodes.push(read);
@@ -350,7 +353,8 @@ fn text(map: Option<&Map<String, Value>>, key: &str) -> String {
         .to_owned()
 }
 
-fn read(node: &Map<String, Value>, inside: &[String]) -> Node {
+/// The node, unless it is hidden.
+fn read(node: &Map<String, Value>, inside: &[String]) -> Option<Node> {
     let aria = node.get("aria").and_then(Value::as_object);
     let field = |key: &str| aria.and_then(|aria| aria.get(key));
     let string = |key: &str| text(aria, key);
@@ -365,7 +369,10 @@ fn read(node: &Map<String, Value>, inside: &[String]) -> Node {
         })
     };
     let holds = |key: &str| fact(key) == Some("true");
-    Node {
+    if holds("hidden") {
+        return None;
+    }
+    Some(Node {
         id: text(Some(node), "accesskit_id"),
         role: string("role"),
         name: string("label"),
@@ -409,5 +416,5 @@ fn read(node: &Map<String, Value>, inside: &[String]) -> Node {
             <[f32; 4]>::try_from(edges).ok()
         }),
         inside: inside.to_vec(),
-    }
+    })
 }

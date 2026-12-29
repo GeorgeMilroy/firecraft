@@ -1,7 +1,7 @@
 //! What a component tells assistive technology beyond what the toolkit's builders cover.
 //!
 //! GPUI sets a role, a name, a value and most states on an element. It has no builder for
-//! *disabled*, *invalid*, *busy*, *modal* and live regions; [`Describe::semantics`] writes those
+//! *disabled*, *invalid*, *busy*, *modal*, *hidden* and live regions; [`Describe::semantics`] writes those
 //! on the element's node itself. Every element with a role goes through it.
 //!
 //! Every text a component gives assistive technology goes through [`Describe`] too, which marks
@@ -25,6 +25,8 @@ pub struct States {
     pub invalid: bool,
     pub busy: bool,
     pub modal: bool,
+    /// Something lies over it, so that it and all in it are kept from assistive technology.
+    pub hidden: bool,
     pub read_only: bool,
     pub multiselectable: bool,
     /// The kind of popup the control opens.
@@ -56,6 +58,9 @@ impl States {
         }
         if self.modal {
             node.set_modal();
+        }
+        if self.hidden {
+            node.set_hidden();
         }
         if self.read_only {
             node.set_read_only();
@@ -139,6 +144,7 @@ fn probe(node: &mut Node) {
         ("invalid", node.invalid().is_some()),
         ("busy", node.is_busy()),
         ("modal", node.is_modal()),
+        ("hidden", node.is_hidden()),
         ("read_only", node.is_read_only()),
         ("multiselectable", node.is_multiselectable()),
         ("popup", node.has_popup().is_some()),

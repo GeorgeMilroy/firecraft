@@ -163,14 +163,11 @@ fn has_every_control(screen: &str, width: f32, stops: &[Node], stage: &mut Stage
     ];
     assert!(!stops.is_empty(), "{screen} at {width}");
     let tree = stage.tree();
-    // Under a dialog nothing can be reached, and under the drawer of the navigator nothing of the
-    // workspace.
+    // Under a dialog nothing can be reached. What the drawer of the navigator covers is not told.
     let over = (tree.nodes.iter()).rfind(|it| it.role.ends_with("Dialog"));
-    let covered = (tree.find("Button", "Close navigator")).and(tree.find("Main", "Workspace"));
     let missed: Vec<String> = (tree.nodes.iter())
         .filter(|it| CONTROLS.contains(&it.role.as_str()))
         .filter(|it| over.is_none_or(|over| tree.is_inside(it, over)))
-        .filter(|it| covered.is_none_or(|covered| !tree.is_inside(it, covered)))
         .filter(|it| stops.iter().all(|stop| stop.id != it.id))
         .map(ToString::to_string)
         .collect();
@@ -283,9 +280,10 @@ fn the_navigator_is_beside_the_workspace_over_it_or_in_its_place() {
     assert!(stage.tree().find("Navigation", "Navigator").is_none());
     let before = stage.node("Main", "Workspace");
     stage.click_on("Button", "Show navigator");
-    assert_eq!(stage.node("Main", "Workspace").bounds, before.bounds);
+    assert!(right(&stage.tree(), "Navigation", "Navigator") > left(&before));
     stage.press("escape");
     assert!(stage.tree().find("Navigation", "Navigator").is_none());
+    assert_eq!(stage.node("Main", "Workspace").bounds, before.bounds);
     let focused = stage.tree().focused().cloned().unwrap();
     assert_eq!(focused.name, "Show navigator");
 
@@ -435,24 +433,42 @@ fn escape_closes_the_navigator_and_leaves_a_focus_that_is_outside_of_it() {
 
 #[test]
 fn what_the_navigator_covers_is_not_reached_with_tab() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-121", "UX-372");
     let rig = furnished();
     let mut stage = rig.mount(window(800.0, 800.0));
     rig.open_project(&mut stage, "Shop, live");
+    let workspace = stage.node("Main", "Workspace").bounds;
+    let covered: Vec<Node> = {
+        let tree = stage.tree();
+        let main = tree.get("Main", "Workspace");
+        let inside = tree.nodes.iter().filter(|node| tree.is_inside(node, main));
+        inside.cloned().collect()
+    };
+    assert!(covered.iter().any(Node::takes_focus));
     stage.click_on("Button", "Show navigator");
     let navigator = stage.node("Navigation", "Navigator");
     for forward in [true, false] {
         let stops = stage.walk(forward);
         let tree = stage.tree();
-        let workspace = tree.get("Main", "Workspace");
-        let covered = stops.iter().find(|stop| tree.is_inside(stop, workspace));
-        assert!(covered.is_none(), "{covered:?}");
+        let reached = stops
+            .iter()
+            .find(|stop| covered.iter().any(|it| it.id == stop.id));
+        assert!(reached.is_none(), "{reached:?}");
         // It is no trap either: the bar stays in reach.
         for name in ["Close navigator", "Navigator width", "Home"] {
             assert!(stops.iter().any(|stop| stop.name == name), "{name}");
         }
         assert!(stops.iter().any(|stop| tree.is_inside(stop, &navigator)));
+        // Nor is it told to assistive technology.
+        assert!(tree.find("Main", "Workspace").is_none());
+        assert!(
+            covered
+                .iter()
+                .all(|it| tree.nodes.iter().all(|node| node.id != it.id))
+        );
     }
+    stage.click_on("Button", "Close navigator");
+    assert_eq!(stage.node("Main", "Workspace").bounds, workspace);
 }
 
 /// The drawer that was open when the window became wide does not lie over the field or the tab that

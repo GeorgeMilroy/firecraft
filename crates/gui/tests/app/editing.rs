@@ -1,6 +1,8 @@
 //! Editing one Firestore document and saving it: the typed fields, the whole as Typed JSON, what
 //! is shown before it is sent, a document that others change meanwhile, and what is not saved.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use firecraft_engine::commands::activity::{List, ListParams, LookUp, LookUpParams};
@@ -15,6 +17,7 @@ use crate::firestore::{DEFAULT, collection, menu_of, says, stocked};
 use crate::pictures::{first, pictures};
 use crate::querying::{choose, last};
 use crate::rig::{Rig, window};
+use crate::say::fill;
 use crate::shell::{Walked, is_sound, is_walked_as_before, windows};
 
 /// What the document at `path` holds.
@@ -728,6 +731,42 @@ fn what_is_not_saved_is_asked_about_before_it_is_left() {
         json!({"stringValue": "Mine"})
     );
     assert!(!has(&mut stage, "Tab", "users"));
+}
+
+/// What a browser's page is told, which is left without asking the view.
+#[test]
+fn whether_something_is_unsaved_in_any_tab_or_as_a_new_document_is_told_when_it_changes() {
+    covers!(UI: "UX-365");
+    let rig = stocked();
+    let mut stage = editing(&rig, "ada");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let hears = Rc::clone(&heard);
+    stage.change(|view, _, cx| {
+        view.tell_unsaved(move |unsaved| hears.borrow_mut().push(unsaved), cx);
+    });
+    rig.settle(&mut stage);
+    assert!(heard.take().is_empty(), "nothing was typed yet");
+    types(&rig, &mut stage, "name", "Value", "Mine");
+    types(&rig, &mut stage, "name", "Value", "Mine too");
+    assert_eq!(heard.take(), [true], "once, however much is typed");
+    // Another tab in front changes nothing.
+    rig.press(&mut stage, "ctrl-t");
+    rig.press(&mut stage, "escape");
+    rig.press(&mut stage, "ctrl-shift-tab");
+    assert!(heard.take().is_empty());
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    assert_eq!(heard.take(), [false]);
+
+    // A new document belongs to no tab.
+    menu_of(&rig, &mut stage, "TreeItem", "users");
+    rig.click(&mut stage, "MenuItem", "New document…");
+    assert!(heard.take().is_empty(), "it is empty");
+    fill(&rig, &mut stage, "Document ID", "carla");
+    assert_eq!(heard.take(), [true]);
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "Button", "Drop it");
+    assert_eq!(heard.take(), [false]);
 }
 
 #[test]

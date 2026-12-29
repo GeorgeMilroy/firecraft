@@ -240,6 +240,14 @@ impl Front {
         }
     }
 
+    /// Whether something typed is not saved, in any tab or as a new document: what a browser is to
+    /// ask about before the page is left. Like [`Edit::is_unsaved`], it is asked with every key.
+    #[must_use]
+    pub fn holds_unsaved(&self) -> bool {
+        let writing = &self.firestore.writing;
+        writing.edits().iter().any(Edit::is_unsaved) || writing.is_making()
+    }
+
     /// Whether closing now would lose something: what was typed and not saved, or a change on its
     /// way that is not one of `given_up`.
     fn would_lose(&self, given_up: &[u64]) -> bool {

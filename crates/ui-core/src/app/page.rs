@@ -44,6 +44,13 @@ pub fn start_failed() -> String {
     )
 }
 
+/// What a browser may say when the page is left while an edit is unsaved (UX-365). Most say words
+/// of their own instead.
+#[must_use]
+pub fn unsaved_edits() -> String {
+    tr!("You have changes that are not saved. They are lost when you leave this page.")
+}
+
 /// What the page says after the app stopped on an internal error (SEC-043).
 #[must_use]
 pub fn crashed() -> String {

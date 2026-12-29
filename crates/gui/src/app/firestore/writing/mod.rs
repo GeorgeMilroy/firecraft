@@ -374,6 +374,22 @@ impl AppView {
         self.editors.cell.is_some() || tab.is_some_and(|tab| self.edit_in(tab).is_some())
     }
 
+    /// Calls `told` with whether something typed is not saved, in any tab or as a new document
+    /// (UX-365): when that becomes so, and when it ends. For a host whose window closes without
+    /// asking the view, as a browser's tab does.
+    pub fn tell_unsaved(&self, mut told: impl FnMut(bool) + 'static, cx: &mut Context<Self>) {
+        let mut last = false;
+        // What is typed is always drawn: no change comes without a notice of the view.
+        cx.observe_self(move |this, _| {
+            let unsaved = this.front.holds_unsaved();
+            if unsaved != last {
+                last = unsaved;
+                told(unsaved);
+            }
+        })
+        .detach();
+    }
+
     /// The window is asked to close. Whether it may do so at once.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let may = self.front.may_quit();

@@ -1088,8 +1088,10 @@ impl AppView {
             all,
             among,
             left_out,
+            of,
             ..
         } = meant;
+        let of = of.as_ref();
         // Those that are not there are none of what is reached.
         let refused = if !across.documents {
             Some(tr!(
@@ -1106,11 +1108,19 @@ impl AppView {
         } else {
             all.len()
         };
-        let label = tr!(
-            one: "Delete document at {count} selected path…",
-            other: "Delete document at each of {count} selected paths…",
-            count = count
-        );
+        let label = match self.chosen_in(tab, of) {
+            Some(place) => tr!(
+                one: "Delete document at {count} selected path in {place}…",
+                other: "Delete document at each of {count} selected paths in {place}…",
+                count = count,
+                place = place
+            ),
+            None => tr!(
+                one: "Delete document at {count} selected path…",
+                other: "Delete document at each of {count} selected paths…",
+                count = count
+            ),
+        };
         let delete = |actions| {
             let deed = Deed::new(label, Some(Icon::Trash), actions);
             deed.doing(Does::Delete).danger()
@@ -1120,14 +1130,14 @@ impl AppView {
         };
         let writing = &self.front.firestore.writing;
         let busy = all.iter().any(|spot| writing.is_changing(spot));
-        let not_all = self.why_not_among(tab, *among, None);
-        let deed = WriteDeed::Delete(tab, all.clone(), *among, *left_out, None);
+        let not_all = self.why_not_among(tab, *among, of);
+        let deed = WriteDeed::Delete(tab, all.clone(), *among, *left_out, of.cloned());
         let delete = delete(vec![read(Reading::Write(deed))])
             .unless(self.why_not_written(first))
             .unless(busy.then(|| tr!("A change of them is under way.")))
             .unless(not_all)
             .unless(too_many(count));
-        let chosen = (count, all.as_slice(), *left_out, None);
+        let chosen = (count, all.as_slice(), *left_out, of);
         let fields = self.field_offer(tab, *among, chosen, None, true);
         fields.into_iter().chain([delete.into()]).collect()
     }

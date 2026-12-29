@@ -570,7 +570,10 @@ impl AppView {
             // A panel says so of its own block.
             said.extend(self.block_taken(tab, cx).map(cells_words));
         }
-        said.extend(self.gathered_words(tab, cx));
+        if self.way_of(tab, collection) == Way::Tree {
+            // So does each panel of its own.
+            said.extend(self.gathered_words(tab, Way::Tree, cx));
+        }
         if let Some(name) = collection.laid().saved_view() {
             said.push(tr!("Saved view: {name}", name = inert(name).0));
         }

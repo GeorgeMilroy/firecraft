@@ -828,6 +828,12 @@ impl AppView {
         };
         let [add, rename, remove] = inner;
         let menu = match among {
+            _ if across && place.is_some() => tr!(
+                one: "At the {count} selected path in {place}",
+                other: "At each of the {count} selected paths in {place}",
+                count = count,
+                place = place.unwrap_or_default()
+            ),
             _ if across => tr!(
                 one: "At the {count} selected path",
                 other: "At each of the {count} selected paths",

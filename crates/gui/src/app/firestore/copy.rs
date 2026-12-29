@@ -1122,20 +1122,17 @@ impl AppView {
         if nodes.is_status(row) {
             return self.load_offer(tab, way, row).into_iter().collect();
         }
-        // Items under different parents are selected together in the tree of the tab alone.
-        if way != Way::Tree {
-            return self.offers_of_node(tab, way, row, nodes, meant);
-        }
-        let selected = self.is_selected_in(tab, Way::Tree, row, cx);
+        let table = self.table_of(tab, way);
+        let selected = table.is_some_and(|table| table.read(cx).is_selected(row));
         if let Some(meant) = meant.as_ref().filter(|it| it.across.is_some() && selected) {
             // What only one of them could do is not offered beside what is done to each.
             let mut offers = self.change_offers(tab, meant.clone());
             offers.push(Offer::Line);
-            offers.extend(self.gathering_offers(tab, row, cx));
+            offers.extend(self.gathering_offers(tab, way, row, cx));
             return offers;
         }
         let mut offers = self.offers_of_node(tab, way, row, nodes, meant);
-        let gathering = self.gathering_offers(tab, row, cx);
+        let gathering = self.gathering_offers(tab, way, row, cx);
         if !offers.is_empty() && !gathering.is_empty() {
             offers.push(Offer::Line);
         }

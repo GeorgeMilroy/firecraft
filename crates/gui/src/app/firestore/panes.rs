@@ -244,7 +244,7 @@ pub(super) struct Pointed {
     pub tab: TabId,
     pub way: Way,
     /// Of a panel: what it was of, which may be something else by then.
-    of: Option<PlaceOf>,
+    pub(super) of: Option<PlaceOf>,
     held: Held,
     row: usize,
 }
@@ -266,7 +266,7 @@ pub(super) struct Seen {
     below: u64,
     names: Option<f32>,
     /// Of the tree: items under different parents are selected together.
-    across: bool,
+    pub(super) across: bool,
     /// Of the panels: what they are drawn from.
     pub(super) panels: Option<PanelsSeen>,
     settings: DisplaySettings,

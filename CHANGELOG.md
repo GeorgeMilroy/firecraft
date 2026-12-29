@@ -824,6 +824,8 @@ All notable changes to FireCraft are recorded here. The format follows
   - Values are edited in the tables, the trees and the lists of the panels, in a list with F2 or a
     double click, since Enter opens there. Documents that are selected in one panel are changed,
     copied or deleted together, and Find searches the panel that is in use.
+  - The tree of a panel has **Select across parents** too. What is done with the selection names the
+    path that the panel shows, and is never done with that of another panel.
   - The path, the view and the width of each panel come back after a restart, and with a saved view.
   - A document is created in the collection of the panel in use, by the key, the button, the menu and
     the palette, and what is of the tab alone, as its count, its query and its filter, names the

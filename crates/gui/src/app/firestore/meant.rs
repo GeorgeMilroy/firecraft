@@ -37,7 +37,8 @@ pub(super) struct Meant {
     /// They are of a selection of items under different parents (UX-218): what is offered says that
     /// it is for each of them.
     pub across: Option<Across>,
-    /// The collection of the table that they were chosen in; none where they are of no table.
+    /// The collection of the table that they were chosen in; none where they are of no table. Of
+    /// those under different parents in a panel, what the panel is of.
     pub of: Option<Spot>,
 }
 
@@ -138,12 +139,12 @@ impl AppView {
             .filter(|(_, there)| *there)
             .map(|(row, _)| collection.spot_of_row(row));
         let several = selected.len() > 1 && !of_menu;
-        let across = self.across_in(tab, cx);
+        let across = self.across_in(tab, way, cx);
         if let Some(across) = across.filter(|_| is_in || !of_menu) {
             return Some(Meant {
                 one: None,
                 across: Some(across),
-                of: None,
+                of: self.place_in_panel(tab, way),
                 all: selected,
                 left_out,
                 among: if all_at_once {
@@ -207,17 +208,16 @@ impl AppView {
         collection.spot_of_node(Some(&place), &NodePath(above))
     }
 
-    /// What is selected in the tree that `tab` shows, when it is of items under different parents.
-    pub(super) fn across_in(&self, tab: TabId, cx: &App) -> Option<Across> {
-        let pane = self.pane(tab).filter(|pane| pane.across)?;
-        let way = self.current_way(tab).filter(|way| *way == Way::Tree)?;
-        let (Surface::Grid(table), Held::Nodes(nodes)) = (pane.surface(way)?, pane.held(way)?)
-        else {
-            return None;
-        };
-        let selected = table.read(cx).selected();
+    /// What is selected in the tree `way` of `tab`, when it is of items under different parents. What
+    /// was selected all at once in a panel is, whatever is there: documents that cannot be read may
+    /// stand under another parent (SEC-061).
+    fn across_in(&self, tab: TabId, way: Way, cx: &App) -> Option<Across> {
+        let nodes = self.nodes_in(tab, way).filter(|_| self.gathers(tab, way))?;
+        let table = self.table_of(tab, way)?.read(cx);
+        let selected = table.selected();
         let first = *selected.first()?;
-        let apart = selected.iter().any(|row| !nodes.are_siblings(first, *row));
+        let everything = matches!(way, Way::Panel(_)) && table.is_all_selected();
+        let apart = everything || selected.iter().any(|row| !nodes.are_siblings(first, *row));
         apart.then_some(Across {
             items: selected.len(),
             documents: selected.iter().all(|row| nodes.is_document(*row)),

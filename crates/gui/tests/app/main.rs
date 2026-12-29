@@ -8,6 +8,7 @@
 )]
 
 mod across;
+mod across_in_panels;
 mod activity;
 mod adding;
 mod announcing;

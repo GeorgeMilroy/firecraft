@@ -78,6 +78,9 @@ struct Level {
     edge: FocusHandle,
     /// How wide the user made the names in its tree, in points, where nothing else keeps it.
     names: Option<f32>,
+    /// Items under different parents are selected together in its tree (UX-218). It goes with the
+    /// panel: nothing keeps it for another time.
+    across: bool,
     /// Its text, which is written once for all its folds.
     prepared: Option<Rc<Prepared>>,
     /// Whether Find went to one of its lines, which is then the active one.
@@ -100,6 +103,19 @@ fn whole(path: &PanelPath, count: usize) -> f32 {
 }
 
 impl Panels {
+    /// Whether items under different parents are selected together in the panel at `level`.
+    pub(super) fn gathers(&self, level: usize) -> bool {
+        self.levels.get(level).is_some_and(|it| it.across)
+    }
+
+    pub(super) fn gather(&mut self, level: usize, on: bool) {
+        if let Some(there) = self.levels.get_mut(level) {
+            there.across = on;
+            // What it shows is made anew.
+            self.seen = None;
+        }
+    }
+
     /// Scrolls sideways as little as shows the panel at `level`, and the one it leads to as far as
     /// there is room for both.
     fn reveal(&self, path: &PanelPath, level: usize, scale: f32) {
@@ -455,6 +471,7 @@ impl AppView {
             load: cx.focus_handle().tab_stop(true),
             edge: cx.focus_handle().tab_stop(true),
             names: None,
+            across: false,
             prepared: None,
             found: false,
             _events: [changed, entered],
@@ -630,7 +647,8 @@ impl AppView {
             Some(table) => table.laid().name_width(),
             None => pane.panels.levels.get(level).and_then(|it| it.names),
         };
-        let nodes = Nodes::of_panel(tree, only, collection, preview, show);
+        let across = pane.panels.gathers(level);
+        let nodes = Nodes::of_panel(tree, only, collection, preview, show).across(across);
         let nodes = Rc::new(nodes);
         let widest = ids.min(most).max(nodes.widest(indent(&theme)));
         // A panel has no more room than a narrow window.
@@ -642,7 +660,9 @@ impl AppView {
             item => nodes.row_at_top(step_of(item)),
         });
         let leads = leads.map(leading_on);
-        let (way, seen) = (Way::Panel(level), seen.clone());
+        let way = Way::Panel(level);
+        let mut seen = seen.clone();
+        seen.across = across;
         let table = self.grid(tab, way, pane, name, columns, nodes, held, seen, window, cx);
         let (busy, said) = (is_busy(panel), counted(panel));
         table.update(cx, |table, cx| {
@@ -1464,7 +1484,9 @@ impl AppView {
             let button = Button::icon_only(id, icon_of_view(view), called)
                 .height(Height::Compact)
                 .on_click(self.opens_menu(title, move |this| this.view_offers(tab, level), cx));
-            div().flex_none().ml_auto().child(button)
+            let across = self.across_in_panel(tab, Way::Panel(level), cx);
+            let both = div().flex_none().ml_auto().flex().gap(theme.space.xs);
+            both.children(across).child(button)
         });
         let head = div()
             .flex_none()
@@ -1547,6 +1569,7 @@ impl AppView {
         let table = self.table_of(tab, way).filter(|_| is_table);
         let selected = (selected > 1)
             .then(|| tr!(one: "{count} selected", other: "{count} selected", count = selected));
+        let selected = selected.or_else(|| self.gathered_words(tab, way, cx));
         let block = table.and_then(|table| table.read(cx).block());
         let block = block.map(cells_words);
         let unread = (panel.unread > 0).then(|| unread_words(panel.unread));

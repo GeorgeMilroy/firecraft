@@ -1,11 +1,12 @@
 //! Tooltips: a short text beside a control, on hover after a rest, and at once on keyboard
 //! focus, so that it does not need a pointer (UX-083). Escape puts away either, and leaves the
-//! focus where it is.
+//! focus where it is. A control that a command gave the focus shows none until the user goes to it:
+//! the tooltip would lie over what was asked for, and take the next Escape.
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, Global, IntoElement, Render, SharedString, Stateful,
-    WeakFocusHandle, Window, anchored, deferred, div, px, relative,
+    AnyElement, App, Context, Div, Global, IntoElement, KeyDownEvent, Render, SharedString,
+    Stateful, WeakFocusHandle, Window, anchored, deferred, div, px, relative,
 };
 
 use crate::text::{Type, Typeset as _, inert_lines};
@@ -75,6 +76,9 @@ struct Tips {
     seen: bool,
     /// The control whose tooltip was put away. Its tooltip comes back with the focus.
     away: Option<WeakFocusHandle>,
+    /// What had the focus when a key was pressed that does not go to another control. When another
+    /// one has it afterwards, a command gave it.
+    commanded: Option<Option<WeakFocusHandle>>,
     /// How often Escape was pressed: a tooltip on hover goes with the next one.
     escapes: u64,
 }
@@ -95,6 +99,23 @@ pub(crate) fn escape(window: &mut Window, cx: &mut App) -> bool {
     open
 }
 
+/// A key was pressed: one that goes to another control, or one that may do something that does.
+pub(crate) fn key(event: &KeyDownEvent, window: &Window, cx: &mut App) {
+    let held = event.keystroke.modifiers;
+    let goes = !(held.control || held.alt || held.platform)
+        && matches!(
+            event.keystroke.key.as_str(),
+            "tab" | "up" | "down" | "left" | "right" | "home" | "end"
+        );
+    let now = window.focused(cx).map(|focus| focus.downgrade());
+    cx.default_global::<Tips>().commanded = (!goes).then_some(now);
+}
+
+/// The pointer was pressed.
+pub(crate) fn pointer(cx: &mut App) {
+    cx.default_global::<Tips>().commanded = None;
+}
+
 /// The focus moves: what was put away comes back.
 pub(crate) fn focus_moves(cx: &mut App) {
     let tips = cx.default_global::<Tips>();
@@ -108,13 +129,19 @@ pub(crate) fn focus_moves(cx: &mut App) {
 pub(crate) fn on_focus(window: &Window, cx: &mut App) -> bool {
     let now = window.focused(cx).map(|focus| focus.downgrade());
     let tips = cx.default_global::<Tips>();
-    let put_away = now.is_some() && tips.away == now;
     if tips.shown != now {
-        tips.shown = now;
+        let by_command = (tips.commanded.as_ref()).is_some_and(|before| *before != now);
+        if by_command {
+            tips.away.clone_from(&now);
+        } else if tips.away == now {
+            tips.away = None;
+        }
+        tips.shown.clone_from(&now);
         tips.seen = false;
         cx.defer(|cx| cx.default_global::<Tips>().seen = true);
     }
-    !put_away
+    let tips = cx.default_global::<Tips>();
+    now.is_none() || tips.away != now
 }
 
 struct Hovering {

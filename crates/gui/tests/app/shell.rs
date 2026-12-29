@@ -306,14 +306,6 @@ fn in_focus(stage: &mut Stage<AppView>) -> String {
     node.name.clone()
 }
 
-/// Presses Escape, and again where the first press puts away the tooltip of the button in focus.
-fn escape(stage: &mut Stage<AppView>) {
-    stage.press("escape");
-    if navigator_shown(stage) {
-        stage.press("escape");
-    }
-}
-
 /// Goes on with Tab until the control `name` has the focus.
 fn tab_to(stage: &mut Stage<AppView>, name: &str) {
     for _ in 0..200 {
@@ -340,7 +332,7 @@ fn every_way_of_closing_the_navigator_gives_the_focus_back_to_what_opened_it() {
             assert!(navigator_shown(&mut stage), "{width}, {close}");
             assert_eq!(in_focus(&mut stage), inside, "{width}, {close}");
             match close {
-                "escape" => escape(&mut stage),
+                "escape" => rig.press(&mut stage, close),
                 "button" => rig.press(&mut stage, "enter"),
                 "shortcut" => rig.press(&mut stage, "secondary-b"),
                 "toggle" => rig.click(&mut stage, "Button", "Hide navigator"),
@@ -404,7 +396,7 @@ fn the_navigators_button_moves_the_focus_with_the_keyboard_and_not_with_the_poin
 
 #[test]
 fn escape_closes_the_navigator_and_leaves_a_focus_that_is_outside_of_it() {
-    covers!(UI: "UX-121");
+    covers!(UI: "UX-121", "UX-083");
     let rig = furnished();
     for width in [360.0, 800.0] {
         let mut stage = rig.mount(window(width, 800.0));
@@ -417,8 +409,11 @@ fn escape_closes_the_navigator_and_leaves_a_focus_that_is_outside_of_it() {
             stage.press("shift-tab");
         }
         let before = in_focus(&mut stage);
-        assert!(navigator_shown(&mut stage));
-        escape(&mut stage);
+        assert_eq!(before, "Home", "{width}");
+        // The user went to it, so that its tooltip is shown: it is on top and closes first.
+        stage.press("escape");
+        assert!(navigator_shown(&mut stage), "{width}");
+        stage.press("escape");
         assert!(!navigator_shown(&mut stage), "{width}");
         let after = in_focus(&mut stage);
         assert!(

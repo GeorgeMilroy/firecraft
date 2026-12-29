@@ -282,6 +282,7 @@ impl RenderOnce for Root {
                         window.on_mouse_event(|event: &MouseDownEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
                                 button::begins_anew(true, cx);
+                                tooltip::pointer(cx);
                                 if event.button == MouseButton::Left {
                                     let event = Pressing::Pointer(event.position);
                                     button::presses(&event, cx);
@@ -297,6 +298,7 @@ impl RenderOnce for Root {
                 if !event.is_held {
                     button::begins_anew(false, cx);
                 }
+                tooltip::key(event, window, cx);
                 let key = event.keystroke.key.as_str();
                 let mut meant = held.update(cx, |held, _| held.press(key, event.is_held));
                 if button::is_press(event) {

@@ -423,6 +423,81 @@ fn fault(line: &str) -> Option<String> {
     })
 }
 
+/// How a component would make a color of its own, or change one of the theme's.
+const MIXED: [&str; 8] = [
+    ".opacity(",
+    ".alpha(",
+    ".blend(",
+    ".fade_out(",
+    "Rgba {",
+    "Hsla {",
+    "Rgba::",
+    "Hsla::",
+];
+
+/// What may fade, since it is as strong as the theme has it once it stands still: a dialog that
+/// opens, and the dots of the spinner, one after the other.
+const FADES: [&str; 2] = [
+    "el.opacity(shown)",
+    "dot.opacity(FAINT + (1.0 - FAINT) * lit)",
+];
+
+/// The color in a line of code that is not one of the theme's as it is, if any. A picture is
+/// checked for its contrast (UX-064), and a color that is mixed on the way is easily one that no
+/// picture shows.
+fn mixed(line: &str) -> Option<String> {
+    if FADES.contains(&line.trim()) {
+        return None;
+    }
+    let found = MIXED.iter().find(|made| {
+        let types = line.contains(&format!("-> {made}")) || line.contains(&format!("::{made}"));
+        line.contains(**made) && !types
+    })?;
+    Some((*found).to_owned())
+}
+
+/// The motion that a line of code begins and spec 006 does not know, if any. What moves lasts as
+/// long as the theme says, 200 milliseconds at the most; only the spinner turns for longer. The
+/// check of the contrast passes over what is still fading (UX-064), so a fade must end.
+fn lasting(line: &str) -> Option<String> {
+    let (_, begun) = line.split_once("Animation::new(")?;
+    let known = [
+        "theme.motion)",
+        "theme.motion_panel)",
+        "theme.spinner_turn).repeat()",
+    ];
+    let is_known = known.iter().any(|it| {
+        let rest = begun.strip_prefix(it);
+        rest.is_some_and(|rest| !rest.contains("repeat"))
+    });
+    (!is_known).then(|| line.trim().to_owned())
+}
+
+#[test]
+fn what_moves_is_no_longer_than_the_motion_of_the_theme() {
+    covers!("UX-062", "UX-064");
+    let mut found = Vec::new();
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    scan(&sources, "theme.rs", lasting, &mut found);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    let most = std::time::Duration::from_millis(200);
+    assert!(firecraft_ui_core::tokens::motion::STANDARD <= most);
+    assert!(firecraft_ui_core::tokens::motion::PANEL <= most);
+    for bad in [
+        "Animation::new(Duration::from_secs(5)),",
+        "Animation::new(theme.toast_stays),",
+        "Animation::new(theme.motion_panel).repeat(),",
+        "Animation::new(theme.spinner_turn),",
+    ] {
+        assert!(lasting(bad).is_some(), "{bad}");
+    }
+    assert_eq!(lasting("Animation::new(theme.motion_panel),"), None);
+    assert_eq!(
+        lasting("Animation::new(theme.spinner_turn).repeat(),"),
+        None
+    );
+}
+
 /// The toolkit's builders that give assistive technology a text.
 const TOLD: [&str; 5] = [
     "aria_label(",
@@ -480,6 +555,36 @@ fn design_literals_only_in_the_theme() {
         &mut found,
     );
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn a_component_takes_its_colors_from_the_theme_as_they_are() {
+    covers!("UX-062", "UX-064");
+    let mut found = Vec::new();
+    scan(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        "theme.rs",
+        mixed,
+        &mut found,
+    );
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    for bad in [
+        ".text_color(c.text.opacity(0.5))",
+        "let ink = c.accent.blend(c.wash);",
+        "let ink = Rgba { a: 0.5, ..c.text };",
+        ".bg(Hsla::from(c.text))",
+        "div().opacity(shown)",
+    ] {
+        assert!(mixed(bad).is_some(), "{bad}");
+    }
+    for good in [
+        "fn ink(&self, theme: &Theme) -> Rgba {",
+        "fn ink(&self, theme: &Theme) -> gpui::Rgba {",
+        ".text_color(c.text)",
+        "    el.opacity(shown)",
+    ] {
+        assert_eq!(mixed(good), None, "{good}");
+    }
 }
 
 /// Every text for assistive technology passes `semantics.rs`, which marks the characters that

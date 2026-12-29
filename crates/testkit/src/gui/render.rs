@@ -15,18 +15,30 @@
 //! What the components do not draw is refused rather than drawn wrong: paths, dashed borders,
 //! gradients, pictures, wavy underlines, transformed sprites and native views. A component that
 //! needs one of them adds it here first.
+//!
+//! While it draws it measures how well each glyph, icon and outline can be told from what lies
+//! under it, for the check of [`contrast`](super::contrast).
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use firecraft_ui_core::tokens::color::Color as Shade;
 use gpui::{
     AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
-    AtlasTile, Background, BorderStyle, Bounds, Corners, DevicePixels, Hsla, PlatformAtlas,
+    AtlasTile, Background, BorderStyle, Bounds, Corners, DevicePixels, FontId, Hsla, PlatformAtlas,
     PlatformHeadlessRenderer, Point, PolychromeSprite, PrimitiveBatch, Quad, Rgba, ScaledPixels,
     Scene, Shadow, Size, TileId, TransformationMatrix, get_gamma_correction_ratios,
 };
 use image::RgbaImage;
+
+use super::contrast::{Kind, Seen, Sort};
+
+/// The most physical pixels that a line is wide.
+const THICKEST: f32 = 8.0;
 
 /// The gamma and the contrast the toolkit's own renderer corrects glyph coverage with.
 const TEXT_GAMMA: f32 = 1.8;
@@ -42,6 +54,8 @@ pub(super) struct Atlas {
 struct Tiles {
     next: u32,
     bytes: HashMap<AtlasTextureId, (usize, Vec<u8>)>,
+    /// The font of those that hold a glyph; the others hold a vector picture.
+    fonts: HashMap<AtlasTextureId, FontId>,
 }
 
 impl Default for Atlas {
@@ -89,6 +103,7 @@ impl AtlasBackend for Tiles {
 
     fn remove(&mut self, tile: AtlasTile) {
         self.bytes.remove(&tile.texture_id);
+        self.fonts.remove(&tile.texture_id);
     }
 
     fn texture_bytes(&self, texture: AtlasTextureId) -> usize {
@@ -102,7 +117,16 @@ impl PlatformAtlas for Atlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> gpui::Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> gpui::Result<Option<AtlasTile>> {
-        self.lock().get_or_insert_with(key, build)
+        let font = match &key {
+            AtlasKey::Glyph(glyph) => Some(glyph.font_id),
+            _ => None,
+        };
+        let mut state = self.lock();
+        let tile = state.get_or_insert_with(key, build)?;
+        if let (Some(tile), Some(font)) = (&tile, font) {
+            state.backend.fonts.insert(tile.texture_id, font);
+        }
+        Ok(tile)
     }
 
     fn remove(&self, key: &AtlasKey) {
@@ -130,6 +154,17 @@ impl PlatformAtlas for Atlas {
 #[derive(Default)]
 pub(super) struct CpuRenderer {
     atlas: Arc<Atlas>,
+    seen: Rc<RefCell<Seen>>,
+}
+
+impl CpuRenderer {
+    /// One that leaves in `seen` what it measured of the last picture.
+    pub(super) fn telling(seen: Rc<RefCell<Seen>>) -> Self {
+        Self {
+            seen,
+            ..Self::default()
+        }
+    }
 }
 
 impl PlatformHeadlessRenderer for CpuRenderer {
@@ -138,7 +173,9 @@ impl PlatformHeadlessRenderer for CpuRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> gpui::Result<RgbaImage> {
-        draw(scene, size, &self.atlas).map_err(|error| std::io::Error::other(error).into())
+        let mut seen = self.seen.borrow_mut();
+        draw(scene, size, &self.atlas, &mut seen)
+            .map_err(|error| std::io::Error::other(error).into())
     }
 
     fn render_scene(&mut self, _scene: &Scene, _size: Size<DevicePixels>) -> gpui::Result<()> {
@@ -150,7 +187,13 @@ impl PlatformHeadlessRenderer for CpuRenderer {
     }
 }
 
-fn draw(scene: &Scene, size: Size<DevicePixels>, atlas: &Atlas) -> Result<RgbaImage, String> {
+fn draw(
+    scene: &Scene,
+    size: Size<DevicePixels>,
+    atlas: &Atlas,
+    seen: &mut Seen,
+) -> Result<RgbaImage, String> {
+    seen.begin();
     let mut canvas = Canvas::new(size);
     let state = atlas.lock();
     let ratios = get_gamma_correction_ratios(TEXT_GAMMA);
@@ -163,6 +206,7 @@ fn draw(scene: &Scene, size: Size<DevicePixels>, atlas: &Atlas) -> Result<RgbaIm
             }
             PrimitiveBatch::Quads(range) => {
                 for quad in scene.quads.get(range).unwrap_or_default() {
+                    canvas.measure_outline(quad, seen);
                     canvas.quad(quad)?;
                 }
             }
@@ -184,7 +228,18 @@ fn draw(scene: &Scene, size: Size<DevicePixels>, atlas: &Atlas) -> Result<RgbaIm
                     if sprite.transformation != TransformationMatrix::unit() {
                         return refuse("a transformed sprite");
                     }
-                    if let Some((width, bytes)) = state.backend.bytes.get(&sprite.tile.texture_id) {
+                    let texture = &sprite.tile.texture_id;
+                    if let Some((width, bytes)) = state.backend.bytes.get(texture) {
+                        let kind = seen.kind_of(state.backend.fonts.get(texture).copied());
+                        let clip = sprite.content_mask.bounds;
+                        canvas.measure(
+                            kind,
+                            sprite.bounds,
+                            clip,
+                            sprite.color,
+                            (*width, bytes),
+                            seen,
+                        );
                         canvas.glyph(
                             sprite.bounds,
                             sprite.content_mask.bounds,
@@ -235,6 +290,13 @@ fn solid(background: &Background) -> Result<Color, String> {
         .ok_or_else(|| String::from("the software renderer does not draw a gradient or a pattern"))
 }
 
+/// A color of the canvas as a screen is given it.
+fn shade([r, g, b, _]: Color) -> Shade {
+    // The cast saturates.
+    let [r, g, b] = [r, g, b].map(|channel| (channel * 255.0).round() as u8);
+    Shade::rgb(r, g, b)
+}
+
 fn scaled(color: Color, share: f32) -> Color {
     color.map(|channel| channel * share)
 }
@@ -266,6 +328,10 @@ impl Frame {
             right: left + bounds.size.width.0,
             bottom: top + bounds.size.height.0,
         }
+    }
+
+    fn edges(self) -> [f32; 4] {
+        [self.left, self.top, self.right, self.bottom]
     }
 
     /// How far `(x, y)` is outside the rectangle with these corner radii; negative inside.
@@ -390,6 +456,172 @@ impl Canvas {
         }
     }
 
+    /// The columns and the rows of the pixels whose centers are inside both `frame`, which is
+    /// `margin` pixels wider on each side, and `clip`.
+    fn region(
+        &self,
+        frame: Frame,
+        margin: f32,
+        clip: Bounds<ScaledPixels>,
+    ) -> (Range<usize>, Range<usize>) {
+        let clip = Frame::new(clip);
+        // The first pixel whose center is not before `edge`. The cast saturates.
+        let first = |edge: f32, most: usize| ((edge - 0.5).ceil().max(0.0) as usize).min(most);
+        let columns = first((frame.left - margin).max(clip.left), self.width)
+            ..first((frame.right + margin).min(clip.right), self.width);
+        let rows = first((frame.top - margin).max(clip.top), self.height)
+            ..first((frame.bottom + margin).min(clip.bottom), self.height);
+        (columns, rows)
+    }
+
+    /// Measures a glyph or an icon that is about to be drawn in `ink` against what is there. When
+    /// it lies on several colors, such as at the end of a selection, the one it is told from
+    /// worst counts, of those that lie under a quarter of its ink or more.
+    fn measure(
+        &self,
+        kind: Kind,
+        bounds: Bounds<ScaledPixels>,
+        clip: Bounds<ScaledPixels>,
+        ink: Hsla,
+        (width, bytes): (usize, &[u8]),
+        seen: &mut Seen,
+    ) {
+        let frame = Frame::new(bounds);
+        let (columns, rows) = self.region(frame, 0.0, clip);
+        let mut grounds: Vec<(Color, usize)> = Vec::new();
+        let mut all = 0_usize;
+        for y in rows {
+            // The first pixel of this row in the shape of the glyph.
+            let row = (y as f32 + 0.5 - frame.top).max(0.0) as usize;
+            let column = (columns.start as f32 + 0.5 - frame.left).max(0.0) as usize;
+            let shape = row.saturating_mul(width).saturating_add(column);
+            let start = y.saturating_mul(self.width);
+            let line = start.saturating_add(columns.start)..start.saturating_add(columns.end);
+            let shape = bytes.get(shape..).unwrap_or_default();
+            for (pixel, ink) in self.pixels.get(line).unwrap_or_default().iter().zip(shape) {
+                let ink = usize::from(*ink);
+                if ink == 0 {
+                    continue;
+                }
+                all = all.saturating_add(ink);
+                match grounds.iter_mut().find(|(ground, _)| ground == pixel) {
+                    Some((_, count)) => *count = count.saturating_add(ink),
+                    None => grounds.push((*pixel, ink)),
+                }
+            }
+        }
+        let is_partial = ink.a < 1.0;
+        let ink = premultiplied(ink);
+        let worst = grounds
+            .iter()
+            .filter(|(_, count)| count.saturating_mul(4) >= all)
+            .map(|(ground, _)| {
+                let (ink, ground) = (shade(over(ink, *ground)), shade(*ground));
+                (seen.ratio(ink, ground), ink, ground)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((ratio, ink, ground)) = worst {
+            seen.note(kind, (ink, ground), ratio, is_partial, frame.edges());
+        }
+    }
+
+    /// Measures a part of an outline that is about to be drawn, against what is just outside of it.
+    /// What lies inside may tell it apart in place of its line.
+    ///
+    /// The toolkit draws an outline as strips, one along each side: with round corners as the whole
+    /// rectangle, clipped to the strip, and with square ones as a plain rectangle, clipped as well.
+    /// What fills an outline comes before it, without a border: with round corners in strips too,
+    /// which keep the corners, and the part between them as a plain rectangle.
+    fn measure_outline(&self, quad: &Quad, seen: &mut Seen) {
+        let frame = Frame::new(quad.bounds);
+        let clip = Frame::new(quad.content_mask.bounds);
+        let widths = &quad.border_widths;
+        let widths = [widths.left, widths.top, widths.right, widths.bottom].map(|width| width.0);
+        let touches = [
+            clip.left <= frame.left,
+            clip.top <= frame.top,
+            clip.right >= frame.right,
+            clip.bottom >= frame.bottom,
+        ];
+        let is_whole = widths.iter().all(|width| *width > 0.0);
+        let (across, down) = (clip.right - clip.left, clip.bottom - clip.top);
+        let is_thin = across.min(down) <= THICKEST;
+        let is_large = (frame.right - frame.left).min(frame.bottom - frame.top) > THICKEST;
+        let is_round = quad.corner_radii != Corners::default();
+        let is_fill = !is_whole && is_large && (is_round || !is_thin);
+        let (line, width, sides) = if is_whole {
+            (quad.border_color, widths, touches)
+        } else {
+            let Some(fill) = quad.background.as_solid() else {
+                return;
+            };
+            if widths.iter().any(|width| *width > 0.0) || !(is_fill || (is_thin && !is_round)) {
+                return;
+            }
+            if is_fill {
+                (fill, widths, touches)
+            } else {
+                // The strips at the top and the bottom are as wide as the outline, corners included.
+                let lies = across >= down;
+                let sides = [
+                    touches[0] && !lies,
+                    touches[1] && lies && !touches[3],
+                    touches[2] && !lies && !touches[0],
+                    touches[3] && lies && !touches[1],
+                ];
+                (fill, [across.min(down); 4], sides)
+            }
+        };
+        if line.a <= 0.0 {
+            return;
+        }
+        let along = |from: f32, to: f32, least: f32, most: f32| {
+            f32::midpoint(from, to).clamp(least.max(from), most.min(to).max(least.max(from)))
+        };
+        let x = along(frame.left, frame.right, clip.left, clip.right);
+        let y = along(frame.top, frame.bottom, clip.top, clip.bottom);
+        let points = [
+            ((frame.left - 1.5, y), (frame.left + width[0] + 1.5, y)),
+            ((x, frame.top - 1.5), (x, frame.top + width[1] + 1.5)),
+            ((frame.right + 1.5, y), (frame.right - width[2] - 1.5, y)),
+            ((x, frame.bottom + 1.5), (x, frame.bottom - width[3] - 1.5)),
+        ];
+        let is_partial = line.a < 1.0;
+        let line = premultiplied(line);
+        for (side, (outside, inside)) in points.into_iter().enumerate() {
+            if sides.get(side) != Some(&true) {
+                continue;
+            }
+            let Some(ground) = self.at(outside.0, outside.1) else {
+                continue;
+            };
+            let filled = self.at(inside.0, inside.1).unwrap_or(ground);
+            let (line, filled) = (shade(over(line, filled)), shade(filled));
+            let ground = shade(ground);
+            let ratio = seen.ratio(line, ground).max(seen.ratio(filled, ground));
+            let sort = match (is_fill, is_whole) {
+                (true, _) => Sort::Fill,
+                (false, true) => Sort::Whole,
+                (false, false) => Sort::Sides,
+            };
+            let place = frame.edges();
+            seen.outline(side, sort, (line, ground), ratio, is_partial, place);
+        }
+    }
+
+    /// The pixel that `(x, y)` lies in, if the canvas has it.
+    fn at(&self, x: f32, y: f32) -> Option<Color> {
+        if x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let (column, row) = (x as usize, y as usize);
+        if column >= self.width {
+            return None;
+        }
+        let at = row.saturating_mul(self.width).saturating_add(column);
+        self.pixels.get(at).copied()
+    }
+
     /// Blends what `color` gives for each pixel whose center is inside both `frame`, which is
     /// `margin` pixels wider on each side, and `clip`.
     fn each(
@@ -399,13 +631,7 @@ impl Canvas {
         clip: Bounds<ScaledPixels>,
         mut color: impl FnMut(f32, f32) -> Color,
     ) {
-        let clip = Frame::new(clip);
-        // The first pixel whose center is not before `edge`. The cast saturates.
-        let first = |edge: f32, most: usize| ((edge - 0.5).ceil().max(0.0) as usize).min(most);
-        let columns = first((frame.left - margin).max(clip.left), self.width)
-            ..first((frame.right + margin).min(clip.right), self.width);
-        let rows = first((frame.top - margin).max(clip.top), self.height)
-            ..first((frame.bottom + margin).min(clip.bottom), self.height);
+        let (columns, rows) = self.region(frame, margin, clip);
         for y in rows {
             let start = y.saturating_mul(self.width);
             let line = start.saturating_add(columns.start)..start.saturating_add(columns.end);

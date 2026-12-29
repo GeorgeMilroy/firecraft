@@ -21,10 +21,12 @@ ui = ["dep:firecraft-ui", "dep:egui", "dep:egui_kittest", "dep:image"]
 # its accessibility tree, drives the keyboard and the pointer, and draws pictures on the CPU. Only
 # the tests of `firecraft-gui` and the acceptance scenarios (`emulators`) turn it on (ARC-011). `serde_json` reads the tree as the toolkit
 # reports it, `gpui_renderer_wgpu` gives the text system, and the `probe` feature of `firecraft-gui`
-# puts the states the toolkit's report leaves out into it.
+# puts the states the toolkit's report leaves out into it. `firecraft-ui-core` holds the formula of
+# the contrast that each picture is checked for (`src/gui/contrast.rs`).
 gui = [
   "dep:firecraft-gui",
   "firecraft-gui/probe",
+  "dep:firecraft-ui-core",
   "dep:gpui",
   "gpui/test-support",
   "dep:gpui_renderer_wgpu",

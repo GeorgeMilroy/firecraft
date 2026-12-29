@@ -14,6 +14,7 @@
     reason = "a harness reports a broken test the way a test fails, at the call that found it"
 )]
 
+pub mod contrast;
 mod render;
 pub mod tree;
 
@@ -25,17 +26,19 @@ use std::time::Duration;
 
 use firecraft_gui::components::drawn;
 use firecraft_gui::keys;
+use firecraft_gui::text::ICONS;
 use firecraft_gui::theme::{Appearance, Density, Mode, Pointer, Theme};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem, Context, Empty, Entity,
     ExternalPaths, FileDropEvent, HeadlessAppContext, IntoElement, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     OperatingSystem, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent,
-    TestAppContext, TestDispatcher, VisualTestContext, Window, point, px, size,
+    TestAppContext, TestDispatcher, VisualTestContext, Window, font, point, px, size,
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use image::RgbaImage;
 
+use contrast::{Contrast, Seen};
 pub use tree::{Node, Tree};
 
 /// The most tab stops a walk follows before it is taken to have no end.
@@ -159,8 +162,11 @@ impl Setup {
         let text = Arc::new(CosmicTextSystem::new_without_system_fonts(
             firecraft_gui::text::SANS,
         ));
-        let mut headless = HeadlessAppContext::with_platform(text, Arc::new(()), || {
-            Ok(Some(Box::<render::CpuRenderer>::default()))
+        let seen = Rc::<RefCell<Seen>>::default();
+        let tells = Rc::clone(&seen);
+        let mut headless = HeadlessAppContext::with_platform(text, Arc::new(()), move || {
+            let renderer = render::CpuRenderer::telling(Rc::clone(&tells));
+            Ok(Some(Box::new(renderer)))
         });
         headless.update(|cx| {
             firecraft_gui::install(cx).unwrap_or_else(|error| panic!("cannot install: {error}"));
@@ -170,6 +176,8 @@ impl Setup {
                 "the interface takes the machine's keyboard when it is installed"
             );
             keys::set_mac(self.mac);
+            let icons = cx.text_system().resolve_font(&font(ICONS));
+            seen.borrow_mut().has_icons_in(icons);
             cx.set_global(Theme::new(self.mode, &self.appearance()));
             cx.set_reduce_motion(self.still);
         });
@@ -199,11 +207,13 @@ impl Setup {
         cx.simulate_window_scale_factor_change(window, self.scale);
         let mut stage = Stage {
             scale: self.scale,
+            moves: !self.still,
             view: view.unwrap_or_else(|| panic!("the window built no view")),
             cx: VisualTestContext::from_window(window, &cx),
             headless,
             window,
             frames,
+            seen,
         };
         // The window that a user works in. In another one the toolkit tells nobody that the focus
         // came or went.
@@ -247,11 +257,14 @@ impl<V: Render> Render for Counted<V> {
 /// A mounted view. See the module documentation.
 pub struct Stage<V: 'static> {
     scale: f32,
+    /// Whether transitions are drawn, which most tests turn off.
+    moves: bool,
     view: Entity<V>,
     cx: VisualTestContext,
     headless: HeadlessAppContext,
     window: AnyWindowHandle,
     frames: Rc<Frames>,
+    seen: Rc<RefCell<Seen>>,
 }
 
 impl<V: Render + 'static> Stage<V> {
@@ -736,11 +749,44 @@ impl<V: Render + 'static> Stage<V> {
     /// The view as it is now, drawn on the CPU.
     ///
     /// # Panics
-    /// The view draws something the renderer does not know.
+    /// The view draws something the renderer does not know, or something that cannot be told from
+    /// what lies under it (UX-064).
     pub fn picture(&mut self) -> RgbaImage {
+        let picture = self.drawn_picture();
+        let contrast = self.judged();
+        let faint: Vec<String> = contrast.faint.iter().map(ToString::to_string).collect();
+        assert!(faint.is_empty(), "{contrast}:\n{}", faint.join("\n"));
+        picture
+    }
+
+    /// Draws the view and tells how well what is on it can be seen, and what of it may be weaker.
+    /// [`Self::picture`] fails on what is too weak.
+    ///
+    /// # Panics
+    /// The view draws something the renderer does not know.
+    pub fn contrast(&mut self) -> Contrast {
+        self.drawn_picture();
+        self.judged()
+    }
+
+    fn drawn_picture(&mut self) -> RgbaImage {
         self.headless
             .capture_screenshot(self.window)
             .unwrap_or_else(|error| panic!("cannot draw the view: {error:#}"))
+    }
+
+    fn judged(&mut self) -> Contrast {
+        // What is weak is looked up in what the interface says of itself; most of the time that
+        // tree need not be read.
+        let tree = if self.seen.borrow().is_any_faint() {
+            self.tree()
+        } else {
+            Tree::default()
+        };
+        // Only a stage that moves is asked, since its window then goes on by a frame.
+        let is_moving =
+            self.moves && self.cx.update(|window, cx| window.simulate_next_frame(cx)) > 0;
+        self.seen.borrow().judged(&tree, self.scale, is_moving)
     }
 
     /// Compares the view with the committed picture `name`. See [`crate::snapshot`].

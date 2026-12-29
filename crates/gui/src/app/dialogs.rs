@@ -219,7 +219,12 @@ pub(super) struct Shown {
     pub(super) dialog: Entity<Dialog>,
     /// Has the focus first where the other button destroys something.
     pub(super) cancel: FocusHandle,
+    /// Of the main button, which has the focus again when a question over the form is declined.
+    confirm: FocusHandle,
     pub(super) fields: Fields,
+    /// The form this question was asked over. It is not drawn meanwhile, and goes on as it was
+    /// left when the answer is no.
+    form: Option<Box<Shown>>,
     _events: Vec<Subscription>,
 }
 
@@ -417,14 +422,42 @@ impl AppView {
                 .update(cx, |dialog, cx| dialog.hide(window, cx));
             self.under = Some(shown);
         }
+        if let Some(Kind::Weaken(about)) = &wanted
+            && let Some(form) = self
+                .dialog
+                .take_if(|shown| shown.kind == Kind::Settings(about.clone()))
+        {
+            form.dialog.update(cx, |dialog, cx| dialog.hide(window, cx));
+            self.open_dialog(Kind::Weaken(about.clone()), None, window, cx);
+            if let Some(shown) = &mut self.dialog {
+                shown.form = Some(Box::new(form));
+            }
+            return;
+        }
         // The old one gives the focus back first, so that the new one finds what opened it.
         let close = |shown: Shown, window: &mut Window, cx: &mut Context<Self>| {
             shown
                 .dialog
                 .update(cx, |dialog, cx| dialog.close(window, cx));
+            if let Some(form) = shown.form {
+                form.dialog
+                    .update(cx, |dialog, cx| dialog.close(window, cx));
+            }
             shown.fields
         };
-        let mut old = self.dialog.take().map(|old| close(old, window, cx));
+        let mut left = self.dialog.take();
+        let form = left.as_mut().and_then(|shown| {
+            shown
+                .form
+                .take_if(|form| wanted.as_ref() == Some(&form.kind))
+        });
+        let mut old = left.map(|old| close(old, window, cx));
+        if let Some(form) = form {
+            form.dialog.update(cx, |dialog, cx| dialog.show(window, cx));
+            self.dialog = Some(*form);
+            cx.notify();
+            return;
+        }
         if let Some(under) = self.under.take() {
             if wanted.as_ref() == Some(&under.kind) {
                 under
@@ -475,9 +508,6 @@ impl AppView {
             (Kind::Add, _) => self
                 .add_inputs(window, cx)
                 .map_or(Fields::None, |inputs| Fields::Adding(Box::new(inputs))),
-            (Kind::Settings(_) | Kind::Weaken(_), Some(Fields::Settings(kept))) => {
-                Fields::Settings(kept)
-            }
             (Kind::AddFrom(_, project), _) => {
                 let typed = cx.new(|cx| {
                     TextField::new(tr!("Project ID"), Breaks::of_path(), window, cx).mono()
@@ -595,7 +625,9 @@ impl AppView {
             kind,
             dialog,
             cancel,
+            confirm: cx.focus_handle().tab_stop(true),
             fields,
+            form: None,
             _events: events,
         });
         if adds {
@@ -1093,7 +1125,7 @@ impl AppView {
         }
         let (content, confirm) = self.dialog_body(shown, theme, cx);
         let away = self.why_not_answered(&shown.kind);
-        let confirm = guarded(confirm, away.as_deref());
+        let confirm = guarded(confirm, away.as_deref()).focus(shown.confirm.clone());
         let content = content.children(away.as_deref().map(|why| {
             div().id("away").w_full().child(banner(
                 "not-answered",

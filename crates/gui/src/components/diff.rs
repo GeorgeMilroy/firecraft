@@ -419,14 +419,17 @@ impl Differences {
     }
 
     /// Which of the two does not exist, where the other one does.
-    fn absent(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+    fn which_is_absent(&self) -> Option<usize> {
         let diff = self.state.record()?;
-        let which = match (diff.before_exists, diff.after_exists) {
-            (false, true) => 0,
-            (true, false) => 1,
-            _ => return None,
-        };
-        let version = self.names.get(which)?;
+        match (diff.before_exists, diff.after_exists) {
+            (false, true) => Some(0),
+            (true, false) => Some(1),
+            _ => None,
+        }
+    }
+
+    fn absent(&self, theme: &Theme) -> Option<impl IntoElement + use<>> {
+        let version = self.names.get(self.which_is_absent()?)?;
         let said = tr!(
             "{version}: there is no document.",
             version = version.as_ref()
@@ -500,7 +503,9 @@ impl Render for Differences {
                 })),
             )
         });
-        let none = (self.state.count() == 0).then(|| {
+        // A document without fields that comes or goes is a difference all the same.
+        let alike = self.state.count() == 0 && self.which_is_absent().is_none();
+        let none = alike.then(|| {
             div()
                 .p(theme.space.s)
                 .typeset(Type::Small, &theme)

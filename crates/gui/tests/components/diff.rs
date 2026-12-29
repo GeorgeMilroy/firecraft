@@ -45,6 +45,15 @@ fn a_version_that_does_not_exist_is_said_not_to() {
         said(&mut stage(Some(one()), None)),
         label("Now: there is no document.")
     );
+    // One without a field that comes or goes is not like the one that is not there.
+    assert_eq!(
+        said(&mut stage(None, Some(Map::new()))),
+        label("As it was read: there is no document.")
+    );
+    assert_eq!(
+        said(&mut stage(Some(Map::new()), None)),
+        label("Now: there is no document.")
+    );
     // One without a field is there.
     let mut there = stage(Some(Map::new()), Some(one()));
     assert_eq!(said(&mut there), []);

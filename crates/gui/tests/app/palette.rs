@@ -6,7 +6,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use serde_json::json;
 
-use crate::firestore::{collection, stocked};
+use crate::firestore::{DEFAULT, browse, collection, menu_of, stocked};
 use crate::pictures::{first, furnished, pictures};
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, has, says};
@@ -98,6 +98,48 @@ fn it_speaks_and_can_be_walked_in_every_window() {
     }
     is_walked("palette", WIDTHS[3], &mut stage);
     assert!(is_open(&mut stage), "the focus stays inside of it");
+}
+
+#[test]
+fn going_to_another_tab_is_offered_where_the_pane_has_another() {
+    covers!(UI: "UX-025", "UX-310");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    browse(&rig, &mut stage, "Shop, live");
+    rig.click(&mut stage, "TreeItem", DEFAULT);
+    const GOING: [&str; 3] = ["Next tab", "Previous tab", "Go to last tab"];
+    // Two panes of one tab each.
+    rig.press(&mut stage, "secondary-\\");
+    open(&rig, &mut stage);
+    let all = titles(&mut stage);
+    for title in GOING {
+        assert!(!all.iter().any(|one| one == title), "{title} moves nothing");
+    }
+    rig.press(&mut stage, "escape");
+    menu_of(&rig, &mut stage, "TreeItem", "users");
+    rig.click(&mut stage, "MenuItem", "Open in a new tab");
+    open(&rig, &mut stage);
+    // The new tab is the last already.
+    let all = titles(&mut stage);
+    let is_offered = GOING.map(|title| all.iter().any(|one| one == title));
+    assert_eq!(is_offered, [true, true, false], "{all:#?}");
+    // They do what they say.
+    let here = |stage: &mut Stage<AppView>| {
+        stage.read(|view| view.front().workspace.focused_tab().map(|tab| tab.id()))
+    };
+    let new = here(&mut stage);
+    look_for(&rig, &mut stage, "Previous tab");
+    rig.press(&mut stage, "enter");
+    let before = here(&mut stage);
+    assert_ne!(before, new);
+    for title in ["Go to last tab", "Next tab"] {
+        open(&rig, &mut stage);
+        look_for(&rig, &mut stage, title);
+        rig.press(&mut stage, "enter");
+        assert_eq!(here(&mut stage), new, "{title}");
+        rig.press(&mut stage, "ctrl-shift-tab");
+        assert_eq!(here(&mut stage), before);
+    }
 }
 
 #[test]

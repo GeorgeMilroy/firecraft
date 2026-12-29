@@ -233,10 +233,45 @@ impl AppView {
                 offers.extend(self.written_offers(tab));
                 offers.extend(self.trail_offers(tab));
             }
+            offers.extend(self.going_offers());
             offers.extend(self.tab_offers(tab));
             let title = front.tab_title(tab);
             all.offers(Group::Commands, wire!("tab"), &title, offers);
         }
+    }
+
+    /// Going to another tab of the pane in use, where there is one to go to.
+    fn going_offers(&self) -> Vec<Offer> {
+        let workspace = &self.front.workspace;
+        let Some(pane) = workspace.pane(workspace.focused_pane()) else {
+            return Vec::new();
+        };
+        let web = self.is_web();
+        let [next, previous] = if web {
+            [shortcuts::NEXT_TAB_WEB, shortcuts::PREVIOUS_TAB_WEB]
+        } else {
+            [shortcuts::NEXT_TAB, shortcuts::PREVIOUS_TAB]
+        };
+        let several = pane.tabs().len() > 1;
+        let is_last = pane.tabs().last().map(|tab| tab.id()) == pane.focused();
+        [
+            (tr!("Next tab"), next, Action::NextTab, several),
+            (tr!("Previous tab"), previous, Action::PreviousTab, several),
+            (
+                tr!("Go to last tab"),
+                shortcuts::last_tab(web),
+                Action::GoToLastTab,
+                !is_last,
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, _, _, moves)| *moves)
+        .map(|(title, keys, action, _)| {
+            Deed::new(title, None, vec![action])
+                .shortcut(Some(keys::shown(keys)))
+                .into()
+        })
+        .collect()
     }
 
     /// What the menu of the item offers that had the focus when the palette opened.

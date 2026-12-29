@@ -63,8 +63,9 @@ use firecraft_ports::{
 };
 use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::app::System;
-use firecraft_ui_core::app::capability;
+use firecraft_ui_core::app::capability::{self, NotCanonical};
 use firecraft_ui_core::app::front::{Action, Host};
+use firecraft_ui_core::app::persist::PersistentStorage;
 use firecraft_ui_core::appearance::Motion;
 
 use self::browser::Browser;
@@ -285,9 +286,6 @@ pub struct Rig {
     pub picker: FakeFilePicker,
     pub opener: FakeOpener,
     pub clock: FakeClock,
-    /// The time zone and the clock that the system reports.
-    pub time_format: FakeTimeFormat,
-    capabilities: CapabilityReport,
     /// What the engine wrote to its log since [`Rig::settle`] looked at it last.
     log: FakeLogSink,
     /// The parts of it that belong to the commands of the test itself.
@@ -302,6 +300,14 @@ pub struct Rig {
     pub origin: Option<String>,
     /// Which browser this is, and whether the page came over HTTPS, in a browser that says so.
     pub page: Option<(capability::Browser, bool)>,
+    /// What the platform offers, as the host tells the interface.
+    pub capabilities: CapabilityReport,
+    /// What is asked to keep the saved data, in a browser.
+    pub storage: Option<Arc<dyn PersistentStorage>>,
+    /// Why the address of the page is not the site's own, when it is not.
+    pub not_canonical: Option<NotCanonical>,
+    /// The system's time zone and clock.
+    pub time_format: FakeTimeFormat,
     /// The lock of another tab, which lets go of it when the saved data is taken over.
     pub other_tab: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
     wake: Wake,
@@ -412,6 +418,8 @@ impl Rig {
             },
             origin: None,
             page: None,
+            storage: None,
+            not_canonical: None,
             other_tab: Arc::default(),
             wake,
         }
@@ -717,11 +725,11 @@ impl Rig {
             spawner: Arc::new(self.spawner.clone()),
             files: Some(Arc::new(self.picker.clone())),
             opener: Some(Arc::new(self.opener.clone())),
-            storage: None,
+            storage: self.storage.clone(),
             clock: Arc::new(self.clock.clone()),
             time_format: Arc::new(self.time_format.clone()),
             browser: self.page,
-            not_canonical: None,
+            not_canonical: self.not_canonical,
             origin: self.origin.clone(),
             take_over: web.then(|| Arc::new(take_over) as Arc<dyn firecraft_engine::Notify>),
         };

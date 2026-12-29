@@ -7,6 +7,7 @@
     reason = "test code: a failed unwrap is the report"
 )]
 
+mod about;
 mod across;
 mod across_in_panels;
 mod activity;
@@ -61,6 +62,7 @@ mod importing;
 mod inspecting;
 mod json_viewed;
 mod keeping;
+mod kept;
 mod keys;
 mod library;
 mod lines;

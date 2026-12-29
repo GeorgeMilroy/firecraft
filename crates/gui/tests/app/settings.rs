@@ -24,7 +24,7 @@ use crate::say::{assert_says, enabled, everything, fill, has, says};
 use crate::shell::{WIDTHS, is_sound, is_walked, windows};
 
 /// The store's table of records, as the store names it.
-const RECORDS: Table = Table::new("records");
+pub const RECORDS: Table = Table::new("records");
 const LARGE_READ: &str = "Documents a read may reach before FireCraft asks";
 pub const SECTIONS: [&str; 6] = [
     "Appearance",
@@ -36,22 +36,22 @@ pub const SECTIONS: [&str; 6] = [
 ];
 
 /// A window tall enough to show a section whole, so that a click finds what it wants.
-fn tall() -> Setup {
+pub fn tall() -> Setup {
     window(1_280.0, 4_000.0)
 }
 
-fn open(rig: &Rig, setup: Setup, section: &str) -> Stage<AppView> {
+pub fn open(rig: &Rig, setup: Setup, section: &str) -> Stage<AppView> {
     let mut stage = rig.mount(setup);
     rig.press(&mut stage, "secondary-,");
     rig.click(&mut stage, "Button", section);
     stage
 }
 
-fn search(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
+pub fn search(rig: &Rig, stage: &mut Stage<AppView>, text: &str) {
     fill(rig, stage, "Search settings", text);
 }
 
-fn export(rig: &Rig, stage: &mut Stage<AppView>) -> String {
+pub fn export(rig: &Rig, stage: &mut Stage<AppView>) -> String {
     let (sink, contents) = FakeFileSink::new();
     rig.picker.choose_save(Some(sink));
     rig.click(stage, "Button", "Export settings");
@@ -59,7 +59,7 @@ fn export(rig: &Rig, stage: &mut Stage<AppView>) -> String {
     String::from_utf8(contents.get().expect("a file was written")).unwrap()
 }
 
-fn import(rig: &Rig, stage: &mut Stage<AppView>, contents: &str) {
+pub fn import(rig: &Rig, stage: &mut Stage<AppView>, contents: &str) {
     let file = FakeFileSource::new("laptop.json", contents.as_bytes().to_vec());
     rig.picker.choose_files(vec![file]);
     rig.click(stage, "Button", "Import settings");
@@ -84,7 +84,7 @@ fn no_dialog(stage: &mut Stage<AppView>) -> bool {
 }
 
 /// The change of `key` that another caller of the engine makes.
-fn change_elsewhere(rig: &Rig, key: &str, value: serde_json::Value) {
+pub fn change_elsewhere(rig: &Rig, key: &str, value: serde_json::Value) {
     let params = SetParams {
         key: key.to_owned(),
         value,

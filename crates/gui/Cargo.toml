@@ -26,7 +26,8 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 # The hard-coded-text scan (ARC-070) reads this crate's sources with the catalog checker's parser.
-firecraft-i18n = { workspace = true, features = ["checker"] }
+# The pseudo-language `en-XA` shows text that did not go through the translation layer.
+firecraft-i18n = { workspace = true, features = ["checker", "pseudo"] }
 # The tests of the application build an engine over the fake ports (ARC-020).
 firecraft-ports = { workspace = true, features = ["fakes"] }
 firecraft-testkit = { workspace = true, features = ["documents", "gui", "property"] }

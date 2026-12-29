@@ -268,6 +268,10 @@ fn what_is_typed_stays_with_its_document_when_another_panel_is_used() {
     assert_says(&mut stage, "users/ada/orders/o-03");
     types(&rig, &mut stage, "total", "Value", "7.5");
     assert!(is_unsaved(&mut stage, "users"));
+    // The edit is of the document at that path, and not of the other one.
+    select(&rig, &mut stage, "o-03");
+    assert_eq!(shown(&mut stage).as_deref(), Some("users/o-03"));
+    assert!(!says(&mut stage, "Editing o-03"));
     // Another panel, another document: what was typed is not shown for it, and not lost.
     select(&rig, &mut stage, "berto");
     assert_eq!(shown(&mut stage).as_deref(), Some("users/berto"));

@@ -428,7 +428,14 @@ impl AppView {
                 || tr!("Not tested in this session."),
                 |last| tested_at(last, self.front.formatting()),
             );
-            offers.push(test.unless(testing).note(last).into());
+            let test = test.unless(testing);
+            // The time goes with the results, which are not said while it is not ready (UX-361).
+            let test = if connections::said(view).is_none() {
+                test.note(last)
+            } else {
+                test
+            };
+            offers.push(test.into());
         }
         offers
     }

@@ -95,6 +95,19 @@ fn a_connection_that_is_not_ready_has_its_reason_in_place_of_the_results() {
     // Nor in the status bar of when.
     assert!(!says(&mut stage, "Last tested "));
     assert!(!says(&mut stage, "Not tested in this session."));
+    // Nor beside the test in the menu that the status bar has in a narrow window.
+    let status = |stage: &mut Stage<AppView>| {
+        rig.adapt(stage, window(360.0, 760.0));
+        rig.click(stage, "Button", "Status");
+        let test = stage.tree().starting("MenuItem", "Test connection");
+        let beside = format!("{} {}", test.name, test.description);
+        let said = beside.contains("Last tested ") || beside.contains("Not tested in this");
+        assert!(!test.disabled);
+        rig.press(stage, "escape");
+        rig.adapt(stage, window(1_280.0, 1_000.0));
+        said
+    };
+    assert!(!status(&mut stage));
     // It can be tested again, which is how it becomes ready.
     rig.network.answer(Answer::Reachable);
     rig.click(&mut stage, "Button", "Test again");
@@ -102,6 +115,7 @@ fn a_connection_that_is_not_ready_has_its_reason_in_place_of_the_results() {
     assert_eq!(results(&mut stage), 1);
     assert!(beside(&mut stage).contains("Reachable"));
     assert!(says(&mut stage, "Last tested "));
+    assert!(status(&mut stage));
 }
 
 #[test]

@@ -260,6 +260,11 @@ pub trait Rows {
     fn level(&self, _row: usize) -> usize {
         0
     }
+    /// Which `row` of a [tree](Table::tree) is, from 1, of those that the same one holds, and how
+    /// many they are. Each frame asks it of what it draws, so it goes through no rows to find it.
+    fn among(&self, _row: usize) -> Option<(usize, usize)> {
+        None
+    }
     /// Whether what `row` holds is shown; none when it holds nothing.
     fn open(&self, _row: usize) -> Option<bool> {
         None
@@ -2659,6 +2664,9 @@ impl Draw<'_> {
             .aria_selected(selected)
             .when(self.table.tree, |el| {
                 el.aria_level(self.table.rows.level(row).saturating_add(1))
+                    .when_some(self.table.rows.among(row), |el, (at, count)| {
+                        el.aria_position_in_set(at).aria_size_of_set(count)
+                    })
             })
             .when_some(
                 self.table.rows.open(row),

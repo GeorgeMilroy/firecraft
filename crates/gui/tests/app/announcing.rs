@@ -4,8 +4,11 @@ use firecraft_gui::app::AppView;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use firecraft_testkit::gui::tree::Node;
+use firecraft_ui_core::app::front::firestore::collection::PanelView;
 
+use crate::below::{deep, on, tree};
 use crate::firestore::{collection, menu_of, stocked};
+use crate::panel_views::along;
 use crate::pictures::first;
 use crate::querying::{building, condition, run};
 use crate::rig::window;
@@ -124,4 +127,33 @@ fn a_result_of_several_targets_is_announced_once_and_not_for_each_target() {
     assert_eq!(said.len(), 2, "{said:?}");
     assert_eq!(said[1], "Totals of 2 targets calculated");
     assert!(described(&mut stage, "Grid").contains("Counted by the server: "));
+}
+
+#[test]
+fn a_node_of_a_tree_says_its_level_and_its_place_among_those_beside_it() {
+    covers!(UI: "UX-128", "UX-110");
+    let rig = deep();
+    let mut stage = tree(&rig);
+    // Of the seven users `berto` is the second, whatever is open before it.
+    let place = |stage: &mut Stage<AppView>, name: &str| {
+        let tree = stage.tree();
+        let row = tree.all("Row").find(|row| row.name == name);
+        let row = row.unwrap_or_else(|| panic!("no {name}"));
+        (row.level, row.position, row.set_size, row.expanded)
+    };
+    let of = |level, at, count, open| (Some(level), Some(at), Some(count), open);
+    assert_eq!(place(&mut stage, "berto"), of(1, 2, 7, Some(false)));
+    on(&rig, &mut stage, "ada", "right");
+    assert_eq!(place(&mut stage, "ada"), of(1, 1, 7, Some(true)));
+    assert_eq!(place(&mut stage, "berto"), of(1, 2, 7, Some(false)));
+    // Its eight fields, and the line that says that its collections are not loaded.
+    assert_eq!(place(&mut stage, "age"), of(2, 3, 9, None));
+    on(&rig, &mut stage, "tags", "right");
+    assert_eq!(place(&mut stage, "[1]"), of(3, 2, 2, None));
+    // The ten that are loaded in a panel are those beside each other there.
+    drop(stage);
+    let mut stage = along(&rig, &["ada", "orders"], PanelView::Tree);
+    on(&rig, &mut stage, "o-02", "right");
+    assert_eq!(place(&mut stage, "o-02"), of(1, 2, 10, Some(true)));
+    assert_eq!(place(&mut stage, "total"), of(2, 1, 2, None));
 }

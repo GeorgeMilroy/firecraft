@@ -573,6 +573,9 @@ impl Nodes {
         for (nth, at) in documents {
             let mut flats = self.flats_of(at, Some(&self.open));
             flats.retain(|flat| self.is_seen(flat.path.steps()));
+            if self.only.is_some() {
+                self.count_anew(&mut flats);
+            }
             let first = unfolded.last().map_or(nth, |before| {
                 let closed = nth.saturating_sub(before.nth).saturating_sub(1);
                 before.end().saturating_add(closed)
@@ -580,6 +583,18 @@ impl Nodes {
             unfolded.push(Unfolded { nth, first, flats });
         }
         self.unfolded = unfolded;
+    }
+
+    /// Gives those of `flats` that are at the top their places among those that are left.
+    fn count_anew(&self, flats: &mut [Flat]) {
+        let depth = self.top().saturating_add(1);
+        let is_top = |flat: &Flat| flat.path.steps().len() == depth;
+        let siblings = flats.iter().filter(|flat| is_top(flat)).count();
+        let tops = flats.iter_mut().filter(|flat| is_top(flat));
+        for (at, flat) in tops.enumerate() {
+            flat.position = at.saturating_add(1);
+            flat.siblings = siblings;
+        }
     }
 
     /// Whether the node at `steps` is one of those the tree is of, open or not.
@@ -1170,6 +1185,17 @@ impl Rows for Nodes {
         }
         let closed = self.shown().saturating_sub(self.unfolded.len());
         closed.saturating_add(unfolded)
+    }
+
+    fn among(&self, row: usize) -> Option<(usize, usize)> {
+        let at = match self.at(row)? {
+            At::Closed(at) => at,
+            At::Open(flat) => match flat.path.steps() {
+                [Step::Row(at)] => *at,
+                _ => return Some((flat.position, flat.siblings)),
+            },
+        };
+        Some((self.nth(at)?.saturating_add(1), self.shown()))
     }
 
     fn cell(&self, row: usize, column: &str) -> Cell {

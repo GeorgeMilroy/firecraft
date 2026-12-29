@@ -1188,7 +1188,8 @@ All notable changes to FireCraft are recorded here. The format follows
   not copied as if it were whole.
 - Escape while rows or nodes are dragged over selects again what was selected before.
 - A comparison tells a screen reader which difference a step leads to and when nothing differs, and
-  says when one of the two versions does not exist.
+  says when one of the two versions does not exist. A node of the tree tells its place among those
+  beside it.
 
 ### Security
 

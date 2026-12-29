@@ -357,9 +357,12 @@ fn they_open_and_close_with_the_keyboard_and_the_panel_has_the_focus_again() {
     rig.adapt(&mut stage, window(360.0, 800.0));
     assert_eq!(shown(&mut stage), None);
     assert!(!has(&mut stage, "Splitter", EDGE));
+    let count = tabs(&mut stage).len();
     rig.press(&mut stage, "secondary-i");
     assert!(has(&mut stage, "Button", "Edit"), "{:?}", tabs(&mut stage));
     assert_says(&mut stage, "o-03");
+    // It takes the place of the collection, and has no tab of its own.
+    assert_eq!(tabs(&mut stage).len(), count);
 }
 
 #[test]

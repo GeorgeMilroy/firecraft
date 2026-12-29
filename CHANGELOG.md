@@ -841,7 +841,8 @@ All notable changes to FireCraft are recorded here. The format follows
   - **Columns** above the panels chooses the columns of the table in use and names its collection.
   - **Details** stand beside the panels as beside a table: they show the current document of the
     panel in use, name its path and read nothing. What is typed there stays with its document when
-    another panel is used. In a narrow window the document opens in a tab of its own.
+    another panel is used. In a narrow window the document opens in the same tab,
+    in the place of the collection.
 - `F6` and `Shift+F6` go to the next and the previous area of the window: the navigator, the tabs, the
   toolbar, the query, the documents, the details and the status bar. Each takes the focus back where
   it had it last, and the panels are one stop. In a browser, which needs `F6` itself, the keys are

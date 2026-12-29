@@ -1,7 +1,8 @@
 //! Running cargo and other tools from the workspace root.
 //!
 //! Every program started here runs without the environment variables that would change what the
-//! gate proves ([`REMOVED_PREFIXES`]).
+//! gate proves ([`REMOVED_PREFIXES`], [`REMOVED_VARIABLES`]). What a check sets itself is set after
+//! that, and arrives.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -21,18 +22,65 @@ use std::process::{Command, Stdio};
 ///   the tests that count what is read pass with nothing counted. `Cargo.toml` decides instead.
 /// - `CARGO_LLVM_COV_TARGET_DIR`: the coverage tool would leave its profiles in another folder than
 ///   the one that is searched for empty ones (QA-069).
+/// - `CARGO_BUILD_`: cargo's `[build]` settings, such as `CARGO_BUILD_RUSTFLAGS`, which can turn
+///   every lint off, or another compiler or target.
+/// - `TRUNK_`: the settings of the web build, which `Trunk.toml` decides.
 pub const REMOVED_PREFIXES: &[&str] = &[
     "NEXTEST_",
     "PROPTEST_",
     "CARGO_ALIAS_",
     "CARGO_PROFILE_",
     "CARGO_LLVM_COV_TARGET_DIR",
+    "CARGO_BUILD_",
+    "TRUNK_",
 ];
 
-/// Variables under [`REMOVED_PREFIXES`] that are kept all the same: how much debug information the
-/// builds of the tests have. It changes what a debugger shows and not what a check proves, and a
-/// machine that is short of memory or disk space builds without it.
-pub const KEPT_VARIABLES: &[&str] = &["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"];
+/// The environment variables, by their whole name, that no program started here inherits either:
+///
+/// - `UPDATE_SNAPSHOTS`: a test would write the picture it draws over the committed one, and pass
+///   (QA-065).
+/// - The flags of the compiler and of rustdoc: `--cap-lints=allow` alone lets clippy pass over
+///   everything it refuses.
+/// - Clippy's own: another folder for `clippy.toml`, and further arguments.
+/// - Another compiler, rustdoc or rustfmt, or a program around the compiler, each of which answers
+///   for the tool that the row is about; and `RUSTC_BOOTSTRAP`, with which the pinned compiler
+///   takes what only a nightly one does.
+pub const REMOVED_VARIABLES: &[&str] = &[
+    "UPDATE_SNAPSHOTS",
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "RUSTDOCFLAGS",
+    "CARGO_ENCODED_RUSTDOCFLAGS",
+    "CLIPPY_CONF_DIR",
+    "CLIPPY_ARGS",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "RUSTC_BOOTSTRAP",
+    "RUSTDOC",
+    "RUSTFMT",
+];
+
+/// How the names end of the variables for one target, `CARGO_TARGET_<TARGET>_`, that are removed:
+/// its compiler flags, and the program that its tests are started through.
+const REMOVED_FOR_A_TARGET: &[&str] = &["_RUSTFLAGS", "_RUSTDOCFLAGS", "_RUNNER"];
+
+/// Variables under [`REMOVED_PREFIXES`] that are kept all the same, because they change what a
+/// debugger shows, how fast a build is or where it lies, and not what a check proves: how much
+/// debug information the builds of the tests have, without which a machine that is short of memory
+/// or disk space builds; how many programs build at once; whether builds are incremental; and the
+/// folders that cargo builds in.
+pub const KEPT_VARIABLES: &[&str] = &[
+    "CARGO_PROFILE_DEV_DEBUG",
+    "CARGO_PROFILE_TEST_DEBUG",
+    "CARGO_BUILD_JOBS",
+    "CARGO_BUILD_INCREMENTAL",
+    TARGET_DIR_SETTING,
+    "CARGO_BUILD_BUILD_DIR",
+];
+
+/// Cargo's setting `build.target-dir` as a variable, which `CARGO_TARGET_DIR` goes before.
+const TARGET_DIR_SETTING: &str = "CARGO_BUILD_TARGET_DIR";
 
 /// Whether the variable `name` is removed from the environment of every program started here.
 pub fn removed_variable(name: &OsStr) -> bool {
@@ -42,10 +90,13 @@ pub fn removed_variable(name: &OsStr) -> bool {
     };
     // Windows' variable names ignore case, so a prefix in any case is the same variable there.
     let upper = name.to_ascii_uppercase();
-    REMOVED_PREFIXES
-        .iter()
-        .any(|prefix| upper.starts_with(prefix))
-        && !KEPT_VARIABLES.iter().any(|kept| upper == *kept)
+    let named = REMOVED_VARIABLES.contains(&upper.as_str())
+        || REMOVED_PREFIXES
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
+        || (upper.starts_with("CARGO_TARGET_")
+            && REMOVED_FOR_A_TARGET.iter().any(|end| upper.ends_with(end)));
+    named && !KEPT_VARIABLES.contains(&upper.as_str())
 }
 
 /// Removes from `command`'s environment every variable of this process that
@@ -67,13 +118,15 @@ pub fn workspace_root() -> Result<PathBuf, String> {
         .ok_or_else(|| String::from("cannot find the workspace root above the xtask crate"))
 }
 
-/// Cargo's target directory: `CARGO_TARGET_DIR`, or `target` in the workspace.
+/// Cargo's target directory: `CARGO_TARGET_DIR`, or the setting `CARGO_BUILD_TARGET_DIR`, or
+/// `target` in the workspace.
 pub fn target_directory() -> Result<PathBuf, String> {
-    let named = std::env::var_os("CARGO_TARGET_DIR");
+    let named =
+        std::env::var_os("CARGO_TARGET_DIR").or_else(|| std::env::var_os(TARGET_DIR_SETTING));
     Ok(target_directory_of(&workspace_root()?, named.as_deref()))
 }
 
-/// The target directory of `workspace` where `CARGO_TARGET_DIR` is `named`. Cargo is started in the
+/// The target directory of `workspace` where the caller's environment has it `named`. Cargo is started in the
 /// workspace root, so a relative one is taken from there.
 fn target_directory_of(workspace: &Path, named: Option<&OsStr>) -> PathBuf {
     workspace.join(named.unwrap_or(OsStr::new("target")))
@@ -236,13 +289,13 @@ pub fn cargo_subcommand_installed(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{KEPT_VARIABLES, REMOVED_PREFIXES, removed_variable};
+    use super::{KEPT_VARIABLES, REMOVED_PREFIXES, REMOVED_VARIABLES, removed_variable};
     use firecraft_testkit::covers;
     use std::ffi::OsStr;
 
     #[test]
     fn the_variables_that_change_what_a_check_proves_never_reach_a_child() {
-        covers!("QA-093", "QA-070", "QA-074");
+        covers!("QA-093", "QA-070", "QA-074", "QA-065", "SEC-088");
         for name in [
             "NEXTEST_RETRIES",
             "NEXTEST_NO_TESTS",
@@ -260,8 +313,33 @@ mod tests {
             "CARGO_PROFILE_DEV_PACKAGE_FIRECRAFT_UI_CORE_DEBUG_ASSERTIONS",
             "CARGO_PROFILE_RELEASE_WEB_OPT_LEVEL",
             "CARGO_LLVM_COV_TARGET_DIR",
+            "UPDATE_SNAPSHOTS",
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
+            "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER",
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTDOCFLAGS",
+            "RUSTDOCFLAGS",
+            "CARGO_ENCODED_RUSTDOCFLAGS",
+            "CARGO_BUILD_RUSTDOCFLAGS",
+            "CLIPPY_CONF_DIR",
+            "CLIPPY_ARGS",
+            "RUSTC",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTC_BOOTSTRAP",
+            "RUSTDOC",
+            "RUSTFMT",
+            "CARGO_BUILD_RUSTC",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_TARGET",
+            "CARGO_BUILD_WARNINGS",
+            "TRUNK_BUILD_RELEASE",
             // Windows' names ignore case.
             "nextest_retries",
+            "RustFlags",
             "Proptest_Cases",
         ] {
             assert!(removed_variable(OsStr::new(name)), "{name}");
@@ -278,6 +356,16 @@ mod tests {
             "MY_NEXTEST_RETRIES",
             "CARGO_PROFILE_DEV_DEBUG",
             "CARGO_PROFILE_TEST_DEBUG",
+            "CARGO_BUILD_JOBS",
+            "CARGO_BUILD_INCREMENTAL",
+            "CARGO_BUILD_TARGET_DIR",
+            "CARGO_BUILD_BUILD_DIR",
+            "CARGO_INCREMENTAL",
+            "CARGO_TARGET_DIR",
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER",
+            "CARGO_HOME",
+            // Rustup sets it for what it starts; the gate checks what it names.
+            "RUSTUP_TOOLCHAIN",
         ] {
             assert!(!removed_variable(OsStr::new(name)), "{name}");
         }
@@ -288,12 +376,22 @@ mod tests {
                 "PROPTEST_",
                 "CARGO_ALIAS_",
                 "CARGO_PROFILE_",
-                "CARGO_LLVM_COV_TARGET_DIR"
+                "CARGO_LLVM_COV_TARGET_DIR",
+                "CARGO_BUILD_",
+                "TRUNK_"
             ]
         );
+        assert_eq!(REMOVED_VARIABLES.len(), 13);
         assert_eq!(
             KEPT_VARIABLES,
-            ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"]
+            [
+                "CARGO_PROFILE_DEV_DEBUG",
+                "CARGO_PROFILE_TEST_DEBUG",
+                "CARGO_BUILD_JOBS",
+                "CARGO_BUILD_INCREMENTAL",
+                "CARGO_BUILD_TARGET_DIR",
+                "CARGO_BUILD_BUILD_DIR"
+            ]
         );
     }
 

@@ -63,6 +63,7 @@ mod sources;
 mod specs;
 mod title;
 mod trace;
+mod tracked;
 mod wasm;
 mod web;
 mod workflows;
@@ -79,7 +80,8 @@ Commands:
   ci [--strict] [--fail-fast] [--since <revision>]
                 Run every required check and print a summary (QA-093). This is the check before a
                 push, on the exact commit that is pushed: no other machine runs it (ADR-0020). It
-                removes the five test reports first, and runs the emulator tests (row
+                does not start while UPDATE_SNAPSHOTS is set or under another toolchain than that of
+                rust-toolchain.toml, and fails when a tracked file changes meanwhile. It removes the five test reports first, and runs the emulator tests (row
                 `emulators`, as `e2e` below) when cargo-nextest, the Firebase CLI
                 (FIRECRAFT_FIREBASE_CLI or PATH) and java are present; otherwise that row fails.
                 XTASK_NO_EMULATORS=1 keeps the emulators from starting, for machines where they

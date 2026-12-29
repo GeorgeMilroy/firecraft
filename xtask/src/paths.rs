@@ -146,8 +146,8 @@ impl Machine {
             .unwrap_or_else(|| home.join(".cargo"));
         let workspace = process::workspace_root()?;
         let target = process::target_directory()?;
-        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
-        let output = Command::new(rustc)
+        // The compiler that the builds started here use, which are not told of another one.
+        let output = process::remove_variables(&mut Command::new("rustc"))
             .args(["--print", "sysroot"])
             .current_dir(&workspace)
             .output()

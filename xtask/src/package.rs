@@ -44,7 +44,7 @@ mod macho;
 mod macos;
 mod notes;
 mod sums;
-mod third_party;
+pub mod third_party;
 mod web;
 mod windows;
 pub(crate) mod zip;

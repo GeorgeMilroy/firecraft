@@ -107,8 +107,7 @@ values in a plain test with `property::draw`, not with a runner of your own.
 - Choose the number of cases so that all properties together stay under about 20 seconds. For a
   deeper run on your machine set `PROPTEST_CASES` when you run `cargo nextest` yourself:
   `cargo xtask` removes every `PROPTEST_*` and `NEXTEST_*` variable from the programs it starts,
-  and every `CARGO_PROFILE_*` one but those for debug information, so the gate always proves the
-  same thing.
+  and the others that change what a check proves, so the gate always proves the same thing.
 
 ## Local checks
 
@@ -123,6 +122,17 @@ cargo xtask ci --strict     # nothing may be missing; it also changes this machi
 cargo xtask ci --fail-fast  # stop at the first failure
 cargo xtask help            # the individual checks, such as `cargo xtask layers`
 ```
+
+The programs that `cargo xtask` starts do not get the variables of your shell that change what a check
+proves: compiler, rustdoc and Clippy flags, another compiler or a wrapper around it, Cargo's build
+and profile settings, and `TRUNK_*`. Those that change only speed, place or debug information are
+kept (`xtask/src/process.rs` lists both). A Cargo configuration file outside the repository, in a
+parent folder or in Cargo's home, cannot be shut out this way and can still weaken a check, so keep
+none there that sets flags, lints, wrappers, runners or profiles.
+
+`UPDATE_SNAPSHOTS=1` makes the picture tests write new pictures. Set it only for a `cargo nextest` run
+of your own: the gate does not start while it is set, and fails when a tracked file changes while it
+runs.
 
 The toolchain and the WebAssembly target come from `rust-toolchain.toml`. Some checks need [tools
 the lock file does not cover](#tools-the-checks-need). A missing one fails the gate: no other

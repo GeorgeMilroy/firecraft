@@ -32,13 +32,16 @@
 //! until M11). It is shown as such, is never counted as passed, and never fails, even with
 //! `--strict`; the trace does not hold that proof against the requirement on this platform.
 
+use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use crate::catalog::Milestone;
 use crate::date::Date;
+use crate::package::third_party::toolchain_version;
+use crate::rules::toolchain::TOOLCHAIN;
 use crate::{
     e2e, icon, kc, keychain, layers, licenses, parity, paths, process, registries, repo, secrets,
-    sources, specs, trace, wasm, web, workflows,
+    sources, specs, trace, tracked, wasm, web, workflows,
 };
 
 /// How an in-process check ended when it did not fail.
@@ -92,6 +95,8 @@ pub struct Inputs {
     /// The nextest profiles whose row ended "not proven here" so far, so that the trace knows why
     /// their reports are absent.
     pub unproven: Vec<&'static str>,
+    /// The tracked files that were changed when the run began, or why that is not known.
+    pub changed: Result<tracked::Changed, String>,
 }
 
 struct Check {
@@ -255,6 +260,12 @@ const CHECKS: &[Check] = &[
         name: "desktop",
         requirement: "PRD-002",
         action: Action::InProcess(|_| e2e::desktop_in_ci()),
+    },
+    Check {
+        // After every row that runs tests: one that writes over what it is compared with passes.
+        name: "tracked files",
+        requirement: "QA-065",
+        action: Action::InProcess(|inputs| tracked::row(&inputs.changed)),
     },
     Check {
         // After every row that writes a test report.
@@ -531,6 +542,7 @@ impl Inputs {
             strict: options.strict,
             since: options.since.clone(),
             unproven: Vec::new(),
+            changed: tracked::Changed::now(),
         }
     }
 }
@@ -544,7 +556,34 @@ fn run_row(check: &Check, inputs: &mut Inputs) -> Outcome {
     outcome
 }
 
+/// Why the gate does not start in the environment `variable` reads, if it does not: it would not
+/// prove what it says.
+fn refused(variable: impl Fn(&str) -> Option<OsString>, pinned: &str) -> Option<String> {
+    if variable("UPDATE_SNAPSHOTS").is_some() {
+        return Some(String::from(
+            "UPDATE_SNAPSHOTS is set, with which tests write pictures instead of comparing them; \
+             unset it and run the gate again",
+        ));
+    }
+    // Rustup sets it for every program it starts. Without rustup nothing does.
+    let toolchain = variable("RUSTUP_TOOLCHAIN")?;
+    let toolchain = toolchain.to_string_lossy();
+    let is_pinned = toolchain
+        .strip_prefix(pinned)
+        .is_some_and(|host| host.is_empty() || host.starts_with('-'));
+    (!is_pinned).then(|| {
+        format!(
+            "the toolchain in use is `{toolchain}` (RUSTUP_TOOLCHAIN), not {pinned} of \
+             rust-toolchain.toml; run the gate with that one"
+        )
+    })
+}
+
 pub fn run(options: Options, today: Date) -> Result<(), String> {
+    let pinned = toolchain_version(&repo::read(TOOLCHAIN)?)?;
+    if let Some(reason) = refused(|name| std::env::var_os(name), &pinned) {
+        return Err(reason);
+    }
     // The trace of an earlier run must not stand in for this one.
     trace::remove_reports()?;
     for stale in ["target/trace/trace.json", "target/trace/trace.md"] {
@@ -661,13 +700,14 @@ fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
 mod tests {
     use super::{
         Action, CHECKS, Check, Inputs, NOT_PROVEN_HERE, Options, Outcome, REPORTS, judge, label,
-        not_applicable, options, run_check, run_row, settle, tally, unproven, unproven_report,
-        verdict, web_smoke_row,
+        not_applicable, options, refused, run_check, run_row, settle, tally, unproven,
+        unproven_report, verdict, web_smoke_row,
     };
     use crate::catalog::Milestone;
     use crate::ci::Ran;
     use crate::trace::{GATE_PROFILES, PLATFORM_BOUND};
     use firecraft_testkit::covers;
+    use std::ffi::OsString;
 
     fn at(name: &str) -> usize {
         CHECKS.iter().position(|check| check.name == name).unwrap()
@@ -697,6 +737,45 @@ mod tests {
         assert!(at("tests") < at("failure files"));
         assert!(at("doc tests") < at("failure files"));
         assert_eq!(CHECKS[at("failure files")].requirement, "QA-074");
+    }
+
+    #[test]
+    fn the_tracked_files_are_looked_at_after_every_row_that_runs_tests() {
+        covers!("QA-093", "QA-065");
+        for row in REPORTS.iter().map(|(row, _)| *row).chain(["doc tests"]) {
+            assert!(at(row) < at("tracked files"), "{row}");
+        }
+        assert!(at("tracked files") < at("trace"));
+    }
+
+    #[test]
+    fn the_gate_does_not_start_where_it_would_write_pictures_or_use_another_toolchain() {
+        covers!("QA-093", "QA-065", "ARC-003");
+        let with = |name: &'static str, value: &'static str| {
+            refused(
+                move |asked| (asked == name).then(|| OsString::from(value)),
+                "1.100.1",
+            )
+        };
+        for value in ["1", "force", "0", ""] {
+            let said = with("UPDATE_SNAPSHOTS", value).unwrap();
+            assert!(said.starts_with("UPDATE_SNAPSHOTS is set"), "{said}");
+        }
+        for toolchain in ["1.100.1", "1.100.1-x86_64-pc-windows-msvc"] {
+            assert_eq!(with("RUSTUP_TOOLCHAIN", toolchain), None);
+        }
+        for toolchain in [
+            "nightly-x86_64-pc-windows-msvc",
+            "1.100.10",
+            "1.100.0",
+            "stable",
+            "",
+        ] {
+            let said = with("RUSTUP_TOOLCHAIN", toolchain).unwrap();
+            assert!(said.contains(&format!("`{toolchain}`")), "{said}");
+            assert!(said.contains("not 1.100.1 of rust-toolchain.toml"));
+        }
+        assert_eq!(refused(|_| None, "1.100.1"), None);
     }
 
     #[test]
@@ -779,6 +858,7 @@ mod tests {
             strict: false,
             since: None,
             unproven: Vec::new(),
+            changed: Ok(crate::tracked::Changed::default()),
         };
         assert!(matches!(
             settle("dependencies", run_check(&action, &inputs), false),
@@ -922,6 +1002,7 @@ mod tests {
                 "build paths",
                 "web smoke",
                 "desktop",
+                "tracked files",
                 "trace",
                 "dependencies",
                 "fuzz lock",

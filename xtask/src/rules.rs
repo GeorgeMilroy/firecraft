@@ -30,7 +30,7 @@ mod property_config;
 mod telemetry;
 mod test_data;
 mod test_runner;
-mod toolchain;
+pub mod toolchain;
 mod web_storage;
 
 use std::fmt;

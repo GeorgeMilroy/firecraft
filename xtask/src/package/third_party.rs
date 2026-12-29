@@ -169,7 +169,7 @@ const TOOLCHAIN: &str = "rust-toolchain.toml";
 
 /// `channel` of `[toolchain]` in `rust-toolchain.toml`: the Rust release, and so the version of
 /// the standard library, every artifact is built with.
-fn toolchain_version(text: &str) -> Result<String, String> {
+pub fn toolchain_version(text: &str) -> Result<String, String> {
     let table: toml::Table = text
         .parse()
         .map_err(|error| format!("{TOOLCHAIN} is not valid TOML: {error}"))?;

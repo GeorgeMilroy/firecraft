@@ -17,14 +17,16 @@ use firecraft_engine::commands::settings::{
     Choice, ConnectionChoice, ConnectionImport, ImportOutput,
 };
 use firecraft_engine::connections::transfer::{
-    Difference, FileEmulator, FileMethod, FileQuotaProject, FileResource, FileResourceSetEntry,
-    FileService, FileTag, Member,
+    Difference, FileEmulator, FileMethod, FileQuotaProject, FileService, FileTag, Member,
+    ResourceNamed,
 };
 use firecraft_engine::connections::view::{MethodName, Shown, Tag};
 use firecraft_i18n::tr;
 use firecraft_model::outside::SHOWN_CHARACTERS;
 
+use super::connections::some_of;
 use crate::status::Environment;
+use crate::tokens::data::LISTED_CHARACTERS;
 use crate::wire;
 
 /// What the user chose for the connections of a file, kept while the dialog is open.
@@ -318,41 +320,18 @@ pub fn value_words(difference: &Difference, file: bool) -> String {
             Some(FileQuotaProject::None) | None => none.clone(),
         },
         Member::Emulators => {
-            let emulators = read!(Vec<FileEmulator>).unwrap_or_default();
+            let emulators = emulators(difference, file);
             if emulators.is_empty() {
-                none.clone()
+                none
             } else {
-                emulators
-                    .iter()
-                    .map(|emulator| {
-                        tr!(
-                            "{service} at {address}",
-                            service = service_words(emulator.service),
-                            address = Shown::of(&emulator.address).shown
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                some_of(&emulators)
             }
         }
         Member::Colour | Member::RequestConcurrency => {
             read!(u64).map_or_else(|| none.clone(), |number| number.to_string())
         }
-        Member::AddedResources | Member::ReadOnlyResources => {
-            let resources = read!(Vec<FileResource>).unwrap_or_default();
-            if resources.is_empty() {
-                none.clone()
-            } else {
-                names(resources.iter().map(|resource| resource.name.as_str()))
-            }
-        }
-        Member::ResourceSet => {
-            let entries = read!(Vec<FileResourceSetEntry>).unwrap_or_default();
-            if entries.is_empty() {
-                none.clone()
-            } else {
-                names(entries.iter().map(|entry| entry.name.as_str()))
-            }
+        Member::AddedResources | Member::ReadOnlyResources | Member::ResourceSet => {
+            names(&difference.resources(file)).unwrap_or(none)
         }
         Member::ProjectNumber
         | Member::Name
@@ -365,12 +344,85 @@ pub fn value_words(difference: &Difference, file: bool) -> String {
     }
 }
 
-/// `names`, each cleaned and cut (SEC-128), in one line.
-pub fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    names
-        .map(|name| Shown::of(name).shown)
-        .collect::<Vec<_>>()
-        .join(", ")
+/// The emulators that the file names, or the saved connection, each with its address. An address
+/// is whole however long it is, for its end says whose computer it is; its form was checked.
+fn emulators(difference: &Difference, file: bool) -> Vec<String> {
+    if difference.member != Member::Emulators {
+        return Vec::new();
+    }
+    let emulators: Option<Vec<FileEmulator>> = if file {
+        difference.file_as()
+    } else {
+        difference.saved_as()
+    };
+    let words = |emulator: FileEmulator| {
+        tr!(
+            "{service} at {address}",
+            service = service_words(emulator.service),
+            address = Shown::of(&emulator.address).details
+        )
+    };
+    emulators.into_iter().flatten().map(words).collect()
+}
+
+/// The names of `resources`, each cleaned and cut (SEC-128), as many as a line has room for and how
+/// many more there are; `None` when there is none.
+fn names(resources: &[ResourceNamed]) -> Option<String> {
+    let names = resources.iter().map(|it| Shown::of(it.name).shown);
+    let names: Vec<String> = names.collect();
+    (!names.is_empty()).then(|| some_of(&names))
+}
+
+/// What of a saved connection `difference` changes, in lines. Of a list of resources that is what
+/// is added to it and what is taken away: those that stay would hide it.
+pub fn difference_lines(difference: &Difference) -> Vec<String> {
+    let setting = member_words(difference.member);
+    let [saved, file] = [false, true].map(|file| difference.resources(file));
+    // A file may name any number of them.
+    let but = |these: &[ResourceNamed], those: &[ResourceNamed]| {
+        let those: BTreeSet<_> = those.iter().collect();
+        let others = these.iter().filter(|it| !those.contains(it));
+        names(&others.copied().collect::<Vec<_>>())
+    };
+    let added = but(&file, &saved).map(|names| {
+        tr!(
+            "{setting}, added: {names}",
+            setting = setting,
+            names = names
+        )
+    });
+    let removed = but(&saved, &file).map(|names| {
+        tr!(
+            "{setting}, taken away: {names}",
+            setting = setting,
+            names = names
+        )
+    });
+    let changed: Vec<String> = added.into_iter().chain(removed).collect();
+    if !changed.is_empty() {
+        return changed;
+    }
+    let [saved, file] = [false, true].map(|file| emulators(difference, file));
+    let all = saved.iter().chain(&file);
+    if all.map(|one| one.chars().count()).sum::<usize>() > LISTED_CHARACTERS {
+        // Each has a line of its own, so that none takes another out of what is drawn.
+        let now = |value: &String| tr!("{setting} now: {value}", setting = setting, value = value);
+        let in_file = |value: &String| {
+            tr!(
+                "{setting} in the file: {value}",
+                setting = setting,
+                value = value
+            )
+        };
+        let saved = saved.iter().map(now);
+        return saved.chain(file.iter().map(in_file)).collect();
+    }
+    vec![tr!(
+        "{setting}: {from} to {to}",
+        setting = setting,
+        from = value_words(difference, false),
+        to = value_words(difference, true)
+    )]
 }
 
 /// The words of the box that confirms the change of `difference` on its own (SEC-065).
@@ -475,7 +527,100 @@ mod tests {
     use firecraft_engine::connections::texts::kept;
     use firecraft_engine::connections::view::{MethodName, Shown, Tag};
 
-    use super::{copy_name, title_for};
+    use firecraft_engine::connections::transfer::{Difference, Member};
+    use serde_json::{Value, json};
+
+    use super::{confirmation_words, copy_name, difference_lines, title_for};
+
+    fn difference(member: Member, saved: Value, file: Value) -> Difference {
+        Difference {
+            member,
+            saved,
+            file,
+            confirm: None,
+        }
+    }
+
+    /// Resources as they are compared: without the mark that says how each came into the set.
+    fn buckets(numbers: std::ops::Range<usize>) -> Value {
+        let named = |number| json!({ "kind": "bucket", "name": format!("demo-bucket-{number}") });
+        Value::Array(numbers.map(named).collect())
+    }
+
+    /// A change of a list of resources says what is added and what is taken away, by name, with
+    /// how many more there are, and never "none" for a list that holds something (SEC-065).
+    #[test]
+    fn a_change_of_resources_names_what_is_added_and_what_is_taken_away() {
+        firecraft_testkit::covers!("SEC-065", "SEC-128");
+        for (member, setting) in [
+            (Member::ResourceSet, "Resource set"),
+            (Member::AddedResources, "Resources added by hand"),
+            (Member::ReadOnlyResources, "Read-only resources"),
+        ] {
+            let lines = |saved, file| difference_lines(&difference(member, saved, file));
+            let many = lines(Value::Null, buckets(0..41));
+            assert_eq!(many.len(), 1, "{many:?}");
+            assert!(
+                many[0].starts_with(&format!("{setting}, added: demo-bucket-0, demo-bucket-1, "))
+            );
+            assert!(many[0].ends_with(" more"), "{many:?}");
+            assert!(many[0].chars().count() < 700, "{many:?}");
+            assert_eq!(
+                lines(buckets(0..3), buckets(1..4)),
+                [
+                    format!("{setting}, added: demo-bucket-3"),
+                    format!("{setting}, taken away: demo-bucket-0"),
+                ]
+            );
+            // Another order alone is said with the names as well.
+            assert_eq!(
+                lines(buckets(0..2), json!([buckets(1..2)[0], buckets(0..1)[0]])),
+                [format!(
+                    "{setting}: demo-bucket-0, demo-bucket-1 to demo-bucket-1, demo-bucket-0"
+                )]
+            );
+        }
+    }
+
+    /// Every address that a replace brings is read whole, however long the others are, and the
+    /// question about them keeps its words (SEC-065, SEC-128).
+    #[test]
+    fn a_change_of_emulators_shows_every_address_whole() {
+        firecraft_testkit::covers!("SEC-065", "SEC-128");
+        let services = [
+            "firestore",
+            "authentication",
+            "realtimeDatabase",
+            "cloudStorage",
+        ];
+        let host = |end: &str| format!("http://{}{end}.example.com:8080", "a.".repeat(110));
+        let all = |end: &str| {
+            let one = |service: &&str| json!({ "service": service, "address": host(end) });
+            Value::Array(services.iter().map(one).collect())
+        };
+        let change = difference(Member::Emulators, all("saved"), all("file"));
+        let lines = difference_lines(&change);
+        assert_eq!(lines.len(), 8, "{lines:?}");
+        for (line, end) in lines
+            .iter()
+            .zip(["saved"; 4].into_iter().chain(["file"; 4]))
+        {
+            assert!(line.ends_with(&host(end)), "{line}");
+            assert!(line.chars().count() < 1_000, "{line}");
+        }
+        let question = confirmation_words(&change);
+        assert!(question.ends_with(" and 3 more"), "{question}");
+        assert!(question.chars().count() < 1_000, "{question}");
+
+        let short = |port| json!([{ "service": "firestore", "address": format!("http://127.0.0.1:{port}") }]);
+        assert_eq!(
+            difference_lines(&difference(Member::Emulators, short(8080), short(8081))),
+            [
+                "Emulator addresses: Firestore at http://127.0.0.1:8080 to Firestore at \
+              http://127.0.0.1:8081"
+            ]
+        );
+    }
 
     /// The name of a copy is one that the engine keeps as it is, however long the file's name is,
     /// and says that it is a copy (SEC-128, LOC-045).
@@ -501,6 +646,7 @@ mod tests {
         };
         assert_eq!(copy_of("Shop"), "Shop (copy)");
         assert_eq!(copy_of("a\nb"), "a□b (copy)");
+        assert_eq!(copy_of("Shop "), "Shop (copy)");
         for length in [193, 194, 199, 200, 201, 900] {
             let name = copy_of(&"n".repeat(length));
             assert_eq!(kept(&name), name, "{length}");
@@ -537,4 +683,3 @@ mod tests {
         );
     }
 }
-        assert_eq!(copy_of("Shop "), "Shop (copy)");

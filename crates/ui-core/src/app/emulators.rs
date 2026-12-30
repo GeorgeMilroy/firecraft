@@ -9,6 +9,7 @@ use firecraft_engine::{Invocation, Invoker};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 
+use super::connections::some_of;
 use super::following::ended;
 use super::view::{self, ErrorReport};
 use crate::status::Status;
@@ -198,13 +199,14 @@ pub fn typed_address(address: &AddressView) -> String {
     }
 }
 
-/// The warning of CON-035 and SEC-022, naming the addresses.
-pub fn not_encrypted_warning(addresses: &str) -> String {
+/// The warning of CON-035 and SEC-022, naming the addresses: as many as leave its own words their
+/// place (SEC-128).
+pub fn not_encrypted_warning(addresses: &[String]) -> String {
     tr!(
         "Not encrypted: requests to {addresses} travel over the network in clear. Anyone on that \
          network can read and change them, the emulators' admin token included. Use this only on \
          a network you trust, or put the emulators behind a TLS proxy and use https.",
-        addresses = addresses
+        addresses = some_of(addresses)
     )
 }
 
@@ -229,7 +231,7 @@ pub fn named_warning(emulators: &[NamedEmulator]) -> Option<String> {
         .filter(|emulator| emulator.address.not_encrypted)
         .map(|emulator| address_text(&emulator.address))
         .collect();
-    (!open.is_empty()).then(|| not_encrypted_warning(&open.join(", ")))
+    (!open.is_empty()).then(|| not_encrypted_warning(&open))
 }
 
 /// Whether any emulator of `view` is reached without encryption on another machine (SEC-022).
@@ -286,5 +288,25 @@ pub fn outcome_word(outcome: EmulatorOutcome) -> (Status, String) {
         EmulatorOutcome::NotRunning => (Status::Warning, tr!("Not running")),
         EmulatorOutcome::SomethingElse => (Status::Danger, tr!("Something else answers")),
         EmulatorOutcome::Failed => (Status::Warning, tr!("Failed")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::not_encrypted_warning;
+
+    /// Four hosts, each as long as a host may be, take no word of the warning out of what is drawn
+    /// of a sentence (SEC-128, CON-035).
+    #[test]
+    fn the_warning_keeps_its_words_whatever_the_addresses_are() {
+        firecraft_testkit::covers!("SEC-128");
+        let host = format!("http://{}example.com:8080", "a.".repeat(117));
+        let warning = not_encrypted_warning(&vec![host.clone(); 4]);
+        assert!(warning.contains(&format!(
+            "{host} and 3 more travel over the network in clear"
+        )));
+        assert!(warning.ends_with("and use https."), "{warning}");
+        let drawn = crate::tokens::data::SHOWN_CHARACTERS;
+        assert!(warning.chars().count() < drawn, "{warning}");
     }
 }

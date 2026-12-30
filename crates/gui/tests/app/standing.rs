@@ -458,6 +458,35 @@ fn a_key_is_saved_in_the_browser_only_when_it_is_given_again_with_the_passphrase
     hidden(&mut stage);
 }
 
+/// Removing the passphrase names the connections whose credentials go with it, with how many more
+/// there are when their names are long (SEC-128, SEC-129).
+#[test]
+fn the_credentials_that_go_with_the_passphrase_are_named_in_a_bounded_list() {
+    covers!(UI: "SEC-128", "SEC-129");
+    let (rig, mut stage) = with_key();
+    saving(&rig, &mut stage, PASS);
+    rig.derive(&mut stage);
+    let of = shop(&rig).id;
+    for letter in ["a", "b", "c", "d", "e"] {
+        rig.call::<Duplicate>(DuplicateParams {
+            connection: of.clone(),
+            name: Some(letter.repeat(200)),
+            read_only: None,
+            environment: None,
+        })
+        .unwrap();
+    }
+    rig.adapt(&mut stage, window(1_280.0, 3_000.0));
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "Data");
+    rig.click(&mut stage, "Button", "Remove passphrase");
+    assert_says(&mut stage, "Their credentials are deleted");
+    assert_says(&mut stage, " and 4 more");
+    let tree = stage.tree();
+    let longest = tree.nodes.iter().map(|node| node.name.chars().count());
+    assert!(longest.max() < Some(1_000));
+}
+
 #[test]
 fn a_key_file_is_chosen_after_the_passphrase_and_choosing_none_saves_nothing() {
     covers!(UI: "SEC-076");

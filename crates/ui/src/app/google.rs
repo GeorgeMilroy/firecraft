@@ -27,6 +27,7 @@ use firecraft_engine::{
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
+use firecraft_ui_core::app::connections::some_of;
 use firecraft_ui_core::app::front::accounts::{left_behind, unfinished};
 
 use super::action::Action;
@@ -1292,7 +1293,7 @@ fn sign_out_dialog(ctx: &egui::Context, screens: &mut Screens) {
                             one: "{count} connection is removed with it: {names}.",
                             other: "{count} connections are removed with it: {names}.",
                             count = statement.connections,
-                            names = connections.join(", "),
+                            names = some_of(&connections),
                         ),
                     );
                 }

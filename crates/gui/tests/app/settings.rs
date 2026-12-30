@@ -1376,6 +1376,28 @@ fn a_saved_connection_is_replaced_only_once_each_change_is_ticked() {
     assert!(has(&mut stage, "Heading", "Projects"));
 }
 
+/// What a file does to the resource set is said by name where it is confirmed, however many there
+/// are (SEC-065).
+#[test]
+fn a_replace_names_the_resources_that_a_file_brings() {
+    covers!("SEC-065");
+    let rig = Rig::open();
+    rig.add_key("Billing", Tag::Production, PROJECT);
+    let mut stage = open(&rig, tall(), "Data");
+    let mut file: serde_json::Value = serde_json::from_str(&export(&rig, &mut stage)).unwrap();
+    let bucket = |number: usize| json!({"kind": "bucket", "name": format!("bucket-{number}"), "mark": "confirmed"});
+    file["connections"][0]["resourceSet"] = (0..41).map(bucket).collect();
+    import(&rig, &mut stage, &file.to_string());
+    rig.click(&mut stage, "RadioButton", "Replace");
+    assert_says(&mut stage, "Resource set, added: bucket-0, bucket-1, ");
+    assert!(!says(&mut stage, "none to none"));
+    assert!(has(
+        &mut stage,
+        "CheckBox",
+        "Apply this change to Resource set"
+    ));
+}
+
 #[test]
 fn a_file_that_is_no_settings_file_and_a_picker_that_is_closed_change_nothing() {
     covers!(UI: "LOC-040");

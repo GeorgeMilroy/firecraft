@@ -483,7 +483,7 @@ impl AppView {
             banner(
                 "not-encrypted",
                 Status::Warning,
-                &not_encrypted_warning(&open.join(", ")),
+                &not_encrypted_warning(&open),
                 Vec::new(),
                 theme,
             )

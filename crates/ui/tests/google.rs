@@ -855,6 +855,29 @@ fn signing_out_states_what_it_ends_with_cancel_focused() {
     assert_eq!(signing.google.sent_to("/revoke"), 0);
 }
 
+/// The connections that go with an account are named with how many more there are when their names
+/// are long, so that the words after them keep their place (SEC-128).
+#[test]
+fn signing_out_names_many_connections_in_a_bounded_list() {
+    covers!(UI: "SEC-128");
+    let signing = Signing::new();
+    let mut harness = with_account(&signing, WIDE);
+    add_listed(&signing, &mut harness);
+    let of = signing.connections()[0].id.clone();
+    for letter in ["a", "b", "c", "d", "e"] {
+        signing.duplicate(&of, letter.repeat(200));
+    }
+    activate(&mut harness, Role::Button, "Home");
+    signing.settle(&mut harness);
+    ask_sign_out(&signing, &mut harness);
+    let shown = everything(&harness);
+    let (_, listed) = shown
+        .split_once("6 connections are removed with it: ")
+        .unwrap();
+    let (listed, _) = listed.split_once(" more.").unwrap();
+    assert!(listed.chars().count() < 700, "{listed}");
+}
+
 #[test]
 fn each_ending_of_signing_out_is_said_and_an_unconfirmed_one_names_the_page() {
     covers!(UI: "CON-106", "CON-109");

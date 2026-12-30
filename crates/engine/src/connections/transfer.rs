@@ -1049,6 +1049,15 @@ pub struct Difference {
     pub confirm: Option<String>,
 }
 
+/// A resource that a list of a connection names.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ResourceNamed<'a> {
+    /// Its kind, as the file writes it.
+    pub kind: &'a str,
+    /// Its name.
+    pub name: &'a str,
+}
+
 impl Difference {
     /// The saved value read as the file's type `T` of the member, such as [`FileMethod`],
     /// [`FileTag`], [`FileQuotaProject`] or a list of [`FileEmulator`]; `None` when it has none
@@ -1056,6 +1065,30 @@ impl Difference {
     #[must_use]
     pub fn saved_as<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         T::deserialize(&self.saved).ok()
+    }
+
+    /// The resources that the file names, or the saved connection, where the member is a list of
+    /// them: the resource set, those that were added or those that are read-only. How an entry
+    /// came into the resource set is not among what is compared, and not read here.
+    #[must_use]
+    pub fn resources(&self, file: bool) -> Vec<ResourceNamed<'_>> {
+        let value = if file { &self.file } else { &self.saved };
+        let is_list = matches!(
+            self.member,
+            Member::ResourceSet | Member::AddedResources | Member::ReadOnlyResources
+        );
+        let entries = value.as_array().filter(|_| is_list);
+        let entries = entries.map(Vec::as_slice).unwrap_or_default();
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let text = |name: &str| entry.get(name)?.as_str();
+                Some(ResourceNamed {
+                    kind: text("kind")?,
+                    name: text("name")?,
+                })
+            })
+            .collect()
     }
 
     /// The file's value read as the member's type `T`, as [`Difference::saved_as`] reads it.

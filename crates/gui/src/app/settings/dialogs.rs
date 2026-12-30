@@ -8,6 +8,7 @@ use firecraft_engine::connections::view::Shown as Outside;
 use firecraft_engine::settings::SettingChange;
 use firecraft_i18n::tr;
 use firecraft_ui_core::app::confirming::{Statement as Changes, change_words};
+use firecraft_ui_core::app::connections::some_of;
 use firecraft_ui_core::app::data::{
     Statement, clear_action, copy_goes_too, erase_removes, family_clears, import_deletes,
     import_leaves_out, import_skips,
@@ -19,8 +20,8 @@ use firecraft_ui_core::app::front::data::{Asking, Exporting, Review};
 use firecraft_ui_core::app::front::settings::{Scope, reset_words};
 use firecraft_ui_core::app::front::vault::{Deed, Vault};
 use firecraft_ui_core::app::importing::{
-    choice_words, confirmation_words, copy_name, environment_of, member_words, method_words,
-    needs_words, unusable_words, value_words,
+    choice_words, confirmation_words, copy_name, difference_lines, environment_of, method_words,
+    needs_words, unusable_words,
 };
 use firecraft_ui_core::app::kept::setting_of;
 use firecraft_ui_core::app::settings::Setting;
@@ -33,9 +34,7 @@ use gpui::{AnyElement, Context, Div, Entity, Stateful, Window, div};
 use crate::app::AppView;
 use crate::app::firestore::library::filing::File;
 use crate::app::home::guarded;
-use crate::app::parts::{
-    banner, environment_tag, failure, id_of, line, loading, say, titled, words,
-};
+use crate::app::parts::{banner, environment_tag, failure, id_of, line, loading, say, titled};
 use crate::components::Use;
 use crate::components::button::{Button, Kind as Look};
 use crate::components::choice::{Choice, Item};
@@ -827,13 +826,10 @@ impl AppView {
             rows.push(say(&same, Type::Small, c.text, theme).into_any_element());
         }
         for difference in &one.differences {
-            let words = tr!(
-                "{setting}: {from} to {to}",
-                setting = member_words(difference.member),
-                from = value_words(difference, false),
-                to = value_words(difference, true)
+            let lines = difference_lines(difference).into_iter();
+            rows.extend(
+                lines.map(|line| say(&line, Type::Small, c.text, theme).into_any_element()),
             );
-            rows.push(say(&words, Type::Small, c.text, theme).into_any_element());
             if let Some(key) = &difference.confirm {
                 rows.push(confirm(key, confirmation_words(difference)));
             }
@@ -915,18 +911,10 @@ impl AppView {
             .then(|| flow.status().and_then(Load::ready))
             .flatten()
             .map(|status| {
-                let names = status
-                    .saved_credentials
-                    .iter()
-                    .map(|saved| words(&saved.name.shown, Type::Small, c.text, theme))
-                    .collect::<Vec<_>>();
+                let saved = status.saved_credentials.iter();
+                let names: Vec<String> = saved.map(|saved| saved.name.shown.clone()).collect();
                 let any = !names.is_empty();
-                let all = status
-                    .saved_credentials
-                    .iter()
-                    .map(|saved| saved.name.shown.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let all = some_of(&names);
                 let none = tr!("No connection has a credential saved in this browser.");
                 let unnamed = vault::unnamed(status.unnamed_credentials);
                 div()

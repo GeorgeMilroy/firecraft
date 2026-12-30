@@ -57,7 +57,7 @@ fn unencrypted(addresses: &[String], theme: &Theme) -> Option<gpui::Stateful<Div
         banner(
             "not-encrypted",
             Status::Warning,
-            &not_encrypted_warning(&addresses.join(", ")),
+            &not_encrypted_warning(addresses),
             Vec::new(),
             theme,
         )

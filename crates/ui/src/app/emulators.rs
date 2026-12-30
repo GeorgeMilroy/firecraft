@@ -173,7 +173,7 @@ fn warning<'a>(ui: &mut Ui, addresses: impl Iterator<Item = &'a AddressView>) {
         feedback::banner(
             ui,
             Status::Warning,
-            &not_encrypted_warning(&unencrypted.join(", ")),
+            &not_encrypted_warning(&unencrypted),
             None,
         );
         ui.add_space(space::S);

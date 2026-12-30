@@ -165,16 +165,9 @@ pub fn replace(ui: &mut Ui, connection: &ConnectionImport, picks: &mut Picks, pa
         );
     }
     for difference in &connection.differences {
-        ui.label(
-            Type::Small
-                .wrapped(tr!(
-                    "{setting}: {from} to {to}",
-                    setting = member_words(difference.member),
-                    from = value_words(difference, false),
-                    to = value_words(difference, true)
-                ))
-                .color(DIALOG_TEXT.color(palette)),
-        );
+        for line in difference_lines(difference) {
+            ui.label(Type::Small.wrapped(line).color(DIALOG_TEXT.color(palette)));
+        }
         if let Some(key) = &difference.confirm {
             confirmation(ui, picks, key, &confirmation_words(difference));
         }

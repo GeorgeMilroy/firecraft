@@ -946,6 +946,8 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- Replacing a connection by one of a file says which resources the file adds and takes away. A
+  changed resource set was shown as "none to none".
 - The title of an open dialog that names a connection follows the connection when it is renamed.
 - A change of how a tab is shown, such as its view, the width of a panel or what is chosen in it, is
   saved within about a second, as other changes are. It was written only with the next thing that
@@ -1227,6 +1229,8 @@ All notable changes to FireCraft are recorded here. The format follows
   of its own. A name that you type with them is refused.
 - A name that begins with a Hebrew or an Arabic letter no longer takes a sentence of FireCraft
   around it out of sight: every line of a text is drawn from the left.
+- Long addresses of emulators no longer push the end of the warning that their traffic is not
+  encrypted out of what is shown.
 - A settings file that names an account that cannot be an e-mail address is refused, so that no
   sentence can stand where FireCraft shows the account that a connection claims.
 - `connections.confirm_gcloud_location` without a location runs only the program that was confirmed,

@@ -347,7 +347,7 @@ impl Flow {
                 feedback::banner(
                     ui,
                     Status::Warning,
-                    &emulators::not_encrypted_warning(&self.unencrypted().join(", ")),
+                    &emulators::not_encrypted_warning(&self.unencrypted()),
                     None,
                 );
                 ui.add_space(space::S);
@@ -443,7 +443,7 @@ impl Flow {
             feedback::banner(
                 ui,
                 Status::Warning,
-                &emulators::not_encrypted_warning(&unencrypted.join(", ")),
+                &emulators::not_encrypted_warning(&unencrypted),
                 None,
             );
             ui.add_space(space::S);
@@ -627,7 +627,7 @@ impl Flow {
             feedback::banner(
                 ui,
                 Status::Warning,
-                &emulators::not_encrypted_warning(&addresses.join(", ")),
+                &emulators::not_encrypted_warning(&addresses),
                 None,
             );
         }

@@ -12,7 +12,9 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use firecraft_engine::commands::connections::{List as ListConnections, ListParams};
+use firecraft_engine::commands::connections::{
+    Duplicate, DuplicateParams, List as ListConnections, ListParams,
+};
 use firecraft_engine::commands::google::{
     ListAccounts, ListAccountsParams, ListClients, ListClientsParams,
 };
@@ -585,6 +587,20 @@ impl Signing {
                 .call::<ListConnections>(ListParams {}),
         )
         .connections
+    }
+
+    /// Saves a copy of the connection `of` with the name `name`.
+    pub fn duplicate(&self, of: &str, name: String) {
+        self.run(
+            self.engine
+                .by(Caller::Interface)
+                .call::<Duplicate>(DuplicateParams {
+                    connection: of.to_owned(),
+                    name: Some(name),
+                    read_only: None,
+                    environment: None,
+                }),
+        );
     }
 
     /// The signed-in accounts.

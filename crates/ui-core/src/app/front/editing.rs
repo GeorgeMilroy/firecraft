@@ -269,11 +269,9 @@ pub fn hosts(view: &ConnectionView) -> String {
     if view.emulators.is_empty() {
         return tr!("The emulators on this machine");
     }
-    view.emulators
-        .iter()
-        .map(|emulator| format!("{}:{}", emulator.address.host, emulator.address.port))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let addresses = view.emulators.iter().map(|emulator| &emulator.address);
+    let addresses = addresses.map(|address| format!("{}:{}", address.host, address.port));
+    connections::some_of(&addresses.collect::<Vec<_>>())
 }
 
 /// Whether the connection's requests carry a quota project, which is so for a user's

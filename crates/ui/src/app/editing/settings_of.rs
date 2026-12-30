@@ -24,6 +24,7 @@ use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_ui_core::app::add::words::text_refusal;
 use firecraft_ui_core::app::confirming;
+use firecraft_ui_core::app::front::editing::hosts;
 
 use super::super::confirming::{Confirming, Statement};
 use super::super::kept::ended;
@@ -495,24 +496,6 @@ fn fixed(ui: &mut Ui, label: &str, value: &str) {
         node.set_value(name.as_str());
     });
     ui.add_space(space::S);
-}
-
-/// The hosts of the connection, in words: Google's, or the emulators' addresses.
-fn hosts(view: &ConnectionView) -> String {
-    if view.method == MethodName::Emulator {
-        let addresses: Vec<String> = view
-            .emulators
-            .iter()
-            .map(|emulator| format!("{}:{}", emulator.address.host, emulator.address.port))
-            .collect();
-        if addresses.is_empty() {
-            tr!("The emulators on this machine")
-        } else {
-            addresses.join(", ")
-        }
-    } else {
-        tr!("Google's service hosts (googleapis.com)")
-    }
 }
 
 /// The colour choice: no colour, or one of the eight, each by its name beside its mark.

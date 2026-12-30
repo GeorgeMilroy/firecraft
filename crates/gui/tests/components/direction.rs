@@ -3,17 +3,19 @@
 //! holds, not whether it can be seen, so that these look at the places of the glyphs and at the
 //! picture.
 
+use std::ops::Range;
 use std::rc::Rc;
 
 use firecraft_gui::components::field::{Breaks, TextField};
 use firecraft_gui::components::selectable::{Part, Selectable};
-use firecraft_gui::components::table::{Cell, Column, Rows, Table};
+use firecraft_gui::components::table::{Cell, Column, Finds, Rows, Table};
 use firecraft_gui::components::tree::{Node as Item, Section, Tree};
 use firecraft_gui::icons::Icon;
 use firecraft_gui::text::{SANS, Type, Typeset as _, cleaned, inert, inert_lines, inert_pieces};
 use firecraft_gui::theme::Theme;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_ui_core::data_views::search::Found;
 use gpui::prelude::*;
 use gpui::{Empty, SharedString, TextRun, black, div, font, px};
 use image::RgbaImage;
@@ -195,6 +197,63 @@ fn a_value_from_the_right_is_seen_wherever_it_stands() {
     seen("TextInput", "Short");
     seen("TextInput", "Long");
     seen("Label", NAME);
+}
+
+/// Finds the second word of [`NAME`].
+struct Second;
+
+impl Finds for Second {
+    fn cell(&self, _: usize, _: &str) -> Found {
+        Found::No
+    }
+
+    fn ranges(&self, _: usize) -> Vec<(Range<usize>, Found)> {
+        let at = NAME.find("דה").unwrap();
+        vec![(at..at.saturating_add("דה".len()), Found::Match)]
+    }
+}
+
+/// A match within a value from the right is framed by itself, as in any other text, not the whole
+/// cell, and the value is still drawn.
+#[test]
+fn a_match_within_a_value_from_the_right_has_a_frame_of_its_own() {
+    covers!(UI: "UX-108", "SEC-128");
+    let mut made = None;
+    let mut stage = Setup::new(500.0, 100.0).mount(|_, cx| {
+        let names = ["Rows".into(), "Columns".into()];
+        let columns = vec![Column::new("alone", "alone", 300.0)];
+        let table = cx.new(|cx| Table::new("Documents", names, columns, Rc::new(One), cx));
+        made = Some(table.clone());
+        Scene {
+            draw: Box::new(move |_, _| div().size_full().child(table.clone()).into_any_element()),
+        }
+    });
+    let table = made.unwrap();
+    let before = stage.picture();
+    stage.change(|_, _, cx| {
+        table.update(cx, |table, cx| table.set_found(Some(Rc::new(Second)), cx));
+    });
+    let after = stage.picture();
+    let cell = stage.node("GridCell", NAME).bounds.unwrap();
+    let changed = before
+        .enumerate_pixels()
+        .filter(|(x, y, point)| after.get_pixel(*x, *y) != *point)
+        .map(|(x, _, _)| f64::from(x));
+    let (from, to) = changed.fold((f64::MAX, f64::MIN), |(from, to), x| {
+        (from.min(x), to.max(x))
+    });
+    let width = f64::from(cell[2] - cell[0]);
+    assert!(
+        from > f64::from(cell[0]) && to < f64::from(cell[2]),
+        "{from} {to}"
+    );
+    // Two of the letters: neither nothing nor the cell, which is much wider than the value.
+    assert!(to - from > 8.0 && to - from < width / 2.0, "{from} {to}");
+    let seen = ink(
+        &after,
+        [cell[0] + 2.0, cell[1] + 3.0, cell[2] - 2.0, cell[3] - 3.0],
+    );
+    assert!(seen > 60, "{seen}");
 }
 
 /// What is selected and copied of such a text is the text alone, letter by letter: nothing of what

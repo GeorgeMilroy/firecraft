@@ -267,6 +267,51 @@ fn the_details_are_searched_when_they_have_the_focus() {
     assert_eq!(stage.tree().all("Search").count(), 0);
 }
 
+/// A value from the right is found as it is stored, in the table, the JSON and the details, and what
+/// leads its line where it is drawn is no part of what is searched.
+#[test]
+fn a_value_from_the_right_is_found_as_it_is_stored() {
+    covers!(UI: "UX-108", "SEC-128");
+    let rig = stocked();
+    rig.network.firestore(|firestore| {
+        let fields = json!({"title": {"stringValue": "אבג דה ו"}});
+        firestore.put(DEFAULT, "words/one", fields);
+    });
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "words");
+    let search = |stage: &mut Stage<AppView>| {
+        find(&rig, stage, "\u{200e}");
+        assert_eq!(position(stage), "No matches");
+        fill(&rig, stage, "Find", "ג ד");
+        assert_eq!(position(stage), "1 of 1");
+    };
+    search(&mut stage);
+    assert_eq!(current(&mut stage, "GridCell"), ["אבג דה ו"]);
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "RadioButton", "JSON");
+    search(&mut stage);
+    let found = current(&mut stage, "GridCell");
+    assert!(
+        found.len() == 1 && found[0].contains("\"אבג דה ו\""),
+        "{found:?}"
+    );
+    rig.press(&mut stage, "escape");
+    rig.click(&mut stage, "RadioButton", "Table");
+    let one = stage.node("GridCell", "one");
+    stage.click(&one);
+    rig.click(&mut stage, "Button", "Details");
+    let tree = stage.tree();
+    let mut fields = tree.nodes.iter();
+    let filter = fields
+        .find(|node| node.name == "Filter fields and values" && node.role.ends_with("Input"))
+        .unwrap()
+        .clone();
+    stage.click(&filter);
+    search(&mut stage);
+    assert_says(&mut stage, "Searches the fields in the details");
+    assert_eq!(current(&mut stage, "Label"), ["title"]);
+}
+
 #[test]
 fn hidden_columns_are_not_searched_and_that_is_said() {
     covers!(UI: "UX-108", "UX-101");

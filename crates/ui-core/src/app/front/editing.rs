@@ -1201,3 +1201,40 @@ impl Editing {
         self.outcomes.extend(self.arranging.follow_refused());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use firecraft_engine::connections::emulators::{AddressView, EmulatorView, Running};
+    use firecraft_engine::connections::view::{MethodName, ServiceName};
+
+    use super::hosts;
+    use crate::app::connections::tests::refused;
+    use crate::tokens::data::SHOWN_CHARACTERS;
+
+    /// Four hosts, each as long as a host may be, are not all in the sentence that names where the
+    /// requests go, which says how many more there are (SEC-128).
+    #[test]
+    fn the_hosts_of_a_connection_are_as_many_as_a_sentence_has_room_for() {
+        firecraft_testkit::covers!("SEC-128");
+        let mut view = refused("test.refused", None);
+        view.method = MethodName::Emulator;
+        let emulator = |host: String| EmulatorView {
+            service: ServiceName::Firestore,
+            address: AddressView {
+                scheme: "http",
+                host,
+                port: 8080,
+                not_encrypted: true,
+            },
+            running: Running::Unknown,
+            code: None,
+        };
+        let long = format!("{}example.com", "a.".repeat(117));
+        view.emulators = vec![emulator(long.clone()); 4];
+        let said = hosts(&view);
+        assert_eq!(said, format!("{long}:8080 and 3 more"));
+        assert!(said.chars().count() < SHOWN_CHARACTERS);
+        view.emulators = vec![emulator("127.0.0.1".to_owned()); 2];
+        assert_eq!(hosts(&view), "127.0.0.1:8080, 127.0.0.1:8080");
+    }
+}

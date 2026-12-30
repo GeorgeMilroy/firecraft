@@ -36,19 +36,28 @@ impl Value {
 
 /// JSON with its values in the colors of their types. Text that is not JSON is drawn too.
 pub(crate) fn json(text: &str, theme: &Theme) -> StyledText {
-    let shown = cleaned_lines(text);
-    let drawn = Led::new(&shown);
-    let marks: Vec<_> = values(&shown)
+    let (drawn, values) = placed(text);
+    let marks: Vec<_> = values
         .into_iter()
         .map(|(range, value)| {
             let style = HighlightStyle {
                 color: Some(value.ink(&theme.colors).into()),
                 ..HighlightStyle::default()
             };
-            (drawn.range(&range), style)
+            (range, style)
         })
         .collect();
     StyledText::new(drawn.text).with_highlights(marks)
+}
+
+/// A JSON text as it is drawn, and where its values are in that.
+fn placed(text: &str) -> (Led, Vec<(Range<usize>, Value)>) {
+    let shown = cleaned_lines(text);
+    let drawn = Led::new(&shown);
+    let values = values(&shown).into_iter();
+    let values = values.map(|(range, value)| (drawn.range(&range), value));
+    let values = values.collect();
+    (drawn, values)
 }
 
 /// Where the values of a JSON text are. The names of an object's fields are not among them.
@@ -92,7 +101,7 @@ fn values(text: &str) -> Vec<(Range<usize>, Value)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Value, values};
+    use super::{Value, placed, values};
     use firecraft_testkit::covers;
 
     #[test]
@@ -109,6 +118,31 @@ mod tests {
                 ("-1.5e3", Value::Number),
                 ("\"x: y\"", Value::Text),
                 ("true", Value::Truth),
+                ("null", Value::Null),
+            ]
+        );
+    }
+
+    /// What leads a line with letters from the right is drawn too, and no value loses its place to it
+    /// (SEC-128).
+    #[test]
+    fn the_values_of_json_from_the_right_are_colored_where_they_are_drawn() {
+        covers!(UI: "UX-111", "SEC-128");
+        let text = "{\n  \"שם\": \"אבג דה\",\n  \"n\": 12,\n  \"ב\": [true, \"مرحبا\", null]\n}";
+        let (drawn, found) = placed(text);
+        let leads = drawn.text.matches('\u{200e}').count();
+        assert_eq!(leads, 2, "both lines are led");
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|(range, value)| (drawn.text.get(range).unwrap(), value))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("\"אבג דה\"", Value::Text),
+                ("12", Value::Number),
+                ("true", Value::Truth),
+                ("\"مرحبا\"", Value::Text),
                 ("null", Value::Null),
             ]
         );

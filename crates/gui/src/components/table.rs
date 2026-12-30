@@ -396,6 +396,19 @@ pub trait Finds {
     }
 }
 
+/// Where the `inks` of a text are in `part`, the part `of` it as it is drawn.
+fn inks_within(
+    part: &Led,
+    inks: &[(Range<usize>, Ink)],
+    of: &Range<usize>,
+) -> impl Iterator<Item = (Range<usize>, Ink)> {
+    inks.iter().filter_map(|(range, ink)| {
+        let (from, to) = (range.start.max(of.start), range.end.min(of.end));
+        let from_here = from.checked_sub(of.start)?..to.checked_sub(of.start)?;
+        (from < to).then(|| (part.range(&from_here), *ink))
+    })
+}
+
 /// The frame of a match, over the ground of what holds it. The current one's is stronger.
 pub(super) fn frame(found: Found, theme: &Theme) -> Option<Div> {
     let c = theme.colors;
@@ -2609,10 +2622,8 @@ impl Draw<'_> {
     fn inked(&self, text: &str, inks: &[(Range<usize>, Ink)], of: Range<usize>) -> AnyElement {
         let c = self.theme.colors;
         let part = Led::new(text.get(of.clone()).unwrap_or_default());
-        let marks: Vec<_> = inks
-            .iter()
-            .filter_map(|(range, ink)| {
-                let (from, to) = (range.start.max(of.start), range.end.min(of.end));
+        let marks: Vec<_> = inks_within(&part, inks, &of)
+            .map(|(range, ink)| {
                 let color = match ink {
                     Ink::Data(value) => value.ink(&c),
                     Ink::Quiet => c.text_muted,
@@ -2621,8 +2632,7 @@ impl Draw<'_> {
                     color: Some(color.into()),
                     ..HighlightStyle::default()
                 };
-                let from_here = from.checked_sub(of.start)?..to.checked_sub(of.start)?;
-                (from < to).then(|| (part.range(&from_here), style))
+                (range, style)
             })
             .collect();
         StyledText::new(part.text)
@@ -3055,10 +3065,54 @@ impl Render for Table {
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, Frame};
+    use super::{Column, Frame, Ink, inks_within};
+    use crate::components::value::Value;
+    use crate::text::Led;
     use crate::theme::{Density, Mode, Theme};
     use firecraft_testkit::covers;
     use gpui::{px, size};
+
+    /// The inks of a text from the right are where their parts are drawn, in the whole text and in a
+    /// piece of it that Find has cut (SEC-128).
+    #[test]
+    fn the_inks_of_a_text_from_the_right_are_where_its_parts_are() {
+        covers!(UI: "UX-108", "SEC-128");
+        let text = "\"שם\": \"אבג דה\", 12";
+        let at = |part: &str| {
+            let from = text.find(part).unwrap();
+            from..from.saturating_add(part.len())
+        };
+        let inks = [
+            (at("\"שם\""), Ink::Quiet),
+            (at("\"אבג דה\""), Ink::Data(Value::Text)),
+            (at("12"), Ink::Data(Value::Number)),
+        ];
+        let drawn = |of: std::ops::Range<usize>| {
+            let part = Led::new(text.get(of.clone()).unwrap());
+            let inks = inks_within(&part, &inks, &of);
+            let inks = inks.map(|(range, ink)| (part.text.get(range).unwrap().to_owned(), ink));
+            inks.collect::<Vec<_>>()
+        };
+        let said = |parts: &[(&str, Ink)]| {
+            let parts = parts.iter().map(|(part, ink)| ((*part).to_owned(), *ink));
+            parts.collect::<Vec<_>>()
+        };
+        let number = ("12", Ink::Data(Value::Number));
+        assert_eq!(
+            drawn(0..text.len()),
+            said(&[
+                ("\"שם\"", Ink::Quiet),
+                ("\"אבג דה\"", Ink::Data(Value::Text)),
+                number,
+            ])
+        );
+        assert_eq!(drawn(at("בג")), said(&[("בג", Ink::Data(Value::Text))]));
+        let rest = at(" דה").start..text.len();
+        assert_eq!(
+            drawn(rest),
+            said(&[(" דה\"", Ink::Data(Value::Text)), number])
+        );
+    }
 
     fn frame(offset: (f64, f64), width: f32) -> Frame {
         let columns: Vec<Column> = (0..50)

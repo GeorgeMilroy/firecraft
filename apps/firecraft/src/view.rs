@@ -159,9 +159,10 @@ pub mod tests {
         App, AppContext as _, Context, Entity, KeyDownEvent, Keystroke, TestAppContext, Window,
         WindowHandle,
     };
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::panic::{self, AssertUnwindSafe};
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Arc, Mutex, Once, mpsc};
     use std::time::Duration;
 
     /// Runs nothing: these tests are about the window, whatever the engine would answer.
@@ -328,8 +329,8 @@ pub mod tests {
         window
     }
 
-    /// With no tab open Command-W closes the window of a Mac, also while Settings is open and its
-    /// search is typed in; no other key does, and none does elsewhere.
+    /// With no tab open Command-W closes the window of a Mac, also while Settings is open; no
+    /// other key does, and none does elsewhere.
     #[test]
     fn command_w_closes_the_window_of_a_mac_and_no_other_key_does() {
         covers!(UI: "UX-007");
@@ -365,15 +366,72 @@ pub mod tests {
         keys::set_mac(false);
     }
 
-    /// The stand-in for a system cannot minimize a window: it panics when it is asked to.
+    /// Where `act` panics, as file and line, or `None` when it does not.
+    fn place_of_the_panic(act: impl FnOnce()) -> Option<(String, u32)> {
+        thread_local! {
+            static PLACE: RefCell<Option<(String, u32)>> = const { RefCell::new(None) };
+        }
+        static HOOKED: Once = Once::new();
+        HOOKED.call_once(|| {
+            let before = panic::take_hook();
+            panic::set_hook(Box::new(move |info| {
+                let place = info.location().map(|it| (it.file().to_owned(), it.line()));
+                PLACE.set(place);
+                before(info);
+            }));
+        });
+        PLACE.set(None);
+        let result = panic::catch_unwind(AssertUnwindSafe(act));
+        result.err().and_then(|_| PLACE.take())
+    }
+
+    /// The stand-in for a system can neither minimize nor zoom a window: it panics when it is
+    /// asked to, and where it does tells the two apart. The key is pressed with nothing open,
+    /// in Settings, and in a field, which types nothing for it.
     #[test]
-    #[should_panic(expected = "not implemented")]
     fn command_m_asks_the_system_to_minimize_the_window_of_a_mac() {
         covers!(UI: "UX-007");
-        let mut cx = started();
-        keys::set_mac(true);
-        let window = window_of_the_app(&mut cx);
-        cx.simulate_keystrokes(window.into(), "cmd-m");
+        let asked = |ask: fn(&Window)| {
+            let mut cx = started();
+            let window = window_of_the_app(&mut cx);
+            place_of_the_panic(|| {
+                window.update(&mut cx, |_, window, _| ask(window)).unwrap();
+            })
+        };
+        let minimizes = asked(Window::minimize_window);
+        assert!(minimizes.is_some());
+        assert_ne!(minimizes, asked(Window::zoom_window));
+        for (opens, focused) in [
+            ("", ""),
+            ("cmd-,", "Main"),
+            ("cmd-,", "SearchInput"),
+            ("cmd-k", "SearchInput"),
+        ] {
+            let setup = Setup {
+                mac: true,
+                ..Setup::new(FIRST[0], FIRST[1])
+            };
+            let now = Arc::new(Mutex::new(Some(true)));
+            let mut stage = setup.mount(|window, cx| {
+                let app = cx.new(|cx| interface(window, cx));
+                desktop(app, Arc::new(SystemClock::new()), &now, None)
+            });
+            if !opens.is_empty() {
+                stage.press(opens);
+                if (opens, focused) == ("cmd-,", "SearchInput") {
+                    stage.click_on(focused, "Search settings");
+                }
+                let tree = stage.tree();
+                assert_eq!(
+                    tree.focus_owner().map(|it| &*it.role),
+                    Some(focused),
+                    "{opens}"
+                );
+            }
+            let pressed = place_of_the_panic(|| stage.press("cmd-m"));
+            assert_eq!(pressed, minimizes, "after {opens:?} in {focused:?}");
+        }
+        keys::set_mac(false);
     }
 
     #[test]

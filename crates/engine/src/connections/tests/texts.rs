@@ -247,14 +247,15 @@ fn a_typed_text_that_hides_something_or_is_too_long_is_refused() {
     assert_eq!(copy("Shop (copy)").unwrap()["copied"], 1);
 }
 
-/// An entry of the activity log that kept a hostile name from an earlier version gives it in its
-/// kept form, on the screen and in an export (SEC-128).
+/// An entry of the activity log that kept a hostile name and account from an earlier version
+/// gives them in their kept form, on the screen and in an export (SEC-128).
 #[test]
-fn an_activity_entry_gives_the_name_in_its_kept_form() {
+fn an_activity_entry_gives_the_name_and_the_account_in_their_kept_form() {
     covers!("SEC-128");
     let rig = rig();
     let mut kept_before = entry(&RecordId::parse(ID).unwrap());
     kept_before.connection_name = HOSTILE.to_owned();
+    kept_before.principal = Some(HOSTILE.to_owned());
     rig.with_store(async |store| {
         activity::begin(store, kept_before, Vec::new())
             .await
@@ -262,8 +263,12 @@ fn an_activity_entry_gives_the_name_in_its_kept_form() {
     });
     let listed = rig.run("activity.list", &json!({})).unwrap();
     assert_eq!(listed["entries"][0]["connection_name"], KEPT, "{listed}");
+    assert_eq!(listed["entries"][0]["principal"], KEPT, "{listed}");
     let exported = rig.run("activity.export", &json!({})).unwrap();
     let contents = exported["contents"].as_str().unwrap();
-    assert!(contents.contains(KEPT), "{contents}");
+    let entry: Value = serde_json::from_str(contents.lines().nth(1).unwrap()).unwrap();
+    for member in ["connectionName", "principal"] {
+        assert_eq!(entry[member], KEPT, "{member}: {contents}");
+    }
     assert!(!contents.contains("Shop\\n"), "{contents}");
 }

@@ -15,8 +15,9 @@ use firecraft_testkit::covers;
 use firecraft_testkit::documents::Mood;
 use firecraft_testkit::gui::Stage;
 use gpui::Keystroke;
+use serde_json::json;
 
-use crate::elsewhere::turned;
+use crate::elsewhere::{changed, turned};
 use crate::firestore::{browse, collection, stocked};
 use crate::pictures::{first, furnished, pictures};
 use crate::rig::key::key_file;
@@ -456,6 +457,21 @@ fn a_key_is_saved_in_the_browser_only_when_it_is_given_again_with_the_passphrase
     );
     assert!(!has(&mut stage, "Button", SAVE));
     hidden(&mut stage);
+}
+
+/// The question names the connection as it is called now, also when another window renames it
+/// while it is asked (SEC-128, SEC-076).
+#[test]
+fn the_question_about_a_key_names_the_connection_as_it_is_called_now() {
+    covers!(UI: "SEC-128", "SEC-076");
+    let (rig, mut stage) = with_key();
+    rig.click(&mut stage, "Button", SAVE);
+    let title = |name: &str| format!("Save the key of {name} on this device?");
+    assert!(has(&mut stage, "Dialog", &title("Shop, live")));
+    changed(&rig, "Shop, live", &json!({ "name": "Shop, \u{5d0}" }));
+    rig.settle(&mut stage);
+    assert!(has(&mut stage, "Dialog", &title("Shop, \u{5d0}")));
+    assert!(!has(&mut stage, "Dialog", &title("Shop, live")));
 }
 
 /// Removing the passphrase names the connections whose credentials go with it, with how many more

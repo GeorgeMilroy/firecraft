@@ -199,13 +199,13 @@ impl AppView {
         let last = self.areas.last.iter().find(|(of, _)| *of == area);
         let last = last.and_then(|(_, last)| last.upgrade());
         let last = last.filter(|last| is_there(last) && !self.is_in_another_panel(last, window));
-        if last.is_some() {
-            return last;
-        }
-        if area == Area::View
-            && let Some(data) = self.data_focus(window, cx).filter(is_there)
-        {
-            return Some(data);
+        let data = (area == Area::View).then(|| self.data_focus(window, cx));
+        let data = data.flatten().filter(is_there);
+        if let Some(found) = last.or_else(|| data.clone()) {
+            let back = self.way_to_cell(window, cx);
+            return back
+                .filter(|_| Some(&found) == data.as_ref())
+                .or(Some(found));
         }
         window.focus(&around, cx);
         for _ in 0..MOST_STOPS {

@@ -114,6 +114,29 @@ fn a_document_that_went_is_said_to_be_gone_beside_the_table() {
     assert_says(&mut stage, "The document users/berto is gone.");
 }
 
+/// The row is counted in the order that is shown, and not in the one that was read.
+#[test]
+fn a_document_that_went_is_said_to_be_gone_in_a_table_that_is_sorted() {
+    covers!(UI: "FS-027");
+    let rig = stocked();
+    let mut stage = beside(&rig, "berto");
+    let age = stage.tree().starting("ColumnHeader", "age");
+    stage.click(&age);
+    rig.settle(&mut stage);
+    act(&rig, &mut stage, "berto", "Delete the document…");
+    rig.confirm(&mut stage);
+    assert_says(&mut stage, "The document users/berto is gone.");
+    select(&rig, &mut stage, "ada");
+    assert!(!says(&mut stage, "is gone"));
+    let shown = crate::firestore::ids(&mut stage);
+    let place = |ids: &[String]| ids.iter().position(|id| id.starts_with("berto"));
+    let mut read = shown.clone();
+    read.sort();
+    assert_ne!(place(&shown), place(&read), "{shown:?}");
+    select(&rig, &mut stage, "berto");
+    assert_says(&mut stage, "The document users/berto is gone.");
+}
+
 fn width(stage: &mut Stage<AppView>) -> f64 {
     let node = stage.node("Splitter", EDGE);
     node.number.expect("the edge has a value")

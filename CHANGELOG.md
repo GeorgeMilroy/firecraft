@@ -985,6 +985,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - A submenu no longer lies over the item that opens it where the window is narrow.
 - An open menu, the list of a choice and the suggestions under a text field go with their control
   when the window gets another size, and no longer stay where it was and lie over it.
+- The shortcuts of the command palette and of **Go to path** no longer close and open them again
+  while they are held down.
+- In a very low window, closing Find and the keys that go from area to area lead to the cell that is
+  edited or to the button that leads back to it, and not to a table that shows no row.
 - Replacing a credential with a pasted key now says that the key is still in the clipboard, and
   offers to empty it, as adding one does.
 - A Google sign-in that nobody answers is forgotten after ten minutes, its tokens with it, and not

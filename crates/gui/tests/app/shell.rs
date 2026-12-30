@@ -863,6 +863,28 @@ fn the_navigator_over_the_workspace_is_resized_within_what_the_window_holds() {
 }
 
 #[test]
+fn what_a_held_shortcut_opened_is_not_closed_by_its_repeats() {
+    covers!(UI: "UX-121");
+    let rig = crate::firestore::stocked();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    crate::firestore::collection(&rig, &mut stage, "users");
+    for key in ["secondary-k", "secondary-p"] {
+        let is_open = |stage: &mut Stage<AppView>| stage.tree().all("Dialog").next().is_some();
+        assert!(!is_open(&mut stage), "{key}");
+        stage.hold(key);
+        for _ in 0..3 {
+            assert!(is_open(&mut stage), "{key}");
+            stage.repeat(key);
+        }
+        assert!(is_open(&mut stage), "{key}");
+        stage.let_go(key);
+        // Another press closes it.
+        rig.press(&mut stage, key);
+        assert!(!is_open(&mut stage), "{key}");
+    }
+}
+
+#[test]
 fn the_shortcuts_of_the_scale_repeat_while_they_are_held_and_no_other_does() {
     covers!(UI: "UX-068", "UX-121");
     let rig = furnished();

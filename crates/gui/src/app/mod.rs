@@ -611,12 +611,17 @@ impl AppView {
         let palette = keys::is(shortcuts::PALETTE, event);
         if palette && self.palette.is_some() {
             cx.stop_propagation();
-            self.close_palette(window, cx);
+            // The press that opened it goes on while the keys are held.
+            if !event.is_held {
+                self.close_palette(window, cx);
+            }
             return;
         }
         if keys::is(shortcuts::GO_TO_PATH, event) && self.going.is_some() {
             cx.stop_propagation();
-            self.close_going(window, cx);
+            if !event.is_held {
+                self.close_going(window, cx);
+            }
             return;
         }
         if self.is_covered() {

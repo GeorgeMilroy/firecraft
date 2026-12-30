@@ -1813,6 +1813,11 @@ impl Table {
         })
     }
 
+    /// Whether one row at least is seen whole. Before the first frame nobody knows.
+    pub(crate) fn has_room_for_a_row(&self) -> bool {
+        self.frame.height >= self.frame.row
+    }
+
     /// The place below the active cell or header, where its menu opens.
     #[must_use]
     pub fn below_active(&self) -> Point<Pixels> {

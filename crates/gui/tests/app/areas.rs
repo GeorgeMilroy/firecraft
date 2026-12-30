@@ -34,6 +34,7 @@ const AREAS: [(&str, &str, &str); 9] = [
 ];
 
 /// The area that has the focus in it, whose ring can be seen.
+#[track_caller]
 fn area(stage: &mut Stage<AppView>) -> &'static str {
     assert!(!stage.rings().is_empty(), "no ring is seen");
     let tree = stage.tree();
@@ -444,6 +445,52 @@ fn a_cell_without_room_gives_the_focus_to_the_line_that_leads_back_to_it() {
     rig.settle(&mut stage);
     assert_eq!(typed(&mut stage), "36");
     assert!(focused(&mut stage).contains("Value"));
+}
+
+#[test]
+fn find_and_the_keys_lead_to_the_way_back_where_no_row_is_seen() {
+    covers!(UI: "UX-105", "UX-108", "UX-372", "UX-390");
+    let rig = stocked();
+    let mut stage = typing_an_age(&rig);
+    let button = "Go on editing ada";
+    // At the first height there is room for a part of the row or for the line that leads back to it,
+    // and at the other for none of the rows.
+    for (height, there) in [(230.0, "Value"), (170.0, button)] {
+        let low = window(800.0, height);
+        to_edge(&mut stage, "Grid");
+        rig.press(&mut stage, "secondary-f");
+        rig.adapt(&mut stage, low);
+        rig.settle(&mut stage);
+        rig.press(&mut stage, "escape");
+        assert!(!has(&mut stage, "SearchInput", "Find"), "{height}");
+        stage.change(|_, _, cx| cx.notify());
+        rig.settle(&mut stage);
+        let now = focused(&mut stage);
+        assert!(now.contains(button), "{height}: {now}");
+        assert_eq!(area(&mut stage), "view", "{height}");
+        rig.adapt(&mut stage, window(800.0, 800.0));
+        rig.settle(&mut stage);
+        // The table had the focus last.
+        to_edge(&mut stage, "Grid");
+        assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["toolbar"]);
+        rig.adapt(&mut stage, low);
+        // The line that leads back is there in the frame after.
+        stage.change(|_, _, cx| cx.notify());
+        rig.settle(&mut stage);
+        rig.press(&mut stage, "f6");
+        assert_eq!(stage.rings().len(), 1, "{height}");
+        let now = focused(&mut stage);
+        assert!(now.contains(there), "{height}: {now}");
+        rig.adapt(&mut stage, window(800.0, 800.0));
+        rig.settle(&mut stage);
+    }
+    // Where there are rows the table has the focus, though the cell is not in view.
+    to_edge(&mut stage, "Grid");
+    rig.press(&mut stage, "secondary-i");
+    to_edge(&mut stage, "Grid");
+    rig.press(&mut stage, "secondary-f escape");
+    assert!(has(&mut stage, "Button", button));
+    assert!(focused(&mut stage).starts_with("Grid"));
 }
 
 #[test]

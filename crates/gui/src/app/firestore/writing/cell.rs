@@ -500,7 +500,24 @@ impl AppView {
         editor.is_some_and(|(editor, _)| editor.focus_handle(cx).contains_focused(window, cx))
     }
 
-    /// Gives the focus to the editor in the cell of `tab` when it is in view. Whether it did.
+    /// Where the focus goes in place of the table of the cell that is edited, when the window is so
+    /// low that no row is seen whole and a ring in the table cannot be seen: to the editor when a
+    /// part of the cell is in view, and otherwise to the button that leads back to it.
+    pub(in crate::app) fn way_to_cell(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        let cell = self.editors.cell.as_ref()?;
+        let (editor, _) = cell.editor.as_ref()?;
+        let table = self.table_of(cell.tab, cell.way)?.read(cx);
+        if !self.is_in_front(cell) || table.has_room_for_a_row() {
+            return None;
+        }
+        if self.cell_bounds(cell.tab, cx).is_some() {
+            return Some(editor.focus_handle(cx));
+        }
+        cell.back.is_rendered(window).then(|| cell.back.clone())
+    }
+
+    /// Gives the focus to the editor in the cell of `tab` when it is in view, or to what leads back
+    /// to it where nothing else can show the focus. Whether it did.
     pub(in crate::app::firestore) fn focus_cell(
         &self,
         tab: TabId,
@@ -509,17 +526,22 @@ impl AppView {
     ) -> bool {
         let cell = self.editors.cell.as_ref().filter(|cell| cell.tab == tab);
         let editor = cell.and_then(|cell| cell.editor.as_ref());
-        match editor.filter(|_| self.cell_bounds(tab, cx).is_some()) {
-            Some((editor, _)) => {
-                editor.focus_handle(cx).focus(window, cx);
-                true
-            }
-            None => false,
+        let Some((editor, _)) = editor else {
+            return false;
+        };
+        let to = if self.cell_bounds(tab, cx).is_some() {
+            Some(editor.focus_handle(cx))
+        } else {
+            self.way_to_cell(window, cx)
+        };
+        if let Some(to) = &to {
+            window.focus(to, cx);
         }
+        to.is_some()
     }
 
     /// Where the cell that is edited in `tab` is in the window, as far as it is in view.
-    fn cell_bounds(&self, tab: TabId, cx: &Context<Self>) -> Option<Bounds<Pixels>> {
+    fn cell_bounds(&self, tab: TabId, cx: &App) -> Option<Bounds<Pixels>> {
         let cell = self.editors.cell.as_ref().filter(|cell| cell.tab == tab)?;
         let place = cell.place()?;
         let table = self.table_of(tab, cell.way)?.read(cx);

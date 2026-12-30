@@ -10,7 +10,8 @@ use firecraft_engine::commands::settings::{
     ExportOutput, IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, ImportOutput,
 };
 use firecraft_engine::{
-    CONFIRMATION_REQUIRED, Given, Invocation, RetentionReport, StatedChange, StoreState, settings,
+    CONFIRMATION_REQUIRED, Given, Invocation, RemovedRecords, RetentionReport, StatedChange,
+    StoreState, settings,
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
@@ -633,31 +634,41 @@ pub fn retention_sentence(report: &RetentionReport) -> Option<String> {
              kept before an update exists."
         ));
     }
-    let records: u64 = report
-        .removed
-        .iter()
-        .map(|removed| removed.records)
-        .fold(0, u64::saturating_add);
-    if records == 0 {
-        return None;
-    }
-    let room = report
-        .removed
-        .iter()
-        .any(|removed| removed.reason == wire!("size_limit"));
-    Some(if room {
-        tr!(
-            one: "The last clean-up removed {count} old record, some of them to keep the saved data under its size limit.",
-            other: "The last clean-up removed {count} old records, some of them to keep the saved data under its size limit.",
-            count = records,
-        )
-    } else {
-        tr!(
+    let is_for_room = |removed: &&RemovedRecords| removed.reason == wire!("size_limit");
+    let is_snapshot = |removed: &&RemovedRecords| removed.family == wire!("undo_snapshots");
+    let count = |of: &dyn Fn(&&RemovedRecords) -> bool| {
+        let removed = report.removed.iter().filter(of);
+        removed
+            .map(|it| it.records)
+            .fold(0_u64, u64::saturating_add)
+    };
+    let mut says = Vec::new();
+    let old = count(&|it| !is_for_room(it));
+    if old > 0 {
+        says.push(tr!(
             one: "The last clean-up removed {count} record older than its retention.",
             other: "The last clean-up removed {count} records older than their retention.",
-            count = records,
-        )
-    })
+            count = old,
+        ));
+    }
+    let snapshots = count(&|it| is_for_room(it) && is_snapshot(it));
+    if snapshots > 0 {
+        says.push(tr!(
+            one: "The last clean-up removed {count} undo snapshot to keep the saved data under its size limit; the change it was kept for can no longer be undone.",
+            other: "The last clean-up removed {count} undo snapshots to keep the saved data under its size limit; the changes they were kept for can no longer be undone.",
+            count = snapshots,
+        ));
+    }
+    // Nothing else goes for want of room (LOC-033).
+    let entries = count(&|it| is_for_room(it) && !is_snapshot(it));
+    if entries > 0 {
+        says.push(tr!(
+            one: "The last clean-up removed {count} old entry of the activity log to keep the saved data under its size limit.",
+            other: "The last clean-up removed {count} old entries of the activity log to keep the saved data under its size limit.",
+            count = entries,
+        ));
+    }
+    (!says.is_empty()).then(|| says.join(" "))
 }
 
 /// Why a family is not used while its migration to this version has stopped (LOC-021), in words
@@ -1175,9 +1186,9 @@ mod tests {
         );
     }
 
-    /// A clean-up for want of room says so, also when a part of what it removed was only old.
+    /// A clean-up for want of room says what went and why, apart from what was only old.
     #[test]
-    fn a_clean_up_for_want_of_room_says_how_much_went_and_why() {
+    fn a_clean_up_for_want_of_room_says_what_went_and_why() {
         covers!("LOC-033");
         let of = |family, reason, records| RemovedRecords {
             family,
@@ -1190,23 +1201,31 @@ mod tests {
                 ..RetentionReport::default()
             })
         };
-        let snapshots = of("undo_snapshots", "size_limit", 3);
-        let entries = of("activity", "size_limit", 1);
+        let snapshots = |records| of("undo_snapshots", "size_limit", records);
+        let entries = |records| of("activity", "size_limit", records);
         let old = of("query_history", "age", 2);
+        let of_snapshots = "The last clean-up removed 3 undo snapshots to keep the saved data under \
+                            its size limit; the changes they were kept for can no longer be undone.";
+        let of_entry = "The last clean-up removed 1 old entry of the activity log to keep the \
+                        saved data under its size limit.";
+        let of_old = "The last clean-up removed 2 records older than their retention.";
         assert_eq!(
-            says(vec![old.clone(), snapshots, entries.clone()]).unwrap(),
-            "The last clean-up removed 6 old records, some of them to keep the saved data under \
-             its size limit."
+            says(vec![entries(1), old.clone(), snapshots(3)]).unwrap(),
+            [of_old, of_snapshots, of_entry].join(" ")
         );
+        assert_eq!(says(vec![snapshots(3)]).unwrap(), of_snapshots);
         assert_eq!(
-            says(vec![entries]).unwrap(),
-            "The last clean-up removed 1 old record, some of them to keep the saved data under \
-             its size limit."
+            says(vec![snapshots(1)]).unwrap(),
+            "The last clean-up removed 1 undo snapshot to keep the saved data under its size \
+             limit; the change it was kept for can no longer be undone."
         );
+        assert_eq!(says(vec![entries(1)]).unwrap(), of_entry);
         assert_eq!(
-            says(vec![old]).unwrap(),
-            "The last clean-up removed 2 records older than their retention."
+            says(vec![entries(2)]).unwrap(),
+            "The last clean-up removed 2 old entries of the activity log to keep the saved data \
+             under its size limit."
         );
+        assert_eq!(says(vec![old]).unwrap(), of_old);
         assert_eq!(says(Vec::new()), None);
     }
 }

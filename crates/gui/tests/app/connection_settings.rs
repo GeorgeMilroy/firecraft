@@ -144,6 +144,24 @@ fn a_colour_is_chosen_and_stands_beside_the_tag() {
     stage.matches("switcher-with-colour-light-1280");
 }
 
+/// Escape that is held on closes the list of colours, and not the form with what was typed in it.
+#[test]
+fn an_escape_that_is_held_on_a_list_leaves_the_form() {
+    covers!(UI: "UX-121", "UX-372");
+    let (rig, mut stage) = alpha(false);
+    fill(&rig, &mut stage, "Name", "Beta");
+    rig.click(&mut stage, "ComboBox", "Colour");
+    assert!(has(&mut stage, "ListBoxOption", "Violet"));
+    stage.hold("escape");
+    stage.repeat("escape");
+    stage.let_go("escape");
+    rig.settle(&mut stage);
+    assert!(!has(&mut stage, "ListBoxOption", "Violet"));
+    assert_eq!(stage.node("TextInput", "Name").value, "Beta");
+    rig.press(&mut stage, "escape");
+    assert!(!has(&mut stage, "Dialog", SETTINGS));
+}
+
 /// The connection changes while the question is open: the form is there again as it was typed. So it
 /// is when the window is asked to close over the question, or over the form before the question has
 /// come, and stays.

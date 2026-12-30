@@ -340,7 +340,9 @@ impl RenderOnce for Root {
                 if event.is_held && acts(key) && !is_typing(window) {
                     window.prevent_default();
                 }
-                if event.keystroke.key == "escape" && tooltip::escape(window, cx) {
+                // Held on, it closes nothing more: what lies under what it closed can hold what the
+                // user typed.
+                if key == "escape" && (event.is_held || tooltip::escape(window, cx)) {
                     cx.stop_propagation();
                 }
             })

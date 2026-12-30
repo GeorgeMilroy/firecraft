@@ -953,6 +953,11 @@ All notable changes to FireCraft are recorded here. The format follows
 - "Pasted token, not checked" stands before the label of a pasted token, so that a long label no
   longer cuts it off.
 - The title of an open dialog that names a connection follows the connection when it is renamed.
+- Escape that is held down closes one thing. What it was held on for closed the next as well, and
+  could drop what was typed in a cell or in a dialog.
+- When a window is too low for the cell that is being edited, the focus is on the button that leads
+  back to it, and the typing goes on in the cell as soon as there is room.
+- The details beside the table say that a document is gone when it was deleted.
 - Escape on the table closes the editor of a cell that is open over it, as Escape in the editor does.
 - The details of a document without fields say that it holds none, and no longer that no field matches
   a filter in which nothing was typed. Assistive technology is told as well.

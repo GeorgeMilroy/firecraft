@@ -447,6 +447,45 @@ fn a_cell_without_room_gives_the_focus_to_the_line_that_leads_back_to_it() {
 }
 
 #[test]
+fn an_escape_that_is_held_drops_nothing_that_was_typed() {
+    covers!(UI: "UX-121", "UX-105", "UX-372");
+    let rig = stocked();
+    let mut stage = typing_an_age(&rig);
+    let hold = |stage: &mut Stage<AppView>| {
+        stage.hold("escape");
+        for _ in 0..3 {
+            stage.repeat("escape");
+        }
+        stage.let_go("escape");
+        rig.settle(stage);
+    };
+    // It closes Find, from its bar and from the table, and the question before a save.
+    rig.press(&mut stage, "secondary-f");
+    hold(&mut stage);
+    assert!(!has(&mut stage, "SearchInput", "Find"));
+    assert_eq!(typed(&mut stage), "77");
+    rig.press(&mut stage, "enter");
+    assert!(has(&mut stage, "Dialog", "Save ada?"));
+    hold(&mut stage);
+    assert!(!has(&mut stage, "Dialog", "Save ada?"));
+    assert_eq!(typed(&mut stage), "77");
+    rig.press(&mut stage, "secondary-f");
+    to_edge(&mut stage, "Grid");
+    hold(&mut stage);
+    assert!(!has(&mut stage, "SearchInput", "Find"));
+    assert_eq!(typed(&mut stage), "77");
+    // With Shift it is another key, on the table and in the editor.
+    rig.press(&mut stage, "shift-escape");
+    assert_eq!(typed(&mut stage), "77");
+    let field = part(&mut stage, "age of ada", "TextInput", "Value");
+    stage.click(&field);
+    rig.press(&mut stage, "shift-escape");
+    assert_eq!(typed(&mut stage), "77");
+    rig.press(&mut stage, "escape");
+    assert!(!has(&mut stage, "Group", "age of ada"));
+}
+
+#[test]
 fn escape_on_the_table_closes_find_before_the_editor_of_a_cell() {
     covers!(UI: "UX-105", "UX-108", "UX-372");
     let rig = stocked();

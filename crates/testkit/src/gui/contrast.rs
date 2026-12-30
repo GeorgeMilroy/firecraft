@@ -43,13 +43,15 @@ pub enum Kind {
     Icon,
     /// A line all around something: the edge of a control, or a focus ring.
     Edge,
+    /// A line under a text, such as under what is wrong in it.
+    Underline,
 }
 
 impl Kind {
     fn minimum(self) -> f64 {
         match self {
             Self::Text => Use::Text,
-            Self::Icon | Self::Edge => Use::Graphic,
+            Self::Icon | Self::Edge | Self::Underline => Use::Graphic,
         }
         .minimum()
     }
@@ -87,6 +89,17 @@ pub enum Blind {
     /// A field, a box to tick, a switch or a list to choose from, around which nothing was found
     /// that shows where it is.
     Shape,
+    /// The same, of which a part is scrolled out of the area that it lies in, with its frame.
+    Cut,
+    /// The same, with nothing drawn in it either: it is scrolled away, or covered, or empty.
+    Unseen,
+    /// The same, where only something else is known to be drawn: one of the two is scrolled away
+    /// or covered.
+    Shared,
+    /// A soft shadow, which nothing depends on: what casts one has a line around it as well.
+    Shadow,
+    /// A picture in colors of its own.
+    Picture,
 }
 
 /// Something that is drawn and not measured.
@@ -244,9 +257,12 @@ const SHAPES: [&str; 8] = [
 ///   too, and the ground of selected text;
 /// - marks: a dot beside its word, the dot in the circle of a choice, whose own edge is measured,
 ///   the dot of a tab, and those of a spinner;
-/// - sides: the line below or beside a row, a cell or a bar;
-/// - shapes: a segment of a choice, which its words name.
-const KNOWN: [(Blind, &[Option<&str>]); 5] = [
+/// - sides: the line below or beside a row, a cell or a bar.
+///
+/// A segment of a choice is known as well, see [`is_segment`]. [`Blind::Unseen`],
+/// [`Blind::Shared`] and [`Blind::Shadow`] are counted and never refused: of the first two nothing
+/// is known to be drawn, and the last is only around what is open over the rest.
+const KNOWN: [(Blind, &[Option<&str>]); 4] = [
     (
         Blind::Line,
         &[
@@ -297,14 +313,14 @@ const KNOWN: [(Blind, &[Option<&str>]); 5] = [
             Some("Row"),
         ],
     ),
-    (Blind::Shape, &[Some("RadioButton")]),
 ];
 
 /// Whether a part of `control` is known not to be measured.
 fn is_known(blind: Blind, control: Option<&Node>) -> bool {
     let role = control.map(|node| node.role.as_str());
     let mut known = KNOWN.iter();
-    known.any(|(kind, roles)| *kind == blind && roles.contains(&role))
+    matches!(blind, Blind::Unseen | Blind::Shared | Blind::Shadow)
+        || known.any(|(kind, roles)| *kind == blind && roles.contains(&role))
 }
 
 /// The most that a line is thick, in points.
@@ -326,11 +342,20 @@ pub(super) struct Seen {
     faint: Vec<Drawn>,
     outlines: Vec<Outline>,
     /// Where texts and icons were drawn.
-    marks: Vec<[f32; 4]>,
+    marks: Vec<Mark>,
     /// What was drawn in part, with the part.
     partial: Vec<(Kind, [f32; 4], f32)>,
-    /// What was not measured.
-    skipped: Vec<(Blind, [f32; 4])>,
+    /// What was not measured, with its turn.
+    skipped: Vec<(Blind, [f32; 4], usize)>,
+    /// How many outlines and unmeasured things were drawn before.
+    turn: usize,
+}
+
+/// Where a text or an icon was drawn, and the part of the window that it could be drawn in.
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    place: [f32; 4],
+    clip: [f32; 4],
 }
 
 /// What the renderer has of an outline.
@@ -352,6 +377,8 @@ struct Outline {
     /// The left, the top, the right and the bottom side were there.
     sides: [bool; 4],
     sort: Sort,
+    /// Its turn among what is drawn: what covers something has a later one.
+    turn: usize,
 }
 
 impl Seen {
@@ -376,11 +403,23 @@ impl Seen {
         self.marks.clear();
         self.partial.clear();
         self.skipped.clear();
+        self.turn = 0;
+    }
+
+    fn next_turn(&mut self) -> usize {
+        self.turn = self.turn.saturating_add(1);
+        self.turn
     }
 
     /// Notes something that is drawn and cannot be measured.
     pub(super) fn skip(&mut self, blind: Blind, place: [f32; 4]) {
-        self.skipped.push((blind, place));
+        let turn = self.next_turn();
+        self.skipped.push((blind, place, turn));
+    }
+
+    #[cfg(test)]
+    pub(super) fn blinds(&self) -> Vec<Blind> {
+        self.skipped.iter().map(|(blind, _, _)| *blind).collect()
     }
 
     /// The ratio of two colors, computed once for each pair.
@@ -399,15 +438,15 @@ impl Seen {
         (ink, ground): (Color, Color),
         ratio: f64,
         alpha: f32,
-        place: [f32; 4],
+        (place, clip): ([f32; 4], [f32; 4]),
     ) {
         if alpha < 1.0 {
             self.partial.push((kind, place, alpha));
         }
         let count = self.measured.entry(kind).or_default();
         *count = count.saturating_add(1);
-        if alpha > 0.0 {
-            self.marks.push(place);
+        if alpha > 0.0 && kind != Kind::Underline {
+            self.marks.push(Mark { place, clip });
         }
         if ratio < kind.minimum() {
             self.faint.push(Drawn {
@@ -455,10 +494,12 @@ impl Seen {
             known.sort == sort && known.drawn.place == place && known.drawn.ink == ink
         };
         let at = self.outlines.iter().rposition(same).unwrap_or_else(|| {
+            let turn = self.next_turn();
             self.outlines.push(Outline {
                 drawn: drawn.clone(),
                 sides: [false; 4],
                 sort,
+                turn,
             });
             self.outlines.len().saturating_sub(1)
         });
@@ -531,7 +572,10 @@ impl Seen {
         for (drawn, is_fill) in texts.chain(edges) {
             let is_fading = Self::is_fading(drawn, later);
             let mut drawn = drawn.clone();
-            let has_words = self.marks.iter().any(|at| lies_in(*at, drawn.place, 1.0));
+            let has_words = self
+                .marks
+                .iter()
+                .any(|at| lies_in(at.place, drawn.place, 1.0));
             drawn.place = points(drawn.place);
             let owner = (drawn.kind == Kind::Edge)
                 .then(|| owner(drawn.place, is_fill, tree, &all))
@@ -572,8 +616,9 @@ impl Seen {
         }
         let open = |it: &&Outline| it.sort == Sort::Sides && it.sides != [true; 4];
         let sides = self.outlines.iter().filter(open);
-        let sides = sides.map(|it| (Blind::Side, it.drawn.place));
-        for (blind, place) in self.skipped.iter().copied().chain(sides) {
+        let sides = sides.map(|it| (Blind::Side, it.drawn.place, it.turn));
+        let covers = self.covers(tree, scale);
+        for (blind, place, turn) in self.skipped.iter().copied().chain(sides) {
             let place = points(place);
             let [across, down] = [place[2] - place[0], place[3] - place[1]];
             let is_long = (across - down).abs() > THIN;
@@ -582,26 +627,56 @@ impl Seen {
                 Blind::Mark if is_long => Blind::Bar,
                 other => other,
             };
-            let control = holder(place, tree).and_then(|node| control_of(node, tree));
-            // What lies under a menu or a dialog may be drawn there as well, and be what the mark
-            // belongs to. A box to tick is held to its own marks.
-            let is_box = control.is_some_and(|it| it.role == "CheckBox");
-            let is_known = is_known(blind, control)
-                || (!is_box
-                    && holders(place, tree).any(|node| is_known(blind, control_of(node, tree))));
-            found.skip(blind, place, control, is_known);
+            // What was drawn before the ground of a menu lies under it, and is no part of it.
+            let above: Vec<&Node> = covers
+                .iter()
+                .filter(|(_, ground)| turn < *ground)
+                .map(|(node, _)| *node)
+                .collect();
+            let control = holder(place, tree, &above).and_then(|node| control_of(node, tree));
+            found.skip(blind, place, control, is_known(blind, control));
         }
-        let marks: Vec<[f32; 4]> = self.marks.iter().map(|at| points(*at)).collect();
+        let marks: Vec<Mark> = self
+            .marks
+            .iter()
+            .map(|at| Mark {
+                place: points(at.place),
+                clip: points(at.clip),
+            })
+            .collect();
         let shapes: Vec<([f32; 4], bool)> = self
             .edges()
             .map(|it| (points(it.drawn.place), it.sort == Sort::Fill))
             .collect();
-        for node in shapeless(tree, &all, &shapes, &marks) {
+        for (node, blind) in shapeless(tree, &all, &shapes, &marks) {
+            if node.disabled && blind == Blind::Shape {
+                let count = found.exempt.entry(Rule::Inactive).or_default();
+                *count = count.saturating_add(1);
+                continue;
+            }
             let place = node.bounds.unwrap_or_default();
-            let is_known = is_known(Blind::Shape, Some(node));
-            found.skip(Blind::Shape, place, Some(node), is_known);
+            let is_known = is_known(blind, Some(node))
+                || (blind == Blind::Shape && is_segment(node, tree, &shapes));
+            found.skip(blind, place, Some(node), is_known);
         }
         found
+    }
+
+    /// What is open over the rest, with the turn in which its ground was drawn.
+    fn covers<'a>(&self, tree: &'a Tree, scale: f32) -> Vec<(&'a Node, usize)> {
+        let fills = self.outlines.iter().filter(|it| it.sort == Sort::Fill);
+        let fills: Vec<([f32; 4], usize)> = fills
+            .map(|it| (it.drawn.place.map(|edge| edge / scale), it.turn))
+            .collect();
+        let ground = |node: &'a Node| {
+            let bounds = node.bounds?;
+            let is_ground =
+                |place: [f32; 4]| lies_in(bounds, place, 2.0) && lies_in(place, bounds, AROUND);
+            let turns = fills.iter().filter(|(place, _)| is_ground(*place));
+            Some((node, turns.map(|(_, turn)| *turn).max()?))
+        };
+        let over = tree.nodes.iter().filter(|node| is_over(node));
+        over.filter_map(ground).collect()
     }
 }
 
@@ -653,57 +728,114 @@ fn holders(place: [f32; 4], tree: &Tree) -> impl Iterator<Item = &Node> {
     all.into_iter().filter(is_inner)
 }
 
+/// Whether `node` is open over the rest: a menu, a list or a dialog.
+fn is_over(node: &Node) -> bool {
+    let role = node.role.as_str();
+    node.modal || matches!(role, "AlertDialog" | "Dialog" | "ListBox" | "Menu")
+}
+
 /// The smallest node that what lies at `place` is in. What is open over the rest covers it: only
-/// what is in the topmost menu, list or dialog there counts.
-fn holder(place: [f32; 4], tree: &Tree) -> Option<&Node> {
+/// what is in the topmost menu, list or dialog there counts, without those `above` it.
+fn holder<'a>(place: [f32; 4], tree: &'a Tree, above: &[&Node]) -> Option<&'a Node> {
     let holds = |node: &&Node| {
         node.bounds
             .is_some_and(|bounds| lies_in(place, bounds, 1.0))
     };
-    let is_over = |node: &&Node| {
-        node.modal
-            || matches!(
-                node.role.as_str(),
-                "AlertDialog" | "Dialog" | "ListBox" | "Menu"
-            )
+    let is_under = |node: &Node| {
+        !above
+            .iter()
+            .any(|over| over.id == node.id || node.inside.contains(&over.id))
     };
-    let cover = tree.nodes.iter().filter(is_over).rfind(holds);
+    let covers = tree.nodes.iter().filter(|node| is_over(node));
+    let cover = covers.filter(|node| is_under(node)).rfind(holds);
     let size = |node: &Node| node.width() * node.height();
+    // What only begins on the edge to drag, such as the bar beside a row, is no part of that.
+    let is_along = |node: &Node| {
+        let length = |[left, top, right, bottom]: [f32; 4]| (right - left).max(bottom - top);
+        node.role != "Splitter" || 2.0 * length(place) >= node.width().max(node.height())
+    };
     let inner = holders(place, tree).filter(|node| {
-        cover.is_none_or(|cover| cover.id == node.id || node.inside.contains(&cover.id))
+        is_under(node)
+            && is_along(node)
+            && cover.is_none_or(|cover| cover.id == node.id || node.inside.contains(&cover.id))
     });
     let inner = inner.min_by(|a, b| size(a).total_cmp(&size(b)));
     inner.or(cover)
 }
 
+/// Whether `node` is a segment of a choice, which its words name: the group that it is in has a
+/// ground, no higher than one line of segments. The circles of a choice stand on no ground of
+/// their own.
+fn is_segment(node: &Node, tree: &Tree, shapes: &[([f32; 4], bool)]) -> bool {
+    let group = around(node, tree).find(|it| it.role == "RadioGroup");
+    let Some(bounds) = group.and_then(|group| group.bounds) else {
+        return false;
+    };
+    node.role == "RadioButton"
+        && shapes.iter().any(|(place, is_fill)| {
+            *is_fill
+                && lies_in(*place, bounds, 2.0)
+                && lies_in(bounds, *place, 2.0)
+                && place[3] - place[1] <= node.height() + AROUND
+        })
+}
+
+/// Whether a part of `bounds` is scrolled out of the area of `bar`, a scroll bar beside it. What
+/// lies in that area is drawn nowhere else, as the `clip` of its words says: a field above or
+/// below a list has another.
+fn is_cut(bounds: [f32; 4], clip: [f32; 4], bar: [f32; 4]) -> bool {
+    // An area that goes across as well ends below its bar, by the height of the other one.
+    let is_in = clip[1] >= bar[1] - 1.0
+        && clip[1] < bar[3]
+        && clip[3] <= bar[3] + (bar[2] - bar[0]) + 1.0
+        && clip[2] <= bar[2] + 1.0;
+    is_in && (bounds[1] < bar[1] - 1.0 || bounds[3] > bar[3] + 1.0)
+}
+
 /// The fields, boxes and switches that nothing shows the place of, though they are known by their
-/// shape alone. One is in sight when some words are among `marks` where it is, and no scroll bar
-/// ends before it does: what is scrolled away is still in the tree.
+/// shape alone, and why.
 fn shapeless<'a>(
     tree: &'a Tree,
     all: &'a [[f32; 4]],
     shapes: &'a [([f32; 4], bool)],
-    marks: &'a [[f32; 4]],
-) -> impl Iterator<Item = &'a Node> {
+    marks: &'a [Mark],
+) -> impl Iterator<Item = (&'a Node, Blind)> {
     let bars = tree.nodes.iter().filter(|node| node.role == "ScrollBar");
     let bars: Vec<[f32; 4]> = bars
-        .filter(|bar| !bar.name.ends_with(", across"))
+        .filter(|bar| bar.height() > bar.width())
         .filter_map(|bar| bar.bounds)
         .collect();
-    tree.nodes.iter().filter(move |node| {
-        let Some(bounds) = node.bounds else {
-            return false;
-        };
+    tree.nodes.iter().filter_map(move |node| {
+        let bounds = node.bounds?;
         let is_shown = |(place, is_fill): &([f32; 4], bool)| outlines(*place, *is_fill, node, all);
-        let is_whole = |bar: &[f32; 4]| {
-            let is_beside = bounds[2] <= bar[2];
-            !is_beside || (bounds[1] >= bar[1] && bounds[3] <= bar[3])
+        if !SHAPES.contains(&node.role.as_str()) || shapes.iter().any(is_shown) {
+            return None;
+        }
+        let words: Vec<&Mark> = marks
+            .iter()
+            .filter(|it| lies_in(it.place, bounds, 1.0))
+            .collect();
+        // What is scrolled away is still in the tree, where something else may be drawn by now.
+        let is_related = |other: &Node| {
+            other.id == node.id
+                || other.inside.contains(&node.id)
+                || node.inside.contains(&other.id)
         };
-        SHAPES.contains(&node.role.as_str())
-            && !node.disabled
-            && marks.iter().any(|mark| lies_in(*mark, bounds, 1.0))
-            && bars.iter().all(is_whole)
-            && !shapes.iter().any(is_shown)
+        let is_own = |mark: &&&Mark| holders(mark.place, tree).all(is_related);
+        let own: Vec<&Mark> = words.iter().filter(is_own).copied().collect();
+        let is_away = |mark: &&Mark| bars.iter().any(|bar| is_cut(bounds, mark.clip, *bar));
+        let blind = if is_segment(node, tree, shapes) {
+            Blind::Shape
+        } else if words.is_empty() {
+            Blind::Unseen
+        } else if own.is_empty() {
+            Blind::Shared
+        } else if own.iter().any(is_away) {
+            Blind::Cut
+        } else {
+            Blind::Shape
+        };
+        Some((node, blind))
     })
 }
 
@@ -778,7 +910,7 @@ fn allowed(drawn: &Drawn, is_named: bool, owner: Option<&Node>, tree: &Tree) -> 
         };
     }
     // Words may lie in a node of their own in the control that they are the words of.
-    let node = holder(drawn.place, tree)?;
+    let node = holder(drawn.place, tree, &[])?;
     let is_off = node.disabled || control_of(node, tree).is_some_and(|control| control.disabled);
     is_off.then_some(Rule::Inactive)
 }
@@ -1258,6 +1390,181 @@ mod tests {
             assert_eq!(found.exempt.get(&Rule::Content), Some(&1), "{found}");
             assert!(found.faint.is_empty(), "{:?}", found.faint);
             assert_eq!(seen(mode, |theme| card(theme, "")).faint.len(), 1);
+        }
+    }
+
+    /// The words of a segment name it, on the ground that it shares with its neighbours. The words
+    /// of a choice lie beside its circle, and without that nothing shows where it is.
+    #[test]
+    fn a_choice_that_lost_its_circle_is_no_segment() {
+        covers!(UI: "UX-064", "UX-122");
+        use gpui::InteractiveElement as _;
+        fn group(theme: &Theme, circle: bool) -> gpui::Stateful<Div> {
+            let ink = theme.colors.text;
+            let item = move |name: &'static str| {
+                let round = div().size(px(16.0)).border(px(1.0)).rounded_full();
+                let item = named(gpui::Role::RadioButton, false).flex();
+                let item = item.h(px(20.0)).text_color(ink);
+                let item = item.children(circle.then(|| round.border_color(ink)));
+                div().id(name).child(item.child(name))
+            };
+            let group = named(gpui::Role::RadioGroup, false).flex().w(px(120.0));
+            group.children(["Table", "Tree"].map(item))
+        }
+        let shapes = |draw: fn(&Theme) -> Div| {
+            let found = seen(Mode::Dark, draw);
+            let known = found.known.get(&Blind::Shape).copied();
+            (known.unwrap_or_default(), blinds(&found))
+        };
+        let refused = vec![Blind::Shape];
+        assert_eq!(shapes(|theme| div().child(group(theme, true))), (0, vec![]));
+        assert_eq!(
+            shapes(|theme| div().child(group(theme, false))),
+            (0, refused.clone())
+        );
+        let segments = |theme: &Theme| div().child(group(theme, false).bg(theme.colors.hover));
+        assert_eq!(shapes(segments), (2, vec![]));
+        // Choices below one another on a ground, such as in a card.
+        let card =
+            |theme: &Theme| div().child(group(theme, false).flex_col().bg(theme.colors.hover));
+        assert_eq!(shapes(card), (0, refused));
+    }
+
+    /// A field that has words and no frame, at `top` points of a list of 40 points with a scroll
+    /// bar, which begins 30 points below the top.
+    fn listed(theme: &Theme, top: f32, inside: bool) -> Div {
+        let field = named(gpui::Role::TextInput, false).absolute().top(px(top));
+        let field = field.left_0().h(px(20.0)).w(px(60.0));
+        let field = field.text_color(theme.colors.text).child("Ada");
+        let area = div().absolute().top(px(30.0)).left_0();
+        let area = area.w(px(100.0)).h(px(40.0)).overflow_hidden();
+        let bar = named(gpui::Role::ScrollBar, false).absolute();
+        let bar = bar.top(px(30.0)).left(px(90.0)).w(px(10.0)).h(px(40.0));
+        let whole = div().relative().size_full();
+        if inside {
+            whole.child(area.child(field)).child(bar)
+        } else {
+            whole.child(area).child(bar).child(field)
+        }
+    }
+
+    #[test]
+    fn only_what_is_scrolled_out_of_its_own_list_is_let_be() {
+        covers!(UI: "UX-064", "UX-122");
+        let kinds = |draw: fn(&Theme) -> Div| {
+            let found = seen(Mode::Dark, draw);
+            let known: Vec<Blind> = found.known.keys().copied().collect();
+            (known, blinds(&found))
+        };
+        let refused = (vec![], vec![Blind::Shape]);
+        // Above the list and in the middle of it.
+        assert_eq!(kinds(|theme| listed(theme, 0.0, false)), refused);
+        assert_eq!(kinds(|theme| listed(theme, 10.0, true)), refused);
+        // Its end is below the end of the list.
+        let cut = kinds(|theme| listed(theme, 28.0, true));
+        assert_eq!(cut, (vec![], vec![Blind::Cut]));
+        // Above its top nothing of it is drawn.
+        let away = kinds(|theme| listed(theme, -30.0, true));
+        assert_eq!(away, (vec![Blind::Unseen], vec![]));
+        // Nor by it, where something else is drawn in its place.
+        let shared = kinds(|theme| {
+            let head = named(gpui::Role::Status, false).absolute().top_0();
+            let head = head.left_0().text_color(theme.colors.text).child("7");
+            listed(theme, -30.0, true).child(head)
+        });
+        assert_eq!(shared, (vec![Blind::Shared], vec![]));
+    }
+
+    #[test]
+    fn a_field_that_cannot_be_used_needs_no_frame_and_is_counted() {
+        covers!(UI: "UX-064", "UX-122");
+        let off = |theme: &Theme| {
+            let field = named(gpui::Role::TextInput, true).text_color(theme.colors.text);
+            div().child(field.child("Ada"))
+        };
+        let found = seen(Mode::Dark, off);
+        assert_eq!(found.exempt.get(&Rule::Inactive), Some(&1), "{found}");
+        assert!(found.unmeasured.is_empty(), "{:?}", found.unmeasured);
+    }
+
+    /// What lies under a menu is a part of what it lies in there, and no mark in the menu passes
+    /// for it.
+    #[test]
+    fn a_mark_belongs_to_what_it_is_drawn_in() {
+        covers!(UI: "UX-064", "UX-122");
+        fn over(theme: &Theme, marks: [bool; 2]) -> Div {
+            let ink = theme.colors.text;
+            let dot = move |there: bool| {
+                let dot = div().absolute().top(px(8.0)).left(px(8.0)).size(px(6.0));
+                there.then(|| dot.rounded_full().bg(ink))
+            };
+            let button = named(gpui::Role::Button, false).absolute().top_0();
+            let button = button.left_0().size(px(40.0)).children(dot(marks[0]));
+            let item = named(gpui::Role::MenuItem, false).size_full();
+            let menu = named(gpui::Role::Menu, false).absolute().top_0().left_0();
+            let menu = menu.size(px(60.0)).bg(theme.colors.raised);
+            let menu = menu.child(item.children(dot(marks[1])));
+            div().relative().child(button).child(menu)
+        }
+        let under = seen(Mode::Dark, |theme| over(theme, [true, false]));
+        assert!(under.known.contains_key(&Blind::Mark), "{under}");
+        assert!(under.unmeasured.is_empty(), "{:?}", under.unmeasured);
+        let inside = seen(Mode::Dark, |theme| over(theme, [false, true]));
+        assert_eq!(blinds(&inside), [Blind::Mark], "{inside}");
+    }
+
+    #[test]
+    fn a_line_under_a_text_is_measured_and_a_shadow_and_a_picture_are_counted() {
+        covers!(UI: "UX-064", "UX-122");
+        fails_in(Mode::Light, Kind::Underline, |theme| {
+            let words = div().text_color(theme.colors.text).child("wrong");
+            words.underline().text_decoration_color(gold())
+        });
+        let soft = |theme: &Theme| div().size(px(40.0)).shadow(theme.dialog_shadow());
+        let found = seen(Mode::Dark, soft);
+        assert_eq!(found.known.get(&Blind::Shadow), Some(&2), "{found}");
+        let colored = |_: &Theme| {
+            let pixels = image::RgbaImage::from_pixel(4, 4, image::Rgba([9, 9, 9, 255]));
+            let picture = gpui::RenderImage::new(vec![image::Frame::new(pixels)]);
+            div().child(gpui::img(std::sync::Arc::new(picture)).size(px(20.0)))
+        };
+        assert_eq!(blinds(&seen(Mode::Dark, colored)), [Blind::Picture]);
+    }
+
+    /// A row that has the focus, with a line that is too weak, and perhaps a ring around it.
+    struct Row {
+        focus: gpui::FocusHandle,
+        ringed: bool,
+    }
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use gpui::InteractiveElement as _;
+            let c = Theme::of(cx).colors;
+            let ring = div().absolute().top(px(-4.0)).left(px(-4.0)).size(px(66.0));
+            let ring = ring.border(px(2.0)).rounded(px(4.0)).border_color(c.accent);
+            let row = named(gpui::Role::Row, false).track_focus(&self.focus);
+            let row = row.relative().size(px(60.0)).border(px(1.0));
+            let row = row.rounded(px(2.0)).border_color(c.border).child("ada");
+            let row = row.children(self.ringed.then_some(ring));
+            let page = div().size_full().p(px(20.0)).bg(c.canvas);
+            page.font_family(SANS).text_color(c.text).child(row)
+        }
+    }
+
+    #[test]
+    fn a_row_with_the_focus_needs_a_ring_that_is_seen() {
+        covers!(UI: "UX-064", "UX-121");
+        for ringed in [true, false] {
+            let setup = Setup::new(200.0, 100.0).mode(Mode::Light);
+            let mut stage = setup.mount(|window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                Row { focus, ringed }
+            });
+            assert!(stage.tree().focused().is_some());
+            let found = stage.contrast();
+            assert_eq!(found.faint.is_empty(), ringed, "{found}");
         }
     }
 

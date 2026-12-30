@@ -2,8 +2,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use firecraft_gui::components::choice::{Choice, Item};
+use firecraft_gui::theme::Mode;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_ui_core::tokens::color::{DARK, LIGHT};
 use gpui::prelude::*;
 use gpui::{App, Window};
 
@@ -32,6 +34,27 @@ fn stage(make: Make, log: &Log) -> Stage<Scene> {
             .on_close(move |at, _, _| closing.add(format!("close {at}")))
             .into_any_element()
     })
+}
+
+/// The dot of a tab with changes that are not saved is too small for the check of the contrast, so
+/// its color is held here to the token, whose contrast on every surface is checked.
+#[test]
+fn the_dot_of_an_unsaved_tab_has_the_color_of_a_warning() {
+    covers!(UI: "UX-064", "UX-365");
+    for (mode, palette) in [(Mode::Dark, &DARK), (Mode::Light, &LIGHT)] {
+        for marked in [true, false] {
+            let setup = Setup::new(520.0, 200.0).mode(mode);
+            let mut stage = scene(setup, move |_, _| {
+                let tab = Item::new("users", "users").marked(marked);
+                Choice::tabs("tabs", "Tabs", vec![tab], 0).into_any_element()
+            });
+            let color = palette.warning;
+            let warning = image::Rgba([color.r(), color.g(), color.b(), u8::MAX]);
+            let picture = stage.picture();
+            let dot = picture.pixels().filter(|pixel| **pixel == warning).count();
+            assert_eq!(dot >= 12, marked, "{mode:?}: {dot}");
+        }
+    }
 }
 
 /// An arrow, Home and End go to an item as Tab goes to a control: it says why it cannot be used.

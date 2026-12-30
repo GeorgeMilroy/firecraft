@@ -31,7 +31,7 @@ use gpui::{
     AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
     AtlasTile, Background, BorderStyle, Bounds, Corners, DevicePixels, FontId, Hsla, PlatformAtlas,
     PlatformHeadlessRenderer, Point, PolychromeSprite, PrimitiveBatch, Quad, Rgba, ScaledPixels,
-    Scene, Shadow, Size, TileId, TransformationMatrix, get_gamma_correction_ratios,
+    Scene, Shadow, Size, TileId, TransformationMatrix, Underline, get_gamma_correction_ratios,
 };
 use image::RgbaImage;
 
@@ -201,6 +201,9 @@ fn draw(
         match batch {
             PrimitiveBatch::Shadows(range) => {
                 for shadow in scene.shadows.get(range).unwrap_or_default() {
+                    if shadow.color.a > 0.0 {
+                        seen.skip(Blind::Shadow, Frame::new(shadow.shape_bounds).edges());
+                    }
                     canvas.shadow(shadow);
                 }
             }
@@ -215,6 +218,7 @@ fn draw(
                     if line.wavy.as_bool() {
                         return refuse("a wavy underline");
                     }
+                    canvas.measure_underline(line, seen);
                     canvas.fill(
                         line.bounds,
                         line.content_mask.bounds,
@@ -257,6 +261,7 @@ fn draw(
                         return refuse("a picture without its colors");
                     }
                     if let Some((width, bytes)) = state.backend.bytes.get(&sprite.tile.texture_id) {
+                        seen.skip(Blind::Picture, Frame::new(sprite.bounds).edges());
                         canvas.picture(sprite, *width, bytes);
                     }
                 }
@@ -521,10 +526,23 @@ impl Canvas {
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((ratio, ink, ground)) = worst {
-            seen.note(kind, (ink, ground), ratio, alpha, frame.edges());
+            let places = (frame.edges(), Frame::new(clip).edges());
+            seen.note(kind, (ink, ground), ratio, alpha, places);
         } else if all > 0 {
             seen.skip(Blind::Grounds, frame.edges());
         }
+    }
+
+    /// Measures a line under a text as a glyph that is all ink.
+    fn measure_underline(&self, line: &Underline, seen: &mut Seen) {
+        let size = line.bounds.size;
+        // The casts saturate.
+        let [width, height] =
+            [size.width.0, size.height.0].map(|side| (side.max(0.0).ceil() as usize).max(1));
+        let ink = vec![u8::MAX; width.saturating_mul(height)];
+        let clip = line.content_mask.bounds;
+        let shape = (width, ink.as_slice());
+        self.measure(Kind::Underline, line.bounds, clip, line.color, shape, seen);
     }
 
     /// Measures a part of an outline that is about to be drawn, against what is just outside of it.
@@ -854,8 +872,8 @@ impl Canvas {
 
 #[cfg(test)]
 mod tests {
-    use super::{Canvas, Frame, below, blurred, coverage, exp};
-    use gpui::{Bounds, Corners, DevicePixels, ScaledPixels, point, size};
+    use super::{Blind, Canvas, Frame, Seen, below, blurred, coverage, exp};
+    use gpui::{Bounds, Corners, DevicePixels, Quad, ScaledPixels, point, size};
 
     /// A mark kept at twice its size is drawn whole, not its first quarter.
     #[test]
@@ -874,6 +892,32 @@ mod tests {
         canvas.glyph(place, place, gpui::black(), 4, &kept, [0.0; 4]);
         let inked: Vec<bool> = canvas.pixels.iter().map(|pixel| pixel[3] > 0.5).collect();
         assert_eq!(inked, [false, false, false, true]);
+    }
+
+    /// A line along some of the sides, which the toolkit may hand over as one rectangle.
+    #[test]
+    fn a_border_along_some_sides_in_one_piece_is_told_as_not_measured() {
+        covers!(UI: "UX-064", "QA-065");
+        let place = Bounds {
+            origin: point(ScaledPixels(10.0), ScaledPixels(10.0)),
+            size: size(ScaledPixels(20.0), ScaledPixels(20.0)),
+        };
+        let canvas = Canvas::new(size(DevicePixels(40), DevicePixels(40)));
+        for (ink, wanted) in [
+            (gpui::black(), &[Blind::Side][..]),
+            (gpui::transparent_black(), &[]),
+        ] {
+            let mut quad = Quad {
+                bounds: place,
+                border_color: ink,
+                ..Quad::default()
+            };
+            quad.content_mask.bounds = place;
+            quad.border_widths.bottom = ScaledPixels(1.0);
+            let mut seen = Seen::default();
+            canvas.measure_outline(&quad, &mut seen);
+            assert_eq!(seen.blinds(), wanted);
+        }
     }
 
     #[test]

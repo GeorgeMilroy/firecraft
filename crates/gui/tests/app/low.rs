@@ -567,6 +567,56 @@ fn a_press_on_a_row_folds_nothing_that_is_unfolded() {
     assert_eq!(stage.rings().len(), 1);
 }
 
+/// The key that leads to another pane draws the window before it does so, with the focus in the
+/// rows of the first one, and the focus is in the documents of the other pane right after.
+#[test]
+fn a_key_that_leads_to_another_pane_folds_nothing_in_the_one_that_it_leaves() {
+    covers!(UI: "UX-042", "UX-310");
+    let [one, two] = ["Pane 1 of 2", "Pane 2 of 2"];
+    let within = |stage: &mut Stage<AppView>, pane: &str, role: &str, name: &str| {
+        let tree = stage.tree();
+        let outer = tree.get("Group", pane);
+        let mut nodes = tree.nodes.iter().filter(|node| tree.is_inside(node, outer));
+        nodes
+            .find(|node| node.role == role && node.name.starts_with(name))
+            .cloned()
+    };
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.press(&mut stage, "secondary-\\");
+    rig.adapt(&mut stage, window(1_000.0, 400.0));
+    let press = |stage: &mut Stage<AppView>, pane: &str, role: &str, name: &str| {
+        let node = within(stage, pane, role, name);
+        stage.click(&node.unwrap_or_else(|| panic!("{pane}: {role} {name}")));
+        rig.settle(stage);
+    };
+    press(&mut stage, two, "Button", "Load");
+    // A press on a card would open its document.
+    for pane in [one, two] {
+        press(&mut stage, pane, "Button", "Actions for users");
+        rig.click(&mut stage, "MenuItem", "Show as table");
+    }
+    press(&mut stage, two, "GridCell", "ada");
+    press(&mut stage, one, "Button", "Actions for users");
+    rig.click(&mut stage, "MenuItem", "Filter loaded rows");
+    press(&mut stage, one, "GridCell", "ada");
+    let has_filter = |stage: &mut Stage<AppView>| {
+        let filter = within(stage, one, "Form", "Filter of the loaded rows");
+        filter.is_some()
+    };
+    assert!(has_filter(&mut stage));
+    rig.press(&mut stage, "secondary-alt-]");
+    let tree = stage.tree();
+    let owner = tree.focus_owner().unwrap();
+    assert!(tree.is_inside(owner, tree.get("Group", two)), "{owner}");
+    assert!(has_filter(&mut stage));
+    // A key that stays in its documents folds it.
+    press(&mut stage, one, "GridCell", "ada");
+    rig.press(&mut stage, "down");
+    assert!(!has_filter(&mut stage));
+}
+
 /// The key that chooses it left the focus in the rows, which would fold the filter again.
 #[test]
 fn a_condition_that_a_key_adds_to_the_filter_of_a_result_is_seen_in_a_low_window() {

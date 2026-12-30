@@ -199,8 +199,11 @@ impl AppView {
             return;
         }
         // The press of a key draws the window before the key does anything, and it may lead away from
-        // the documents.
+        // the documents, or bring another tab to the front.
         cx.defer_in(window, move |this, window, cx| {
+            if this.tab_in_front() != Some(tab) {
+                return;
+            }
             let data = this.data_focus(window, cx);
             if !data.is_some_and(|data| data.contains_focused(window, cx)) {
                 return;

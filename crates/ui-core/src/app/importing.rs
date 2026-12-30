@@ -113,6 +113,17 @@ impl Picks {
         }
     }
 
+    /// The name of that button for assistive technology: its words, and which list it is of, for
+    /// several may have the same words (UX-120).
+    pub fn list_name(&self, names: &Names) -> String {
+        tr!(
+            "{action}: {setting}, {connection}",
+            action = self.list_words(names),
+            setting = names.setting,
+            connection = names.connection,
+        )
+    }
+
     /// How many connections of `review` have no choice yet. One this platform cannot use takes
     /// none: it is left out, and says why.
     pub fn unchosen(&self, review: &ImportOutput) -> usize {
@@ -441,6 +452,9 @@ fn names(resources: &[ResourceNamed]) -> Option<String> {
 pub struct Names<'a> {
     /// Tells the list from the others of the dialog.
     pub key: String,
+    /// What names them, in words, and the connection, by the name that the dialog gives it.
+    setting: String,
+    connection: &'a str,
     /// Whether they are added, or else taken away.
     is_added: bool,
     resources: Vec<ResourceNamed<'a>>,
@@ -472,11 +486,11 @@ impl From<String> for Line<'_> {
     }
 }
 
-/// What of the saved connection `id` `difference` changes, in lines. Of a list of resources that is
+/// What of the saved connection `id`, which the dialog calls `name`, `difference` changes, in lines. Of a list of resources that is
 /// what is added to it and what is taken away: those that stay would hide it. What weakens the
 /// protection stands first: the read-only marks that are taken away, and the resources that are
 /// added to those that may be used.
-pub fn difference_lines<'a>(id: &str, difference: &'a Difference) -> Vec<Line<'a>> {
+pub fn difference_lines<'a>(id: &str, name: &'a str, difference: &'a Difference) -> Vec<Line<'a>> {
     let setting = member_words(difference.member);
     let [saved, file] = [false, true].map(|file| difference.resources(file));
     // A file may name any number of them.
@@ -503,6 +517,8 @@ pub fn difference_lines<'a>(id: &str, difference: &'a Difference) -> Vec<Line<'a
         let is_whole = listed == all.join(", ");
         let names = (!is_whole).then(|| Names {
             key: format!("{id}:{:?}:{is_added}", difference.member),
+            setting: setting.clone(),
+            connection: name,
             is_added,
             resources,
         });
@@ -661,7 +677,7 @@ mod tests {
 
     /// The words of the lines that say `change`.
     fn said(change: &Difference) -> Vec<String> {
-        let lines = difference_lines("one", change).into_iter();
+        let lines = difference_lines("one", "Shop", change).into_iter();
         lines.map(|line| line.words).collect()
     }
 
@@ -743,7 +759,7 @@ mod tests {
             buckets(0..230),
             buckets(200..271),
         );
-        let lines = difference_lines("one", &change);
+        let lines = difference_lines("one", "Shop", &change);
         let names: Vec<_> = lines
             .iter()
             .map(|line| line.names.as_ref().unwrap())
@@ -768,13 +784,40 @@ mod tests {
         assert_eq!(all.len(), 200);
         assert_eq!(all[199], "bucket demo-bucket-199");
 
+        assert_eq!(
+            picks.list_name(added),
+            "Show all 41 that are added: Read-only resources, Shop"
+        );
+
+        // Two lists do not open together: neither of two connections nor of two settings.
+        let many = |member| difference(member, Value::Null, buckets(0..1_000));
+        let [set, by_hand] = [Member::ResourceSet, Member::AddedResources].map(many);
+        let lines = [
+            difference_lines("one", "Shop", &set),
+            difference_lines("two", "Shop", &set),
+            difference_lines("one", "Shop", &by_hand),
+        ];
+        let [one, two, other] = lines.each_ref().map(|it| it[0].names.as_ref().unwrap());
+        picks.list_more(&one.key, one.count());
+        assert_eq!(
+            [one, two, other].map(|names| picks.listed(names)),
+            [100, 0, 0]
+        );
+        // The line counts every name that it leaves out, however many there are.
+        let words = &lines[0][0].words;
+        let named = words.matches("bucket demo-bucket-").count();
+        assert!(
+            words.ends_with(&format!(" and {} more", 1_000_usize.saturating_sub(named))),
+            "{words}"
+        );
+
         let few = difference(Member::ResourceSet, Value::Null, buckets(0..3));
-        assert!(difference_lines("one", &few)[0].names.is_none());
+        assert!(difference_lines("one", "Shop", &few)[0].names.is_none());
         // One name that is cut is whole in its list.
         let long = "n".repeat(253);
         let cut = json!([{ "kind": "bucket", "name": long }]);
         let cut = difference(Member::ResourceSet, Value::Null, cut);
-        let lines = difference_lines("one", &cut);
+        let lines = difference_lines("one", "Shop", &cut);
         let names = lines[0].names.as_ref().unwrap();
         assert_eq!(names.first(1).next().unwrap(), format!("bucket {long}"));
     }

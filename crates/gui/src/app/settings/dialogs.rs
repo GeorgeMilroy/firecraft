@@ -813,7 +813,8 @@ impl AppView {
         let listed = names.first(review.picks.listed(names));
         let listed = listed.map(|name| say(&name, Type::Small, ink, theme));
         let (key, count) = (names.key.clone(), names.count());
-        let more = Button::new("more", review.picks.list_words(names))
+        let more = Button::new("more", review.picks.list_name(names))
+            .shown(review.picks.list_words(names))
             .kind(Look::Quiet)
             .height(Height::Compact)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -855,7 +856,7 @@ impl AppView {
             rows.push(say(&same, Type::Small, c.text, theme).into_any_element());
         }
         for difference in &one.differences {
-            for line in difference_lines(&one.id, difference) {
+            for line in difference_lines(&one.id, &one.name.shown, difference) {
                 rows.push(say(&line.words, Type::Small, c.text, theme).into_any_element());
                 if let Some(names) = line.names {
                     rows.push(Self::import_names(review, &names, theme, cx));

@@ -1658,7 +1658,11 @@ fn a_replace_shows_every_resource_that_a_file_brings() {
     import(&home.rig, &mut harness, "laptop.json", &edited);
     activate(&mut harness, Role::RadioButton, "Replace");
     assert!(!shows(&harness, "bucket bucket-40"));
-    activate(&mut harness, Role::Button, "Show all 41 that are added");
+    activate(
+        &mut harness,
+        Role::Button,
+        "Show all 41 that are added: Resource set, Billing",
+    );
     for number in 0..41 {
         assert!(
             shows(&harness, &format!("bucket bucket-{number}")),
@@ -1668,7 +1672,7 @@ fn a_replace_shows_every_resource_that_a_file_brings() {
     activate(
         &mut harness,
         Role::Button,
-        "Hide the names of what is added",
+        "Hide the names of what is added: Resource set, Billing",
     );
     assert!(!shows(&harness, "bucket bucket-40"));
 }

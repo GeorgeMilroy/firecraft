@@ -70,6 +70,7 @@ pub enum Variant {
 #[must_use = "a button does nothing until shown"]
 pub struct Button {
     label: String,
+    name: Option<String>,
     variant: Variant,
     icon: Option<Icon>,
     disabled: Option<String>,
@@ -82,6 +83,7 @@ impl Button {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            name: None,
             variant: Variant::Secondary,
             icon: None,
             disabled: None,
@@ -109,6 +111,12 @@ impl Button {
     /// A destructive action, filled with the danger color. `label` is translated text.
     pub fn danger(label: impl Into<String>) -> Self {
         Self::new(label).variant(Variant::Danger)
+    }
+
+    /// Its name for assistive technology, which begins with the label and says more.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     pub fn variant(mut self, variant: Variant) -> Self {
@@ -148,6 +156,7 @@ impl Button {
     pub fn show(self, ui: &mut Ui) -> Response {
         let Self {
             label,
+            name,
             variant,
             icon,
             disabled,
@@ -210,7 +219,7 @@ impl Button {
         });
         a11y::node(&response, |node| {
             // The name is the label alone: egui would include the icon's glyph.
-            node.set_label(label.as_str());
+            node.set_label(name.as_deref().unwrap_or(&label));
             if busy {
                 // Busy and, while busy, not available; the label says what it is doing.
                 node.set_busy();

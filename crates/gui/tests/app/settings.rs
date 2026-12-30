@@ -1481,11 +1481,19 @@ fn a_replace_names_the_resources_that_a_file_brings() {
             .collect::<Vec<_>>()
     };
     assert_eq!(listed(&mut stage), Vec::<String>::new());
-    rig.click(&mut stage, "Button", "Show all 41 that are added");
+    rig.click(
+        &mut stage,
+        "Button",
+        "Show all 41 that are added: Resource set, Billing",
+    );
     let all: Vec<_> = (0..41).map(|at| format!("bucket bucket-{at}")).collect();
     assert_eq!(listed(&mut stage), all);
     assert_eq!(stage.tree().problems(), Vec::<String>::new());
-    rig.click(&mut stage, "Button", "Hide the names of what is added");
+    rig.click(
+        &mut stage,
+        "Button",
+        "Hide the names of what is added: Resource set, Billing",
+    );
     assert_eq!(listed(&mut stage), Vec::<String>::new());
 }
 

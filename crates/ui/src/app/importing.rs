@@ -166,7 +166,7 @@ pub fn replace(ui: &mut Ui, connection: &ConnectionImport, picks: &mut Picks, pa
         );
     }
     for difference in &connection.differences {
-        for line in difference_lines(&connection.id, difference) {
+        for line in difference_lines(&connection.id, &connection.name.shown, difference) {
             ui.label(
                 Type::Small
                     .wrapped(line.words)
@@ -200,7 +200,7 @@ fn all_names(ui: &mut Ui, names: &Names, picks: &mut Picks, palette: &Palette) {
         ui.label(Type::Small.wrapped(name).color(DIALOG_DATA.color(palette)));
     }
     ui.push_id(names.key.as_str(), |ui| {
-        let more = Button::quiet(picks.list_words(names));
+        let more = Button::quiet(picks.list_words(names)).named(picks.list_name(names));
         if ui.horizontal_wrapped(|ui| more.show(ui)).inner.clicked() {
             picks.list_more(&names.key, names.count());
         }

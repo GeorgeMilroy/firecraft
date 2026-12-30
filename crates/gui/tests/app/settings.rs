@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use firecraft_engine::Caller;
-use firecraft_engine::commands::data::{DataFamily, Summary, SummaryParams};
+use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily, Summary, SummaryParams};
 use firecraft_engine::commands::known_names::{List as KnownNames, ListParams as KnownParams};
 use firecraft_engine::commands::settings::{Set, SetParams};
 use firecraft_engine::connections::view::Tag;
@@ -1800,12 +1800,49 @@ fn about_lists_what_the_app_contains_with_its_versions() {
 #[test]
 fn a_device_with_nothing_saved_says_so_and_what_will_be_kept() {
     covers!(UI: "CON-127", "UX-160");
-    let nothing = "Nothing is saved yet. Settings you change are kept here, and connections once \
-                   you add one.";
+    let nothing = "Nothing is saved yet";
+    let next = "Settings you change are kept here, and connections once you add one.";
     let rig = Rig::over(PlatformKind::Desktop, Some(&Saved::new()));
     let mut stage = open(&rig, tall(), "Data");
-    assert_says(&mut stage, nothing);
+    let tree = stage.tree();
+    let at = |said: &str| {
+        let node = tree.nodes.iter().find(|node| node.name == said);
+        node.and_then(|node| node.bounds).unwrap()
+    };
+    // It stands under the heading, in place of the rows of nothing.
+    let [_, _, _, heading] = at("Saved on this device");
+    let [_, top, _, bottom] = at(nothing);
+    assert!(top > heading && top - heading < 120.0, "{heading}, {top}");
+    let [_, after, ..] = at(next);
+    assert!(
+        after >= bottom && after - bottom < 40.0,
+        "{bottom}, {after}"
+    );
+    assert!(!says(&mut stage, "0 records"));
     rig.set("appearance.theme", "dark");
     rig.settle(&mut stage);
-    assert!(!says(&mut stage, nothing));
+    assert!(!says(&mut stage, nothing) && !says(&mut stage, next));
+    assert_says(&mut stage, "0 records");
+}
+
+/// A copy kept before an update is saved, though every family is empty.
+#[test]
+fn a_device_with_nothing_but_a_copy_kept_before_an_update_does_not_say_that_nothing_is_saved() {
+    covers!(UI: "CON-127");
+    let rig = Rig::over(PlatformKind::Desktop, Some(&Saved::new()));
+    rig.set("appearance.theme", "dark");
+    let family = DataFamily::Settings;
+    rig.call_confirming::<Clear>(ClearParams { family }, "settings")
+        .unwrap();
+    let mut stage = open(&rig, tall(), "Data");
+    assert_says(&mut stage, "Nothing is saved yet");
+    rig.make_copy();
+    // Not `Rig::mount`, which clears the open tabs, and with them the copy (LOC-073).
+    let mut stage = rig.mount_again(tall());
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "Data");
+    assert_says(&mut stage, "Every update has finished; the copy is removed");
+    assert!(enabled(&mut stage, "Delete the copy"));
+    assert_says(&mut stage, "0 records");
+    assert!(!says(&mut stage, "Nothing is saved yet"));
 }

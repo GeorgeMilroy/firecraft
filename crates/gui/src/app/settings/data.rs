@@ -25,7 +25,9 @@ use gpui::{AnyElement, Context, Div, Stateful, div};
 use super::group;
 use crate::app::AppView;
 use crate::app::home::guarded;
-use crate::app::parts::{banner, failure, id_of, loading, rows_of, say, titled, words};
+use crate::app::parts::{
+    banner, card, empty, failure, id_of, loading, rows_of, say, titled, words,
+};
 use crate::components::button::{Button, Height, Kind};
 use crate::icons::Icon;
 use crate::text::Type;
@@ -107,6 +109,25 @@ impl AppView {
     }
 
     fn families(&self, summary: &SummaryOutput, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let heading = tr!("Saved on this device");
+        let mut notes: Vec<String> = Vec::new();
+        if summary.below_root {
+            notes.push(below_root());
+        }
+        notes.extend(summary.retention.as_ref().and_then(retention_sentence));
+        let note = (!notes.is_empty()).then(|| notes.join(" "));
+        let is_saved = (summary.families.iter()).any(|it| it.records > 0 || it.bytes > 0);
+        // A copy kept before an update is saved too, though it is no family of the store.
+        if !is_saved && summary.copy.is_none() {
+            let nothing = empty(
+                Icon::Database,
+                &tr!("Nothing is saved yet"),
+                &tr!("Settings you change are kept here, and connections once you add one."),
+                None,
+                theme,
+            );
+            return group(&heading, card(theme).child(nothing), note.as_deref(), theme);
+        }
         let mut rows: Vec<AnyElement> = summary
             .families
             .iter()
@@ -119,25 +140,7 @@ impl AppView {
                     .into_any_element(),
             );
         }
-        let mut notes: Vec<String> = Vec::new();
-        let is_saved = summary.families.iter().any(|family| family.bytes > 0);
-        if !is_saved && summary.copy.is_none() {
-            notes.push(tr!(
-                "Nothing is saved yet. Settings you change are kept here, and connections once \
-                 you add one."
-            ));
-        }
-        if summary.below_root {
-            notes.push(below_root());
-        }
-        notes.extend(summary.retention.as_ref().and_then(retention_sentence));
-        let note = (!notes.is_empty()).then(|| notes.join(" "));
-        group(
-            &tr!("Saved on this device"),
-            rows_of(rows, theme),
-            note.as_deref(),
-            theme,
-        )
+        group(&heading, rows_of(rows, theme), note.as_deref(), theme)
     }
 
     fn family(

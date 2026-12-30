@@ -13,8 +13,9 @@ use firecraft_gui::theme::Pointer;
 use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKeyProtector};
 use firecraft_ports::{ClockHours, KeyUnavailable, PlatformKind, Table};
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::{Setup, Stage};
-use firecraft_ui_core::app::data::clear_action;
+use firecraft_testkit::gui::{Node, Setup, Stage, Tree};
+use firecraft_ui_core::app::data::{clear_action, family_name};
+use firecraft_ui_core::app::settings::Setting;
 use serde_json::json;
 
 use crate::firestore::{DEFAULT, collection, stocked};
@@ -1841,8 +1842,49 @@ fn a_device_with_nothing_but_a_copy_kept_before_an_update_does_not_say_that_noth
     let mut stage = rig.mount_again(tall());
     rig.press(&mut stage, "secondary-,");
     rig.click(&mut stage, "Button", "Data");
+    assert!(has(&mut stage, "Group", "Copy kept before an update"));
     assert_says(&mut stage, "Every update has finished; the copy is removed");
     assert!(enabled(&mut stage, "Delete the copy"));
     assert_says(&mut stage, "0 records");
     assert!(!says(&mut stage, "Nothing is saved yet"));
+}
+
+/// The name over a row is told as well as drawn, before what the row says.
+#[test]
+fn every_setting_and_every_kind_of_saved_data_has_its_name_before_what_is_said_of_it() {
+    covers!(UI: "UX-120");
+    for platform in [PlatformKind::Desktop, PlatformKind::Web] {
+        let rig = Rig::over(platform, Some(&Saved::new()));
+        rig.set("appearance.theme", "dark");
+        let mut stage = open(&rig, window(1_280.0, 6_000.0), "Data");
+        let tree = stage.tree();
+        let first_in = |tree: &Tree, group: &Node| {
+            let mut inside = tree.nodes.iter().filter(|it| tree.is_inside(it, group));
+            inside.next().map(|it| it.name.clone()).unwrap_or_default()
+        };
+        let summary = rig.call::<Summary>(SummaryParams::default()).unwrap();
+        assert!(!summary.families.is_empty());
+        for kept in summary.families {
+            let group = tree.get("Group", &family_name(kept.family));
+            let says = first_in(&tree, group);
+            assert!(says.contains(" record"), "{}: {says}", group.name);
+            let clear = tree.get("Button", &clear_action(kept.family));
+            assert!(tree.is_inside(clear, group), "{}", group.name);
+        }
+        let mut left = Setting::ALL.to_vec();
+        for section in SECTIONS {
+            rig.click(&mut stage, "Button", section);
+            let tree = stage.tree();
+            left.retain(|setting| {
+                let Some(group) = tree.find("Group", &setting.label()) else {
+                    return true;
+                };
+                let says =
+                    (setting.why_not_here(platform)).unwrap_or_else(|| setting.description());
+                assert_eq!(first_in(&tree, group), says);
+                false
+            });
+        }
+        assert_eq!(left, [], "{platform:?}");
+    }
 }

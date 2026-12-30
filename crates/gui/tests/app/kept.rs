@@ -57,9 +57,8 @@ fn a_setting_changed_with_its_control_is_there_after_a_restart() {
         assert_eq!(chosen.toggled.as_deref(), Some("True"), "{choice}");
     }
     rig.click(&mut stage, "Button", "Behavior");
-    let port = stage.tree();
-    let port = port.nodes.iter().find(|it| it.name == "Emulator Hub port");
-    assert_eq!(port.unwrap().value, "4401");
+    let port = stage.node("TextInput", "Emulator Hub port");
+    assert_eq!(port.value, "4401");
 }
 
 /// Until the saved settings are read, the defaults are shown: in the theme of the system, which

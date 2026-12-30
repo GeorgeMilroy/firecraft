@@ -20,7 +20,7 @@ use firecraft_ui_core::dates::size;
 use firecraft_ui_core::status::Status;
 use firecraft_ui_core::wire;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Stateful, div};
+use gpui::{AnyElement, Context, Div, Role, Stateful, div};
 
 use super::group;
 use crate::app::AppView;
@@ -30,7 +30,8 @@ use crate::app::parts::{
 };
 use crate::components::button::{Button, Height, Kind};
 use crate::icons::Icon;
-use crate::text::Type;
+use crate::semantics::{Describe as _, States};
+use crate::text::{Type, spoken};
 use crate::theme::Theme;
 
 impl AppView {
@@ -185,6 +186,7 @@ impl AppView {
         let compact = self.class == LayoutClass::Compact;
         div()
             .id(id_of("kept", &name))
+            .semantics(Role::Group, spoken(&name), States::default())
             .w_full()
             .flex()
             .map(|el| {

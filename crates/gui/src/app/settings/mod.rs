@@ -22,7 +22,7 @@ use firecraft_ui_core::appearance::Appearance;
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, Entity, ScrollHandle, Stateful, Subscription, Window, div, px,
+    AnyElement, Context, Div, Entity, Role, ScrollHandle, Stateful, Subscription, Window, div, px,
 };
 
 use super::AppView;
@@ -36,7 +36,8 @@ use crate::components::field::{self, Breaks, TextField};
 use crate::components::table::Table;
 use crate::components::toggle::Toggle;
 use crate::icons::Icon;
-use crate::text::Type;
+use crate::semantics::{Describe as _, States};
+use crate::text::{Type, spoken};
 use crate::theme::Theme;
 
 /// What the screen keeps itself while it is open.
@@ -539,6 +540,7 @@ impl AppView {
         let preferences = front.preferences();
         let compact = self.class == LayoutClass::Compact;
         let quiet = |text: &str| say(text, Type::Caption, c.text_muted, theme);
+        let name = setting.label();
         let mut about = div()
             .flex_1()
             .min_w_0()
@@ -546,9 +548,11 @@ impl AppView {
             .flex_col()
             .items_start()
             .gap(theme.space.xxs)
-            .child(words(&setting.label(), Type::Button, c.text, theme));
+            .child(words(&name, Type::Button, c.text, theme));
         if let Some(why) = setting.why_not_here(front.platform) {
             return about
+                .id(id_of("setting", &name))
+                .semantics(Role::Group, spoken(&name), States::default())
                 .child(say(&why, Type::Small, c.text_secondary, theme))
                 .into_any_element();
         }
@@ -605,7 +609,8 @@ impl AppView {
             .child(self.control(setting, cx))
             .child(foot);
         div()
-            .id(id_of("setting", &setting.label()))
+            .id(id_of("setting", &name))
+            .semantics(Role::Group, spoken(&name), States::default())
             .w_full()
             .flex()
             .map(|el| {

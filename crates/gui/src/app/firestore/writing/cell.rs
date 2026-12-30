@@ -502,18 +502,21 @@ impl AppView {
 
     /// Where the focus goes in place of the table of the cell that is edited, when the window is so
     /// low that no row is seen whole and a ring in the table cannot be seen: to the editor when a
-    /// part of the cell is in view, and otherwise to the button that leads back to it.
-    pub(in crate::app) fn way_to_cell(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
+    /// part of the cell is in view, and otherwise to the button that leads back to it. A cell that is
+    /// not in front has no editor.
+    pub(in crate::app) fn way_to_cell(&self, cx: &App) -> Option<FocusHandle> {
         let cell = self.editors.cell.as_ref()?;
         let (editor, _) = cell.editor.as_ref()?;
         let table = self.table_of(cell.tab, cell.way)?.read(cx);
-        if !self.is_in_front(cell) || table.has_room_for_a_row() {
+        if table.has_room_for_a_row() {
             return None;
         }
-        if self.cell_bounds(cell.tab, cx).is_some() {
-            return Some(editor.focus_handle(cx));
-        }
-        cell.back.is_rendered(window).then(|| cell.back.clone())
+        // The button is drawn wherever the cell is not in view, from the next frame at the latest.
+        Some(if self.cell_bounds(cell.tab, cx).is_some() {
+            editor.focus_handle(cx)
+        } else {
+            cell.back.clone()
+        })
     }
 
     /// Gives the focus to the editor in the cell of `tab` when it is in view, or to what leads back
@@ -532,7 +535,7 @@ impl AppView {
         let to = if self.cell_bounds(tab, cx).is_some() {
             Some(editor.focus_handle(cx))
         } else {
-            self.way_to_cell(window, cx)
+            self.way_to_cell(cx)
         };
         if let Some(to) = &to {
             window.focus(to, cx);

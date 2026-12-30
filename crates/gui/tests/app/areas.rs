@@ -493,6 +493,22 @@ fn find_and_the_keys_lead_to_the_way_back_where_no_row_is_seen() {
     assert!(focused(&mut stage).starts_with("Grid"));
 }
 
+/// The way back stands in for the table, and for nothing else.
+#[test]
+fn the_keys_lead_to_no_cell_from_what_is_not_its_table() {
+    covers!(UI: "UX-105", "UX-390");
+    let rig = stocked();
+    let mut stage = typing_an_age(&rig);
+    rig.press(&mut stage, "secondary-f");
+    rig.adapt(&mut stage, window(800.0, 230.0));
+    rig.settle(&mut stage);
+    let find = focused(&mut stage);
+    assert!(find.contains("Find"), "{find}");
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["toolbar"]);
+    assert_eq!(led(&rig, &mut stage, "f6", 1), ["view"]);
+    assert_eq!(focused(&mut stage), find);
+}
+
 #[test]
 fn an_escape_that_is_held_drops_nothing_that_was_typed() {
     covers!(UI: "UX-121", "UX-105", "UX-372");

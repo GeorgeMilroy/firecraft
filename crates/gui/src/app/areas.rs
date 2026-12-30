@@ -210,7 +210,7 @@ impl AppView {
         let data = (area == Area::View).then(|| self.data_focus(window, cx));
         let data = data.flatten().filter(is_there);
         if let Some(found) = last.or_else(|| data.clone()) {
-            let back = self.way_to_cell(window, cx);
+            let back = self.way_to_cell(cx);
             return back
                 .filter(|_| Some(&found) == data.as_ref())
                 .or(Some(found));

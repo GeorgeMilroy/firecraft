@@ -487,8 +487,31 @@ fn a_replace_lists_each_difference_and_what_must_be_confirmed() {
     assert!(keeps_credential(&unwritten, &other));
     assert!(differences(&unwritten, &other).is_empty());
     assert!(!keeps_credential(&unwritten, &saved_one));
+    // What is lost is said, cleaned, not that there was none (SEC-065, SEC-128).
+    let account = |saved: &ConnectionRecord, other: &ConnectionRecord| {
+        let found = differences(saved, other).into_iter();
+        let mut found = found.filter(|one| one.member == Member::Principal);
+        found.next().map(|one| (one.saved, one.file))
+    };
+    let mut named = other.clone();
+    named.principal = Some(String::from("other@example.com"));
+    let saved_account = json!("zo\u{eb}@example.com");
+    assert_eq!(
+        account(&unwritten, &named),
+        Some((saved_account.clone(), json!("other@example.com")))
+    );
+    let mut hidden = unwritten.clone();
+    hidden.principal = Some(String::from("zo\u{eb}\n\u{202e}@example.com"));
+    assert_eq!(
+        account(&hidden, &named),
+        Some((json!("zo\u{eb}□□@example.com"), json!("other@example.com")))
+    );
     other.project_id = String::from("demo-other");
     assert!(!keeps_credential(&unwritten, &other));
+    assert_eq!(
+        account(&unwritten, &other),
+        Some((saved_account, serde_json::Value::Null))
+    );
 
     let emulator = saved(Method::Emulator);
     let mut moved = emulator.clone();

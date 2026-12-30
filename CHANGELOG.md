@@ -949,6 +949,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - Replacing a connection by one of a file says which resources the file adds and takes away. A
   changed resource set was shown as "none to none". Each name stands with its kind, the read-only
   marks that a file takes away stand first, and every name can be listed before you confirm.
+- Replacing a connection whose account has a letter outside ASCII by one with another account names
+  the saved account, not "none".
 - A connection whose account has a letter outside ASCII keeps its credential when its own export is
   imported again.
 - "Pasted token, not checked" stands before the label of a pasted token, so that a long label no

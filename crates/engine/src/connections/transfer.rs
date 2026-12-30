@@ -1042,7 +1042,8 @@ pub fn confirmation_key(id: &str, what: Confirmed) -> String {
 pub struct Difference {
     /// What differs.
     pub member: Member,
-    /// The saved connection's value, as the file would write it; `null` when it has none.
+    /// The saved connection's value, as the file would write it; `null` when it has none. An
+    /// account that an export leaves out is here in the form it is shown in.
     pub saved: Value,
     /// The file's value; `null` when it has none.
     pub file: Value,
@@ -1123,7 +1124,14 @@ pub fn differences(saved: &ConnectionRecord, incoming: &ConnectionRecord) -> Vec
         // A file's project number is never taken, so it is never a difference (CON-040).
         .filter(|which| **which != Member::ProjectNumber)
         .filter_map(|which| {
-            let before = member(&saved_form, which.in_file());
+            let mut before = member(&saved_form, which.in_file());
+            if *which == Member::Principal
+                && is_left_out(saved)
+                && !keeps_credential(saved, incoming)
+            {
+                // A replace would forget it.
+                before = saved.principal.as_deref().map(texts::kept).into();
+            }
             let after = member(&file_form, which.in_file());
             (before != after).then(|| Difference {
                 member: *which,

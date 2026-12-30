@@ -9,8 +9,9 @@ use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
 use super::{
-    Confirmed, FileConnection, MAX_FILE_CONNECTIONS, Member, confirmation_key, differences,
-    keeps_credential, read_section,
+    Confirmed, FileConnection, FileResource, FileResourceKind, FileResourceMark,
+    FileResourceSetEntry, FileResourceSetKind, MAX_FILE_CONNECTIONS, Member, confirmation_key,
+    differences, keeps_credential, read_section,
 };
 use crate::settings::FILE_INVALID_SECTION;
 
@@ -428,6 +429,46 @@ fn an_emulator_host_is_checked_as_one_the_user_types() {
         .hosts(1, firecraft_ports::PlatformKind::Web, false)
         .unwrap_err();
     assert_eq!(text_fact(&web, "member"), Some("emulators"));
+}
+
+/// A file may name any number of resources, and is read in a time that grows with them, not with
+/// their square; one that is named twice still refuses it (LOC-045).
+#[test]
+fn many_resources_are_read_at_once_and_none_twice() {
+    covers!("LOC-045");
+    let mut file = FileConnection::of(&saved(Method::Gcloud));
+    let many = || (0..80_000).map(|number| format!("demo-bucket-{number}"));
+    let named = |name| FileResource {
+        kind: FileResourceKind::Bucket,
+        name,
+    };
+    let entry = |name| FileResourceSetEntry {
+        kind: FileResourceSetKind::Bucket,
+        name,
+        mark: FileResourceMark::FromFile,
+    };
+    file.added_resources = many().map(named).collect();
+    file.read_only_resources = many().map(named).collect();
+    file.resource_set = many().map(entry).collect();
+    let begun = std::time::Instant::now();
+    let record = file.record(1).unwrap();
+    // Far more than it takes; each compared with all before it took minutes.
+    assert!(begun.elapsed().as_secs() < 15, "{:?}", begun.elapsed());
+    assert_eq!(record.added_resources.len(), 80_000);
+
+    let last = file.resource_set[0].clone();
+    file.resource_set.push(last);
+    let refused = file.record(1).unwrap_err();
+    assert_eq!(text_fact(&refused, "member"), Some("resourceSet"));
+    file.resource_set.clear();
+    file.added_resources[1] = file.added_resources[0].clone();
+    // The same name of another kind is another resource.
+    file.added_resources[2].name = file.added_resources[3].name.clone();
+    file.added_resources[2].kind = FileResourceKind::FirestoreDatabase;
+    let refused = file.record(1).unwrap_err();
+    assert_eq!(text_fact(&refused, "member"), Some("addedResources"));
+    file.added_resources.remove(1);
+    file.record(1).unwrap();
 }
 
 /// Replacing a saved connection lists each difference; a change of the hosts, the tag or the

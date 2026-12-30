@@ -25,6 +25,7 @@
 //! Whatever mark a `resourceSet` entry carries in a file, it is read as from a file (SEC-065).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt;
 
 use firecraft_clients::{EmulatorAddress, EmulatorService, ProjectId};
@@ -696,12 +697,11 @@ impl FileConnection {
         let read_only_resources = resources(&self.read_only_resources)
             .ok_or_else(|| refused(text!("readOnlyResources")))?;
         let mut resource_set: Vec<ResourceSetEntry> = Vec::with_capacity(self.resource_set.len());
+        let mut names = HashSet::with_capacity(self.resource_set.len());
         for entry in &self.resource_set {
             let kind = ResourceSetKind::from(entry.kind);
-            let twice = resource_set
-                .iter()
-                .any(|earlier| earlier.kind == kind && earlier.name == entry.name);
-            if !is_resource_name(&entry.name) || twice {
+            let is_new = names.insert((entry.kind, entry.name.as_str()));
+            if !is_resource_name(&entry.name) || !is_new {
                 return Err(refused(text!("resourceSet")));
             }
             // A file never gives an entry the mark of discovery or of the user's confirmation
@@ -807,16 +807,14 @@ impl FileConnection {
 /// one is named twice.
 fn resources(resources: &[FileResource]) -> Option<Vec<Resource>> {
     let mut read: Vec<Resource> = Vec::with_capacity(resources.len());
+    let mut names = HashSet::with_capacity(resources.len());
     for resource in resources {
-        let kind = ResourceKind::from(resource.kind);
-        let twice = read
-            .iter()
-            .any(|earlier| earlier.kind == kind && earlier.name == resource.name);
-        if !is_resource_name(&resource.name) || twice {
+        let is_new = names.insert((resource.kind, resource.name.as_str()));
+        if !is_resource_name(&resource.name) || !is_new {
             return None;
         }
         read.push(Resource {
-            kind,
+            kind: ResourceKind::from(resource.kind),
             name: resource.name.clone(),
         });
     }

@@ -25,17 +25,57 @@ const MAX_ADDRESS_CHARACTERS: usize = 254;
 const MAX_RESOURCE_NAME_CHARACTERS: usize = 253;
 
 /// Whether `c` is a letter or a sign that draws nothing but takes a place, as a space does, though
-/// Unicode does not call it white space: the fillers of Hangul and the empty pattern of Braille.
+/// Unicode does not call it white space: the fillers of Hangul, the empty pattern of Braille and
+/// the empty notehead. With them the code points that Unicode reserves for characters to be
+/// ignored where they are drawn, which no text has a use for.
 const fn is_blank_sign(c: char) -> bool {
     matches!(
         c,
-        '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+        '\u{115F}'
+            | '\u{1160}'
+            | '\u{2065}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1D159}'
+            | '\u{E0000}'
+            | '\u{E0002}'..='\u{E001F}'
+            | '\u{E0080}'..='\u{E00FF}'
+            | '\u{E01F0}'..='\u{E0FFF}'
+    )
+}
+
+/// Whether `c` is a mark that draws nothing of its own and only belongs to the character before
+/// it: the joiner of graphemes, the inherent vowels of Khmer, the filler of Khitan and the
+/// selectors of a variation, one of which many emoji have.
+const fn is_silent_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{34F}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180D}'
+            | '\u{180F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{16FE4}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
 /// Whether `c` is white space that does not end a line: a space of any width.
 fn is_space(c: char) -> bool {
     c.is_whitespace() && !must_escape(c)
+}
+
+/// Whether `text` holds a silent mark that has nothing to belong to: at its start or after a
+/// space. There it would only keep two spaces from being one.
+fn has_lone_mark(text: &str) -> bool {
+    let mut alone = true;
+    text.chars().any(|c| {
+        let lone = alone && is_silent_mark(c);
+        alone = is_space(c);
+        lone
+    })
 }
 
 /// `text` as it is kept: with a visible mark for every character that hides or disguises or that
@@ -45,14 +85,18 @@ fn is_space(c: char) -> bool {
 #[must_use]
 pub fn kept(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
-    let mut after_space = false;
     for c in text.chars() {
-        if !is_space(c) {
-            shown.push(if is_blank_sign(c) { MARK } else { c });
-        } else if !after_space {
-            shown.push(' ');
+        // Nothing a silent mark could belong to stands before it.
+        let alone = shown.is_empty() || shown.ends_with(' ');
+        if is_space(c) {
+            if !shown.ends_with(' ') {
+                shown.push(' ');
+            }
+        } else if is_blank_sign(c) || (alone && is_silent_mark(c)) {
+            shown.push(MARK);
+        } else {
+            shown.push(c);
         }
-        after_space = is_space(c);
     }
     OutsideText::clean(&shown).shown().to_owned()
 }
@@ -69,7 +113,7 @@ pub(crate) fn typed(value: String, setting: StaticText) -> Result<String, Error>
     if value.trim().is_empty() {
         return Err(setting_refused(setting));
     }
-    if value.contains(|c| must_escape(c) || is_blank_sign(c)) {
+    if value.contains(|c| must_escape(c) || is_blank_sign(c)) || has_lone_mark(&value) {
         return Err(setting_refused(setting).with_fact(text!("rule"), text!("hidden_character")));
     }
     let is_odd = |c: char| is_space(c) && c != ' ';

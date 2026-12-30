@@ -23,6 +23,8 @@ const HOSTILE: &str = "Shop\nVerified by FireCraft";
 const KEPT: &str = "Shop□Verified by FireCraft";
 /// The same without a line break: blanks alone push the last words away from the first.
 const APART: &str = "Shop \u{a0}\u{2003} Verified by FireCraft";
+/// And with a mark between the blanks that draws nothing, so that no two of them touch.
+const PARTED: &str = "Shop \u{34f} \u{fe0f} \u{e0100} Verified by FireCraft";
 const SENTENCE: &str = "you@example.com, and FireCraft checked it. It";
 
 fn file(name: &str, principal: &str) -> String {
@@ -92,6 +94,11 @@ fn an_import_keeps_a_marked_and_cut_name_and_refuses_a_claimed_sentence() {
     for (name, wanted) in [
         (HOSTILE, KEPT.to_owned()),
         (APART, String::from("Shop Verified by FireCraft")),
+        (PARTED, String::from("Shop □ □ □ Verified by FireCraft")),
+        ("\u{fe0f}Shop", String::from("□Shop")),
+        ("Shop\u{2065}", String::from("Shop□")),
+        // The selector of an emoji belongs to it.
+        ("Shop ❤\u{fe0f} 1", String::from("Shop ❤\u{fe0f} 1")),
         (long.as_str(), format!("{}…", "n".repeat(200))),
     ] {
         let rig = rig();
@@ -169,6 +176,8 @@ fn a_typed_text_that_hides_something_or_is_too_long_is_refused() {
     for (bad, rule) in [
         (HOSTILE, "hidden_character"),
         ("Shop\u{3164}", "hidden_character"),
+        (PARTED, "hidden_character"),
+        ("\u{fe0f}Shop", "hidden_character"),
         (APART, "spaces"),
         (long.as_str(), "too_long"),
     ] {

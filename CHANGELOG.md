@@ -1258,7 +1258,7 @@ All notable changes to FireCraft are recorded here. The format follows
   one is refused.
 - A default database that you type is refused with the reason when no database can have its ID. It
   was saved, and then opened nowhere. In one from a settings file a character that draws nothing is
-  marked, so that it does not look like another database.
+  marked and spaces around it are left out, so that it does not look like another database.
 - A letter in such a name keeps at most eight accents or other marks on it. A run of a hundred of
   them made a text that was not wrapped and left its place. A name that you type with more is
   refused.

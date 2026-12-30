@@ -283,3 +283,25 @@ fn an_activity_entry_gives_the_name_and_the_account_in_their_kept_form() {
     }
     assert!(!contents.contains("Shop\\n"), "{contents}");
 }
+
+/// A default database that no database can be, as a file may bring one, goes back with the other
+/// settings as it is saved; any other such is refused (SEC-128).
+#[test]
+fn a_saved_default_database_may_be_sent_back_with_another_name() {
+    covers!("SEC-128");
+    let rig = rig();
+    let contents = file("Shop", "you@example.com");
+    let contents = contents.replace("(default)", " Not A DB ");
+    import(&rig, &contents, &json!({ "choice": "add" })).unwrap();
+    assert_eq!(rig.list()[0]["default_database"], "Not A DB");
+    let id = rig.list()[0]["id"].clone();
+    let set = |database: &str| {
+        let params = json!({ "connection": id, "name": "Orders", "default_database": database });
+        rig.run("connections.update", &params)
+    };
+    assert!(set("Not A DB 2").is_err());
+    assert_eq!(rig.list()[0]["name"], "Shop");
+    set("Not A DB").unwrap();
+    assert_eq!(rig.list()[0]["name"], "Orders");
+    assert_eq!(rig.list()[0]["default_database"], "Not A DB");
+}

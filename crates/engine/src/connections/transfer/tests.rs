@@ -334,6 +334,10 @@ fn a_connection_that_fails_a_check_is_a_located_refusal() {
             "defaultDatabase",
         ),
         (
+            changed(&good, "defaultDatabase", json!("  ")),
+            "defaultDatabase",
+        ),
+        (
             changed(&good, "requestConcurrency", json!(0)),
             "requestConcurrency",
         ),

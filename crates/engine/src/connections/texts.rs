@@ -12,7 +12,7 @@
 
 use firecraft_model::outside::{MARK, SHOWN_CHARACTERS};
 use firecraft_model::{Error, OutsideText, StaticText, must_escape, text};
-use firecraft_store::records::{ConnectionRecord, Method};
+use firecraft_store::records::{ConnectionRecord, DEFAULT_DATABASE, Method};
 
 use super::view::setting_refused;
 use marks::Joined;
@@ -236,6 +236,16 @@ fn kept_name(name: &str) -> String {
     kept(&name.replace(is_silent_mark, MARK.encode_utf8(&mut [0; 4])))
 }
 
+/// `id`, that of the database opened first, as [`kept_name`] gives it, without the spaces around
+/// it, which nobody sees and the settings do not take: so it is the one that they show. What is
+/// blank names none, and is the one that every project may have.
+fn kept_database(id: &str) -> String {
+    match id.trim_matches(is_space) {
+        "" => DEFAULT_DATABASE.to_owned(),
+        id => kept_name(id),
+    }
+}
+
 /// `record` with its texts in the form they are kept.
 ///
 /// An account that it only claims, for it never used a credential here, is forgotten when it cannot
@@ -250,7 +260,7 @@ pub(crate) fn as_kept(mut record: ConnectionRecord) -> ConnectionRecord {
     record.name = kept(&record.name);
     record.group = record.group.as_deref().map(kept);
     record.principal_label = record.principal_label.as_deref().map(kept);
-    record.default_database = kept_name(&record.default_database);
+    record.default_database = kept_database(&record.default_database);
     let never_used = record.credential.is_none() && record.last_used.is_none();
     let method = record.method;
     record.principal = record

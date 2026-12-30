@@ -346,3 +346,24 @@ fn to_choice(stage: &mut Stage<AppView>, name: &str) {
     }
     panic!("{name} is not reached");
 }
+
+/// The settings of a connection whose default database came with a space before it send only what
+/// the user changed.
+#[test]
+fn a_name_is_saved_beside_a_default_database_that_came_with_a_space() {
+    covers!(UI: "CON-060", "SEC-128");
+    let more = json!({ "defaultDatabase": " Orders" });
+    let (rig, mut stage) = imported(&file_of("gcloud", "development", &more));
+    rig.click(&mut stage, "Button", "Home");
+    rig.click(&mut stage, "Button", "Actions for Imported");
+    rig.click(&mut stage, "MenuItem", "Settings");
+    let field = stage.tree().get("TextInput", "Name").clone();
+    stage.click(&field);
+    stage.press("ctrl-a");
+    stage.enter("Renamed");
+    rig.settle(&mut stage);
+    rig.click(&mut stage, "Button", "Save");
+    assert_says(&mut stage, "The settings of Renamed were saved.");
+    assert_eq!(rig.connections()[0].name, "Renamed");
+    assert_eq!(rig.connections()[0].default_database, "Orders");
+}

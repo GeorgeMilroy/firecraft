@@ -41,7 +41,7 @@ fn database_refusal(rule: &str) -> Option<String> {
         Some(tr!("a database ID has 4 to 63 characters"))
     } else if is(DatabaseIdRule::Character) {
         Some(tr!(
-            "a database ID holds only lower-case letters, digits and hyphens"
+            "a database ID holds only lower-case letters, digits and hyphens, or is (default)"
         ))
     } else if is(DatabaseIdRule::Start) {
         Some(tr!("a database ID begins with a letter"))
@@ -356,5 +356,39 @@ pub const fn environment(tag: Tag) -> Environment {
         Tag::Staging => Environment::Staging,
         Tag::Development => Environment::Development,
         Tag::Local => Environment::Local,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_refusal;
+    use firecraft_engine::connections::view::SETTING_INVALID;
+    use firecraft_model::firestore::check_database_id;
+    use firecraft_model::{Category, Error, text};
+    use firecraft_testkit::covers;
+
+    /// Each rule of a database's ID that a typed one breaks has words of its own (SEC-128).
+    #[test]
+    fn every_rule_of_a_database_id_is_said() {
+        covers!("SEC-128");
+        for (typed, said) in [
+            ("abc", "a database ID has 4 to 63 characters"),
+            (
+                "Orders",
+                "a database ID holds only lower-case letters, digits and hyphens, or is (default)",
+            ),
+            ("1orders", "a database ID begins with a letter"),
+            ("orders-", "a database ID ends with a letter or a digit"),
+            (
+                "a0000000-0000-4000-8000-000000000000",
+                "a database ID may not have the shape of a UUID",
+            ),
+        ] {
+            let rule = check_database_id(typed).unwrap_err();
+            let refused = Error::new(Category::InvalidInput, SETTING_INVALID)
+                .with_fact(text!("setting"), text!("default_database"))
+                .with_fact(text!("rule"), rule.name());
+            assert_eq!(text_refusal(&refused).as_deref(), Some(said), "{typed}");
+        }
     }
 }

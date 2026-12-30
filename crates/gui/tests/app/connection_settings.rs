@@ -387,7 +387,7 @@ fn a_refused_setting_takes_the_focus_and_says_why() {
             "Default database",
             "Not A DB",
             "(default)",
-            "a database ID holds only lower-case letters, digits and hyphens, so nothing was saved.",
+            "a database ID holds only lower-case letters, digits and hyphens, or is (default), so nothing was saved.",
         ),
         (
             "Default database",

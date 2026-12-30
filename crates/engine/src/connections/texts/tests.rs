@@ -87,6 +87,18 @@ fn a_kept_default_database_does_not_look_like_another() {
         assert_eq!(read.default_database, "orders□");
         assert_eq!(as_kept(read.clone()), read);
     }
+    // Nor do the spaces around it make another of it; a blank one names none.
+    for (raw, wanted) in [
+        ("orders ", "orders"),
+        (" \u{a0}Orders\u{2003}", "Orders"),
+        ("\norders", "□orders"),
+        ("  ", "(default)"),
+        ("", "(default)"),
+    ] {
+        let mut read = record(Method::Gcloud, None);
+        read.default_database = raw.to_owned();
+        assert_eq!(as_kept(read).default_database, wanted, "{raw:?}");
+    }
     let mut read = record(Method::Gcloud, None);
     read.name = String::from("\u{2764}\u{fe0f}");
     assert_eq!(as_kept(read).name, "\u{2764}\u{fe0f}");

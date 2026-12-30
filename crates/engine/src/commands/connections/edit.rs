@@ -682,7 +682,9 @@ fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<Connect
     if let Some(notes) = params.notes {
         record.notes = notes;
     }
-    if let Some(database) = params.default_database {
+    // The saved one may be sent back with the rest, also when it is one that none can be.
+    let changed = |database: &String| *database != record.default_database;
+    if let Some(database) = params.default_database.filter(changed) {
         let setting = text!("default_database");
         let database = typed(database, setting)?;
         check_database_id(&database)

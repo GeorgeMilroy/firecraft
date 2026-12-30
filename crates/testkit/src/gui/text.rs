@@ -99,3 +99,44 @@ impl PlatformTextSystem for Lines {
         self.system.glyph_dilation_for_color(color)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use firecraft_gui::text::SANS;
+    use gpui::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, Window, deferred, div, px,
+    };
+
+    use crate::gui::Setup;
+
+    /// Texts that assistive technology is told nothing of.
+    struct Drawn(&'static str);
+
+    impl Render for Drawn {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cut = div().w(px(60.0)).truncate().child("cut short in its box");
+            div()
+                .size_full()
+                .font_family(SANS)
+                .child(self.0)
+                .child(cut)
+                .child(deferred(div().absolute().child("over the rest")))
+        }
+    }
+
+    #[test]
+    fn what_is_only_drawn_is_read_once_whole_cut_short_or_over_the_rest() {
+        covers!("ARC-070");
+        let mut stage = Setup::new(400.0, 200.0).mount(|_, _| Drawn("as it stands"));
+        assert!(stage.tree().nodes.is_empty());
+        let drawn = stage.drawn_text();
+        assert!(drawn.contains("as it stands"), "{drawn:?}");
+        assert!(drawn.contains("over the rest"), "{drawn:?}");
+        let is_cut = |line: &String| line.starts_with("cut") && line.ends_with('…');
+        assert!(drawn.iter().any(is_cut), "{drawn:?}");
+        // What still stands is not read again, and what comes is.
+        assert!(!stage.drawn_text().contains("as it stands"));
+        stage.change(|view, _, _| view.0 = "something else");
+        assert!(stage.drawn_text().contains("something else"));
+    }
+}

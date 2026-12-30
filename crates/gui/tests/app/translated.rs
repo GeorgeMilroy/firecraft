@@ -52,7 +52,7 @@ fn click(rig: &Rig, stage: &mut Stage<AppView>, role: &str, name: &str) {
 
 /// What is the same in every language: the names, addresses and fields that the rig holds, and what
 /// is typed elsewhere as it stands, such as a command. One that holds another comes before it.
-const DATA: [&str; 66] = [
+const DATA: [&str; 59] = [
     "https://console.cloud.google.com/iam-admin/serviceaccounts?project=demo-project",
     "https://console.cloud.google.com/iam-admin/serviceaccounts",
     "fc-test@demo-project.iam.gserviceaccount.com",
@@ -73,16 +73,12 @@ const DATA: [&str; 66] = [
     "reports",
     "old-books",
     "orders",
-    "teams/blue",
     "teams",
     "users",
     "ada",
     "berto",
     "chidi",
     "dana",
-    "emil",
-    "fumiko",
-    "ghost",
     "active",
     "address",
     "joined",
@@ -111,22 +107,40 @@ const DATA: [&str; 66] = [
     "DATASTORE_MODE",
     "auth.token.clock_or_key",
     "gcloud auth application-default login",
-    "firebase emulators:start",
-    "gcloud",
     "0123456789abcdef0123456789abcdef01234567",
     "THIRD-PARTY-LICENSES.txt",
     "yyyy-MM-dd HH:mm:ss.SSSSSS",
     "XXX",
-    "GOOGLE_APPLICATION_CREDENTIALS",
     // The property of a database, as Google's API names it.
     " type ",
 ];
 
+/// `text` without `entry`, where that stands for itself and is no part of a longer word.
+fn without(text: &str, entry: &str) -> String {
+    let mut left = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(entry) {
+        let (before, found) = rest.split_at(at);
+        let (_, after) = found.split_at(entry.len());
+        left.push_str(before);
+        let is_part = left.ends_with(char::is_alphabetic) && entry.starts_with(char::is_alphabetic)
+            || after.starts_with(char::is_alphabetic) && entry.ends_with(char::is_alphabetic);
+        if is_part {
+            let first = entry.chars().next().map_or(0, char::len_utf8);
+            let (first, longer) = found.split_at(first);
+            left.push_str(first);
+            rest = longer;
+        } else {
+            left.push(' ');
+            rest = after;
+        }
+    }
+    left + rest
+}
+
 /// What is left of `said` without [`DATA`], when three plain letters in a row are in it.
 fn untranslated(said: &str) -> Option<String> {
-    let left = DATA
-        .iter()
-        .fold(said.to_owned(), |left, it| left.replace(it, " "));
+    let left = (DATA.iter()).fold(said.to_owned(), |left, it| without(&left, it));
     let letters: Vec<char> = left.chars().collect();
     let plain = |run: &[char]| run.iter().all(char::is_ascii_alphabetic);
     letters.windows(3).any(plain).then_some(left)
@@ -135,6 +149,18 @@ fn untranslated(said: &str) -> Option<String> {
 /// Notes what the screen says and what it draws in plain letters, three in a row, without
 /// [`DATA`].
 fn look(stage: &mut Stage<AppView>, screen: &str, found: &mut BTreeSet<String>) {
+    let tree = stage.tree();
+    let accented = tree.nodes.iter().filter(|node| !node.name.is_ascii());
+    assert!(
+        accented.count() > 5,
+        "{screen} is not in the pseudo-language"
+    );
+    found.extend(plain(stage, screen));
+}
+
+/// What [`look`] notes, in any language.
+fn plain(stage: &mut Stage<AppView>, screen: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
     let tree = stage.tree();
     // The values of a document, its text, and the names and the licenses of the libraries.
     let is_data = |grid: &&Node| {
@@ -147,10 +173,11 @@ fn look(stage: &mut Stage<AppView>, screen: &str, found: &mut BTreeSet<String>) 
         .filter(is_data)
         .collect();
     // What is drawn of the values, and of what is typed in a field.
-    let mut data = Vec::new();
+    let (mut data, mut typed) = (Vec::new(), Vec::new());
     for node in &tree.nodes {
         if node.role.ends_with("Input") {
             data.push(&node.value);
+            typed.push(&node.value);
         }
         let is_cell = ["Row", "GridCell"].contains(&&*node.role);
         if is_cell && of_data.iter().any(|grid| tree.is_inside(node, grid)) {
@@ -167,21 +194,22 @@ fn look(stage: &mut Stage<AppView>, screen: &str, found: &mut BTreeSet<String>) 
         let whole = line.trim_end_matches('…').trim();
         let is_cut = whole.len() < line.trim().len();
         // Some of the names are cut short, and some are drawn in capitals.
+        if whole.is_empty() {
+            continue;
+        }
         let is_data = DATA
             .iter()
-            .any(|it| it.to_uppercase() == whole || is_cut && it.starts_with(whole));
-        if !is_data
-            && !data.iter().any(|it| it.contains(whole))
-            && let Some(left) = untranslated(&line)
-        {
+            .any(|it| it.to_uppercase() == whole || is_cut && it.starts_with(whole))
+            // What a field held while it was typed in.
+            || typed.iter().any(|it| it.starts_with(whole))
+            || data
+                .iter()
+                .any(|it| is_cut && it.contains(whole) || without(it, whole) != **it);
+        if !is_data && let Some(left) = untranslated(&line) {
             found.insert(format!("{screen}: drawn {left}"));
         }
     }
-    let accented = tree.nodes.iter().filter(|node| !node.name.is_ascii());
-    assert!(
-        accented.count() > 5,
-        "{screen} is not in the pseudo-language"
-    );
+    found
 }
 
 #[test]
@@ -201,6 +229,28 @@ fn every_screen_is_in_the_language_that_is_chosen() {
         }
         assert!(found.is_empty(), "{} texts", found.len());
     });
+}
+
+/// The check itself finds, in English, what is told and what is drawn, and a word that holds
+/// an entry of [`DATA`].
+#[test]
+fn the_walk_finds_what_is_not_translated() {
+    covers!(UI: "ARC-070");
+    let rig = stocked();
+    let mut stage = users(&rig);
+    for view in ["JSON", "Table"] {
+        click(&rig, &mut stage, "RadioButton", view);
+    }
+    let found = plain(&mut stage, "Table");
+    for one in ["Table: RadioButton Table", "Table: drawn Columns"] {
+        assert!(found.contains(one), "{one} in {found:#?}");
+    }
+    for word in ["Rename", "Page", "Teams and tags", "Shop, livery", "Åage"] {
+        assert!(untranslated(word).is_some(), "{word}");
+    }
+    for data in ["Shop, live", "name: age", "[Ñéţŵöŕķ name]", "ada, dana"] {
+        assert_eq!(untranslated(data), None);
+    }
 }
 
 fn walk_home(found: &mut BTreeSet<String>) {

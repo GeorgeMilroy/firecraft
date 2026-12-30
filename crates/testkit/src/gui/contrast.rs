@@ -602,7 +602,10 @@ impl Seen {
                 };
                 owner.is_some_and(|node| {
                     let is_focused = tree.focused().is_some_and(|it| it.id == node.id);
-                    CONTENT.contains(&node.role.as_str()) && (!is_focused || is_ringed(node))
+                    CONTENT.contains(&node.role.as_str())
+                        && (!is_focused
+                            || is_ringed(node)
+                            || list_of_higher(node, tree).is_some_and(is_ringed))
                 })
             };
             let rule = if is_fading {
@@ -908,6 +911,14 @@ fn outlines(place: [f32; 4], is_fill: bool, node: &Node, all: &[[f32; 4]]) -> bo
             _ => is_around(&place) && lies_in(place, bounds, AROUND),
         }
     })
+}
+
+/// The list that `item` is higher than. No ring around such an item could be seen whole, so the
+/// ring is around its list.
+fn list_of_higher<'a>(item: &Node, tree: &'a Tree) -> Option<&'a Node> {
+    let mut nodes = tree.nodes.iter();
+    let list = nodes.rfind(|node| node.role == "List" && tree.is_inside(item, node))?;
+    (item.role == "ListItem" && item.height() > list.height()).then_some(list)
 }
 
 /// The control that the outline at `place` belongs to, or what has the focus.
@@ -1688,6 +1699,71 @@ mod tests {
             assert!(stage.tree().focused().is_some());
             let found = stage.contrast();
             assert_eq!(found.faint.is_empty(), ringed, "{found}");
+        }
+    }
+
+    /// A list of one item that has the focus, `height` points high, and where a ring is.
+    struct Items {
+        focus: gpui::FocusHandle,
+        height: f32,
+        rings: [bool; 2],
+    }
+
+    impl Render for Items {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use gpui::InteractiveElement as _;
+            let c = Theme::of(cx).colors;
+            let ring = || {
+                let ring = div().absolute().inset_0().border(px(2.0));
+                ring.rounded(px(4.0)).border_color(c.accent)
+            };
+            let [around_list, around_other] = self.rings;
+            let item = named(gpui::Role::ListItem, false).track_focus(&self.focus);
+            let item = item.w_full().h(px(self.height)).border(px(1.0));
+            let item = item.rounded(px(2.0)).border_color(c.border).child("ada");
+            let list = named(gpui::Role::List, false).relative().w(px(80.0));
+            let list = list
+                .h(px(40.0))
+                .child(div().size_full().overflow_hidden().child(item));
+            let list = list.children(around_list.then(ring));
+            let list = div().relative().size_full().child(list);
+            let page = div()
+                .size_full()
+                .bg(c.canvas)
+                .font_family(SANS)
+                .text_color(c.text);
+            // It is around more than the list.
+            page.child(list.children(around_other.then(ring)))
+        }
+    }
+
+    /// The ring around the list is that of its item only where the item is higher than it.
+    #[test]
+    fn the_ring_of_a_list_stands_only_for_an_item_that_is_higher_than_it() {
+        covers!(UI: "UX-064", "UX-121");
+        let of_list = [true, false];
+        for (height, rings, passes) in [
+            (60.0, of_list, true),
+            (60.0, [false, false], false),
+            (60.0, [false, true], false),
+            (30.0, of_list, false),
+        ] {
+            let setup = Setup::new(200.0, 100.0).mode(Mode::Light);
+            let mut stage = setup.mount(|window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                Items {
+                    focus,
+                    height,
+                    rings,
+                }
+            });
+            let found = stage.contrast();
+            assert_eq!(
+                found.faint.is_empty(),
+                passes,
+                "{height}, {rings:?}: {found}"
+            );
         }
     }
 

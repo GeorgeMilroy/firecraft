@@ -675,6 +675,9 @@ fn a_card_that_is_higher_than_the_list_is_seen_from_its_title_on_and_the_ring_is
             assert!(from >= top - 8.0, "{height}, {name}: {from} {top}");
             assert_eq!(to > bottom + 8.0, is_cut, "{height}, {name}: {to} {bottom}");
         }
+        if is_cut {
+            stage.matches("smallest-card-light-360");
+        }
         rig.press(&mut stage, "home");
     }
 }

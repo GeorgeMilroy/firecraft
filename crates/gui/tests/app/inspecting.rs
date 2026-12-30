@@ -10,7 +10,8 @@ use firecraft_testkit::gui::tree::Node;
 use firecraft_ui_core::data_views::list::touched;
 use serde_json::json;
 
-use crate::editing::{beside, part, select, types};
+use crate::changing::act;
+use crate::editing::{beside, held, part, select, types};
 use crate::firestore::{DEFAULT, collection, menu_of, shop, stocked, tabs};
 use crate::pictures::{everywhere, pictures_with_room};
 use crate::querying::{building, run};
@@ -69,10 +70,48 @@ fn a_document_without_fields_is_not_said_to_be_filtered() {
     stage.enter("name");
     rig.settle(&mut stage);
     run(&rig, &mut stage);
-    // The details are open, as they were left.
+    // The details are open, as they were left. Of what was read the filter holds back.
+    select(&rig, &mut stage, "ada");
+    fill(&rig, &mut stage, "Filter fields and values", "zzz");
+    assert_says(&mut stage, NO_MATCH);
+    assert!(!says(&mut stage, NOT_ASKED));
+    // The same details go on to the other one, and back to one that was read whole.
     select(&rig, &mut stage, "bare");
     assert_says(&mut stage, NOT_ASKED);
     assert!(!says(&mut stage, NONE));
+    rig.click(&mut stage, "Button", "Return this field no more");
+    run(&rig, &mut stage);
+    select(&rig, &mut stage, "bare");
+    assert_says(&mut stage, NONE);
+    assert!(!says(&mut stage, NOT_ASKED));
+}
+
+#[test]
+fn a_document_that_went_is_said_to_be_gone_beside_the_table() {
+    covers!(UI: "FS-027");
+    let rig = stocked();
+    let mut stage = beside(&rig, "berto");
+    act(&rig, &mut stage, "berto", "Delete the document…");
+    rig.confirm(&mut stage);
+    assert!(held(&rig, "users/berto").is_none());
+    assert_says(
+        &mut stage,
+        "The document users/berto is gone. It was deleted since it was read.",
+    );
+    assert!(!says(&mut stage, "Select a document"));
+    // Another one is shown as before.
+    select(&rig, &mut stage, "ada");
+    assert!(!says(&mut stage, "is gone"));
+    assert_says(&mut stage, "Ada Example");
+    // So it is said when the user comes back to its row.
+    select(&rig, &mut stage, "berto");
+    assert_says(&mut stage, "The document users/berto is gone.");
+    // And of each of two that lie one below the other.
+    act(&rig, &mut stage, "chidi", "Delete the document…");
+    rig.confirm(&mut stage);
+    assert_says(&mut stage, "The document users/chidi is gone.");
+    rig.press(&mut stage, "up");
+    assert_says(&mut stage, "The document users/berto is gone.");
 }
 
 fn width(stage: &mut Stage<AppView>) -> f64 {

@@ -383,11 +383,7 @@ impl AppView {
                     .bg(c.surface)
                     .p(theme.space.m)
                     .child(say(
-                        &if of_panels {
-                            self.no_details(tab)
-                        } else {
-                            tr!("Select a document to see its fields here.")
-                        },
+                        &self.no_details(tab, cx),
                         Type::Small,
                         c.text_secondary,
                         theme,

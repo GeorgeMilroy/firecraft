@@ -13,7 +13,7 @@ use firecraft_i18n::tr;
 use firecraft_model::firestore::Value;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::collection::{
-    Collection, DataView, Detailed, Item, Panel, PanelOf, PanelPath, PanelView, ShownPanels,
+    DataView, Detailed, Item, Panel, PanelOf, PanelPath, PanelView, ShownPanels,
 };
 use firecraft_ui_core::app::front::firestore::spot::{Spot, SpotKind};
 use firecraft_ui_core::app::layout::LayoutClass;
@@ -1199,26 +1199,30 @@ impl AppView {
         }
     }
 
-    /// What the place of the details says while there is no document in the panel in use of `tab`
-    /// whose fields they could show.
-    pub(super) fn no_details(&self, tab: TabId) -> String {
-        let detailed = self
-            .front
-            .firestore
-            .collection(tab)
-            .map(Collection::detailed);
+    /// What the place of the details says while there is no document in the table of `tab`, or in
+    /// its panel in use, whose fields they could show.
+    pub(super) fn no_details(&self, tab: TabId, cx: &App) -> String {
+        let collection = self.front.firestore.collection(tab);
+        let table = self.table_of(tab, Way::Table);
+        let detailed = collection.map(|collection| {
+            if matches!(self.current_way(tab), Some(Way::Panel(_))) {
+                collection.detailed().clone()
+            } else {
+                collection.detailed_in_table(table.and_then(|table| table.read(cx).active().row))
+            }
+        });
         let path = |spot: &Spot| short_name(spot.path().unwrap_or_default());
         match detailed {
             Some(Detailed::Missing { spot, gone: true }) => tr!(
                 "The document {document} is gone. It was deleted since it was read.",
-                document = path(spot)
+                document = path(&spot)
             ),
             Some(Detailed::Missing { spot, gone: false }) => {
-                tr!("There is no document at {path}.", path = path(spot))
+                tr!("There is no document at {path}.", path = path(&spot))
             }
             Some(Detailed::NotLoaded(spot)) => tr!(
                 "The document {document} is not among what is loaded.",
-                document = path(spot)
+                document = path(&spot)
             ),
             Some(Detailed::There { .. } | Detailed::Nothing) | None => {
                 let way = self.current_way(tab);

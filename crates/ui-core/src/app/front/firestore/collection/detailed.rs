@@ -113,6 +113,17 @@ impl Collection {
         &self.panels.currents.detailed
     }
 
+    /// What the details beside the table are of while it is at the place `row` of its order. One
+    /// that was deleted is not selected, and still said to be gone.
+    #[must_use]
+    pub fn detailed_in_table(&self, row: Option<usize>) -> Detailed {
+        let row = row.and_then(|row| self.rows().get(self.order().row_at(row)?));
+        let row = row.filter(|row| row.is_deleted());
+        row.map_or(Detailed::Nothing, |row| {
+            self.details_of(self.spot_of_row(row))
+        })
+    }
+
     /// Counts the changes of [`Self::detailed`].
     #[must_use]
     pub const fn detailed_revision(&self) -> u64 {

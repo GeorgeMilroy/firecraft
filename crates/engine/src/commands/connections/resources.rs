@@ -120,8 +120,9 @@ fn mark_goes(record: &ConnectionRecord, resource: &Resource) -> Option<Confirmat
         .then(|| by_name(resource.kind, &resource_shown(&resource.name)))
 }
 
-/// The resource of `kind` that `name` names for its read-only mark: the one marked by that name; or
-/// one whose name an earlier version took and none can have today, by the form it is shown in.
+/// The resource of `kind` that `name` names when its read-only mark is taken away: the one marked by
+/// that name; or one whose name an earlier version took and none can have today, by the form it is
+/// shown in. A mark is never set by this: a resource can have the shown form for its name.
 fn marked(record: &ConnectionRecord, kind: ResourceKind, name: &str) -> Resource {
     let named = Resource {
         kind,
@@ -515,7 +516,14 @@ impl Command for SetReadOnlyMark {
             let held = protected(&context, &mut slot, &id)?;
             let mut record = held.record.clone();
             let kind: ResourceKind = params.kind.into();
-            let resource = marked(&record, kind, &params.name);
+            let resource = if params.read_only {
+                Resource {
+                    kind,
+                    name: params.name.clone(),
+                }
+            } else {
+                marked(&record, kind, &params.name)
+            };
             let is_marked = record.read_only_resources.contains(&resource);
             if !is_marked {
                 check_name(&record, kind, &params.name)?;

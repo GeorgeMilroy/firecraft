@@ -435,6 +435,26 @@ fn a_write_before_the_marks_are_read_is_judged_once_they_are() {
     assert_eq!(rig.write_to(&id, "bucket", "other").unwrap()["runs"], 1);
 }
 
+/// `rig` started again with the read-only marks `marks` in the stored connection `id`, as an earlier
+/// version may have saved them.
+fn with_old_marks(rig: Rig, id: &str, marks: &[(ResourceKind, &str)]) -> Rig {
+    let record_id = RecordId::parse(id).unwrap();
+    let marks = marks.iter().map(|(kind, name)| Resource {
+        kind: *kind,
+        name: (*name).to_owned(),
+    });
+    rig.with_store(async |store| {
+        let found = store.list::<Connections>().await.unwrap().records;
+        let mut record = found.into_iter().next().unwrap().record;
+        record.read_only_resources = marks.collect();
+        store
+            .put::<Connections>(record_id.record_key(), record)
+            .await
+            .unwrap();
+    });
+    rig.restarted(&WITH_VAULT)
+}
+
 /// A read-only mark on a bucket whose name an earlier version took, and none can have today, still
 /// refuses its writes. It is shown and asked for with its name cleaned, stays when a file that
 /// cannot name it replaces the connection, and goes only when the user takes it away (SEC-110,
@@ -450,20 +470,7 @@ fn a_mark_with_a_name_of_an_earlier_version_still_protects_its_bucket() {
         // None is marked so today.
         let refused = rig.mark(&id, "bucket", name, true, None).unwrap_err();
         assert_eq!(refused.code(), crate::connections::resources::NAME_INVALID);
-        let record_id = RecordId::parse(&id).unwrap();
-        rig.with_store(async |store| {
-            let found = store.list::<Connections>().await.unwrap().records;
-            let mut record = found.into_iter().next().unwrap().record;
-            record.read_only_resources = vec![Resource {
-                kind: ResourceKind::Bucket,
-                name: name.to_owned(),
-            }];
-            store
-                .put::<Connections>(record_id.record_key(), record)
-                .await
-                .unwrap();
-        });
-        let rig = rig.restarted(&WITH_VAULT);
+        let rig = with_old_marks(rig, &id, &[(ResourceKind::Bucket, name)]);
         let mark = json!([{
             "kind": "bucket", "name": shown, "added_by_hand": false, "read_only": true,
         }]);
@@ -496,6 +503,69 @@ fn a_mark_with_a_name_of_an_earlier_version_still_protects_its_bucket() {
         assert_eq!(removed["connection"]["resources"], json!([]));
         assert!(rig.write_to(&id, "bucket", name).is_ok());
     }
+}
+
+/// A resource can have for its name what an old mark is shown as. A mark set on it is its own; one
+/// is taken away by that name first, and the old one by the next removal (SEC-110).
+#[test]
+fn an_old_mark_and_a_resource_named_as_it_is_shown_are_two() {
+    covers!("SEC-110");
+    let rig = rig();
+    let id = id_of(&rig.add_token(&json!({})));
+    let old = "shop\u{200d}";
+    let rig = with_old_marks(rig, &id, &[(ResourceKind::Bucket, old)]);
+    let is_refused = |name: &str| match rig.write_to(&id, "bucket", name) {
+        Ok(_) => false,
+        Err(refused) => {
+            assert_eq!(refused.code(), crate::safety::READ_ONLY);
+            true
+        }
+    };
+    let both = || (is_refused("shop□"), is_refused(old));
+    assert_eq!(both(), (false, true));
+
+    let set = rig.mark(&id, "bucket", "shop□", true, None).unwrap();
+    assert_eq!(set["changed"], true);
+    assert_eq!(both(), (true, true));
+    let again = rig.mark(&id, "bucket", "shop□", true, None).unwrap();
+    assert_eq!(again["changed"], false);
+
+    for after in [(false, true), (false, false)] {
+        let asked = rig.mark(&id, "bucket", "shop□", false, None).unwrap_err();
+        assert_eq!(asked.code(), CONFIRMATION_REQUIRED);
+        let gone = rig.mark(&id, "bucket", "shop□", false, Some("shop□"));
+        assert_eq!(gone.unwrap()["changed"], true);
+        assert_eq!(both(), after);
+    }
+    let none = rig.mark(&id, "bucket", "shop□", false, None).unwrap();
+    assert_eq!(none["changed"], false);
+}
+
+/// The name an old mark is shown with finds it among those of its own kind alone (SEC-110).
+#[test]
+fn an_old_mark_is_not_taken_for_one_of_another_kind() {
+    covers!("SEC-110");
+    let rig = rig();
+    let id = id_of(&rig.add_token(&json!({})));
+    let old = "shop\u{200d}";
+    let marks = [
+        (ResourceKind::FirestoreDatabase, old),
+        (ResourceKind::Bucket, old),
+    ];
+    let rig = with_old_marks(rig, &id, &marks);
+    let kinds = |rig: &Rig| -> Vec<String> {
+        let view = rig.view(&id);
+        let held = view["resources"].as_array().unwrap().iter();
+        held.map(|one| one["kind"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(kinds(&rig).len(), 2);
+    let gone = rig.mark(&id, "bucket", "shop□", false, Some("shop□"));
+    assert_eq!(gone.unwrap()["changed"], true);
+    assert_eq!(kinds(&rig), ["firestore_database"]);
+    let none = rig.mark(&id, "bucket", "shop□", false, None).unwrap();
+    assert_eq!(none["changed"], false);
+    assert_eq!(kinds(&rig), ["firestore_database"]);
 }
 
 /// Removing a resource that carries a mark asks for its name, and takes the mark with it; the

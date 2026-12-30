@@ -141,7 +141,7 @@ impl Render for Versions {
                     div()
                         .typeset(Type::Caption, &theme)
                         .text_color(theme.colors.text_muted)
-                        .child(name.clone()),
+                        .child(inert_lines(name)),
                 )
                 .child(match excerpt {
                     Some(excerpt) => version(excerpt, &theme).w_full(),

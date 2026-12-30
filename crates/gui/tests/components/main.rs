@@ -7,6 +7,7 @@ mod cards;
 mod choice;
 mod counting;
 mod diff;
+mod direction;
 mod editor;
 mod field;
 mod fields;

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use gpui::{HighlightStyle, Rgba, StyledText};
 
-use crate::text::inert_lines;
+use crate::text::{Led, cleaned_lines};
 use crate::theme::{Colors, Theme};
 
 /// The type of a value, as far as its color goes.
@@ -36,7 +36,8 @@ impl Value {
 
 /// JSON with its values in the colors of their types. Text that is not JSON is drawn too.
 pub(crate) fn json(text: &str, theme: &Theme) -> StyledText {
-    let shown = inert_lines(text);
+    let shown = cleaned_lines(text);
+    let drawn = Led::new(&shown);
     let marks: Vec<_> = values(&shown)
         .into_iter()
         .map(|(range, value)| {
@@ -44,10 +45,10 @@ pub(crate) fn json(text: &str, theme: &Theme) -> StyledText {
                 color: Some(value.ink(&theme.colors).into()),
                 ..HighlightStyle::default()
             };
-            (range, style)
+            (drawn.range(&range), style)
         })
         .collect();
-    StyledText::new(shown).with_highlights(marks)
+    StyledText::new(drawn.text).with_highlights(marks)
 }
 
 /// Where the values of a JSON text are. The names of an object's fields are not among them.

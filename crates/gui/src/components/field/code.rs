@@ -30,7 +30,7 @@ use super::rows::{Face, Part, parts};
 use super::{Edit, TextField, ends_line, field_is_dragged, follow_pointer};
 use crate::components::reveal;
 use crate::components::value::Value as Color;
-use crate::text::inert;
+use crate::text::{cleaned, inert};
 use crate::theme::{Colors, Theme};
 
 actions!(
@@ -345,7 +345,7 @@ impl TextField {
         let here = hints_of(&code.hints, line);
         let at = here.partition_point(|hint| hint.end < within);
         let hint = here.get(at).or(here.last())?;
-        Some(inert(&hint.said))
+        Some(cleaned(&hint.said))
     }
 
     /// The text is another one, of which nothing was said yet.

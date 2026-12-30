@@ -43,7 +43,7 @@ use firecraft_ui_core::tokens::shape::HALF;
 use crate::icons::{DataIcon, Draw as _, Icon, draw_glyph as glyph};
 use crate::keys;
 use crate::semantics::{Describe as _, States, in_one_line};
-use crate::text::{Type, Typeset as _, capitals, inert, spoken};
+use crate::text::{Led, Type, Typeset as _, capitals, cleaned, inert, led, spoken};
 use crate::theme::Theme;
 
 /// How a cell is drawn.
@@ -2519,11 +2519,11 @@ impl Draw<'_> {
         } else {
             self.table.step()
         };
-        let name = cell.spoken.clone().unwrap_or_else(|| inert(&cell.text));
+        let name = cell.spoken.clone().unwrap_or_else(|| cleaned(&cell.text));
         let finds = self.table.found.as_ref();
         let ranges = finds.map(|finds| finds.ranges(row)).unwrap_or_default();
         // A text that is not drawn as it is has its parts elsewhere.
-        let apart = ranges.len() <= FIND_FRAMES && inert(&cell.text) == cell.text;
+        let apart = ranges.len() <= FIND_FRAMES && cleaned(&cell.text) == cell.text;
         let found = match finds {
             None => Found::No,
             Some(finds) if ranges.is_empty() => finds.cell(row, &column.id),
@@ -2597,10 +2597,10 @@ impl Draw<'_> {
 
     /// The text of `cell` with its parts in their inks.
     fn text(&self, cell: &Cell) -> AnyElement {
-        let shown = inert(&cell.text);
+        let shown = cleaned(&cell.text);
         // A text that is not drawn as it is has its parts elsewhere.
         if cell.inks.is_empty() || shown != cell.text {
-            return shown.into_any_element();
+            return led(&shown).into_any_element();
         }
         self.inked(&cell.text, &cell.inks, 0..cell.text.len())
     }
@@ -2608,6 +2608,7 @@ impl Draw<'_> {
     /// The part `of` a text, in the inks of the whole.
     fn inked(&self, text: &str, inks: &[(Range<usize>, Ink)], of: Range<usize>) -> AnyElement {
         let c = self.theme.colors;
+        let part = Led::new(text.get(of.clone()).unwrap_or_default());
         let marks: Vec<_> = inks
             .iter()
             .filter_map(|(range, ink)| {
@@ -2621,11 +2622,10 @@ impl Draw<'_> {
                     ..HighlightStyle::default()
                 };
                 let from_here = from.checked_sub(of.start)?..to.checked_sub(of.start)?;
-                (from < to).then_some((from_here, style))
+                (from < to).then(|| (part.range(&from_here), style))
             })
             .collect();
-        let part = text.get(of).unwrap_or_default().to_owned();
-        StyledText::new(part)
+        StyledText::new(part.text)
             .with_highlights(marks)
             .into_any_element()
     }
@@ -2720,7 +2720,7 @@ impl Draw<'_> {
         let named = || {
             let first = self.table.columns.first()?;
             let cell = self.table.rows.cell(row, &first.id);
-            Some(cell.spoken.clone().unwrap_or_else(|| inert(&cell.text)))
+            Some(cell.spoken.clone().unwrap_or_else(|| cleaned(&cell.text)))
         };
         let first = self
             .table

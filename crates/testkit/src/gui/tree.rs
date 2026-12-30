@@ -224,8 +224,8 @@ impl Tree {
     }
 
     /// What a person using assistive technology could not make sense of (UX-120): a node with no
-    /// role, a node with no name, a text with an icon's glyph in it, a description that repeats
-    /// the name, and a node whose element does not state its bounds.
+    /// role, a node with no name, a text with an icon's glyph or the mark that leads a drawn line in
+    /// it, a description that repeats the name, and a node whose element does not state its bounds.
     #[must_use]
     pub fn problems(&self) -> Vec<String> {
         let mut found = Vec::new();
@@ -239,6 +239,9 @@ impl Tree {
             for text in [&node.name, &node.value, &node.description, &node.shortcut] {
                 if text.chars().any(|c| matches!(c, '\u{e000}'..='\u{f8ff}')) {
                     found.push(format!("{node} speaks an icon's glyph"));
+                }
+                if text.contains('\u{200e}') {
+                    found.push(format!("{node} speaks the mark that leads a line"));
                 }
             }
             if !node.name.is_empty() && node.description == node.name {

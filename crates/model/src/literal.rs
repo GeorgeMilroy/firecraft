@@ -237,6 +237,21 @@ const fn is_format(c: char) -> bool {
     )
 }
 
+/// Whether `c` may be a letter that is written from the right: it lies in one of the blocks that
+/// Unicode keeps for them, which hold all of the classes R and AL (UAX #9) but for the marks that
+/// [`must_escape`] names.
+#[must_use]
+pub const fn is_from_the_right(c: char) -> bool {
+    matches!(
+        c,
+        '\u{590}'..='\u{8FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFF}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+    )
+}
+
 /// Writes `text` with every character that [`must_escape`] names escaped (`\n`, `\r` and `\t`
 /// as such, others as `\u{…}`), so that whatever a record or an error holds, it stays on one
 /// line, cannot drive a terminal and cannot reorder or hide part of the line.

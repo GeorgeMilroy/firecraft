@@ -41,7 +41,7 @@ use crate::components::table::{Finds, Place, Rows as _, Table};
 use crate::icons::Icon;
 use crate::keys::{self, is_typing};
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, inert, inert_lines};
+use crate::text::{Type, cleaned, cleaned_lines};
 use crate::theme::Theme;
 
 /// What is searched.
@@ -112,8 +112,8 @@ impl Ground for Searched {
             Self::Items(items) => visit(mark_of(NAME), &items.searched(unit)),
             Self::Fields(fields) => {
                 if let Some([name, value]) = fields.get(unit) {
-                    visit(0, &inert(name));
-                    visit(1, &inert_lines(value));
+                    visit(0, &cleaned(name));
+                    visit(1, &cleaned_lines(value));
                 }
             }
         }

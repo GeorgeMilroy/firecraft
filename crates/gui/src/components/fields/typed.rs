@@ -21,7 +21,7 @@ use crate::components::field::{LONGEST_ROW, TextField};
 use crate::components::select::{Choice, Chosen, Select};
 use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _};
+use crate::text::{Type, Typeset as _, inert};
 use crate::theme::Theme;
 
 /// The longest line in which a web address is looked for at the caret.
@@ -271,7 +271,7 @@ impl FieldsEditor {
                 })
                 .min_w_0()
                 .truncate()
-                .child(hint);
+                .child(inert(&hint));
             div()
                 .flex_1()
                 .min_w(px(theme.widths.query.path[0]))

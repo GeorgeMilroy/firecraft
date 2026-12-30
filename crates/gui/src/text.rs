@@ -10,8 +10,9 @@
 //! from the network or the disk.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
-use firecraft_model::literal::must_escape;
+use firecraft_model::literal::{is_from_the_right, must_escape};
 use firecraft_model::outside::{ELLIPSIS, MARK};
 use firecraft_ui_core::data_views::list::touch;
 use gpui::{App, FontWeight, Pixels, SharedString, Styled, px};
@@ -154,22 +155,129 @@ pub fn capitals(text: &str) -> String {
 /// that a hostile value cannot hold up a frame (UX-107). What it stands for stays whole.
 pub const SHOWN_CHARACTERS: usize = 1_000;
 
+/// The left-to-right mark, which nothing draws. A line that begins with it is laid out from the
+/// left, whatever letters follow.
+const LEAD: char = '\u{200E}';
+
 /// `text` on one line, safe to draw: every control and format character, among them the
 /// bidirectional controls and line breaks, is drawn as a mark (SEC-030, SEC-128), and a text of
-/// more than [`SHOWN_CHARACTERS`] characters is cut.
+/// more than [`SHOWN_CHARACTERS`] characters is cut. A line with letters that are written from the
+/// right is led ([`Led`]), so that this is for drawing alone: [`cleaned`] is for anything else.
 #[must_use]
 pub fn inert(text: &str) -> SharedString {
-    clean(text, false)
+    led(&cleaned(text))
 }
 
 /// As [`inert`], for a text of several lines: its line breaks stay.
 #[must_use]
 pub fn inert_lines(text: &str) -> SharedString {
-    clean(text, true)
+    led(&cleaned_lines(text))
 }
 
 /// All of `text`, however long, in pieces that are drawn one below the other. Line breaks stay.
 pub fn inert_pieces(text: &str) -> Vec<SharedString> {
+    let pieces = cleaned_pieces(text).into_iter();
+    pieces.map(|piece| led(&piece)).collect()
+}
+
+/// What [`inert`] draws of `text`, without what leads its line: to compare, to search, to copy and
+/// to say.
+#[must_use]
+pub fn cleaned(text: &str) -> SharedString {
+    clean(text, false)
+}
+
+/// As [`cleaned`], for a text of several lines: its line breaks stay.
+#[must_use]
+pub fn cleaned_lines(text: &str) -> SharedString {
+    clean(text, true)
+}
+
+/// `text`, which is clean already, as it is drawn: see [`Led`].
+#[must_use]
+pub fn led(text: &str) -> SharedString {
+    Led::new(text).text
+}
+
+/// A clean text as it is drawn: each of its lines that has a letter written from the right begins
+/// with a left-to-right mark.
+///
+/// Without it such a letter at the start of a line turns the whole line around, the application's
+/// own words in it as well (UAX #9, rules P2 and P3). The text system of Linux and of the web then
+/// gives the places of its letters from the right end of the line as if it were not wrapped, while
+/// the toolkit wraps from the left: all but the end of the text was drawn outside its element,
+/// where nobody sees it. The one of Windows lays out every line from the left already.
+///
+/// The mark is in nothing but what is drawn, and [`Led::at`] and [`Led::back`] go between the
+/// places of the two texts.
+pub(crate) struct Led {
+    pub text: SharedString,
+    /// Where in the clean text the lines begin that have a mark.
+    leads: Vec<usize>,
+}
+
+impl Led {
+    pub fn new(text: &str) -> Self {
+        let mut leads = Vec::new();
+        // Nothing else has a byte beyond ASCII, and most texts have none.
+        if !text.is_ascii() {
+            let mut from = 0_usize;
+            for line in text.split_inclusive('\n') {
+                if line.contains(is_from_the_right) {
+                    leads.push(from);
+                }
+                from = from.saturating_add(line.len());
+            }
+        }
+        if leads.is_empty() {
+            return Self {
+                text: text.to_owned().into(),
+                leads,
+            };
+        }
+        let marks = leads.len().saturating_mul(LEAD.len_utf8());
+        let mut drawn = String::with_capacity(text.len().saturating_add(marks));
+        let mut from = 0_usize;
+        for lead in &leads {
+            drawn.push_str(text.get(from..*lead).unwrap_or_default());
+            drawn.push(LEAD);
+            from = *lead;
+        }
+        drawn.push_str(text.get(from..).unwrap_or_default());
+        Self {
+            text: drawn.into(),
+            leads,
+        }
+    }
+
+    /// Where the byte `at` of the clean text is drawn: after the mark that leads its line.
+    pub fn at(&self, at: usize) -> usize {
+        let marks = self.leads.partition_point(|lead| *lead <= at);
+        at.saturating_add(marks.saturating_mul(LEAD.len_utf8()))
+    }
+
+    /// The byte of the clean text that is drawn at `drawn`.
+    pub fn back(&self, drawn: usize) -> usize {
+        let mark = LEAD.len_utf8();
+        let mut taken = 0_usize;
+        for lead in &self.leads {
+            let begins = lead.saturating_add(taken);
+            if drawn <= begins {
+                break;
+            }
+            taken = taken.saturating_add(mark.min(drawn.saturating_sub(begins)));
+        }
+        drawn.saturating_sub(taken)
+    }
+
+    /// Where a range of the clean text is drawn.
+    pub fn range(&self, of: &Range<usize>) -> Range<usize> {
+        self.at(of.start)..self.at(of.end)
+    }
+}
+
+/// The pieces of [`inert_pieces`], without what leads their lines.
+pub fn cleaned_pieces(text: &str) -> Vec<SharedString> {
     let mut pieces = Vec::new();
     let mut piece = String::new();
     for (index, c) in text.chars().enumerate() {
@@ -227,7 +335,10 @@ pub fn spoken_lines(text: &str) -> SharedString {
 
 #[cfg(test)]
 mod tests {
-    use super::{SHOWN_CHARACTERS, inert, inert_lines, inert_pieces, spoken};
+    use super::{
+        LEAD, Led, SHOWN_CHARACTERS, cleaned, cleaned_lines, cleaned_pieces, inert, inert_lines,
+        inert_pieces, spoken,
+    };
     use firecraft_model::literal::must_escape;
     use firecraft_testkit::covers;
     use firecraft_testkit::property::proptest::prelude::*;
@@ -257,8 +368,40 @@ mod tests {
         assert_eq!(inert_pieces("").len(), 1);
     }
 
+    #[test]
+    fn a_line_with_letters_from_the_right_is_led_and_no_other() {
+        covers!("SEC-128");
+        assert_eq!(inert("a – 漢").as_ref(), "a – 漢");
+        assert_eq!(inert("אב").as_ref(), "\u{200e}אב");
+        assert_eq!(
+            inert_lines("a\nאב\nb\n1 ג").as_ref(),
+            "a\n\u{200e}אב\nb\n\u{200e}1 ג"
+        );
+        // One that is in the text itself is a mark that is seen, as before.
+        assert_eq!(inert("\u{200e}אב").as_ref(), "\u{200e}□אב");
+        assert_eq!(spoken("אב").as_ref(), "אב");
+        let led = Led::new("a\nאב");
+        assert_eq!((led.at(0), led.at(2), led.at(4)), (0, 5, 7));
+        assert_eq!([0, 2, 3, 5, 7].map(|at| led.back(at)), [0, 2, 2, 2, 4]);
+    }
+
     proptest! {
         #![proptest_config(config(256))]
+
+        /// Every place of a text is found again from where it is drawn.
+        #[test]
+        fn the_places_of_what_is_drawn_are_those_of_the_text(text in hostile_text(200)) {
+            covers!("SEC-128");
+            covers!(P: "ARC-004");
+            let text = cleaned_lines(&text);
+            let led = Led::new(&text);
+            for (at, c) in text.char_indices() {
+                let drawn = led.at(at);
+                prop_assert_eq!(led.back(drawn), at);
+                prop_assert!(led.text.get(drawn..).is_some_and(|rest| rest.starts_with(c)));
+            }
+            prop_assert_eq!(led.back(led.text.len()), text.len());
+        }
 
         /// Whatever the text is, what is drawn and what is said of it has no character that would
         /// misrepresent it, and what is drawn is no longer than one frame can lay out.
@@ -266,15 +409,19 @@ mod tests {
         fn any_text_is_drawn_and_said_inert(text in hostile_text(3_000)) {
             covers!("SEC-128");
             covers!(P: "ARC-004");
-            let shown = inert(&text);
+            let shown = cleaned(&text);
             prop_assert!(!shown.contains(must_escape));
             prop_assert!(shown.chars().count() <= SHOWN_CHARACTERS + 1);
+            // Of what is drawn only the mark that leads a line is not in it.
+            let drawn = inert(&text);
+            let unled = drawn.strip_prefix(LEAD).unwrap_or(&drawn);
+            prop_assert_eq!(unled, shown.as_ref());
             let said = spoken(&text);
             prop_assert!(!said.contains(must_escape));
             prop_assert_eq!(said.chars().count(), text.chars().count());
             let bad = |c: char| c != '\n' && must_escape(c);
-            prop_assert!(!inert_lines(&text).contains(bad));
-            let pieces = inert_pieces(&text);
+            prop_assert!(!cleaned_lines(&text).contains(bad));
+            let pieces = cleaned_pieces(&text);
             prop_assert!(pieces.iter().all(|it| it.chars().count() <= SHOWN_CHARACTERS));
             let whole = pieces.concat();
             prop_assert!(!whole.contains(bad));

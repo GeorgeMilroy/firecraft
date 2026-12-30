@@ -28,7 +28,7 @@ use super::compared::{below, version};
 use super::{inner_ring, reveal};
 use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _, inert_pieces};
+use crate::text::{Type, Typeset as _, inert_lines, inert_pieces};
 use crate::theme::Theme;
 
 /// How many differences are drawn before the rest is asked for.
@@ -414,7 +414,7 @@ impl Differences {
             .children(
                 self.names
                     .iter()
-                    .map(|name| div().flex_1().min_w_0().child(name.clone())),
+                    .map(|name| div().flex_1().min_w_0().child(inert_lines(name))),
             )
     }
 
@@ -443,7 +443,7 @@ impl Differences {
                 .border_color(theme.colors.border)
                 .typeset(Type::Small, theme)
                 .text_color(theme.colors.text_secondary)
-                .child(said.clone())
+                .child(inert_lines(&said))
                 .id("absent")
                 .semantics(Role::Label, said, States::default()),
         )

@@ -12,7 +12,7 @@ use gpui::{AnyElement, Div, Role, SharedString, div, px};
 use super::super::{inner_ring, reveal};
 use super::ink_of;
 use crate::semantics::{Describe as _, States};
-use crate::text::{Type, Typeset as _, inert_pieces};
+use crate::text::{Type, Typeset as _, cleaned_pieces, led};
 use crate::theme::Theme;
 
 /// How many of the characters of a line are read out.
@@ -168,9 +168,9 @@ fn text(shown: &Shown, theme: &Theme) -> Div {
         .flex_1()
         .min_w_0()
         .children(left(shown.left[0], true))
-        .children(inert_pieces(&shown.text).into_iter().map(|piece| {
+        .children(cleaned_pieces(&shown.text).into_iter().map(|piece| {
             // The indent of a line is a part of it, and is not taken away where it is wrapped.
-            div().w_full().child(indented(&piece))
+            div().w_full().child(led(&indented(&piece)))
         }))
         .children(left(shown.left[1], false))
 }

@@ -22,7 +22,9 @@ use super::button::{Button, Height, Kind};
 use super::{Look, focus_of, is_ringed, ring};
 use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
-use crate::text::{SHOWN_CHARACTERS, Type, Typeset as _, inert_lines, inert_pieces};
+use crate::text::{
+    Led, SHOWN_CHARACTERS, Type, Typeset as _, cleaned_lines, cleaned_pieces, inert_lines,
+};
 use crate::theme::Theme;
 use crate::{clipboard, keys};
 
@@ -43,7 +45,7 @@ impl Part {
     #[must_use]
     pub fn new(text: &str, step: Type, color: Rgba) -> Self {
         Self {
-            text: inert_lines(text),
+            text: cleaned_lines(text),
             name: None,
             goes_on: false,
             step,
@@ -55,7 +57,7 @@ impl Part {
     #[must_use]
     pub fn named(self, name: &str) -> Self {
         Self {
-            name: Some(inert_lines(name)),
+            name: Some(cleaned_lines(name)),
             ..self
         }
     }
@@ -84,9 +86,9 @@ impl Part {
             .flat_map(|block| {
                 // Only a single line can be longer.
                 let pieces = if block.chars().count() > SHOWN_CHARACTERS {
-                    inert_pieces(block)
+                    cleaned_pieces(block)
                 } else {
-                    vec![inert_lines(block)]
+                    vec![cleaned_lines(block)]
                 };
                 pieces.into_iter().enumerate().map(|(at, text)| Self {
                     text,
@@ -201,9 +203,14 @@ impl Held {
                 break;
             }
             let (Ok(byte) | Err(byte)) = layout.index_for_position(position);
-            found = self.on_a_boundary(part, byte);
+            found = self.drawn_at(part, byte);
         }
         found
+    }
+
+    /// The place whose letter is drawn at `byte` of what is drawn of `part`.
+    fn drawn_at(&self, part: usize, byte: usize) -> Place {
+        self.on_a_boundary(part, Led::new(self.text(part)).back(byte))
     }
 
     fn on_a_boundary(&self, part: usize, byte: usize) -> Place {
@@ -249,7 +256,8 @@ impl Held {
         let Some(layout) = self.layouts.get(place.part) else {
             return edge;
         };
-        let Some(at) = layout.position_for_index(place.byte) else {
+        let Some(at) = layout.position_for_index(Led::new(self.text(place.part)).at(place.byte))
+        else {
             return edge;
         };
         let line = f32::from(layout.line_height());
@@ -258,7 +266,7 @@ impl Held {
         let bounds = layout.bounds();
         if y > f32::from(bounds.top()) && y < f32::from(bounds.bottom()) {
             let (Ok(byte) | Err(byte)) = layout.index_for_position(point(at.x, px(y)));
-            return self.on_a_boundary(place.part, byte);
+            return self.drawn_at(place.part, byte);
         }
         let next = if down {
             place.part.checked_add(1)
@@ -278,7 +286,7 @@ impl Held {
             f32::from(bounds.bottom()) - half
         };
         let (Ok(byte) | Err(byte)) = layout.index_for_position(point(at.x, px(y)));
-        self.on_a_boundary(part, byte)
+        self.drawn_at(part, byte)
     }
 
     /// Where the end that moves goes with `key`, with Shift.
@@ -451,8 +459,9 @@ impl RenderOnce for Selectable {
                         ..HighlightStyle::default()
                     };
                     let selected = shown && !range.is_empty();
-                    StyledText::new(part.text.clone())
-                        .with_highlights(selected.then_some((range, wash)))
+                    let drawn = Led::new(&part.text);
+                    let range = drawn.range(&range);
+                    StyledText::new(drawn.text).with_highlights(selected.then_some((range, wash)))
                 })
                 .collect()
         };

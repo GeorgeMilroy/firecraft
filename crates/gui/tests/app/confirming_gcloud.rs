@@ -314,3 +314,38 @@ fn no_name_or_account_of_a_file_cuts_off_or_imitates_what_the_question_says() {
         }
     }
 }
+
+/// A name that is written from the right turns no sentence of the question around: every line of
+/// what is said of the claimed account is drawn, from the left edge on (SEC-128). The tree holds
+/// the sentence whether it is drawn or not, so that this looks at the picture.
+#[test]
+fn a_name_written_from_the_right_leaves_every_line_of_the_question_in_view() {
+    covers!(UI: "SEC-128", "LOC-041");
+    let name = "אבג דה (Development) ו";
+    let (rig, mut stage) = imported(&json!({ "name": name }));
+    assert_eq!(only(&rig).name, name);
+    rig.click(&mut stage, "Button", RUN);
+    for width in [360.0, 1_280.0] {
+        rig.adapt(&mut stage, window(width, 1_600.0));
+        let picture = stage.picture();
+        let tree = stage.tree();
+        assert_eq!(tree.problems(), Vec::<String>::new());
+        let sentence = "which for an imported connection is only what its file says";
+        let mut labels = tree.nodes.iter().filter(|it| it.role == "Label");
+        let sentence = labels.find(|it| it.name.contains(sentence)).unwrap();
+        assert!(sentence.name.starts_with(name));
+        let [left, top, _, bottom] = sentence.bounds.unwrap();
+        let lines = ((bottom - top) / 20.0).round() as u16;
+        assert!(lines > 1, "it is wrapped");
+        for line in 0..lines {
+            // The first letters of the line, on the ground at its edge.
+            let from = top + 20.0 * f32::from(line);
+            let ground = picture.get_pixel((left - 2.0) as u32, from as u32);
+            let inked = (from as u32..(from + 20.0) as u32)
+                .flat_map(|y| (left as u32..(left + 60.0) as u32).map(move |x| (x, y)))
+                .filter(|(x, y)| picture.get_pixel(*x, *y) != ground)
+                .count();
+            assert!(inked > 60, "line {line} at {width}: {inked}");
+        }
+    }
+}

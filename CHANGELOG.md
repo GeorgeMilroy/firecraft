@@ -1222,6 +1222,8 @@ All notable changes to FireCraft are recorded here. The format follows
   off. Connections that you imported earlier are shown in the same way, and the name to type for a
   confirmation is the one that is shown. A name that you type with such a character, or that is
   longer, is refused with the reason.
+- A name that begins with a Hebrew or an Arabic letter no longer takes a sentence of FireCraft
+  around it out of sight: every line of a text is drawn from the left.
 - A settings file that names an account that cannot be an e-mail address is refused, so that no
   sentence can stand where FireCraft shows the account that a connection claims.
 - `connections.confirm_gcloud_location` without a location runs only the program that was confirmed,

@@ -16,9 +16,11 @@
 
 pub mod contrast;
 mod render;
+mod text;
 pub mod tree;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -159,9 +161,10 @@ impl Setup {
         self,
         build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
     ) -> Stage<V> {
-        let text = Arc::new(CosmicTextSystem::new_without_system_fonts(
+        let text = Arc::new(text::Lines::of(CosmicTextSystem::new_without_system_fonts(
             firecraft_gui::text::SANS,
-        ));
+        )));
+        let lines = Arc::clone(&text);
         let seen = Rc::<RefCell<Seen>>::default();
         let tells = Rc::clone(&seen);
         let mut headless = HeadlessAppContext::with_platform(text, Arc::new(()), move || {
@@ -214,6 +217,7 @@ impl Setup {
             window,
             frames,
             seen,
+            lines,
         };
         // The window that a user works in. In another one the toolkit tells nobody that the focus
         // came or went.
@@ -265,6 +269,7 @@ pub struct Stage<V: 'static> {
     window: AnyWindowHandle,
     frames: Rc<Frames>,
     seen: Rc<RefCell<Seen>>,
+    lines: Arc<text::Lines>,
 }
 
 impl<V: Render + 'static> Stage<V> {
@@ -388,6 +393,14 @@ impl<V: Render + 'static> Stage<V> {
                 .unwrap_or_else(|error| panic!("cannot read the tree: {error}")),
             None => self.tree(),
         })
+    }
+
+    /// The lines of text drawn since the last call, or since the view was mounted, with those that
+    /// are drawn and not told to assistive technology. A line that still stands as it did is not
+    /// among them again.
+    pub fn drawn_text(&mut self) -> BTreeSet<String> {
+        self.settle();
+        self.lines.take()
     }
 
     /// Reads the view.

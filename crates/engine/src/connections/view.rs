@@ -377,7 +377,8 @@ impl From<ResourceKind> for ResourceKindName {
 pub struct ResourceView {
     /// The kind.
     pub kind: ResourceKindName,
-    /// The database ID, the instance's name or the bucket's name.
+    /// The database ID, the instance's name or the bucket's name; cleaned when it is one that no
+    /// resource can have (SEC-128).
     pub name: String,
     /// Added by hand (CON-104): listed beside the discovered ones with this mark.
     pub added_by_hand: bool,
@@ -421,14 +422,17 @@ pub struct ResourceSetView {
 
 /// The resources of `record` that were added by hand or marked read-only, each once.
 fn resources_of(record: &ConnectionRecord) -> Vec<ResourceView> {
-    let mut all: std::collections::BTreeSet<&Resource> = record.added_resources.iter().collect();
-    all.extend(record.read_only_resources.iter());
-    all.into_iter()
+    use std::collections::BTreeSet;
+    // A file may have brought any number of them.
+    let added: BTreeSet<&Resource> = record.added_resources.iter().collect();
+    let read_only: BTreeSet<&Resource> = record.read_only_resources.iter().collect();
+    added
+        .union(&read_only)
         .map(|resource| ResourceView {
             kind: resource.kind.into(),
-            name: resource.name.clone(),
-            added_by_hand: record.added_resources.contains(resource),
-            read_only: record.read_only_resources.contains(resource),
+            name: super::texts::resource_shown(&resource.name),
+            added_by_hand: added.contains(resource),
+            read_only: read_only.contains(resource),
         })
         .collect()
 }

@@ -1126,6 +1126,7 @@ impl Command for Import {
                         let keeps = transfer::keeps_credential(&held.record, &record);
                         record.position = held.record.position;
                         record.added = held.record.added;
+                        transfer::keep_unwritten_marks(&held.record, &mut record);
                         // The number this device read stays while the project is the same; a
                         // file gives none (CON-040, SEC-027).
                         if held.record.project_id == record.project_id {

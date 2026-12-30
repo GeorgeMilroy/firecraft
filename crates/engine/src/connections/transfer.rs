@@ -589,7 +589,13 @@ impl FileConnection {
                     mark: entry.mark.into(),
                 })
                 .collect(),
-            read_only_resources: record.read_only_resources.iter().map(Into::into).collect(),
+            // An import refuses the others: they stay here ([`keep_unwritten_marks`]).
+            read_only_resources: record
+                .read_only_resources
+                .iter()
+                .filter(|resource| is_resource_name(&resource.name))
+                .map(Into::into)
+                .collect(),
             skip_single_confirmation: record.skip_single_confirmation,
             automatic_counts: record.automatic_counts,
         }
@@ -1175,6 +1181,14 @@ pub fn keeps_credential(saved: &ConnectionRecord, incoming: &ConnectionRecord) -
         && saved.project_id == incoming.project_id
         && (saved.principal == incoming.principal
             || is_left_out(saved) && incoming.principal.is_none())
+}
+
+/// Gives `record`, which replaces `saved`, the read-only marks of `saved` that no file can name, for
+/// an earlier version took their names: a file without them does not ask for them to go (SEC-110).
+pub(crate) fn keep_unwritten_marks(saved: &ConnectionRecord, record: &mut ConnectionRecord) {
+    let marks = saved.read_only_resources.iter();
+    let unwritten = marks.filter(|resource| !is_resource_name(&resource.name));
+    record.read_only_resources.extend(unwritten.cloned());
 }
 
 /// Whether an export leaves the principal of `saved` out, which a credential named.

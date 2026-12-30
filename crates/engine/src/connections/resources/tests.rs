@@ -6,13 +6,13 @@ use std::sync::Arc;
 use firecraft_model::Category;
 use firecraft_ports::{DestinationClass, EgressPolicy, HttpRequest, Method, Url};
 use firecraft_store::records::{
-    ConnectionRecord, Environment, Method as Kind, ProjectNumber, RecordId, ResourceMark,
-    ResourceSetEntry, ResourceSetKind,
+    ConnectionRecord, Environment, Method as Kind, ProjectNumber, RecordId, ResourceKind,
+    ResourceMark, ResourceSetEntry, ResourceSetKind,
 };
 use firecraft_testkit::covers;
 
 use super::{
-    NAME_INVALID, NOT_AN_INSTANCE, check_bucket, check_database, check_instance_name,
+    NAME_INVALID, NOT_AN_INSTANCE, check_bucket, check_database, check_instance_name, check_name,
     instance_host, instance_name, scope_of,
 };
 
@@ -144,7 +144,7 @@ fn an_instance_is_an_https_address_of_an_instance_host_on_the_allow_list() {
 
 #[test]
 fn a_name_that_cannot_be_one_is_refused() {
-    covers!("CON-042", "SEC-110");
+    covers!("CON-042", "SEC-110", "SEC-128");
     check_instance_name("demo-db").unwrap();
     for name in ["", "Demo", "demo.db", "-demo", "demo-", "demo db"] {
         assert_eq!(
@@ -154,10 +154,25 @@ fn a_name_that_cannot_be_one_is_refused() {
         );
     }
     check_bucket("demo-project.firebasestorage.app").unwrap();
-    for name in ["", "a b", "a/b", "a\nb", &"b".repeat(223)] {
+    let marks = |count: usize| format!("shop{}", "\u{301}".repeat(count));
+    check_bucket(&marks(8)).unwrap();
+    for (name, rule, limit) in [
+        ("", "empty", None),
+        ("a b", "spaces", None),
+        ("a/b", "slash", None),
+        ("a\nb", "hidden_character", None),
+        ("shop\u{200d}", "hidden_character", None),
+        (&marks(9), "marks", Some(8)),
+        (&"b".repeat(223), "too_long", Some(222)),
+    ] {
+        let refused = check_name(&record(), ResourceKind::Bucket, name).unwrap_err();
+        assert_eq!(refused.code(), NAME_INVALID, "{name:?}");
+        let said = refused.fact("rule").and_then(|fact| fact.as_text());
+        assert_eq!(said, Some(rule), "{name:?}");
+        let said = refused.fact("limit").map(|fact| fact.to_string());
         assert_eq!(
-            check_bucket(name).unwrap_err().code(),
-            NAME_INVALID,
+            said,
+            limit.map(|limit: usize| limit.to_string()),
             "{name:?}"
         );
     }

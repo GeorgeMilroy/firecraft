@@ -1248,6 +1248,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - Several spaces in a row, and spaces of an unusual width, count as one space in such a name, and a
   character that draws nothing is marked, also between two spaces, so that blanks cannot push the end
   of a name onto a line of its own. A name that you type with them is refused.
+- A name of a bucket that hides a character or has a run of marks on one letter is refused with the
+  reason when you add the bucket or mark it read-only. It was taken, and its read-only mark was
+  gone at the next start. A mark that an earlier version saved with such a name stays in force.
 - A letter in such a name keeps at most eight accents or other marks on it. A run of a hundred of
   them made a text that was not wrapped and left its place. A name that you type with more is
   refused.

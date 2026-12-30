@@ -11,7 +11,7 @@
 
 use firecraft_model::{Category, Error};
 use firecraft_ports::fakes::block_on;
-use firecraft_store::records::RecordId;
+use firecraft_store::records::{Connections, RecordId, Resource, ResourceKind};
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
@@ -433,6 +433,69 @@ fn a_write_before_the_marks_are_read_is_judged_once_they_are() {
     );
     let rig = rig.restarted(&WITH_VAULT);
     assert_eq!(rig.write_to(&id, "bucket", "other").unwrap()["runs"], 1);
+}
+
+/// A read-only mark on a bucket whose name an earlier version took, and none can have today, still
+/// refuses its writes. It is shown and asked for with its name cleaned, stays when a file that
+/// cannot name it replaces the connection, and goes only when the user takes it away (SEC-110,
+/// SEC-128).
+#[test]
+fn a_mark_with_a_name_of_an_earlier_version_still_protects_its_bucket() {
+    covers!("SEC-110", "SEC-128", "SEC-065");
+    let marks = format!("shop{}", "\u{301}".repeat(9));
+    let cleaned = format!("shop{}□", "\u{301}".repeat(8));
+    for (name, shown) in [("shop\u{200d}", "shop□"), (&marks, &cleaned)] {
+        let rig = rig();
+        let id = id_of(&rig.add_token(&json!({})));
+        // None is marked so today.
+        let refused = rig.mark(&id, "bucket", name, true, None).unwrap_err();
+        assert_eq!(refused.code(), crate::connections::resources::NAME_INVALID);
+        let record_id = RecordId::parse(&id).unwrap();
+        rig.with_store(async |store| {
+            let found = store.list::<Connections>().await.unwrap().records;
+            let mut record = found.into_iter().next().unwrap().record;
+            record.read_only_resources = vec![Resource {
+                kind: ResourceKind::Bucket,
+                name: name.to_owned(),
+            }];
+            store
+                .put::<Connections>(record_id.record_key(), record)
+                .await
+                .unwrap();
+        });
+        let rig = rig.restarted(&WITH_VAULT);
+        let mark = json!([{
+            "kind": "bucket", "name": shown, "added_by_hand": false, "read_only": true,
+        }]);
+        assert_eq!(rig.view(&id)["resources"], mark);
+        let is_refused = |rig: &Rig| {
+            let refused = rig.write_to(&id, "bucket", name).unwrap_err();
+            assert_eq!(refused.code(), crate::safety::READ_ONLY);
+        };
+        is_refused(&rig);
+
+        // No file can name it, so that a replace by one does not take it away.
+        let mut connection = rig.exported_connection(&id);
+        assert!(!connection.to_string().contains("shop"), "{connection}");
+        connection["name"] = json!("Renamed");
+        let file = json!({
+            "firecraft": "settings", "formatVersion": 2, "connections": [connection],
+        });
+        let replace = json!({
+            "contents": file.to_string(), "sections": ["connections"], "apply": true,
+            "connections": [{ "id": id, "choice": "replace" }],
+        });
+        rig.run("settings.import", &replace).unwrap();
+        assert_eq!(rig.view(&id)["name"], "Renamed");
+        assert_eq!(rig.view(&id)["resources"], mark);
+        is_refused(&rig);
+
+        let asked = rig.mark(&id, "bucket", shown, false, None).unwrap_err();
+        assert_eq!(asked.code(), CONFIRMATION_REQUIRED);
+        let removed = rig.mark(&id, "bucket", shown, false, Some(shown)).unwrap();
+        assert_eq!(removed["connection"]["resources"], json!([]));
+        assert!(rig.write_to(&id, "bucket", name).is_ok());
+    }
 }
 
 /// Removing a resource that carries a mark asks for its name, and takes the mark with it; the

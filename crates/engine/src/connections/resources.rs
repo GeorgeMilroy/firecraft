@@ -15,13 +15,14 @@
 
 use firecraft_clients::firestore::{Destination, FirestoreDatabase};
 use firecraft_clients::{ClientError, ProjectId};
-use firecraft_model::{Category, Error, ErrorCode, error_code};
+use firecraft_model::{Category, Error, ErrorCode, error_code, text};
 use firecraft_ports::{Destination as Reached, EgressPolicy, ResourceScope};
 use firecraft_store::records::{
     ConnectionRecord, Method, ProjectNumber, RecordId, ResourceKind, ResourceMark, ResourceSetKind,
 };
 
 use super::join::{Joined, Quota};
+use super::texts::resource_name_fault;
 use super::{access, uses::UseNote};
 use crate::local::Local;
 use crate::spec::StoreNeed;
@@ -128,23 +129,29 @@ pub(crate) fn check_instance_name(name: &str) -> Result<(), Error> {
 }
 
 /// Checks a bucket's name (CON-042). It is sent as one percent-encoded path segment, so no text
-/// can reach another path; what is refused is what cannot be a name at all: an empty name, one
-/// over [`MAX_BUCKET_NAME_LEN`] bytes, or one holding a space, a control character or a `/`.
+/// can reach another path; what is refused is what cannot be a name at all: one that no resource
+/// can have (SEC-128), one over [`MAX_BUCKET_NAME_LEN`] bytes, or one holding a `/`.
 ///
 /// # Errors
 ///
-/// `InvalidInput` with [`NAME_INVALID`].
+/// `InvalidInput` with [`NAME_INVALID`] and the fact `rule`: `empty`, `hidden_character`, `spaces`,
+/// `marks` with the `limit` of those on one character, `too_long` with the `limit`, or `slash`.
 pub(crate) fn check_bucket(name: &str) -> Result<(), Error> {
-    let fits = !name.is_empty()
-        && name.len() <= MAX_BUCKET_NAME_LEN
-        && !name
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '/');
-    if fits {
-        Ok(())
+    let fault = if name.len() > MAX_BUCKET_NAME_LEN {
+        Some((text!("too_long"), Some(MAX_BUCKET_NAME_LEN)))
+    } else if name.contains('/') {
+        Some((text!("slash"), None))
     } else {
-        Err(Error::new(Category::InvalidInput, NAME_INVALID))
-    }
+        resource_name_fault(name)
+    };
+    let Some((rule, limit)) = fault else {
+        return Ok(());
+    };
+    let refused = Error::new(Category::InvalidInput, NAME_INVALID).with_fact(text!("rule"), rule);
+    Err(match limit {
+        Some(limit) => refused.with_fact(text!("limit"), limit),
+        None => refused,
+    })
 }
 
 /// Checks a Firestore database ID against KC-522 (FS-004), as the Firestore client does before

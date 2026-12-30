@@ -29,6 +29,7 @@ use crate::connections::resources::{
     ALREADY_ADDED, NOT_ADDED, check_bucket, check_database, check_name, instance_host,
     instance_name,
 };
+use crate::connections::texts::{is_resource_name, resource_shown};
 use crate::connections::view::{ConnectionView, ResourceKindName, parse_id};
 use crate::firestore::writes::check_place;
 use crate::local::{Held as Guard, Slot};
@@ -116,7 +117,24 @@ fn mark_goes(record: &ConnectionRecord, resource: &Resource) -> Option<Confirmat
     record
         .read_only_resources
         .contains(resource)
-        .then(|| by_name(resource.kind, &resource.name))
+        .then(|| by_name(resource.kind, &resource_shown(&resource.name)))
+}
+
+/// The resource of `kind` that `name` names for its read-only mark: the one marked by that name; or
+/// one whose name an earlier version took and none can have today, by the form it is shown in.
+fn marked(record: &ConnectionRecord, kind: ResourceKind, name: &str) -> Resource {
+    let named = Resource {
+        kind,
+        name: name.to_owned(),
+    };
+    let marks = &record.read_only_resources;
+    if marks.contains(&named) {
+        return named;
+    }
+    let is_it = |held: &&Resource| {
+        held.kind == kind && !is_resource_name(&held.name) && resource_shown(&held.name) == name
+    };
+    marks.iter().find(is_it).cloned().unwrap_or(named)
 }
 
 // ----- connections.resources.add ---------------------------------------------------------------
@@ -481,10 +499,7 @@ impl Command for SetReadOnlyMark {
             let mut slot = open(context).await?;
             let record = protected(context, &mut slot, &id)?.record;
             drop(slot);
-            let resource = Resource {
-                kind: params.kind.into(),
-                name: params.name.clone(),
-            };
+            let resource = marked(&record, params.kind.into(), &params.name);
             Ok(mark_goes(&record, &resource))
         })
     }
@@ -500,13 +515,12 @@ impl Command for SetReadOnlyMark {
             let held = protected(&context, &mut slot, &id)?;
             let mut record = held.record.clone();
             let kind: ResourceKind = params.kind.into();
-            check_name(&record, kind, &params.name)?;
-            let resource = Resource {
-                kind,
-                name: params.name.clone(),
-            };
-            let marked = record.read_only_resources.contains(&resource);
-            if marked == params.read_only {
+            let resource = marked(&record, kind, &params.name);
+            let is_marked = record.read_only_resources.contains(&resource);
+            if !is_marked {
+                check_name(&record, kind, &params.name)?;
+            }
+            if is_marked == params.read_only {
                 return Ok(ResourceOutput {
                     connection: shown(&context, &held),
                     changed: false,

@@ -267,10 +267,11 @@ fn a_stored_claim_that_is_no_address_is_forgotten() {
     assert_eq!(as_kept(token).principal, None, "never learned");
 }
 
-/// A resource's name that no resource can have is left out of a stored record (SEC-128).
+/// A resource's name that no resource can have is left out of what a stored record gives access to,
+/// and its read-only mark stays: a request can still carry the name (SEC-128, SEC-110).
 #[test]
-fn a_stored_resource_that_names_nothing_is_left_out() {
-    covers!("SEC-128");
+fn a_stored_resource_that_no_name_fits_is_left_out_but_for_its_mark() {
+    covers!("SEC-128", "SEC-110");
     assert!(is_resource_name("(default)") && is_resource_name(&"a".repeat(253)));
     for bad in ["", "two words", "a\u{200b}", &"a".repeat(254)] {
         assert!(!is_resource_name(bad), "{bad:?}");
@@ -290,7 +291,10 @@ fn a_stored_resource_that_names_nothing_is_left_out() {
     read.resource_set = vec![entry(HOSTILE), entry("good")];
     let read = as_kept(read);
     assert_eq!(read.added_resources, [resource("good")]);
-    assert_eq!(read.read_only_resources, [resource("good")]);
+    assert_eq!(
+        read.read_only_resources,
+        [resource(HOSTILE), resource("good")]
+    );
     assert_eq!(read.resource_set, [entry("good")]);
 }
 

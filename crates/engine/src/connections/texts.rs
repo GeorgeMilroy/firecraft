@@ -201,21 +201,50 @@ pub(crate) fn may_claim(method: Method, principal: &str) -> bool {
     names_account(method) && is_address(principal)
 }
 
-/// Whether `name` can be the name of a resource at all, whatever its kind: not empty, no longer
-/// than a host, and without a space, a character that hides or a run of marks on one character.
+/// Why no resource, whatever its kind, can have the name `name`: the rule it breaks, and the limit
+/// of that rule when it has one; `None` when one can. A name is not empty, is no longer than a host,
+/// and has no space, no character that hides and no run of marks on one character.
+pub(crate) fn resource_name_fault(name: &str) -> Option<(StaticText, Option<usize>)> {
+    if name.is_empty() {
+        Some((text!("empty"), None))
+    } else if name.contains(must_escape) {
+        Some((text!("hidden_character"), None))
+    } else if name.contains(char::is_whitespace) {
+        Some((text!("spaces"), None))
+    } else if has_many_marks(name) {
+        Some((text!("marks"), Some(MAX_MARKS)))
+    } else if name.chars().nth(MAX_RESOURCE_NAME_CHARACTERS).is_some() {
+        Some((text!("too_long"), Some(MAX_RESOURCE_NAME_CHARACTERS)))
+    } else {
+        None
+    }
+}
+
+/// Whether `name` can be the name of a resource at all, whatever its kind.
 pub(crate) fn is_resource_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.chars().nth(MAX_RESOURCE_NAME_CHARACTERS).is_none()
-        && !name.chars().any(|c| c.is_whitespace() || must_escape(c))
-        && !has_many_marks(name)
+    resource_name_fault(name).is_none()
+}
+
+/// The name `name` of a resource as it is shown and asked for: as it is, or in the cleaned form
+/// when no resource can have it (SEC-128).
+pub(crate) fn resource_shown(name: &str) -> String {
+    if is_resource_name(name) {
+        name.to_owned()
+    } else {
+        kept(name)
+    }
 }
 
 /// `record` with its texts in the form they are kept.
 ///
 /// An account that it only claims, for it never used a credential here, is forgotten when it cannot
 /// be one: nothing is known of the account then (CON-101). An account that a credential named stays
-/// as it is, for the tokens are compared with it (CON-021); the view shows it cleaned. A resource
-/// name that names nothing is left out: no request can carry it, so its mark protects nothing.
+/// as it is, for the tokens are compared with it (CON-021); the view shows it cleaned.
+///
+/// A resource whose name is refused today is left out of those that were added by hand and of the
+/// resource set, where it only gives access. Its read-only mark stays, for an earlier version took
+/// such a name, and a request for a bucket can carry it: the mark still protects it (SEC-110). It
+/// is shown cleaned, and can be taken away.
 pub(crate) fn as_kept(mut record: ConnectionRecord) -> ConnectionRecord {
     record.name = kept(&record.name);
     record.group = record.group.as_deref().map(kept);
@@ -226,9 +255,9 @@ pub(crate) fn as_kept(mut record: ConnectionRecord) -> ConnectionRecord {
     record.principal = record
         .principal
         .filter(|principal| names_account(method) && (!never_used || is_address(principal)));
-    for resources in [&mut record.added_resources, &mut record.read_only_resources] {
-        resources.retain(|resource| is_resource_name(&resource.name));
-    }
+    record
+        .added_resources
+        .retain(|resource| is_resource_name(&resource.name));
     record
         .resource_set
         .retain(|entry| is_resource_name(&entry.name));

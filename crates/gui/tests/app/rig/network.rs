@@ -84,6 +84,8 @@ struct State {
     answered: Option<usize>,
     sent: Vec<String>,
     ever: Vec<String>,
+    /// What the last request signed itself with.
+    signed: Option<Vec<u8>>,
 }
 
 /// See the module documentation. While its gate is held, every answer waits.
@@ -172,6 +174,7 @@ impl Network {
                 answered: None,
                 sent: Vec::new(),
                 ever: Vec::new(),
+                signed: None,
             })),
             policy: EgressPolicy::with_conditional(ConditionalHosts::fillable()),
             gate: Gate::default(),
@@ -308,6 +311,12 @@ impl Network {
         self.state.lock().unwrap().answered = Some(requests);
     }
 
+    /// Whether the last request came with the access token `token`.
+    pub fn came_with(&self, token: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state.signed.as_deref() == Some(format!("Bearer {token}").as_bytes())
+    }
+
     /// How many commits were sent.
     pub fn commits(&self) -> usize {
         let sent = self.ever_sent();
@@ -323,6 +332,9 @@ impl Network {
         let path = url.path().to_owned();
         state.sent.push(format!("{host} {path}"));
         state.ever.push(format!("{host} {path}"));
+        let mut headers = request.headers().iter();
+        let signed = headers.find(|header| header.name().eq_ignore_ascii_case("authorization"));
+        state.signed = signed.map(|header| header.value().to_vec());
         let unreachable = || {
             Err(Error::new(
                 Category::Network,

@@ -356,6 +356,7 @@ fn a_token_that_google_takes_no_longer_is_asked_for_anew_and_its_tab_stays() {
         sent.iter().all(|it| it.starts_with("firestore.")),
         "{sent:?}"
     );
+    assert!(rig.network.came_with("synthetic-pasted-token"));
     assert_says(&mut stage, "Needs attention");
     assert_eq!(crate::firestore::tabs(&mut stage), open);
 
@@ -367,6 +368,9 @@ fn a_token_that_google_takes_no_longer_is_asked_for_anew_and_its_tab_stays() {
     assert!(!says(&mut stage, "Needs attention"));
     assert_eq!(crate::firestore::tabs(&mut stage), open);
     rig.click(&mut stage, "Tab", "users");
+    rig.network.forget_sent();
     press(&rig, &mut stage, "Refresh");
+    assert!(!rig.network.sent().is_empty());
+    assert!(rig.network.came_with("synthetic-next-token"));
     assert_says(&mut stage, "2024-02-11T09:30");
 }

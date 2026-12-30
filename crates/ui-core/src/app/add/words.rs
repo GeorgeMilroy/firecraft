@@ -57,6 +57,12 @@ pub fn text_refusal(error: &Error) -> Option<String> {
             "{text} holds several spaces in a row, or a space that is not an ordinary one",
             text = what
         ))
+    } else if rule == wire!("marks") {
+        Some(tr!(
+            "{text} holds a letter with more than {limit} accents or other marks on it",
+            text = what,
+            limit = number(error, wire!("limit"))?
+        ))
     } else if rule == wire!("too_long") {
         Some(tr!(
             "{text} is longer than {limit} characters",

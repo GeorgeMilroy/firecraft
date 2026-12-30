@@ -593,7 +593,12 @@ fn a_typed_name_that_hides_something_or_is_too_long_says_why_it_is_refused() {
     let mut stage = rig.mount(window(1_280.0, 1_600.0));
     let before = serde_json::to_value(rig.connections()).unwrap();
     let long = "n".repeat(201);
+    let marks = format!("a{}", "\u{301}".repeat(9));
     let cases = [
+        (
+            marks.as_str(),
+            "holds a letter with more than 8 accents or other marks on it",
+        ),
         (
             "a\u{200b}b",
             "holds a line break or another character that cannot be seen",

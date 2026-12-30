@@ -168,10 +168,11 @@ import saves everything you chose at once, or nothing.
 
 A name, a group or a label in the file that holds a line break or another character that cannot be
 seen is taken with a mark, □, in its place. Spaces that follow each other, and spaces of an unusual
-width, become one ordinary space, and a text of more than 200 characters is cut. So a name cannot
-push a part of itself onto a line of its own with blanks that you do not see; a long name still
-continues on the next line where the window is narrow. When you type such a name yourself,
-FireCraft changes nothing in it: it refuses the name and says why.
+width, become one ordinary space, a letter keeps at most eight accents or other marks on it, and a
+text of more than 200 characters is cut. So a name cannot push a part of itself onto a line of its
+own with blanks that you do not see; a long name still continues on the next line where the window
+is narrow. When you type such a name yourself, FireCraft changes nothing in it: it refuses the name
+and says why.
 
 A connection that is well formed but that this platform cannot use does not stop the import. In
 the web app, that is a connection to an emulator on another computer, which a web page cannot

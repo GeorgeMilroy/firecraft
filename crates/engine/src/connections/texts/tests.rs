@@ -119,6 +119,58 @@ fn what_draws_nothing_is_marked_where_it_would_hide() {
     }
 }
 
+/// The letters of every script keep the marks that their writing needs, and what follows the eighth
+/// on one letter is one visible mark: a line is not broken within a letter and its marks, so a run
+/// of them would leave the place of the text (SEC-128).
+#[test]
+fn a_letter_keeps_the_marks_that_its_writing_needs_and_no_run_of_them() {
+    covers!("SEC-128");
+    let taken = |value: &str| typed(value.to_owned(), text!("name"));
+    for honest in [
+        // Hebrew with points and an accent, at most five on a letter.
+        "\u{5E9}\u{5BC}\u{5C1}\u{5B8}\u{596}\u{5BD}\u{5DC}\u{5D5}\u{5B9}\u{5DD}",
+        // Vietnamese and polytonic Greek, taken apart.
+        "Vie\u{323}\u{302}t Nam",
+        "\u{3B1}\u{313}\u{301}\u{345}",
+        // Arabic with a doubled letter and its vowel, Thai with a vowel and a tone.
+        "\u{645}\u{62D}\u{645}\u{651}\u{64E}\u{62F}",
+        "\u{E17}\u{E35}\u{E48}",
+        // Tibetan: letters that stand below each other, and a vowel.
+        "\u{F66}\u{F92}\u{FB2}\u{F74}\u{F56}\u{F66}",
+        // Burmese and Hindi.
+        "\u{1019}\u{103C}\u{1014}\u{103A}\u{1019}\u{102C}",
+        "\u{939}\u{93F}\u{928}\u{94D}\u{926}\u{940}",
+        // An emoji with its selector, and a key.
+        "\u{2764}\u{FE0F} 1\u{FE0F}\u{20E3}",
+    ] {
+        assert_eq!(kept(honest), honest);
+        assert_eq!(taken(honest).unwrap(), honest);
+    }
+    let marks = |count: usize| "\u{301}".repeat(count);
+    let most = format!("a{}b{}", marks(8), marks(8));
+    assert_eq!(kept(&most), most);
+    assert_eq!(taken(&most).unwrap(), most);
+    for count in [9, 10, 195, 900] {
+        let run = format!("Shop a{} b", marks(count));
+        assert_eq!(kept(&run), format!("Shop a{}□ b", marks(8)), "{count}");
+        let refused = taken(&run).unwrap_err();
+        let rule = refused.fact("rule").and_then(|fact| fact.as_text());
+        assert_eq!(rule, Some("marks"), "{count}");
+        assert!(!is_resource_name(&format!("a{}", marks(count.min(200)))));
+    }
+    // So is one that has a width, such as a vowel of Hindi, and the voicing mark of Japanese.
+    for mark in ["\u{93E}", "\u{FF9E}", "\u{1F3FD}", "\u{20DD}"] {
+        let run = format!("a{}", mark.repeat(195));
+        assert_eq!(kept(&run), format!("a{}□", mark.repeat(8)), "{mark:?}");
+    }
+    // Marks of several kinds are one run, one that draws nothing among them.
+    let mixed = format!("a{}\u{FE0F}\u{5B8}{}", marks(4), marks(4));
+    assert_eq!(
+        kept(&mixed),
+        format!("a{}\u{FE0F}\u{5B8}{}□", marks(4), marks(2))
+    );
+}
+
 /// What a user types is taken as it is or refused with the rule it breaks, never changed
 /// (SEC-128).
 #[test]
@@ -244,6 +296,30 @@ fn a_stored_resource_that_names_nothing_is_left_out() {
 
 proptest! {
     #![proptest_config(config(256))]
+
+    /// No character of a kept text has more than eight marks, whatever stands between them, and the
+    /// text stays as it is (SEC-128).
+    #[test]
+    fn a_kept_text_has_no_run_of_marks(
+        raw in prop::collection::vec(
+            prop::sample::select(vec![
+                '\u{301}', '\u{301}', '\u{301}', '\u{5B8}', '\u{34F}', '\u{FE0F}', '\u{E0100}',
+                'a', ' ', '\n', '\u{3164}', '□',
+            ]),
+            0..300,
+        ),
+    ) {
+        covers!(P: "SEC-128");
+        let once = kept(&String::from_iter(raw));
+        let marks = ['\u{301}', '\u{5B8}', '\u{34F}', '\u{FE0F}', '\u{E0100}'];
+        for run in once.split(|c| !marks.contains(&c)) {
+            prop_assert!(run.chars().count() <= 8, "{once:?}");
+        }
+        prop_assert_eq!(&kept(&once), &once);
+        if !once.trim().is_empty() {
+            prop_assert!(typed(once, text!("name")).is_ok());
+        }
+    }
 
     /// Whatever a text holds, its kept form has no character that hides, is no longer than 200
     /// characters and an ellipsis, and can be given back as typed unless it is blank (SEC-128).

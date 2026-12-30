@@ -173,7 +173,9 @@ fn a_typed_text_that_hides_something_or_is_too_long_is_refused() {
     let id = id_of(&rig.add_token(&json!({ "name": "Demo", "label": "my token" })));
     let before = rig.list();
     let long = "n".repeat(201);
+    let marks = format!("Shop{}", "\u{301}".repeat(195));
     for (bad, rule) in [
+        (marks.as_str(), "marks"),
         (HOSTILE, "hidden_character"),
         ("Shop\u{3164}", "hidden_character"),
         (PARTED, "hidden_character"),

@@ -15,6 +15,9 @@ use firecraft_model::{Error, OutsideText, StaticText, must_escape, text};
 use firecraft_store::records::{ConnectionRecord, Method};
 
 use super::view::setting_refused;
+use marks::is_joining;
+
+mod marks;
 
 /// The longest address of an account: what a mail server takes (RFC 5321, section 4.5.3.1.3, less
 /// its angle brackets).
@@ -23,6 +26,25 @@ const MAX_ADDRESS_CHARACTERS: usize = 254;
 /// The longest name of a resource: that of a host. A database ID, an instance's name and a
 /// bucket's name are shorter.
 const MAX_RESOURCE_NAME_CHARACTERS: usize = 253;
+
+/// The most marks that one character takes in a text of a connection. A line is only broken between
+/// characters, each with all its marks, so a long run of them would leave the place of the text.
+/// The most that the writing of a language needs is about five, on a Hebrew letter with its points
+/// and its accent.
+const MAX_MARKS: usize = 8;
+
+/// Whether a character of `text` has more marks than [`MAX_MARKS`].
+fn has_many_marks(text: &str) -> bool {
+    let mut marks = 0_usize;
+    text.chars().any(|c| {
+        marks = if is_joining(c) {
+            marks.saturating_add(1)
+        } else {
+            0
+        };
+        marks > MAX_MARKS
+    })
+}
 
 /// Whether `c` is a letter or a sign that draws nothing but takes a place, as a space does, though
 /// Unicode does not call it white space: the fillers of Hangul, the empty pattern of Braille and
@@ -81,20 +103,34 @@ fn has_lone_mark(text: &str) -> bool {
 }
 
 /// `text` as it is kept: with a visible mark for every character that hides or disguises or that
-/// draws nothing, one ordinary space for spaces that follow each other or are of another width, and
-/// cut at 200 characters with an ellipsis (SEC-128). So a text cannot push a part of itself to a
+/// draws nothing, and one for what follows the eighth mark on one character, one ordinary space for
+/// spaces that follow each other or are of another width, and cut at 200 characters with an ellipsis (SEC-128). So a text cannot push a part of itself to a
 /// line of its own with what nobody sees. A text in this form stays as it is.
 #[must_use]
 pub fn kept(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
+    // Those on the character before.
+    let mut marks = 0_usize;
     for c in text.chars() {
         // Nothing a silent mark could belong to stands before it.
         let alone = shown.is_empty() || shown.ends_with(' ');
+        let is_lone = alone && is_silent_mark(c);
+        if is_joining(c) && !is_lone {
+            marks = marks.saturating_add(1);
+            if marks > MAX_MARKS {
+                if marks == MAX_MARKS.saturating_add(1) {
+                    shown.push(MARK);
+                }
+                continue;
+            }
+        } else {
+            marks = 0;
+        }
         if is_space(c) {
             if !shown.ends_with(' ') {
                 shown.push(' ');
             }
-        } else if is_blank_sign(c) || (alone && is_silent_mark(c)) {
+        } else if is_blank_sign(c) || is_lone {
             shown.push(MARK);
         } else {
             shown.push(c);
@@ -109,8 +145,8 @@ pub fn kept(text: &str) -> String {
 ///
 /// [`SETTING_INVALID`](super::view::SETTING_INVALID) with the setting, when it is blank or not in
 /// the form it would be kept in; for the latter the fact `rule` says why: `hidden_character`,
-/// `spaces` for spaces that follow each other or are no ordinary ones, or `too_long` with the
-/// `limit`.
+/// `spaces` for spaces that follow each other or are no ordinary ones, `marks` with the `limit` of
+/// those on one character, or `too_long` with the `limit`.
 pub(crate) fn typed(value: String, setting: StaticText) -> Result<String, Error> {
     if value.trim().is_empty() {
         return Err(setting_refused(setting));
@@ -121,6 +157,11 @@ pub(crate) fn typed(value: String, setting: StaticText) -> Result<String, Error>
     let is_odd = |c: char| is_space(c) && c != ' ';
     if value.contains("  ") || value.contains(is_odd) {
         return Err(setting_refused(setting).with_fact(text!("rule"), text!("spaces")));
+    }
+    if has_many_marks(&value) {
+        return Err(setting_refused(setting)
+            .with_fact(text!("rule"), text!("marks"))
+            .with_fact(text!("limit"), MAX_MARKS));
     }
     if kept(&value) != value {
         return Err(setting_refused(setting)
@@ -161,11 +202,12 @@ pub(crate) fn may_claim(method: Method, principal: &str) -> bool {
 }
 
 /// Whether `name` can be the name of a resource at all, whatever its kind: not empty, no longer
-/// than a host, and without a space or a character that hides.
+/// than a host, and without a space, a character that hides or a run of marks on one character.
 pub(crate) fn is_resource_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().nth(MAX_RESOURCE_NAME_CHARACTERS).is_none()
         && !name.chars().any(|c| c.is_whitespace() || must_escape(c))
+        && !has_many_marks(name)
 }
 
 /// `record` with its texts in the form they are kept.

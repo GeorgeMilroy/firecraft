@@ -16,6 +16,35 @@ fn setting_of(result: Result<Value, Error>) -> Option<&'static str> {
     error.fact("setting").and_then(|value| value.as_text())
 }
 
+/// The database opened first is typed as an ID that a database can have (SEC-128): any other would
+/// open nowhere, and one could look like another.
+#[test]
+fn a_default_database_that_none_can_be_is_refused_with_the_rule() {
+    covers!("SEC-128");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let set = |database: &str| {
+        let params = json!({ "connection": id, "default_database": database });
+        rig.run("connections.update", &params)
+    };
+    set("orders").unwrap();
+    for (database, rule) in [
+        ("orders\u{fe0f}", "database_id_character"),
+        ("orders□", "database_id_character"),
+        ("Not A DB", "database_id_character"),
+        ("abc", "database_id_length"),
+        ("orders\u{200b}", "hidden_character"),
+    ] {
+        let refused = set(database).unwrap_err();
+        let fact = |name| refused.fact(name).and_then(|fact| fact.as_text());
+        assert_eq!(refused.code().as_str(), "connections.setting_invalid");
+        assert_eq!(fact("setting"), Some("default_database"), "{database:?}");
+        assert_eq!(fact("rule"), Some(rule), "{database:?}");
+        assert_eq!(rig.list()[0]["default_database"], "orders");
+    }
+    set("(default)").unwrap();
+}
+
 /// A refused setting names itself by its parameter, a fixed identifier, so that the interface
 /// can say which of several changed settings was refused; the value given is never in the error.
 #[test]

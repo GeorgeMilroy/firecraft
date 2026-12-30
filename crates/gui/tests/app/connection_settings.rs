@@ -384,6 +384,18 @@ fn a_refused_setting_takes_the_focus_and_says_why() {
         ("Name", "  ", "Gamma", "Give the connection a name."),
         ("Default database", "", "(default)", "Name the database"),
         (
+            "Default database",
+            "Not A DB",
+            "(default)",
+            "a database ID holds only lower-case letters, digits and hyphens, so nothing was saved.",
+        ),
+        (
+            "Default database",
+            "abc",
+            "(default)",
+            "a database ID has 4 to 63 characters, so nothing was saved.",
+        ),
+        (
             "Request concurrency",
             "65",
             "8",

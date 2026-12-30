@@ -10,6 +10,7 @@ use firecraft_auth::pasted::{
 use firecraft_auth::token_info::Principal as AccountPrincipal;
 use firecraft_clients::ProjectId;
 use firecraft_i18n::key;
+use firecraft_model::firestore::check_database_id;
 use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, text};
 use firecraft_ports::BoxFuture;
 use firecraft_store::keeping::Saved;
@@ -682,7 +683,11 @@ fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<Connect
         record.notes = notes;
     }
     if let Some(database) = params.default_database {
-        record.default_database = typed(database, text!("default_database"))?;
+        let setting = text!("default_database");
+        let database = typed(database, setting)?;
+        check_database_id(&database)
+            .map_err(|rule| setting_refused(setting).with_fact(text!("rule"), rule.name()))?;
+        record.default_database = database;
     }
     if let Some(concurrency) = params.request_concurrency {
         if concurrency == 0 || concurrency > MAX_CONCURRENCY {

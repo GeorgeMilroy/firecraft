@@ -12,6 +12,7 @@ use firecraft_engine::commands::connections::edit::NotGiven;
 use firecraft_engine::connections::google::{NO_SUCH_ACCOUNT, SIGNING_OUT};
 use firecraft_engine::connections::view::{ConnectionView, HAS_CREDENTIAL, SETTING_INVALID, Tag};
 use firecraft_i18n::tr;
+use firecraft_model::firestore::DatabaseIdRule;
 use firecraft_model::{Error, FactValue};
 use firecraft_ports::PlatformKind;
 
@@ -32,11 +33,35 @@ fn text<'a>(error: &'a Error, fact: &str) -> Option<&'a str> {
     error.fact(fact).and_then(|value| value.as_text())
 }
 
+/// Why no database can have the ID that was typed, as a part of a sentence; `None` when `rule` is
+/// not one of a database's ID.
+fn database_refusal(rule: &str) -> Option<String> {
+    let is = |of: DatabaseIdRule| of.name().as_str() == rule;
+    if is(DatabaseIdRule::Length) {
+        Some(tr!("a database ID has 4 to 63 characters"))
+    } else if is(DatabaseIdRule::Character) {
+        Some(tr!(
+            "a database ID holds only lower-case letters, digits and hyphens"
+        ))
+    } else if is(DatabaseIdRule::Start) {
+        Some(tr!("a database ID begins with a letter"))
+    } else if is(DatabaseIdRule::End) {
+        Some(tr!("a database ID ends with a letter or a digit"))
+    } else if is(DatabaseIdRule::Uuid) {
+        Some(tr!("a database ID may not have the shape of a UUID"))
+    } else {
+        None
+    }
+}
+
 /// Why the engine refused a name, a group, a label or a database as it was typed (SEC-128), as a
 /// part of a sentence; `None` for any other refusal.
 #[must_use]
 pub fn text_refusal(error: &Error) -> Option<String> {
     let rule = text(error, wire!("rule")).filter(|_| error.code() == SETTING_INVALID)?;
+    if let Some(refused) = database_refusal(rule) {
+        return Some(refused);
+    }
     let what = text(error, wire!("setting"))?;
     let what = if what == wire!("name") {
         tr!("the name")

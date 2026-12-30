@@ -226,8 +226,14 @@ pub(crate) fn resource_shown(name: &str) -> String {
     if is_resource_name(name) {
         name.to_owned()
     } else {
-        kept(&name.replace(is_silent_mark, MARK.encode_utf8(&mut [0; 4])))
+        kept_name(name)
     }
+}
+
+/// `name` as [`kept`] gives it, with a visible mark for every character that draws nothing,
+/// wherever it stands: so it does not look like another name.
+fn kept_name(name: &str) -> String {
+    kept(&name.replace(is_silent_mark, MARK.encode_utf8(&mut [0; 4])))
 }
 
 /// `record` with its texts in the form they are kept.
@@ -244,7 +250,7 @@ pub(crate) fn as_kept(mut record: ConnectionRecord) -> ConnectionRecord {
     record.name = kept(&record.name);
     record.group = record.group.as_deref().map(kept);
     record.principal_label = record.principal_label.as_deref().map(kept);
-    record.default_database = kept(&record.default_database);
+    record.default_database = kept_name(&record.default_database);
     let never_used = record.credential.is_none() && record.last_used.is_none();
     let method = record.method;
     record.principal = record

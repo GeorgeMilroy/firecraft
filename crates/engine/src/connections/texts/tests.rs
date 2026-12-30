@@ -75,6 +75,23 @@ fn the_texts_of_a_record_are_kept_marked_and_cut() {
     }
 }
 
+/// The ID of the database opened first does not look like another's: a mark that draws nothing is
+/// visible there after a letter too, where a name keeps it for an emoji (SEC-128).
+#[test]
+fn a_kept_default_database_does_not_look_like_another() {
+    covers!("SEC-128");
+    for silent in ["\u{fe0f}", "\u{34f}", "\u{3164}"] {
+        let mut read = record(Method::Gcloud, None);
+        read.default_database = format!("orders{silent}");
+        let read = as_kept(read);
+        assert_eq!(read.default_database, "orders□");
+        assert_eq!(as_kept(read.clone()), read);
+    }
+    let mut read = record(Method::Gcloud, None);
+    read.name = String::from("\u{2764}\u{fe0f}");
+    assert_eq!(as_kept(read).name, "\u{2764}\u{fe0f}");
+}
+
 /// Every character that draws nothing is marked and refused: one that takes a place wherever it
 /// stands, and one that belongs to the character before it at the start and after a space. An
 /// emoji keeps its own (SEC-128).

@@ -216,6 +216,17 @@ fn on_the_web_settings_say_why_emulators_are_not_looked_for_at_start() {
     let mut stage = open(&Rig::open(), tall(), "Behavior");
     assert!(has(&mut stage, "Switch", name));
     assert!(!says(&mut stage, why));
+    // Nor does the palette offer there what the settings do not have.
+    for (rig, there) in [(page(), false), (Rig::open(), true)] {
+        let mut stage = rig.mount(tall());
+        for (words, found) in [("Emulator Hub port", true), (name, there)] {
+            rig.press(&mut stage, "secondary-k");
+            stage.enter(words);
+            rig.settle(&mut stage);
+            assert_eq!(has(&mut stage, "ListBoxOption", words), found, "{words}");
+            rig.press(&mut stage, "escape");
+        }
+    }
 }
 
 // ----- what follows the system -------------------------------------------------------------------

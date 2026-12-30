@@ -69,17 +69,18 @@ fn every_entry_of_a_tabs_menu_acts_on_that_tab() {
     covers!(UI: "UX-028", "UX-021", "UX-307", "UX-309", "UX-310");
     let rig = furnished();
     let [shop, other, local] = ["Shop, live", "Analytics", "On this machine"];
-    let cases: [(&str, &[&str]); 6] = [
-        ("Close tab", &[other, local]),
-        ("Close other tabs", &[shop]),
-        ("Close tabs to the right", &[shop]),
-        ("Move tab right", &[other, shop, local]),
-        ("Pin tab", &[shop, other, local]),
-        ("Duplicate tab", &[shop, shop, other, local]),
+    // Beside the middle tab, the others and those to its right are not the same.
+    let cases: [(&str, &str, &[&str]); 6] = [
+        (shop, "Close tab", &[other, local]),
+        (other, "Close other tabs", &[other]),
+        (other, "Close tabs to the right", &[shop, other]),
+        (shop, "Move tab right", &[other, shop, local]),
+        (shop, "Pin tab", &[shop, other, local]),
+        (shop, "Duplicate tab", &[shop, shop, other, local]),
     ];
-    for (offer, after) in cases {
+    for (tab, offer, after) in cases {
         let mut stage = three(&rig);
-        choose(&rig, &mut stage, shop, offer);
+        choose(&rig, &mut stage, tab, offer);
         assert_eq!(tabs(&mut stage), after, "{offer}");
         if offer == "Pin tab" {
             assert!(description(&mut stage, shop).contains("inned"));

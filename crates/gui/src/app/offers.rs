@@ -6,7 +6,7 @@ use firecraft_i18n::tr;
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::keys::Shortcut;
 use firecraft_ui_core::shortcuts;
-use gpui::{App, ClickEvent, Context, ElementId, SharedString, Window};
+use gpui::{App, Bounds, Context, ElementId, Pixels, SharedString, WeakEntity, Window};
 
 use super::{AppView, OpenMenu};
 use crate::components::button::{Button, Height};
@@ -367,24 +367,25 @@ impl AppView {
         let title = SharedString::from(name.clone());
         Button::icon_only(id, Icon::EllipsisVertical, name)
             .height(Height::Compact)
-            .on_click(self.opens_menu(title, offers, cx))
+            .on_menu(self.opens_menu(title, offers, cx))
     }
 
+    /// Opens a menu beside the button that is pressed, for [`Button::on_menu`].
     pub(super) fn opens_menu(
         &self,
         title: SharedString,
         offers: impl Fn(&Self) -> Vec<Offer> + 'static,
         cx: &Context<Self>,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |this, event: &ClickEvent, window, cx| {
-            let offers = offers(this);
-            this.open_menu(
-                title.clone(),
-                offers,
-                Place::At(event.position()),
-                window,
-                cx,
-            );
-        })
+    ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) -> Option<WeakEntity<Menu>> + 'static {
+        let view = cx.weak_entity();
+        move |button, window, cx| {
+            view.update(cx, |this, cx| {
+                let offers = offers(this);
+                this.open_menu(title.clone(), offers, Place::Beside(button), window, cx);
+                this.menu.as_ref().map(|open| open.menu.downgrade())
+            })
+            .ok()
+            .flatten()
+        }
     }
 }

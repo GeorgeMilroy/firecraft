@@ -483,7 +483,7 @@ impl AppView {
                     .shown("…")
                     .kind(Kind::Quiet)
                     .height(Height::Compact)
-                    .on_click(self.opens_menu(
+                    .on_menu(self.opens_menu(
                         name.into(),
                         move |this| between.iter().map(|it| this.further_offer(it)).collect(),
                         cx,

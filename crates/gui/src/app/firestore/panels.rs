@@ -1679,7 +1679,7 @@ impl AppView {
             let id = identity("panel-view", level, &panel.of);
             let button = Button::icon_only(id, icon_of_view(view), called)
                 .height(Height::Compact)
-                .on_click(self.opens_menu(title, move |this| this.view_offers(tab, level), cx));
+                .on_menu(self.opens_menu(title, move |this| this.view_offers(tab, level), cx));
             let across = self.across_in_panel(tab, Way::Panel(level), cx);
             let both = div().flex_none().ml_auto().flex().gap(theme.space.xs);
             both.children(across).child(button)

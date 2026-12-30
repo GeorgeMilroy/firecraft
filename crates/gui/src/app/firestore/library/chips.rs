@@ -146,7 +146,7 @@ impl AppView {
                 .trailing(Icon::ChevronDown)
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
-                .on_click(self.opens_menu(
+                .on_menu(self.opens_menu(
                     tr!("More saved queries").into(),
                     move |_| offers_of(rest.get(most..).unwrap_or_default()),
                     cx,

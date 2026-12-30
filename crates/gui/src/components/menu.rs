@@ -8,14 +8,14 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, Pixels, Point, Role, ScrollHandle, SharedString, Subscription, Task,
-    Window, anchored, canvas, deferred, div, point, px,
+    Anchor, AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, IntoElement, KeyDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollHandle,
+    SharedString, Subscription, Task, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use super::button::Button;
 use super::popup::{self, Opener, room, typeahead};
-use super::{Use, entry_ring, is_plain, step};
+use super::{Elapsed, Use, entry_ring, from_now, is_plain, step};
 use crate::icons::{Draw as _, Icon};
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
@@ -159,6 +159,8 @@ struct Level {
     scroll: ScrollHandle,
     /// Where its items were drawn, for the submenu one opens.
     places: Vec<Option<Bounds<Pixels>>>,
+    /// Where the pointer was when it opened this level, and how long ago that is.
+    pointed: Option<(Point<Pixels>, Elapsed)>,
 }
 
 impl Level {
@@ -168,6 +170,7 @@ impl Level {
             current,
             scroll: ScrollHandle::new(),
             places: Vec::new(),
+            pointed: None,
         }
     }
 }
@@ -241,6 +244,11 @@ impl Menu {
         Some((entries, opener))
     }
 
+    /// Whether it was neither closed nor chosen from yet.
+    pub(crate) const fn is_open(&self) -> bool {
+        !self.done
+    }
+
     fn finish(&mut self, event: Event, cx: &mut Context<Self>) {
         if !self.done {
             self.done = true;
@@ -289,6 +297,19 @@ impl Menu {
         cx.notify();
     }
 
+    /// Whether a press at `at` was meant for the item under the submenu `depth`: where a narrow
+    /// window has no room beside that item, the submenu can open over it, under the pointer.
+    fn was_for_the_opener(&self, depth: usize, at: Point<Pixels>, cx: &App) -> bool {
+        let pointed = self.levels.get(depth).and_then(|it| it.pointed.as_ref());
+        pointed.is_some_and(|(from, since)| {
+            let theme = Theme::of(cx);
+            let near = f32::from(theme.row) / 2.0;
+            let away = (f32::from(at.x) - f32::from(from.x)).abs();
+            let along = (f32::from(at.y) - f32::from(from.y)).abs();
+            away < near && along < near && since(cx) < theme.dialog_settles
+        })
+    }
+
     /// Makes the item at `place` current and closes what is open below its level.
     fn stand(&mut self, depth: usize, place: usize, cx: &mut Context<Self>) {
         self.levels.truncate(depth.saturating_add(1));
@@ -299,7 +320,7 @@ impl Menu {
         cx.notify();
     }
 
-    fn point_at(&mut self, depth: usize, place: usize, cx: &mut Context<Self>) {
+    fn point_at(&mut self, depth: usize, place: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
         let open = self
             .levels
             .get(depth.saturating_add(1))
@@ -315,6 +336,10 @@ impl Menu {
         });
         if opens {
             self.enter(depth, place, false, cx);
+            let since = from_now(cx);
+            if let Some(level) = self.levels.last_mut() {
+                level.pointed = Some((at, since));
+            }
         }
     }
 
@@ -461,9 +486,15 @@ impl Menu {
             .when(current && deepest, |el| {
                 el.children(entry_ring(theme, theme.radius_row, window))
             })
-            .on_mouse_move(cx.listener(move |this, _, _, cx| this.point_at(depth, place, cx)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.choose(depth, place, window, cx);
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                this.point_at(depth, place, event.position, cx);
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let is_early =
+                    !event.is_keyboard() && this.was_for_the_opener(depth, event.position(), cx);
+                if !is_early {
+                    this.choose(depth, place, window, cx);
+                }
             }))
             .child(
                 div()

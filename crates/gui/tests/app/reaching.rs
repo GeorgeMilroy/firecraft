@@ -396,7 +396,7 @@ fn the_menu_shows_its_ring_to_the_keyboard_and_not_to_the_pointer() {
     let menu = stage.node("Button", "Menu");
     stage.click(&menu);
     assert!(has_menu(&stage.tree()));
-    stage.click_at((640.0, 600.0));
+    stage.click(&menu);
     assert!(!has_menu(&stage.tree()));
     assert_eq!(stage.rings(), Vec::<[f32; 4]>::new());
     goes_to(&mut stage, "tab", "Menu");

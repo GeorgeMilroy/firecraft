@@ -189,7 +189,7 @@ impl AppView {
             .child(
                 Button::icon_only("runs-menu", Icon::Trash, tr!("Clear the history"))
                     .height(Height::Compact)
-                    .on_click(self.opens_menu(
+                    .on_menu(self.opens_menu(
                         tr!("Clear the history").into(),
                         move |this| this.clear_offers(&connection),
                         cx,

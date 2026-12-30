@@ -2,19 +2,21 @@
 
 use std::rc::Rc;
 
+use gpui::accesskit::HasPopup;
 use gpui::prelude::*;
 use gpui::{
     AnyWeakEntity, App, Bounds, ClickEvent, ElementId, FocusHandle, Global, GlobalElementId, Hsla,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Rgba, Role,
-    SharedString, WeakFocusHandle, Window, canvas, div, px, svg,
+    SharedString, WeakEntity, WeakFocusHandle, Window, canvas, div, px, svg,
 };
 
 use super::dialog;
+use super::menu::Menu;
 use super::spinner::spinner;
 use super::tooltip::{self, Tip, attach};
 use super::{Elapsed, Look, Use, focus_of, from_now, is_ringed, ring};
 use crate::icons::{Draw as _, Icon};
-use crate::semantics::Describe as _;
+use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, spoken};
 use crate::theme::Theme;
 
@@ -321,6 +323,8 @@ struct Drawn {
     left: Option<(u64, Option<Bounds<Pixels>>)>,
     /// See [`Button::about`].
     about: Option<u64>,
+    /// The menu that it opened last.
+    menu: Option<WeakEntity<Menu>>,
 }
 
 impl Drawn {
@@ -379,6 +383,8 @@ impl Drawn {
 }
 
 type Clicked = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// Opens a menu beside a button that is at the given place.
+type Opens = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> Option<WeakEntity<Menu>>>;
 
 /// A button. Enter, Space and a click press it.
 #[derive(IntoElement)]
@@ -405,6 +411,7 @@ pub struct Button {
     look: Look,
     focus: Option<FocusHandle>,
     clicked: Option<Clicked>,
+    opens: Option<Opens>,
     destroys: bool,
     turn: Turn,
     about: Option<u64>,
@@ -437,6 +444,7 @@ impl Button {
             look: Look::default(),
             focus: None,
             clicked: None,
+            opens: None,
             destroys: false,
             turn: Turn::default(),
             about: None,
@@ -654,6 +662,20 @@ impl Button {
             ..self
         }
     }
+
+    /// Has a press open a menu, which `opens` draws beside the place it is given and returns. The
+    /// button says that it has a menu and whether that is open. A press of it while the menu is
+    /// open is one outside of the menu, and closes it.
+    #[must_use]
+    pub fn on_menu(
+        self,
+        opens: impl Fn(Bounds<Pixels>, &mut Window, &mut App) -> Option<WeakEntity<Menu>> + 'static,
+    ) -> Self {
+        Self {
+            opens: Some(Rc::new(opens)),
+            ..self
+        }
+    }
 }
 
 /// The colors of a button: its ground at rest, hovered and pressed, its edge and its ink.
@@ -808,7 +830,24 @@ impl RenderOnce for Button {
             place: None,
             left: None,
             about: self.about,
+            menu: None,
         });
+        let is_open = drawn.read(cx).menu.as_ref().and_then(WeakEntity::upgrade);
+        let is_open = is_open.is_some_and(|menu| menu.read(cx).is_open());
+        let expanded = self.opens.as_ref().map(|_| is_open).or(self.expanded);
+        let states = States {
+            popup: self.opens.as_ref().map(|_| HasPopup::Menu),
+            ..self.usable.states()
+        };
+        let menu_of = drawn.clone();
+        let opens = self.opens.map(|opens| -> Clicked {
+            Rc::new(move |_, window, cx| {
+                let place = menu_of.read(cx).place.unwrap_or_default();
+                let menu = opens(place, window, cx);
+                menu_of.update(cx, |drawn, _| drawn.menu = menu);
+            })
+        });
+        let clicked = opens.or(self.clicked);
         drawn.update(cx, |drawn, cx| {
             drawn.is_about(self.about, cx);
             // One that waited did so for what its press began, when nothing else was pressed since.
@@ -828,7 +867,7 @@ impl RenderOnce for Button {
         });
         let mut control = div()
             .id(self.id)
-            .semantics(Role::Button, spoken(&self.name), self.usable.states())
+            .semantics(Role::Button, spoken(&self.name), states)
             .track_focus(&focus)
             .relative()
             .map(|el| {
@@ -875,10 +914,7 @@ impl RenderOnce for Button {
             .children(self.trailing.map(|icon| icon.draw(icon_size, paint.ink)))
             .when_some(description, |el, text| el.described(text))
             .when_some(self.shortcut, |el, keys| el.with_shortcut(keys))
-            .when_some(
-                self.expanded,
-                gpui::StatefulInteractiveElement::aria_expanded,
-            )
+            .when_some(expanded, gpui::StatefulInteractiveElement::aria_expanded)
             .when_some(self.pressed, |el, on| el.aria_toggled(on.into()))
             .when(ringed, |el| el.child(ring(&theme, theme.radius_control)));
         let (by_pointer, by_key) = (drawn.clone(), drawn.clone());
@@ -923,7 +959,7 @@ impl RenderOnce for Button {
                     el.hover(move |style| style.bg(hover))
                         .active(move |style| style.bg(press))
                 })
-                .when_some(self.clicked, |el, clicked| {
+                .when_some(clicked, |el, clicked| {
                     // A key that was down before the button had the focus was pressed for
                     // something else: letting it go is no press of the button.
                     el.capture_key_down(|event, window, _| {

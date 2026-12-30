@@ -70,6 +70,7 @@ mod links;
 mod mac;
 mod marked;
 mod meaning;
+mod menu_buttons;
 mod menus;
 mod metadata;
 mod moving;

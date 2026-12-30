@@ -132,7 +132,7 @@ impl AppView {
             .child(
                 Button::icon_only("menu", Icon::Menu, tr!("Menu"))
                     .height(Height::Compact)
-                    .on_click(self.opens_menu(tr!("Menu").into(), Self::menu_offers, cx)),
+                    .on_menu(self.opens_menu(tr!("Menu").into(), Self::menu_offers, cx)),
             )
     }
 
@@ -155,7 +155,7 @@ impl AppView {
                     .trailing(Icon::ChevronDown)
                     .fits()
                     .tip(title.clone())
-                    .on_click(self.opens_menu(title.into(), Self::groups_offers, cx))
+                    .on_menu(self.opens_menu(title.into(), Self::groups_offers, cx))
                     .into_any_element(),
             );
             path.push(slash(bar, theme).into_any_element());

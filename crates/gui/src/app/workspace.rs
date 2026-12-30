@@ -844,7 +844,7 @@ impl AppView {
         let all = overflows.then(|| {
             Button::icon_only("all-tabs", Icon::ChevronDown, tr!("All tabs"))
                 .height(Height::Compact)
-                .on_click(self.opens_menu(
+                .on_menu(self.opens_menu(
                     tr!("All tabs").into(),
                     move |this| this.all_tabs(pane),
                     cx,

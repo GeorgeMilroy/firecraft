@@ -1,0 +1,122 @@
+//! The buttons that open a menu or a list below themselves: the first press opens it, the next one
+//! closes it, and the button says which it is.
+
+use firecraft_gui::app::AppView;
+use firecraft_testkit::covers;
+use firecraft_testkit::gui::{Node, Stage};
+
+use crate::firestore::{collection, stocked};
+use crate::pictures::furnished;
+use crate::querying::building;
+use crate::rig::{Rig, window};
+
+/// The buttons in view that say that they have a menu, by role, name and place.
+fn with_menu(stage: &mut Stage<AppView>, height: f32) -> Vec<Node> {
+    let tree = stage.tree();
+    let buttons = tree.all("Button").filter(|it| it.popup && !it.disabled);
+    let in_view = |it: &&Node| it.middle().1 > 0.0 && it.middle().1 < height;
+    buttons.filter(in_view).cloned().collect()
+}
+
+fn now(stage: &mut Stage<AppView>, button: &Node) -> Node {
+    let tree = stage.tree();
+    let is_it = |it: &&Node| it.role == "Button" && it.name == button.name && it.id == button.id;
+    let found = tree.nodes.iter().find(is_it);
+    found.unwrap_or_else(|| panic!("{button} is gone")).clone()
+}
+
+/// Presses `button` twice with the pointer. `opened` is the role of what it opens.
+#[track_caller]
+fn opens_and_closes(rig: &Rig, stage: &mut Stage<AppView>, button: &Node, opened: &str) {
+    let is_there = |stage: &mut Stage<AppView>| stage.tree().all(opened).next().is_some();
+    assert_eq!(button.expanded, Some(false), "{button}");
+    stage.click(button);
+    rig.settle(stage);
+    assert!(is_there(stage), "{button} opens nothing");
+    assert_eq!(now(stage, button).expanded, Some(true), "{button}");
+    stage.click(button);
+    rig.settle(stage);
+    assert!(!is_there(stage), "{button} pressed again");
+    let after = now(stage, button);
+    assert_eq!(after.expanded, Some(false), "{button}");
+    let tree = stage.tree();
+    let focused = tree.focused().map(|it| it.id.clone());
+    assert_eq!(focused, Some(after.id), "{button} has not the focus");
+    assert_eq!(stage.rings(), Vec::<[f32; 4]>::new(), "{button}");
+}
+
+/// Every button in view that has a menu, one after the other. Returns their names.
+fn all_of(rig: &Rig, stage: &mut Stage<AppView>, height: f32) -> Vec<String> {
+    let buttons = with_menu(stage, height);
+    for button in &buttons {
+        opens_and_closes(rig, stage, button, "Menu");
+    }
+    buttons.into_iter().map(|it| it.name).collect()
+}
+
+#[test]
+fn a_menu_is_closed_by_a_second_press_of_its_button() {
+    covers!(UI: "UX-081", "UX-120", "UX-372");
+    let rig = furnished();
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    let home = all_of(&rig, &mut stage, 900.0);
+    assert!(home.contains(&String::from("Menu")), "{home:?}");
+    assert!(home.len() > 3, "{home:?}");
+    rig.open_project(&mut stage, "Shop, live");
+    let project = all_of(&rig, &mut stage, 900.0);
+    assert!(project.len() > 1, "{project:?}");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    let query = all_of(&rig, &mut stage, 900.0);
+    assert!(query.len() > 2, "{query:?}");
+    // Where the status bar has one, there is room above it alone.
+    rig.adapt(&mut stage, window(400.0, 800.0));
+    let narrow = all_of(&rig, &mut stage, 800.0);
+    assert!(narrow.contains(&String::from("Status")), "{narrow:?}");
+}
+
+#[test]
+fn the_other_lists_below_a_button_are_closed_by_a_second_press_too() {
+    covers!(UI: "UX-081", "UX-372");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    collection(&rig, &mut stage, "users");
+    for starts in [
+        "Shop, live",
+        "Database ",
+        "Columns",
+        "Search or run a command",
+    ] {
+        let tree = stage.tree();
+        let button = tree
+            .all("Button")
+            .find(|it| it.name.starts_with(starts) && it.expanded == Some(false))
+            .unwrap_or_else(|| panic!("no button {starts}"))
+            .clone();
+        opens_and_closes(&rig, &mut stage, &button, "Dialog");
+    }
+}
+
+#[test]
+fn a_menu_opened_with_the_keyboard_gives_the_focus_and_its_ring_back() {
+    covers!(UI: "UX-121", "UX-372");
+    let rig = furnished();
+    let mut stage = rig.mount(window(1_280.0, 900.0));
+    let menu = stage.node("Button", "Menu");
+    for closes in ["escape", "tab"] {
+        for _ in 0..200 {
+            stage.press("tab");
+            if stage.tree().focused().is_some_and(|it| it.id == menu.id) {
+                break;
+            }
+        }
+        rig.press(&mut stage, "enter");
+        assert_eq!(now(&mut stage, &menu).expanded, Some(true));
+        rig.press(&mut stage, closes);
+        let after = now(&mut stage, &menu);
+        assert_eq!(after.expanded, Some(false), "{closes}");
+        let tree = stage.tree();
+        assert_eq!(tree.focused().map(|it| &it.id), Some(&menu.id), "{closes}");
+        assert_eq!(stage.rings().len(), 1, "{closes}");
+    }
+}

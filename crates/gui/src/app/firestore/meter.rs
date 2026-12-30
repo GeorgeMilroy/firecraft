@@ -180,7 +180,7 @@ impl AppView {
                 .tip(said.tip)
                 .kind(Kind::Quiet)
                 .height(Height::Compact)
-                .on_click(self.opens_menu(
+                .on_menu(self.opens_menu(
                     tr!("Session count").into(),
                     move |_| deeds(&named).into_iter().map(Into::into).collect(),
                     cx,

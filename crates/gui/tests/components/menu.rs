@@ -4,7 +4,7 @@ use firecraft_gui::components::menu::{Entry, Item, MenuButton};
 use firecraft_gui::icons::Icon;
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_testkit::gui::{Node, Setup, Stage};
 use gpui::prelude::*;
 use gpui::{Context, Entity, SharedString, Subscription, Window, div};
 
@@ -269,4 +269,38 @@ fn one_of_several_entries_is_the_one_that_is_chosen() {
     stage.advance(Duration::from_millis(600));
     stage.press("enter");
     assert_eq!(chosen(&mut stage), ["table"]);
+}
+
+/// Where there is no room beside an item, its submenu can open over it. The press that was meant for
+/// the item chooses nothing there.
+#[test]
+fn a_press_on_an_item_chooses_nothing_of_the_submenu_that_opens_over_it() {
+    covers!(UI: "UX-081");
+    let inner = (0..12).map(|at| Item::new(format!("in-{at}"), format!("Inner {at}")).into());
+    let mut all: Vec<Entry> = (0..5)
+        .map(|at| Item::new(format!("item-{at}"), format!("Item {at}")).into())
+        .collect();
+    all.push(
+        Item::new("more", "More of it")
+            .entries(inner.collect())
+            .into(),
+    );
+    let mut stage = stage_of(320.0, false, all);
+    stage.click_on("Button", "Actions");
+    let item = stage.node("MenuItem", "More of it");
+    stage.click(&item);
+    let tree = stage.tree();
+    let under = |it: &&Node| {
+        let [left, top, right, bottom] = it.bounds.unwrap();
+        let (x, y) = item.middle();
+        it.name.starts_with("Inner") && left < x && x < right && top < y && y < bottom
+    };
+    let over = tree.all("MenuItem").find(under);
+    let over = over.expect("it lies over the item").clone();
+    assert_eq!(chosen(&mut stage), Vec::<SharedString>::new());
+    // Once it was there to be seen, a press at the same place is for it.
+    stage.advance(Duration::from_secs(1));
+    stage.click(&item);
+    let id = over.name.replace("Inner ", "in-");
+    assert_eq!(chosen(&mut stage), [SharedString::from(id)]);
 }

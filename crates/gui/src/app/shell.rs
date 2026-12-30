@@ -305,7 +305,7 @@ impl AppView {
                 Button::new("status-more", tr!("Status"))
                     .kind(Kind::Quiet)
                     .height(Height::Compact)
-                    .on_click(self.opens_menu(tr!("Status").into(), Self::status_offers, cx))
+                    .on_menu(self.opens_menu(tr!("Status").into(), Self::status_offers, cx))
                     .into_any_element(),
             );
         }

@@ -1908,6 +1908,13 @@ fn a_kind_of_data_that_is_refused_is_listed_though_it_holds_nothing_that_is_read
         &mut stage,
         "This version does not read this kind of data as it is stored (reason unreadable_pointer)",
     );
+    let clear = stage.node("Button", "Clear settings");
+    assert!(clear.disabled, "{clear}");
+    let why = "This version cannot clear what it does not read.";
+    assert_eq!(clear.description, why);
+    // What is empty and read says that.
+    let clear = stage.node("Button", "Clear connections");
+    assert_eq!(clear.description, "Nothing of this kind is saved.");
 }
 
 /// What a clean-up removed is said also when nothing is left.

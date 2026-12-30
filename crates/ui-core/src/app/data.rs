@@ -709,6 +709,16 @@ pub fn is_nothing_saved(summary: &SummaryOutput) -> bool {
     summary.copy.is_none() && summary.families.iter().all(is_empty)
 }
 
+/// Why this kind of data cannot be cleared as it is stored: the engine clears nothing that it
+/// refuses to read, whatever its size (LOC-023), and what is empty needs no clearing.
+#[must_use]
+pub fn not_cleared(summary: &FamilySummary) -> Option<String> {
+    if summary.refusal.is_some() {
+        return Some(tr!("This version cannot clear what it does not read."));
+    }
+    (summary.bytes == 0).then(|| tr!("Nothing of this kind is saved."))
+}
+
 /// Why a family is not used while its migration to this version has stopped (LOC-021), in words
 /// for each kind of reason; nothing of a record is in it.
 pub fn stopped_sentence(stopped: &MigrationStopped) -> String {
@@ -1185,7 +1195,10 @@ pub fn import_skips() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{exported, retention_sentence};
+    use super::{exported, is_nothing_saved, not_cleared, retention_sentence};
+    use firecraft_engine::commands::data::{
+        CopySummary, DataFamily, FamilySummary, MigrationStopped, SummaryOutput,
+    };
     use firecraft_engine::commands::settings::ExportOutput;
     use firecraft_engine::{RemovedRecords, RetentionReport};
     use firecraft_testkit::covers;
@@ -1222,6 +1235,89 @@ mod tests {
                  names. They stay in force on this device."
             )
         );
+    }
+
+    /// A kind of data that holds nothing.
+    fn holding_nothing(family: DataFamily) -> FamilySummary {
+        FamilySummary {
+            family,
+            records: 0,
+            bytes: 0,
+            unreadable: 0,
+            status: "empty",
+            refusal: None,
+            stopped: None,
+            retention: "until_changed",
+        }
+    }
+
+    /// Nothing is saved only where there is nothing to say of any kind of data, nor of a copy.
+    #[test]
+    fn nothing_is_saved_only_where_no_kind_of_data_says_anything() {
+        covers!("LOC-015");
+        let empty = || SummaryOutput {
+            store: "ready",
+            families: vec![
+                holding_nothing(DataFamily::Settings),
+                holding_nothing(DataFamily::Connections),
+            ],
+            copy: None,
+            retention: None,
+            below_root: false,
+        };
+        // Of the second kind alone, for one that says something is enough.
+        let with = |change: fn(&mut FamilySummary)| {
+            let mut summary = empty();
+            change(summary.families.last_mut().unwrap());
+            summary
+        };
+        assert!(is_nothing_saved(&empty()));
+        let refused = with(|family| {
+            family.status = "refused";
+            family.refusal = Some("unreadable_pointer");
+        });
+        assert!(!is_nothing_saved(&refused), "refused, with no byte counted");
+        let stopped = with(|family| {
+            family.status = "needs_migration";
+            family.stopped = Some(MigrationStopped {
+                code: "store.key.unavailable",
+                category: "unavailable",
+                waits_for: None,
+            });
+        });
+        assert!(!is_nothing_saved(&stopped), "stopped");
+        let set_aside = with(|family| family.unreadable = 1);
+        assert!(!is_nothing_saved(&set_aside), "one that cannot be read");
+        assert!(!is_nothing_saved(&with(|family| family.records = 1)));
+        assert!(!is_nothing_saved(&with(|family| family.bytes = 1)));
+        let copied = SummaryOutput {
+            copy: Some(CopySummary {
+                bytes: None,
+                kept_for: Vec::new(),
+            }),
+            ..empty()
+        };
+        assert!(!is_nothing_saved(&copied), "only a copy");
+    }
+
+    /// The refusal comes before the size: neither is nothing saved there, nor does a clearing help.
+    #[test]
+    fn what_is_refused_is_not_cleared_whatever_its_size() {
+        covers!("LOC-023");
+        let family = holding_nothing(DataFamily::Settings);
+        let says = |bytes, refusal| {
+            not_cleared(&FamilySummary {
+                bytes,
+                refusal,
+                ..family.clone()
+            })
+        };
+        let refused = Some("This version cannot clear what it does not read.".to_owned());
+        assert_eq!(says(0, Some("unreadable_pointer")), refused);
+        assert_eq!(says(9, Some("unreadable_pointer")), refused);
+        let nothing = Some("Nothing of this kind is saved.".to_owned());
+        assert_eq!(says(0, None), nothing);
+        assert_eq!(says(9, None), None);
     }
 
     /// A clean-up says what went and why, apart for each reason, and names the undo that is lost

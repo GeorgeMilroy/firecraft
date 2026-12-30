@@ -8,7 +8,8 @@ use firecraft_i18n::tr;
 use firecraft_ports::{PlatformKind, PortKind};
 use firecraft_ui_core::app::data::{
     below_root, clear_action, copy_kept, erase_says, family_name, family_problems, file_holds,
-    file_holds_some, is_nothing_saved, nothing_kept, retention, retention_sentence, revoke_says,
+    file_holds_some, is_nothing_saved, not_cleared, nothing_kept, retention, retention_sentence,
+    revoke_says,
 };
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::vault::Deed;
@@ -158,9 +159,9 @@ impl AppView {
             size = size(summary.bytes),
             kept = retention(summary.retention),
         );
-        let nothing = (summary.bytes == 0).then(|| tr!("Nothing of this kind is saved."));
         let problems = family_problems(summary);
-        self.kept(summary.family, &says, &problems, nothing, theme, cx)
+        let blocked = not_cleared(summary);
+        self.kept(summary.family, &says, &problems, blocked, theme, cx)
     }
 
     /// A kind of saved data, with what clears it.
@@ -169,13 +170,13 @@ impl AppView {
         family: DataFamily,
         says: &str,
         problems: &[String],
-        nothing: Option<String>,
+        blocked: Option<String>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = theme.colors;
         let name = family_name(family);
-        let reason = self.unwritable().or(nothing).or_else(|| {
+        let reason = self.unwritable().or(blocked).or_else(|| {
             self.front
                 .data
                 .is_clearing(family)

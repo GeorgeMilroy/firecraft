@@ -328,10 +328,12 @@ fn clearing_a_credential_that_cannot_be_read_says_where_a_sign_in_is_revoked() {
     covers!("SEC-092");
     let saved = Saved::new();
     over(&saved).add_key("Alpha", Tag::Production, PROJECT);
-    let (key, _) = (saved.kv.entries(RECORDS).into_iter())
+    let (key, mut value) = (saved.kv.entries(RECORDS).into_iter())
         .find(|(key, _)| key.starts_with(b"credentials"))
         .unwrap();
-    saved.kv.tamper(RECORDS, key, b"not a record".to_vec());
+    // Of the sealed bytes: with an envelope that no build knows the whole kind would be refused.
+    *value.get_mut(20).unwrap() ^= 1;
+    saved.kv.tamper(RECORDS, key, value);
     let rig = Rig::over(PlatformKind::Desktop, Some(&saved.after_restart()));
     let mut stage = open(&rig, tall(), "Data");
     rig.click(&mut stage, "Button", "Clear credentials");

@@ -802,6 +802,23 @@ fn a_kind_of_data_whose_migration_stopped_says_why_beside_it() {
     assert!(!text.contains("demo-project"));
 }
 
+/// The engine clears nothing that it refuses to read.
+#[test]
+fn a_kind_of_data_that_is_refused_cannot_be_cleared_and_says_why() {
+    covers!(UI: "UX-160", "UX-164");
+    let saved = device_with_settings();
+    let pointer = b"_meta/g1/current/settings".to_vec();
+    saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+    let rig = Rig::with_saved(&saved);
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+    assert!(has(&harness, Role::Button, "Clear settings"));
+    assert!(!enabled(&harness, "Clear settings"));
+    let text = everything(&harness);
+    let why = "This version cannot clear what it does not read.";
+    assert!(text.contains(why), "{text}");
+}
+
 #[test]
 fn a_device_with_nothing_saved_shows_the_empty_state() {
     covers!(UI: "UX-160");

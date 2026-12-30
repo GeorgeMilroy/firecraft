@@ -153,14 +153,16 @@ fn clearing_credentials_that_may_hold_a_google_sign_in_names_where_to_revoke_it(
     let home = HomeRig::new();
     home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
     // A credential that cannot be read may be a Google sign-in: the engine cannot count them.
-    let (key, _) = home
+    let (key, mut value) = home
         .saved
         .kv
         .entries(RECORDS)
         .into_iter()
         .find(|(key, _)| key.starts_with(b"credentials"))
         .unwrap();
-    home.saved.kv.tamper(RECORDS, key, b"not a record".to_vec());
+    // Of the sealed bytes: with an envelope that no build knows the whole kind would be refused.
+    *value.get_mut(20).unwrap() ^= 1;
+    home.saved.kv.tamper(RECORDS, key, value);
     let home = home.restarted(firecraft_engine::CredentialHome::Vault, true);
     let mut harness = home.mount(WIDE, TALL);
     open_section(&home.rig, &mut harness, "Data");

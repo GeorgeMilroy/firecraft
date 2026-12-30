@@ -536,8 +536,8 @@ fn family_row(
         Some(tr!(
             "Your saved data cannot be changed now; the notice above says why."
         ))
-    } else if summary.bytes == 0 {
-        Some(tr!("Nothing of this kind is saved."))
+    } else if let Some(blocked) = not_cleared(summary) {
+        Some(blocked)
     } else if screens.data.clear.running.is_some() {
         Some(tr!("Clearing."))
     } else {

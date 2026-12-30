@@ -162,6 +162,11 @@ fn a_name_that_cannot_be_one_is_refused() {
         ("a/b", "slash", None),
         ("a\nb", "hidden_character", None),
         ("shop\u{200d}", "hidden_character", None),
+        ("shop\u{3164}", "hidden_character", None),
+        ("shop\u{2800}", "hidden_character", None),
+        ("shop\u{1cbb}", "hidden_character", None),
+        ("shop\u{34f}", "hidden_character", None),
+        ("shop\u{fe0f}", "hidden_character", None),
         (&marks(9), "marks", Some(8)),
         (&"b".repeat(223), "too_long", Some(222)),
     ] {
@@ -179,7 +184,16 @@ fn a_name_that_cannot_be_one_is_refused() {
     let record = record();
     check_database(&record, "(default)").unwrap();
     check_database(&record, "orders-eu").unwrap();
-    for id in ["Orders", "ab", "1orders", "orders-", "../x"] {
+    for id in [
+        "Orders",
+        "ab",
+        "1orders",
+        "orders-",
+        "../x",
+        "orders\u{3164}",
+        "orders\u{fe0f}",
+        "orders□",
+    ] {
         let error = check_database(&record, id).unwrap_err();
         assert_eq!(
             error.code().as_str(),

@@ -10,7 +10,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::property::proptest::prelude::*;
 use firecraft_testkit::property::{config, hostile_text};
 
-use super::{as_kept, is_resource_name, kept, may_claim, typed};
+use super::{as_kept, is_resource_name, kept, may_claim, resource_shown, typed};
 use crate::connections::view::SETTING_INVALID;
 
 const ID: &str = "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e01";
@@ -288,6 +288,38 @@ fn a_stored_claim_that_is_no_address_is_forgotten() {
 
     let token = record(Method::PastedToken, Some("you@example.com"));
     assert_eq!(as_kept(token).principal, None, "never learned");
+}
+
+/// A name with a character that draws nothing is no resource's, wherever that stands: it would look
+/// like another's. It is shown with a visible mark in its place, so that the two are told apart; a
+/// name that one can have is shown as it is (SEC-128, LOC-045).
+#[test]
+fn a_name_that_would_look_like_another_is_no_resources_and_shows_why() {
+    covers!("SEC-128", "LOC-045", "SEC-110");
+    for blank in [
+        '\u{3164}',
+        '\u{2800}',
+        '\u{1CBB}',
+        '\u{FFA0}',
+        '\u{34F}',
+        '\u{FE0F}',
+        '\u{17B4}',
+        '\u{180B}',
+        '\u{E0100}',
+    ] {
+        for (name, shown) in [
+            (format!("shop{blank}"), "shop□"),
+            (format!("sh{blank}op"), "sh□op"),
+            (format!("{blank}shop"), "□shop"),
+        ] {
+            assert!(!is_resource_name(&name), "{name:?}");
+            assert_eq!(resource_shown(&name), shown, "{name:?}");
+        }
+    }
+    for good in ["shop", "shop□", "vie\u{323}\u{302}t"] {
+        assert!(is_resource_name(good), "{good:?}");
+        assert_eq!(resource_shown(good), good);
+    }
 }
 
 /// A resource's name that no resource can have is left out of what a stored record gives access to,

@@ -945,6 +945,17 @@ fn the_schema_holds_the_bounds_the_reader_enforces() {
         refused_member("readOnlyResources", json!([bucket("a"), bucket("a")])),
         Some("readOnlyResources")
     );
+    // A name that would look like another's, whatever it is of.
+    for blank in ["\u{3164}", "\u{2800}", "\u{1cbb}", "\u{34f}", "\u{fe0f}"] {
+        for (kind, name) in [("bucket", "shop"), ("firestoreDatabase", "orders")] {
+            for list in ["addedResources", "readOnlyResources"] {
+                let of = json!([{"kind": kind, "name": format!("{name}{blank}")}]);
+                assert_eq!(refused_member(list, of), Some(list), "{kind} {blank:?}");
+            }
+        }
+        let of = json!([{"kind": "bucket", "name": format!("shop{blank}"), "mark": "fromFile"}]);
+        assert_eq!(refused_member("resourceSet", of), Some("resourceSet"));
+    }
     assert_eq!(
         refused_member(
             "resourceSet",

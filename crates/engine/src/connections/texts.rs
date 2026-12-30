@@ -196,11 +196,12 @@ pub(crate) fn may_claim(method: Method, principal: &str) -> bool {
 
 /// Why no resource, whatever its kind, can have the name `name`: the rule it breaks, and the limit
 /// of that rule when it has one; `None` when one can. A name is not empty, is no longer than a host,
-/// and has no space, no character that hides and no run of marks on one character.
+/// and has no space, no character that hides or draws nothing, wherever it stands, and no run of
+/// marks on one character: two names that differ would look alike.
 pub(crate) fn resource_name_fault(name: &str) -> Option<(StaticText, Option<usize>)> {
     if name.is_empty() {
         Some((text!("empty"), None))
-    } else if name.contains(must_escape) {
+    } else if name.contains(|c| must_escape(c) || is_blank_sign(c) || is_silent_mark(c)) {
         Some((text!("hidden_character"), None))
     } else if name.contains(char::is_whitespace) {
         Some((text!("spaces"), None))
@@ -219,12 +220,13 @@ pub(crate) fn is_resource_name(name: &str) -> bool {
 }
 
 /// The name `name` of a resource as it is shown and asked for: as it is, or in the cleaned form
-/// when no resource can have it (SEC-128).
+/// when no resource can have it (SEC-128). There a mark that draws nothing is visible after another
+/// character too, where [`kept`] leaves it: the name would look like that of another resource.
 pub(crate) fn resource_shown(name: &str) -> String {
     if is_resource_name(name) {
         name.to_owned()
     } else {
-        kept(name)
+        kept(&name.replace(is_silent_mark, MARK.encode_utf8(&mut [0; 4])))
     }
 }
 

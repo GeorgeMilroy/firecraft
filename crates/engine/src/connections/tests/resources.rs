@@ -464,7 +464,12 @@ fn a_mark_with_a_name_of_an_earlier_version_still_protects_its_bucket() {
     covers!("SEC-110", "SEC-128", "SEC-065");
     let marks = format!("shop{}", "\u{301}".repeat(9));
     let cleaned = format!("shop{}□", "\u{301}".repeat(8));
-    for (name, shown) in [("shop\u{200d}", "shop□"), (&marks, &cleaned)] {
+    for (name, shown) in [
+        ("shop\u{200d}", "shop□"),
+        ("shop\u{fe0f}", "shop□"),
+        ("shop\u{3164}", "shop□"),
+        (&marks, &cleaned),
+    ] {
         let rig = rig();
         let id = id_of(&rig.add_token(&json!({})));
         // None is marked so today.

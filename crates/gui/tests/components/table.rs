@@ -667,3 +667,28 @@ impl Render for Beside {
         )
     }
 }
+
+/// A ring that is cut off is none: where no whole cell fits, it is around the table.
+#[test]
+fn the_ring_is_around_the_table_where_it_has_no_room_for_a_cell() {
+    covers!(UI: "UX-042", "UX-121");
+    let mut stage = stage(100, 3, &Rc::default());
+    stage.press("tab down");
+    // First in a row, then in the header.
+    for (key, height, of_table) in [
+        ("down", 380.0, false),
+        ("down", 50.0, true),
+        ("up", 380.0, false),
+        ("secondary-home up", 50.0, false),
+        ("right", 20.0, true),
+    ] {
+        stage.resize(524.0, height);
+        stage.press(key);
+        let rings = stage.rings();
+        let [[left, top, right, bottom]] = rings.as_slice() else {
+            panic!("{key}, {height}: {rings:?}");
+        };
+        let is_table = right - left > 500.0 && (bottom - top - height).abs() < 5.0;
+        assert_eq!(is_table, of_table, "{key}, {height}: {rings:?}");
+    }
+}

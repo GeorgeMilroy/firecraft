@@ -2212,7 +2212,10 @@ struct Draw<'a> {
     frame: Frame,
     theme: Theme,
     focused: bool,
+    /// Whether the active cell has the ring.
     ringed: bool,
+    /// Whether the table has it, because no cell fits in it.
+    around: bool,
 }
 
 impl Draw<'_> {
@@ -2263,6 +2266,21 @@ impl Draw<'_> {
             })
     }
 
+    /// The ring of the active cell. It goes around the part in view of one that is wider than that:
+    /// around the whole of it no ring could be seen whole.
+    fn ring(&self) -> Div {
+        let (frame, column) = (&self.frame, self.table.active.column);
+        let ring = inner_ring(&self.theme, self.theme.radius_row);
+        let width = frame.column_width(column);
+        if column < frame.pinned || width <= frame.across.view {
+            return ring;
+        }
+        let before = (frame.held() - frame.left(column)).max(0.0);
+        let after = (width - before - frame.across.view).max(0.0);
+        let part = div().absolute().top_0().bottom_0();
+        part.left(near(before)).right(near(after)).child(ring)
+    }
+
     /// Marks the cell the keys act on.
     fn mark(&self, el: Stateful<Div>, active: bool) -> Stateful<Div> {
         if !active {
@@ -2273,7 +2291,7 @@ impl Draw<'_> {
         el.when(self.focused, |el| {
             let el = el.aria_active_descendant();
             if self.ringed {
-                el.child(inner_ring(theme, theme.radius_row))
+                el.child(self.ring())
             } else {
                 el.child(
                     div()
@@ -2608,7 +2626,8 @@ impl Draw<'_> {
                 }
             });
         let active = self.is_active(Some(row), at);
-        let shown = active && self.ringed && cell.tip.is_some();
+        let ringed = self.ringed || self.around;
+        let shown = active && ringed && cell.tip.is_some();
         let drawn = attach(drawn, cell.tip.map(Tip::new), shown, theme);
         Some(self.mark(drawn, active).into_any_element())
     }
@@ -2905,6 +2924,9 @@ impl Draw<'_> {
             })
             .children(self.bar(Axis::Down))
             .children(self.bar(Axis::Across))
+            .when(self.around, |el| {
+                el.child(inner_ring(theme, theme.radius_row))
+            })
     }
 }
 
@@ -2957,13 +2979,18 @@ fn content(entity: &Entity<Table>, size: Size<Pixels>, window: &Window, cx: &mut
         frame
     });
     let table = entity.read(cx);
+    let is_cut = match table.active.row {
+        Some(_) => frame.height < frame.row,
+        None => f64::from(f32::from(size.height)) < frame.header,
+    };
     Draw {
         table,
         entity: entity.clone(),
         frame,
         theme,
         focused: ringed || focused,
-        ringed,
+        ringed: ringed && !is_cut,
+        around: ringed && is_cut,
     }
     .all()
 }

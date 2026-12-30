@@ -596,26 +596,27 @@ impl AppView {
                 document = document
             )
         };
-        Some(
-            foot_strip("edited-cell", theme)
-                .child(say(&said, Type::Caption, theme.colors.warning, theme))
-                .child(
-                    Button::new(
-                        "to-edited-cell",
-                        tr!("Go on editing {document}", document = document),
-                    )
-                    .shown(tr!("Go on editing"))
-                    .focus(cell.back.clone())
-                    .icon(Icon::Pencil)
-                    .height(Height::Compact)
-                    .fits()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.go_to_cell(window, cx);
-                        this.settle(window, cx);
-                    })),
-                )
-                .into_any_element(),
+        let back = Button::new(
+            "to-edited-cell",
+            tr!("Go on editing {document}", document = document),
         )
+        .focus(cell.back.clone())
+        .icon(Icon::Pencil)
+        .height(Height::Compact)
+        .fits()
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.go_to_cell(window, cx);
+            this.settle(window, cx);
+        }));
+        let line = foot_strip("edited-cell", theme);
+        // Under all of the words the documents would have no room for one of them.
+        let line = if self.is_tight(tab) {
+            line.child(back.tip(said))
+        } else {
+            line.child(say(&said, Type::Caption, theme.colors.warning, theme))
+                .child(back.shown(tr!("Go on editing")))
+        };
+        Some(line.into_any_element())
     }
 
     /// The editor over its cell in `tab`. It is placed once the table was: a cell that has just

@@ -617,6 +617,64 @@ fn a_key_that_leads_to_another_pane_folds_nothing_in_the_one_that_it_leaves() {
     assert!(!has_filter(&mut stage));
 }
 
+/// With all of its words the line left the table no row, and Tab came to it without a ring.
+#[test]
+fn the_line_of_a_cell_out_of_view_leaves_rows_to_the_smallest_window() {
+    covers!(UI: "UX-042", "UX-105", "UX-121");
+    let rig = stocked();
+    let mut stage = low(&rig, "orders", "Table");
+    offered(&rig, &mut stage, "orders", &["Show as table"]);
+    let cell = stage.tree().starting("GridCell", "0000");
+    stage.click(&cell);
+    rig.press(&mut stage, "right enter");
+    types(&rig, &mut stage, "77");
+    rig.press(&mut stage, "secondary-f");
+    stage.enter("0045");
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "enter escape");
+    let mut met = Vec::new();
+    for _ in 0..30 {
+        rig.press(&mut stage, "tab");
+        let owner = stage.tree().focus_owner().unwrap().clone();
+        assert_eq!(stage.rings().len(), 1, "{owner}");
+        met.push(owner.role);
+    }
+    assert!(met.iter().any(|role| role == "Grid"), "{met:?}");
+    let back = stage.node("Button", "Go on editing 0000");
+    let said = "You are editing number of 0000, whose cell is not in view.";
+    assert_eq!(back.description, said);
+    rig.click(&mut stage, "Button", "Go on editing 0000");
+    assert!(has(&mut stage, "Group", "number of 0000"));
+}
+
+/// The last column is wider than what the smallest window has beside the one that stays.
+#[test]
+fn every_cell_of_a_row_has_a_whole_ring_in_the_smallest_window() {
+    covers!(UI: "UX-042", "UX-121");
+    let rig = stocked();
+    let mut stage = low(&rig, "users", "Table");
+    offered(&rig, &mut stage, "users", &["Show as table"]);
+    let cell = stage.tree().starting("GridCell", "ada");
+    stage.click(&cell);
+    let mut keys = vec!["end", "home"];
+    keys.extend(["right"; 12]);
+    keys.extend(["left"; 12]);
+    keys.extend(["up", "end", "home"]);
+    for key in keys {
+        rig.press(&mut stage, key);
+        let on = stage.tree().focused().cloned().unwrap();
+        let rings = stage.rings();
+        let [ring] = rings.as_slice() else {
+            panic!("{key}: {on} has {rings:?}");
+        };
+        let [left, _, right, _] = on.bounds.unwrap();
+        assert!(
+            ring[0] >= left - 1.0 && ring[2] <= right + 1.0,
+            "{key}: {on} {ring:?}"
+        );
+    }
+}
+
 /// The key that chooses it left the focus in the rows, which would fold the filter again.
 #[test]
 fn a_condition_that_a_key_adds_to_the_filter_of_a_result_is_seen_in_a_low_window() {

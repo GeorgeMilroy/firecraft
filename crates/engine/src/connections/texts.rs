@@ -15,7 +15,7 @@ use firecraft_model::{Error, OutsideText, StaticText, must_escape, text};
 use firecraft_store::records::{ConnectionRecord, Method};
 
 use super::view::setting_refused;
-use marks::is_joining;
+use marks::Joined;
 
 mod marks;
 
@@ -35,15 +35,8 @@ const MAX_MARKS: usize = 8;
 
 /// Whether a character of `text` has more marks than [`MAX_MARKS`].
 fn has_many_marks(text: &str) -> bool {
-    let mut marks = 0_usize;
-    text.chars().any(|c| {
-        marks = if is_joining(c) {
-            marks.saturating_add(1)
-        } else {
-            0
-        };
-        marks > MAX_MARKS
-    })
+    let mut joined = Joined::default();
+    text.chars().any(|c| joined.with(c) > MAX_MARKS)
 }
 
 /// Whether `c` is a letter or a sign that draws nothing but takes a place, as a space does, though
@@ -110,21 +103,21 @@ fn has_lone_mark(text: &str) -> bool {
 pub fn kept(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     // Those on the character before.
-    let mut marks = 0_usize;
+    let mut joined = Joined::default();
     for c in text.chars() {
         // Nothing a silent mark could belong to stands before it.
         let alone = shown.is_empty() || shown.ends_with(' ');
         let is_lone = alone && is_silent_mark(c);
-        if is_joining(c) && !is_lone {
-            marks = marks.saturating_add(1);
+        if is_lone {
+            joined.replaced();
+        } else {
+            let marks = joined.with(c);
             if marks > MAX_MARKS {
                 if marks == MAX_MARKS.saturating_add(1) {
                     shown.push(MARK);
                 }
                 continue;
             }
-        } else {
-            marks = 0;
         }
         if is_space(c) {
             if !shown.ends_with(' ') {

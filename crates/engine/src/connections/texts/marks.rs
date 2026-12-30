@@ -1,4 +1,5 @@
-//! The marks of Unicode that join the character before them.
+//! The marks of Unicode, and what else joins the character before it: a line is not broken between
+//! the two.
 
 /// Every character of general category M (mark), as of Unicode 17.0: by turns the first of a range
 /// and the one after its last. Kept by hand, since the standard library does not expose general
@@ -64,14 +65,58 @@ const MARKS: [u32; 654] = [
     0x1E8D0, 0x1E8D7, 0x1E944, 0x1E94B, 0xE0100, 0xE01F0,
 ];
 
-/// Whether `c` is drawn on, below or beside the character before it, as one with it: a mark, a
-/// half-width voicing mark of Japanese or the tone of an emoji's skin.
-pub(super) fn is_joining(c: char) -> bool {
+/// Whether `c` is drawn on, below or beside the character before it, as one with it: a mark, the
+/// vowel AM of Thai and Lao, a half-width voicing mark of Japanese, the tone of an emoji's skin, or
+/// a vowel or a final consonant of a Hangul syllable that is written in its parts.
+fn is_joining(c: char) -> bool {
     let code = u32::from(c);
     !MARKS
         .partition_point(|bound| *bound <= code)
         .is_multiple_of(2)
-        || matches!(c, '\u{FF9E}'..='\u{FF9F}' | '\u{1F3FB}'..='\u{1F3FF}')
+        || matches!(
+            c,
+            '\u{E33}'
+                | '\u{EB3}'
+                | '\u{1160}'..='\u{11FF}'
+                | '\u{D7B0}'..='\u{D7C6}'
+                | '\u{D7CB}'..='\u{D7FB}'
+                | '\u{FF9E}'..='\u{FF9F}'
+                | '\u{1F3FB}'..='\u{1F3FF}'
+        )
+}
+
+/// Whether `c` is a first consonant of a Hangul syllable that is written in its parts: several of
+/// them after each other are one.
+const fn is_first_consonant(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{115F}' | '\u{A960}'..='\u{A97C}')
+}
+
+/// How many characters have joined the one before them, from the start of a text on.
+#[derive(Default)]
+pub(super) struct Joined {
+    before: Option<char>,
+    count: usize,
+}
+
+impl Joined {
+    /// Goes on to `c`: how many have joined up to it since the last that did not; 0 when it does
+    /// not join.
+    pub(super) fn with(&mut self, c: char) -> usize {
+        let before = self.before.replace(c);
+        let is_one =
+            is_joining(c) || is_first_consonant(c) && before.is_some_and(is_first_consonant);
+        self.count = if is_one {
+            self.count.saturating_add(1)
+        } else {
+            0
+        };
+        self.count
+    }
+
+    /// Goes on to a character that is replaced, whatever it is.
+    pub(super) fn replaced(&mut self) {
+        *self = Self::default();
+    }
 }
 
 #[cfg(test)]
@@ -86,7 +131,8 @@ mod tests {
         covers!("SEC-128");
         assert!(MARKS.is_sorted_by(|one, next| one < next));
         let joining = ('\0'..=char::MAX).filter(|c| is_joining(*c)).count();
-        assert_eq!(joining, 2_543 + 2 + 5);
+        // And those that are no marks: of Thai, Lao, Hangul in three ranges, Japanese, the tones.
+        assert_eq!(joining, 2_543 + 1 + 1 + 160 + 23 + 49 + 2 + 5);
         for (before, first, last, after) in [
             ('\u{2FF}', '\u{300}', '\u{36F}', '\u{370}'),
             ('\u{93D}', '\u{93E}', '\u{94F}', '\u{950}'),

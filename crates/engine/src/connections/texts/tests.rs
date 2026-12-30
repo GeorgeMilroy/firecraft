@@ -140,6 +140,10 @@ fn a_letter_keeps_the_marks_that_its_writing_needs_and_no_run_of_them() {
         // Burmese and Hindi.
         "\u{1019}\u{103C}\u{1014}\u{103A}\u{1019}\u{102C}",
         "\u{939}\u{93F}\u{928}\u{94D}\u{926}\u{940}",
+        // Thai with the vowel AM below a tone, Lao, and Korean in its parts.
+        "\u{E19}\u{E49}\u{E33}",
+        "\u{E99}\u{EC9}\u{EB3}",
+        "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}\u{1100}\u{1161}\u{11A8}",
         // An emoji with its selector, and a key.
         "\u{2764}\u{FE0F} 1\u{FE0F}\u{20E3}",
     ] {
@@ -159,10 +163,29 @@ fn a_letter_keeps_the_marks_that_its_writing_needs_and_no_run_of_them() {
         assert!(!is_resource_name(&format!("a{}", marks(count.min(200)))));
     }
     // So is one that has a width, such as a vowel of Hindi, and the voicing mark of Japanese.
-    for mark in ["\u{93E}", "\u{FF9E}", "\u{1F3FD}", "\u{20DD}"] {
+    for mark in [
+        "\u{93E}",
+        "\u{E33}",
+        "\u{EB3}",
+        "\u{1161}",
+        "\u{11AB}",
+        "\u{D7CB}",
+        "\u{FF9E}",
+        "\u{1F3FD}",
+        "\u{20DD}",
+    ] {
         let run = format!("a{}", mark.repeat(195));
         assert_eq!(kept(&run), format!("a{}□", mark.repeat(8)), "{mark:?}");
     }
+    // Of the first consonants of Korean the first is the one that the others join.
+    let first = |count: usize| "\u{1100}".repeat(count);
+    assert_eq!(kept(&first(195)), format!("{}□", first(9)));
+    assert_eq!(kept(&first(9)), first(9));
+    // A mark that draws nothing and stands alone is one visible mark, and none of the eight on it.
+    let alone = |count: usize| format!("\u{34F}{}", marks(count));
+    assert_eq!(kept(&alone(8)), format!("□{}", marks(8)));
+    assert_eq!(kept(&alone(9)), format!("□{}□", marks(8)));
+    assert_eq!(kept(&kept(&alone(9))), kept(&alone(9)));
     // Marks of several kinds are one run, one that draws nothing among them.
     let mixed = format!("a{}\u{FE0F}\u{5B8}{}", marks(4), marks(4));
     assert_eq!(
@@ -308,6 +331,7 @@ proptest! {
         raw in prop::collection::vec(
             prop::sample::select(vec![
                 '\u{301}', '\u{301}', '\u{301}', '\u{5B8}', '\u{34F}', '\u{FE0F}', '\u{E0100}',
+                '\u{E33}', '\u{1161}', '\u{1160}', '\u{1100}', '\u{1100}', '\u{115F}',
                 'a', ' ', '\n', '\u{3164}', '□',
             ]),
             0..300,
@@ -315,7 +339,10 @@ proptest! {
     ) {
         covers!(P: "SEC-128");
         let once = kept(&String::from_iter(raw));
-        let marks = ['\u{301}', '\u{5B8}', '\u{34F}', '\u{FE0F}', '\u{E0100}'];
+        let marks = [
+            '\u{301}', '\u{5B8}', '\u{34F}', '\u{FE0F}', '\u{E0100}', '\u{E33}', '\u{1161}',
+        ];
+        prop_assert!(!once.contains(&"\u{1100}".repeat(10)), "{once:?}");
         for run in once.split(|c| !marks.contains(&c)) {
             prop_assert!(run.chars().count() <= 8, "{once:?}");
         }

@@ -181,6 +181,14 @@ fn a_letter_keeps_the_marks_that_its_writing_needs_and_no_run_of_them() {
     let first = |count: usize| "\u{1100}".repeat(count);
     assert_eq!(kept(&first(195)), format!("{}□", first(9)));
     assert_eq!(kept(&first(9)), first(9));
+    // So it is with those of the extended block, and with one of each.
+    let extended = |count: usize| "\u{A960}".repeat(count);
+    assert_eq!(kept(&extended(195)), format!("{}□", extended(9)));
+    let last = "\u{A97C}".repeat(195);
+    assert_eq!(
+        kept(&format!("\u{1100}{last}")),
+        format!("\u{1100}{}□", "\u{A97C}".repeat(8))
+    );
     // A mark that draws nothing and stands alone is one visible mark, and none of the eight on it.
     let alone = |count: usize| format!("\u{34F}{}", marks(count));
     assert_eq!(kept(&alone(8)), format!("□{}", marks(8)));

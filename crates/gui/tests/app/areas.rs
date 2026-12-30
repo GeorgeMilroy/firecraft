@@ -9,7 +9,7 @@ use firecraft_ui_core::app::front::firestore::collection::PanelView;
 
 use crate::below::deep;
 use crate::cells::open;
-use crate::editing::{part, select};
+use crate::editing::{is_unsaved, part, select};
 use crate::firestore::{collection, menu_of, stocked, tabs};
 use crate::panel_views::{along, shows};
 use crate::panels::{heads, in_use};
@@ -364,6 +364,33 @@ fn the_keys_go_on_from_elsewhere_while_a_cell_is_edited() {
     stage.enter("8");
     rig.settle(&mut stage);
     assert!(typed(&mut stage).contains('8'));
+    assert_eq!(rig.network.commits(), 0);
+}
+
+#[test]
+fn escape_on_the_table_closes_the_editor_of_a_cell_that_is_seen_over_it() {
+    covers!(UI: "UX-105", "UX-372");
+    let rig = stocked();
+    let mut stage = typing_an_age(&rig);
+    to_edge(&mut stage, "Grid");
+    // The details take the room of the cell. What is not seen is not dropped.
+    rig.press(&mut stage, "secondary-i");
+    to_edge(&mut stage, "Grid");
+    rig.press(&mut stage, "escape");
+    let line = "You are editing age of ada, whose cell is not in view.";
+    assert!(says(&mut stage, line));
+    rig.press(&mut stage, "secondary-i");
+    // Nor is it from a control beside the table.
+    to_edge(&mut stage, "Refresh");
+    // The first one closes its tooltip.
+    rig.press(&mut stage, "escape escape");
+    assert_eq!(typed(&mut stage), "77");
+    to_edge(&mut stage, "Grid");
+    rig.press(&mut stage, "escape");
+    assert!(!has(&mut stage, "Group", "age of ada"));
+    assert!(!says(&mut stage, line));
+    assert!(!is_unsaved(&mut stage, "users"));
+    assert!(focused(&mut stage).starts_with("Grid"));
     assert_eq!(rig.network.commits(), 0);
 }
 

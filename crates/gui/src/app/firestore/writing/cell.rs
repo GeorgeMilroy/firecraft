@@ -387,6 +387,26 @@ impl AppView {
         }
     }
 
+    /// Escape on the table or the tree of `tab`: closes the editor that lies over it, as Escape in
+    /// the editor does. One that is out of view stays as it is. Whether there was one.
+    pub(in crate::app::firestore) fn cancel_cell_over(
+        &mut self,
+        tab: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let cell = self.editors.cell.as_ref();
+        let cell = cell.filter(|cell| cell.tab == tab && cell.editor.is_some());
+        let table = cell.and_then(|cell| self.table_of(tab, cell.way));
+        let is_on_it =
+            table.is_some_and(|table| table.focus_handle(cx).contains_focused(window, cx));
+        if !is_on_it || self.cell_bounds(tab, cx).is_none() {
+            return false;
+        }
+        self.cancel_cell(window, cx);
+        true
+    }
+
     /// The user goes on elsewhere. What was typed stays, as an edit of the document that is not
     /// saved.
     fn leave_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {

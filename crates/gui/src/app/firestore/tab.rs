@@ -149,7 +149,12 @@ impl AppView {
                     cx.stop_propagation();
                     this.copy_shown(tab, true, window, cx);
                 }
-                if event.keystroke.key == "escape" && this.close_finding(window, cx) {
+                let escape = event.keystroke.key == "escape";
+                let plain = !event.keystroke.modifiers.modified();
+                if escape
+                    && (this.close_finding(window, cx)
+                        || (plain && this.cancel_cell_over(tab, window, cx)))
+                {
                     cx.stop_propagation();
                 }
             }))

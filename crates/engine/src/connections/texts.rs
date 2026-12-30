@@ -26,13 +26,15 @@ const MAX_RESOURCE_NAME_CHARACTERS: usize = 253;
 
 /// Whether `c` is a letter or a sign that draws nothing but takes a place, as a space does, though
 /// Unicode does not call it white space: the fillers of Hangul, the empty pattern of Braille and
-/// the empty notehead. With them the code points that Unicode reserves for characters to be
-/// ignored where they are drawn, which no text has a use for.
+/// the empty notehead. With them two unassigned code points that the interface font of Windows
+/// draws as an empty place, and those that Unicode reserves for characters to be ignored where they
+/// are drawn. No text has a use for any of these.
 const fn is_blank_sign(c: char) -> bool {
     matches!(
         c,
         '\u{115F}'
             | '\u{1160}'
+            | '\u{1CBB}'..='\u{1CBC}'
             | '\u{2065}'
             | '\u{2800}'
             | '\u{3164}'

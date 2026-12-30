@@ -75,6 +75,50 @@ fn the_texts_of_a_record_are_kept_marked_and_cut() {
     }
 }
 
+/// Every character that draws nothing is marked and refused: one that takes a place wherever it
+/// stands, and one that belongs to the character before it at the start and after a space. An
+/// emoji keeps its own (SEC-128).
+#[test]
+fn what_draws_nothing_is_marked_where_it_would_hide() {
+    covers!("SEC-128");
+    let taken = |value: &str| typed(value.to_owned(), text!("name"));
+    let blank = [
+        '\u{115F}'..='\u{1160}',
+        '\u{1CBB}'..='\u{1CBC}',
+        '\u{2065}'..='\u{2065}',
+        '\u{2800}'..='\u{2800}',
+        '\u{3164}'..='\u{3164}',
+        '\u{FFA0}'..='\u{FFA0}',
+        '\u{FFF0}'..='\u{FFF8}',
+        '\u{1D159}'..='\u{1D159}',
+        '\u{E0000}'..='\u{E0000}',
+        '\u{E0002}'..='\u{E001F}',
+        '\u{E0080}'..='\u{E00FF}',
+        '\u{E01F0}'..='\u{E0FFF}',
+    ];
+    for c in blank.into_iter().flatten() {
+        assert_eq!(kept(&format!("a{c}b {c} c")), "a□b □ c", "{c:?}");
+        assert!(taken(&format!("a{c}b")).is_err(), "{c:?}");
+    }
+    let silent = [
+        '\u{34F}'..='\u{34F}',
+        '\u{17B4}'..='\u{17B5}',
+        '\u{180B}'..='\u{180D}',
+        '\u{180F}'..='\u{180F}',
+        '\u{FE00}'..='\u{FE0F}',
+        '\u{16FE4}'..='\u{16FE4}',
+        '\u{E0100}'..='\u{E01EF}',
+    ];
+    for c in silent.into_iter().flatten() {
+        assert_eq!(kept(&format!("{c}a {c} b")), "□a □ b", "{c:?}");
+        assert!(taken(&format!("{c}a")).is_err(), "{c:?}");
+        assert!(taken(&format!("a {c}")).is_err(), "{c:?}");
+        let own = format!("❤{c} b");
+        assert_eq!(kept(&own), own, "{c:?}");
+        assert_eq!(taken(&own).unwrap(), own, "{c:?}");
+    }
+}
+
 /// What a user types is taken as it is or refused with the rule it breaks, never changed
 /// (SEC-128).
 #[test]

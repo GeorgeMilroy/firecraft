@@ -426,11 +426,7 @@ fn summary(ui: &mut Ui, screens: &mut Screens, palette: &Palette) {
     };
     let writable = screens.store.keeps();
     let _ = view::show(ui, &tr!("Reading what is saved"), &load, |ui, summary| {
-        let saved = summary
-            .families
-            .iter()
-            .any(|family| family.records > 0 || family.bytes > 0);
-        if !saved && summary.copy.is_none() {
+        if is_nothing_saved(summary) {
             view::nothing_yet(
                 ui,
                 Icon::Database,

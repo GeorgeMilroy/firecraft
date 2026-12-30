@@ -1888,3 +1888,44 @@ fn every_setting_and_every_kind_of_saved_data_has_its_name_before_what_is_said_o
         assert_eq!(left, [], "{platform:?}");
     }
 }
+
+/// A kind of data that is refused holds something, though nothing of it can be counted.
+#[test]
+fn a_kind_of_data_that_is_refused_is_listed_though_it_holds_nothing_that_is_read() {
+    covers!(UI: "CON-127");
+    let saved = Saved::new();
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    rig.set("appearance.theme", "dark");
+    let family = DataFamily::Settings;
+    rig.call_confirming::<Clear>(ClearParams { family }, "settings")
+        .unwrap();
+    let pointer = b"_meta/g1/current/settings".to_vec();
+    saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved.after_restart()));
+    let mut stage = open(&rig, tall(), "Data");
+    assert!(!says(&mut stage, "Nothing is saved yet"));
+    assert_says(
+        &mut stage,
+        "This version does not read this kind of data as it is stored (reason unreadable_pointer)",
+    );
+}
+
+/// What a clean-up removed is said also when nothing is left.
+#[test]
+fn a_clean_up_is_said_beside_that_nothing_is_saved() {
+    covers!(UI: "CON-127");
+    let (rig, mut stage) = aged(100);
+    let removed = "older than their retention.";
+    change_elsewhere(&rig, NAMES_KEPT, json!(1));
+    rig.settle(&mut stage);
+    assert_says(&mut stage, removed);
+    let summary = rig.call::<Summary>(SummaryParams::default()).unwrap();
+    for family in summary.families.into_iter().map(|kept| kept.family) {
+        let named = serde_json::to_value(family).unwrap();
+        rig.call_confirming::<Clear>(ClearParams { family }, named.as_str().unwrap())
+            .unwrap();
+    }
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "Nothing is saved yet");
+    assert_says(&mut stage, removed);
+}

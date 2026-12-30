@@ -1,6 +1,7 @@
 //! The saved data of the web app: the unlock screen, the passphrase in Settings, and a tab that
 //! saves nothing.
 
+use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily};
 use firecraft_engine::commands::vault::{Remove, RemoveParams};
 use firecraft_engine::{Caller, Given, SecretText, StatedChange, StoreState};
 use firecraft_gui::app::AppView;
@@ -366,4 +367,24 @@ fn the_right_passphrase_is_tried_by_the_next_press() {
         rig.derive(&mut stage);
         assert!(has(&mut stage, "Heading", "Projects"), "by key: {by_key}");
     }
+}
+
+/// A passphrase is saved, though no kind of data is.
+#[test]
+fn a_browser_with_a_passphrase_and_nothing_else_does_not_say_that_nothing_is_saved() {
+    covers!(UI: "CON-127");
+    let rig = web(&Saved::in_browser());
+    let mut stage = data(&rig);
+    // That the first start is over was saved.
+    let family = DataFamily::Settings;
+    rig.call_confirming::<Clear>(ClearParams { family }, "settings")
+        .unwrap();
+    rig.settle(&mut stage);
+    assert_says(&mut stage, "Nothing is saved yet");
+    set(&rig, &mut stage, PASS);
+    assert_says(&mut stage, "The passphrase is set.");
+    let tree = stage.tree();
+    let counted = tree.nodes.iter().filter(|it| it.name.contains("0 records"));
+    assert!(counted.count() > 5);
+    assert!(!says(&mut stage, "Nothing is saved yet"));
 }

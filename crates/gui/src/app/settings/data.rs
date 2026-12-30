@@ -8,7 +8,7 @@ use firecraft_i18n::tr;
 use firecraft_ports::{PlatformKind, PortKind};
 use firecraft_ui_core::app::data::{
     below_root, clear_action, copy_kept, erase_says, family_name, family_problems, file_holds,
-    file_holds_some, nothing_kept, retention, retention_sentence, revoke_says,
+    file_holds_some, is_nothing_saved, nothing_kept, retention, retention_sentence, revoke_says,
 };
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::vault::Deed;
@@ -117,9 +117,10 @@ impl AppView {
         }
         notes.extend(summary.retention.as_ref().and_then(retention_sentence));
         let note = (!notes.is_empty()).then(|| notes.join(" "));
-        let is_saved = (summary.families.iter()).any(|it| it.records > 0 || it.bytes > 0);
-        // A copy kept before an update is saved too, though it is no family of the store.
-        if !is_saved && summary.copy.is_none() {
+        // A passphrase is saved too, though it is no kind of data.
+        let is_protected = matches!(self.front.vault.status(), Some(Load::Ready(status))
+            if [wire!("locked"), wire!("unlocked")].contains(&status.state));
+        if is_nothing_saved(summary) && !is_protected {
             let nothing = empty(
                 Icon::Database,
                 &tr!("Nothing is saved yet"),

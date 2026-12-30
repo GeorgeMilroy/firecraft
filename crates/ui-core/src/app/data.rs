@@ -5,7 +5,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use firecraft_engine::commands::data::{CopySummary, DataFamily, FamilySummary, MigrationStopped};
+use firecraft_engine::commands::data::{
+    CopySummary, DataFamily, FamilySummary, MigrationStopped, SummaryOutput,
+};
 use firecraft_engine::commands::settings::{
     ExportOutput, IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, ImportOutput,
 };
@@ -634,16 +636,17 @@ pub fn retention_sentence(report: &RetentionReport) -> Option<String> {
              kept before an update exists."
         ));
     }
-    let is_for_room = |removed: &&RemovedRecords| removed.reason == wire!("size_limit");
-    let is_snapshot = |removed: &&RemovedRecords| removed.family == wire!("undo_snapshots");
-    let count = |of: &dyn Fn(&&RemovedRecords) -> bool| {
-        let removed = report.removed.iter().filter(of);
+    let is_snapshot = |removed: &RemovedRecords| removed.family == wire!("undo_snapshots");
+    let count = |of: &dyn Fn(&RemovedRecords) -> bool| {
+        let removed = report.removed.iter().filter(|removed| of(removed));
         removed
             .map(|it| it.records)
             .fold(0_u64, u64::saturating_add)
     };
+    let [items, activity, room] = [wire!("items"), wire!("activity_size"), wire!("size_limit")];
+    let because = |reason: &'static str| count(&|it| it.reason == reason && !is_snapshot(it));
     let mut says = Vec::new();
-    let old = count(&|it| !is_for_room(it));
+    let old = count(&|it| ![items, activity, room].contains(&it.reason) && !is_snapshot(it));
     if old > 0 {
         says.push(tr!(
             one: "The last clean-up removed {count} record older than its retention.",
@@ -651,16 +654,24 @@ pub fn retention_sentence(report: &RetentionReport) -> Option<String> {
             count = old,
         ));
     }
-    let snapshots = count(&|it| is_for_room(it) && is_snapshot(it));
-    if snapshots > 0 {
+    let queries = because(items);
+    if queries > 0 {
         says.push(tr!(
-            one: "The last clean-up removed {count} undo snapshot to keep the saved data under its size limit; the change it was kept for can no longer be undone.",
-            other: "The last clean-up removed {count} undo snapshots to keep the saved data under its size limit; the changes they were kept for can no longer be undone.",
-            count = snapshots,
+            one: "The last clean-up removed {count} query beyond the number that the history keeps for each database.",
+            other: "The last clean-up removed {count} queries beyond the number that the history keeps for each database.",
+            count = queries,
         ));
     }
-    // Nothing else goes for want of room (LOC-033).
-    let entries = count(&|it| is_for_room(it) && !is_snapshot(it));
+    let entries = because(activity);
+    if entries > 0 {
+        says.push(tr!(
+            one: "The last clean-up removed {count} old entry of the activity log to keep the log under its own size limit.",
+            other: "The last clean-up removed {count} old entries of the activity log to keep the log under its own size limit.",
+            count = entries,
+        ));
+    }
+    // Beside snapshots nothing but entries goes for want of room (LOC-033).
+    let entries = because(room);
     if entries > 0 {
         says.push(tr!(
             one: "The last clean-up removed {count} old entry of the activity log to keep the saved data under its size limit.",
@@ -668,7 +679,34 @@ pub fn retention_sentence(report: &RetentionReport) -> Option<String> {
             count = entries,
         ));
     }
+    // One change has a snapshot of each document it changed.
+    let snapshots = count(&|it| it.reason == room && is_snapshot(it));
+    if snapshots > 0 {
+        says.push(tr!(
+            one: "The last clean-up removed {count} undo snapshot to keep the saved data under its size limit; what was changed in its document can no longer be undone.",
+            other: "The last clean-up removed {count} undo snapshots to keep the saved data under its size limit; what was changed in their documents can no longer be undone.",
+            count = snapshots,
+        ));
+    }
+    let snapshots = count(&|it| it.reason != room && is_snapshot(it));
+    if snapshots > 0 {
+        says.push(tr!(
+            one: "The last clean-up removed {count} undo snapshot with its entry of the activity log; what was changed in its document can no longer be undone.",
+            other: "The last clean-up removed {count} undo snapshots with their entries of the activity log; what was changed in their documents can no longer be undone.",
+            count = snapshots,
+        ));
+    }
     (!says.is_empty()).then(|| says.join(" "))
+}
+
+/// Whether there is nothing to say of what is saved but that there is nothing: no record, no copy
+/// kept before an update, and no kind of data that is refused or waits (LOC-015, LOC-021).
+#[must_use]
+pub fn is_nothing_saved(summary: &SummaryOutput) -> bool {
+    let is_empty = |family: &FamilySummary| {
+        family.records == 0 && family.bytes == 0 && family_problems(family).is_empty()
+    };
+    summary.copy.is_none() && summary.families.iter().all(is_empty)
 }
 
 /// Why a family is not used while its migration to this version has stopped (LOC-021), in words
@@ -1186,46 +1224,93 @@ mod tests {
         );
     }
 
-    /// A clean-up for want of room says what went and why, apart from what was only old.
+    /// A clean-up says what went and why, apart for each reason, and names the undo that is lost
+    /// whatever the reason was.
     #[test]
-    fn a_clean_up_for_want_of_room_says_what_went_and_why() {
-        covers!("LOC-033");
-        let of = |family, reason, records| RemovedRecords {
-            family,
-            reason,
-            records,
-        };
-        let says = |removed: Vec<RemovedRecords>| {
+    fn a_clean_up_says_what_went_and_why_and_which_undo_is_lost() {
+        covers!("LOC-032", "LOC-033");
+        let says = |removed: &[(&'static str, &'static str, u64)]| {
+            let of = |&(family, reason, records)| RemovedRecords {
+                family,
+                reason,
+                records,
+            };
             retention_sentence(&RetentionReport {
-                removed,
+                removed: removed.iter().map(of).collect(),
                 ..RetentionReport::default()
             })
         };
-        let snapshots = |records| of("undo_snapshots", "size_limit", records);
-        let entries = |records| of("activity", "size_limit", records);
-        let old = of("query_history", "age", 2);
-        let of_snapshots = "The last clean-up removed 3 undo snapshots to keep the saved data under \
-                            its size limit; the changes they were kept for can no longer be undone.";
-        let of_entry = "The last clean-up removed 1 old entry of the activity log to keep the \
+        let of_old = "The last clean-up removed 3 records older than their retention.";
+        let of_queries = "The last clean-up removed 2 queries beyond the number that the history \
+                          keeps for each database.";
+        let of_entries = "The last clean-up removed 4 old entries of the activity log to keep the \
+                          log under its own size limit.";
+        let for_room = "The last clean-up removed 5 old entries of the activity log to keep the \
                         saved data under its size limit.";
-        let of_old = "The last clean-up removed 2 records older than their retention.";
-        assert_eq!(
-            says(vec![entries(1), old.clone(), snapshots(3)]).unwrap(),
-            [of_old, of_snapshots, of_entry].join(" ")
-        );
-        assert_eq!(says(vec![snapshots(3)]).unwrap(), of_snapshots);
-        assert_eq!(
-            says(vec![snapshots(1)]).unwrap(),
-            "The last clean-up removed 1 undo snapshot to keep the saved data under its size \
-             limit; the change it was kept for can no longer be undone."
-        );
-        assert_eq!(says(vec![entries(1)]).unwrap(), of_entry);
-        assert_eq!(
-            says(vec![entries(2)]).unwrap(),
-            "The last clean-up removed 2 old entries of the activity log to keep the saved data \
-             under its size limit."
-        );
-        assert_eq!(says(vec![old]).unwrap(), of_old);
-        assert_eq!(says(Vec::new()), None);
+        let snapshots = "The last clean-up removed 6 undo snapshots to keep the saved data under \
+                         its size limit; what was changed in their documents can no longer be \
+                         undone.";
+        let with_entries = "The last clean-up removed 9 undo snapshots with their entries of the \
+                            activity log; what was changed in their documents can no longer be \
+                            undone.";
+        let all = [
+            ("undo_snapshots", "size_limit", 6),
+            ("undo_snapshots", "age", 2),
+            ("undo_snapshots", "activity_size", 7),
+            ("activity", "size_limit", 5),
+            ("activity", "activity_size", 4),
+            ("query_history", "items", 2),
+            ("query_history", "age", 2),
+            ("activity", "age", 1),
+        ];
+        let whole = [
+            of_old,
+            of_queries,
+            of_entries,
+            for_room,
+            snapshots,
+            with_entries,
+        ];
+        assert_eq!(says(&all).unwrap(), whole.join(" "));
+        for (family, reason, only) in [
+            (
+                "query_history",
+                "age",
+                "The last clean-up removed 1 record older than its retention.",
+            ),
+            (
+                "query_history",
+                "items",
+                "The last clean-up removed 1 query beyond the number that the history keeps for \
+                 each database.",
+            ),
+            (
+                "activity",
+                "activity_size",
+                "The last clean-up removed 1 old entry of the activity log to keep the log under \
+                 its own size limit.",
+            ),
+            (
+                "activity",
+                "size_limit",
+                "The last clean-up removed 1 old entry of the activity log to keep the saved data \
+                 under its size limit.",
+            ),
+            (
+                "undo_snapshots",
+                "size_limit",
+                "The last clean-up removed 1 undo snapshot to keep the saved data under its size \
+                 limit; what was changed in its document can no longer be undone.",
+            ),
+            (
+                "undo_snapshots",
+                "age",
+                "The last clean-up removed 1 undo snapshot with its entry of the activity log; \
+                 what was changed in its document can no longer be undone.",
+            ),
+        ] {
+            assert_eq!(says(&[(family, reason, 1)]).as_deref(), Some(only));
+        }
+        assert_eq!(says(&[]), None);
     }
 }

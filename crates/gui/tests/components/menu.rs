@@ -223,6 +223,31 @@ fn a_submenu_stays_in_a_narrow_window() {
     assert_eq!(now(&mut stage), "Code");
 }
 
+/// Its button is at another place there, and so is what is open beside its item.
+#[test]
+fn a_menu_goes_with_its_button_in_a_window_of_another_size() {
+    covers!(UI: "UX-372");
+    for (keys, current) in [("tab enter", "Open"), ("tab enter down right", "JSON")] {
+        let mut stage = stage_of(900.0, true, entries());
+        stage.press(keys);
+        for width in [560.0, 1_200.0] {
+            stage.resize_and_wait(width, 420.0);
+            let tree = stage.tree();
+            let place = |role, name| tree.get(role, name).bounds.unwrap();
+            let button = place("Button", "Actions");
+            let item = place("MenuItem", "Copy as");
+            assert!(item[1] >= button[3], "{width}: {item:?}");
+            let is_there = item[2] > button[0] && item[2] <= width;
+            assert!(is_there, "{width}: {item:?}");
+            if let Some(inner) = tree.find("Menu", "Copy as") {
+                let inner = inner.bounds.unwrap();
+                assert!((item[0] - inner[2]).abs() < 12.0, "{width}: {inner:?}");
+            }
+            assert_eq!(now(&mut stage), current, "{width}");
+        }
+    }
+}
+
 #[test]
 fn a_submenu_never_lies_over_the_item_that_opens_it() {
     covers!(UI: "UX-081");

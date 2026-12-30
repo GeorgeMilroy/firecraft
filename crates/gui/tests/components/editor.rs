@@ -9,7 +9,7 @@ use firecraft_gui::components::suggest::{Event, SuggestField, Suggestion};
 use firecraft_gui::keys;
 use firecraft_model::firestore::{DatabaseName, Edition, Kind};
 use firecraft_testkit::covers;
-use firecraft_testkit::gui::{Setup, Stage};
+use firecraft_testkit::gui::{Node, Setup, Stage};
 use firecraft_ui_core::data_views::editors::{BytesForm, Draft};
 use gpui::prelude::*;
 use gpui::{Context, Entity, EntityInputHandler, Focusable, Subscription, Window, div};
@@ -263,6 +263,23 @@ fn offered(stage: &mut Stage<Held<SuggestField>>) -> Vec<String> {
 
 fn logged(stage: &mut Stage<Held<SuggestField>>) -> Vec<String> {
     stage.change(|held, _, _| std::mem::take(&mut held.log))
+}
+
+/// What was typed and what is marked stay, so the list goes with its field and does not close.
+#[test]
+fn what_a_field_offers_is_as_wide_as_the_field_in_a_window_of_another_size() {
+    covers!(UI: "UX-372");
+    let mut stage = suggesting();
+    stage.press("down down");
+    for width in [600.0, 320.0] {
+        stage.resize_and_wait(width, 240.0);
+        let tree = stage.tree();
+        let list = tree.get("ListBox", "Fields");
+        let field = tree.get("TextInput", "Field");
+        let right = |node: &Node| node.bounds.unwrap()[2];
+        assert!((right(list) - right(field)).abs() < 24.0, "{list}, {field}");
+        assert_eq!(offered(&mut stage).len(), 3, "{width}");
+    }
 }
 
 #[test]

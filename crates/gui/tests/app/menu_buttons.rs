@@ -98,6 +98,29 @@ fn the_other_lists_below_a_button_are_closed_by_a_second_press_too() {
 }
 
 #[test]
+fn a_menu_goes_with_its_button_when_the_window_gets_another_size() {
+    covers!(UI: "UX-372");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Actions for users");
+    for width in [1_000.0, 500.0, 1_280.0] {
+        stage.resize_and_wait(width, 1_000.0);
+        let tree = stage.tree();
+        let button = tree.get("Button", "Actions for users").bounds.unwrap();
+        let item = tree.all("MenuItem").next().unwrap().bounds.unwrap();
+        assert!(
+            (0.0..24.0).contains(&(item[1] - button[3])),
+            "{width}: {item:?}"
+        );
+        assert!(
+            item[0] < button[2] && item[2] > button[0],
+            "{width}: {item:?}"
+        );
+    }
+}
+
+#[test]
 fn a_menu_opened_with_the_keyboard_gives_the_focus_and_its_ring_back() {
     covers!(UI: "UX-121", "UX-372");
     let rig = furnished();

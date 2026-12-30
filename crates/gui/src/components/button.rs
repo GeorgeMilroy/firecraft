@@ -350,7 +350,10 @@ impl Drawn {
         }
     }
 
-    fn is_drawn_at(&mut self, place: Bounds<Pixels>, cx: &App) {
+    fn is_drawn_at(&mut self, place: Bounds<Pixels>, cx: &mut App) {
+        if let Some(menu) = self.menu.as_ref().and_then(WeakEntity::upgrade) {
+            menu.update(cx, |menu, cx| menu.stands_beside(place, cx));
+        }
         if self.place != Some(place) {
             let presses = cx.try_global::<QuickPresses>().map_or(0, |it| it.count);
             if self.left.is_none_or(|(then, _)| then != presses) {

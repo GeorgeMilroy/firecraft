@@ -575,7 +575,13 @@ impl Render for Select {
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), _, cx| {
-                        measured.update(cx, |select, _| select.bounds = bounds);
+                        let moved = measured.update(cx, |select, _| {
+                            let before = std::mem::replace(&mut select.bounds, bounds);
+                            select.open.is_some() && before != bounds
+                        });
+                        if moved {
+                            popup::follows(measured.downgrade(), cx);
+                        }
                     },
                 )
                 .absolute()

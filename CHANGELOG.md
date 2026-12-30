@@ -983,6 +983,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - In the web app, an unlock that fails or is cancelled midway leaves none of the saved service
   account keys ready to sign while the vault is locked.
 - A submenu no longer lies over the item that opens it where the window is narrow.
+- An open menu, the list of a choice and the suggestions under a text field go with their control
+  when the window gets another size, and no longer stay where it was and lie over it.
 - Replacing a credential with a pasted key now says that the key is still in the clipboard, and
   offers to empty it, as adding one does.
 - A Google sign-in that nobody answers is forgotten after ten minutes, its tokens with it, and not

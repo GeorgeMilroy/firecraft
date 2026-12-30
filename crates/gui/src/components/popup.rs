@@ -2,7 +2,9 @@
 //! focus they give back when they close (UX-121).
 
 use gpui::prelude::*;
-use gpui::{App, Div, FocusHandle, Global, Pixels, WeakFocusHandle, Window, WindowId, div, px};
+use gpui::{
+    App, Div, FocusHandle, Global, Pixels, WeakEntity, WeakFocusHandle, Window, WindowId, div, px,
+};
 
 use super::tooltip;
 use crate::keys;
@@ -88,6 +90,15 @@ pub(crate) fn is_open(window: &Window, cx: &App) -> bool {
     let opened = cx.try_global::<Opened>().and_then(|it| it.0.as_ref());
     let opened = opened.and_then(WeakFocusHandle::upgrade);
     opened.is_some_and(|focus| focus.is_focused(window))
+}
+
+/// Draws `view` once more after this frame: what is open beside a control was laid out at the place
+/// that the control had before.
+pub(crate) fn follows<T: 'static>(view: WeakEntity<T>, cx: &mut App) {
+    cx.defer(move |cx| {
+        // It may be closed by then.
+        let _ = view.update(cx, |_, cx| cx.notify());
+    });
 }
 
 /// The ground a menu or a list is drawn on.

@@ -313,7 +313,13 @@ impl Render for SuggestField {
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), _, cx| {
-                        measured.update(cx, |field, _| field.bounds = bounds);
+                        let moved = measured.update(cx, |field, _| {
+                            let before = std::mem::replace(&mut field.bounds, bounds);
+                            field.open.is_some() && before != bounds
+                        });
+                        if moved {
+                            popup::follows(measured.downgrade(), cx);
+                        }
                     },
                 )
                 .absolute()

@@ -645,8 +645,15 @@ impl<V: Render + 'static> Stage<V> {
 
     /// Gives the window another size, in points.
     pub fn resize(&mut self, width: f32, height: f32) {
-        self.cx.simulate_resize(size(px(width), px(height)));
+        self.resize_and_wait(width, height);
         self.settle();
+    }
+
+    /// The same without the frame that [`Self::settle`] draws in any case: what is only right in a
+    /// second frame has to ask for that itself, as in a window that stands still afterwards.
+    pub fn resize_and_wait(&mut self, width: f32, height: f32) {
+        self.cx.simulate_resize(size(px(width), px(height)));
+        self.cx.run_until_parked();
     }
 
     /// Drags files over the window to `at`, and drops them there when `drop` says so.

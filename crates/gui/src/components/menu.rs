@@ -181,6 +181,8 @@ pub struct Menu {
     entries: Vec<Entry>,
     focus: FocusHandle,
     opener: Opener,
+    /// Where the button that opened it is drawn now.
+    button: Option<Bounds<Pixels>>,
     levels: Vec<Level>,
     typed: String,
     forget: Option<Task<()>>,
@@ -222,6 +224,7 @@ impl Menu {
             entries,
             focus,
             opener,
+            button: None,
             levels: vec![Level::new(0, first)],
             typed: String::new(),
             forget: None,
@@ -242,6 +245,18 @@ impl Menu {
             opener = Some(item);
         }
         Some((entries, opener))
+    }
+
+    /// The button that opened it is drawn at `place`, which may be another one in a window that got
+    /// another size.
+    pub(crate) fn stands_beside(&mut self, place: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self
+            .button
+            .replace(place)
+            .is_some_and(|before| before != place)
+        {
+            popup::follows(cx.weak_entity(), cx);
+        }
     }
 
     /// Whether it was neither closed nor chosen from yet.
@@ -530,7 +545,7 @@ impl Menu {
                     canvas(
                         |_, _, _| (),
                         move |bounds, (), _, cx| {
-                            measured.update(cx, |menu, _| menu.measure(depth, place, bounds));
+                            measured.update(cx, |menu, cx| menu.measure(depth, place, bounds, cx));
                         },
                     )
                     .absolute()
@@ -540,13 +555,24 @@ impl Menu {
             .into_any_element()
     }
 
-    fn measure(&mut self, depth: usize, place: usize, bounds: Bounds<Pixels>) {
+    fn measure(
+        &mut self,
+        depth: usize,
+        place: usize,
+        bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let below = self.levels.get(depth.saturating_add(1));
+        let opened = below.is_some_and(|below| below.opener == place);
         if let Some(level) = self.levels.get_mut(depth) {
             if level.places.len() <= place {
                 level.places.resize(place.saturating_add(1), None);
             }
             if let Some(kept) = level.places.get_mut(place) {
-                *kept = Some(bounds);
+                let before = kept.replace(bounds);
+                if opened && before != Some(bounds) {
+                    popup::follows(cx.weak_entity(), cx);
+                }
             }
         }
     }
@@ -683,7 +709,7 @@ impl Render for Menu {
 pub enum Place {
     /// With its corner at this point, such as the pointer.
     At(Point<Pixels>),
-    /// Below this control, or above it when there is no room below.
+    /// Below this control, or above it when there is no room below. It goes with its button.
     Beside(Bounds<Pixels>),
 }
 
@@ -696,7 +722,7 @@ pub fn overlay(menu: &Entity<Menu>, place: Place, cx: &App) -> AnyElement {
         .map(|el| match place {
             Place::At(point) => el.position(point),
             Place::Beside(control) => el
-                .attach(control, Anchor::BottomLeft)
+                .attach(menu.read(cx).button.unwrap_or(control), Anchor::BottomLeft)
                 .offset(point(px(0.0), theme.space.xs)),
         })
         .child(menu.clone());
@@ -796,7 +822,12 @@ impl Render for MenuButton {
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), _, cx| {
-                        measured.update(cx, |button, _| button.bounds = bounds);
+                        measured.update(cx, |button, cx| {
+                            button.bounds = bounds;
+                            if let Some((menu, _)) = &button.open {
+                                menu.update(cx, |menu, cx| menu.stands_beside(bounds, cx));
+                            }
+                        });
                     },
                 )
                 .absolute()

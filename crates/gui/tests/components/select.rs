@@ -167,6 +167,21 @@ fn an_open_list_closes_when_its_select_changes() {
     assert_eq!(chosen(&mut stage), [0]);
 }
 
+#[test]
+fn an_open_list_is_as_wide_as_its_select_in_a_window_of_another_size() {
+    covers!(UI: "UX-372");
+    let mut stage = stage();
+    stage.press("tab enter down");
+    for width in [600.0, 360.0] {
+        stage.resize_and_wait(width, 400.0);
+        let tree = stage.tree();
+        let right = |role| tree.get(role, "Location").bounds.unwrap()[2];
+        let (list, select) = (right("ListBox"), right("ComboBox"));
+        assert!((list - select).abs() < 4.0, "{width}: {list}, {select}");
+        assert_eq!(now(&mut stage), "Finland", "{width}");
+    }
+}
+
 /// The second line of an option and why it cannot be chosen are read as they are drawn.
 #[test]
 fn what_is_read_with_an_option_is_marked_as_it_is_drawn() {

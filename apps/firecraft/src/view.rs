@@ -157,6 +157,7 @@ pub mod tests {
     use firecraft_ui_core::tokens::color::DARK;
     use gpui::{
         App, AppContext as _, Context, Entity, KeyDownEvent, Keystroke, TestAppContext, Window,
+        WindowHandle,
     };
     use std::cell::Cell;
     use std::rc::Rc;
@@ -314,6 +315,65 @@ pub mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(cx.windows().is_empty());
+    }
+
+    /// The interface in a window, with nothing open in it.
+    fn window_of_the_app(cx: &mut TestAppContext) -> WindowHandle<Desktop> {
+        let window = cx.add_window(|window, cx| {
+            let app = cx.new(|cx| interface(window, cx));
+            let now = Arc::new(Mutex::new(Some(true)));
+            desktop(app, Arc::new(SystemClock::new()), &now, None)
+        });
+        cx.run_until_parked();
+        window
+    }
+
+    /// With no tab open Command-W closes the window of a Mac, also while Settings is open and its
+    /// search is typed in; no other key does, and none does elsewhere.
+    #[test]
+    fn command_w_closes_the_window_of_a_mac_and_no_other_key_does() {
+        covers!(UI: "UX-007");
+        for in_settings in [false, true] {
+            for (is_mac, keys, is_closed) in [
+                (true, "cmd-w", true),
+                (true, "w", false),
+                (true, "ctrl-w", false),
+                (true, "cmd-shift-w", false),
+                (true, "cmd-alt-w", false),
+                (true, "cmd-ctrl-w", false),
+                (false, "ctrl-w", false),
+                (false, "cmd-w", false),
+                (false, "ctrl-m", false),
+            ] {
+                let mut cx = started();
+                keys::set_mac(is_mac);
+                let window = window_of_the_app(&mut cx);
+                if in_settings {
+                    let open = if is_mac { "cmd-," } else { "ctrl-," };
+                    cx.simulate_keystrokes(window.into(), open);
+                    cx.run_until_parked();
+                }
+                cx.simulate_keystrokes(window.into(), keys);
+                cx.run_until_parked();
+                assert_eq!(
+                    cx.windows().is_empty(),
+                    is_closed,
+                    "{keys}, a Mac: {is_mac}, in Settings: {in_settings}"
+                );
+            }
+        }
+        keys::set_mac(false);
+    }
+
+    /// The stand-in for a system cannot minimize a window: it panics when it is asked to.
+    #[test]
+    #[should_panic(expected = "not implemented")]
+    fn command_m_asks_the_system_to_minimize_the_window_of_a_mac() {
+        covers!(UI: "UX-007");
+        let mut cx = started();
+        keys::set_mac(true);
+        let window = window_of_the_app(&mut cx);
+        cx.simulate_keystrokes(window.into(), "cmd-m");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use firecraft_testkit::gui::{Node, Setup, Stage};
 use crate::editing::{beside, editing, held, part};
 use crate::fields::from_header;
 use crate::firestore::{collection, stocked};
-use crate::pictures::{ending, everywhere, first, pictures};
+use crate::pictures::{ending, everywhere, first, is_brief, picture, pictures};
 use crate::querying::{as_json, building, choose, condition, last};
 use crate::rig::Rig;
 use crate::say::{fill, has, says};
@@ -161,13 +161,21 @@ fn a_field_of_many_documents_changes_no_line_break_that_is_pasted() {
 #[test]
 fn a_query_changes_no_line_break_that_is_pasted() {
     covers!(UI: "FS-040", "FS-050", "UX-084");
-    let rig = stocked();
-    let mut stage = building(&rig);
-    condition(&rig, &mut stage, "name", "==", "Ada");
-    let value = last(&mut stage, "TextInput", "Value");
-    paste(&rig, &mut stage, &value, "one\ntwo");
-    pictures(&rig, &mut stage, "paste-refused-query", true);
-    rig.adapt(&mut stage, first());
+    let refused = || {
+        let rig = stocked();
+        let mut stage = building(&rig);
+        condition(&rig, &mut stage, "name", "==", "Ada");
+        let value = last(&mut stage, "TextInput", "Value");
+        paste(&rig, &mut stage, &value, "one\ntwo");
+        (rig, stage)
+    };
+    // What one window scrolled to would stay so in the next.
+    for setup in everywhere().into_iter().filter(|setup| is_brief(*setup)) {
+        let (rig, mut stage) = refused();
+        rig.adapt(&mut stage, setup);
+        picture(&mut stage, "paste-refused-query", setup, true);
+    }
+    let (rig, mut stage) = refused();
     refuses(&rig, &mut stage, "Write the query as JSON", named("Value"));
     refuses(&rig, &mut stage, NAMES, named("Field"));
     cuts_the_end(&rig, &mut stage, "25", named("Limit"));

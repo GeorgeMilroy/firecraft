@@ -149,8 +149,8 @@ pub enum Event {
     /// The item with this id.
     Chosen(SharedString),
     Closed,
-    /// It closed because its button is not drawn in a window of another size, and nor is what had the
-    /// focus before it.
+    /// It closed because its button, which had the focus before it, is not drawn in a window of
+    /// another size.
     Stranded,
 }
 
@@ -280,13 +280,7 @@ impl Menu {
         if self.window.is_none_or(|before| before == size) || self.done {
             return;
         }
-        cx.defer_in(window, |this, window, cx| {
-            if this.opener.is_drawn(window) {
-                this.close(window, cx);
-            } else {
-                this.finish(Event::Stranded, cx);
-            }
-        });
+        cx.defer_in(window, |this, _, cx| this.finish(Event::Stranded, cx));
     }
 
     /// Whether it was neither closed nor chosen from yet.

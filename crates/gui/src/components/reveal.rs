@@ -109,17 +109,21 @@ pub(crate) fn begin(cx: &mut App) -> Seen {
     std::mem::replace(seen(cx), inside)
 }
 
+/// The ring in an area as the areas around that one take it: what it is a part of is for the inner
+/// area alone, which shows that whole or as much of it as it has room for.
+fn passed_on(ring: Ring) -> Ring {
+    Ring {
+        inner: true,
+        whole: None,
+        ..ring
+    }
+}
+
 /// What is to be seen of the area's content. `before` is what [`begin`] gave.
 pub(crate) fn end(before: Seen, cx: &mut App) -> Seen {
     let inside = std::mem::take(seen(cx));
-    let passed_on = inside.ring.map(|ring| Ring {
-        inner: true,
-        // It is a part of what that area shows.
-        whole: None,
-        ..ring
-    });
     *seen(cx) = Seen {
-        ring: passed_on.or(before.ring),
+        ring: inside.ring.map(passed_on).or(before.ring),
         once: before.once,
         resting: before.resting,
         in_area: before.in_area,
@@ -189,8 +193,9 @@ pub mod drawn {
 
 #[cfg(test)]
 mod tests {
-    use super::shift;
+    use super::{Ring, passed_on, shift};
     use firecraft_testkit::covers;
+    use gpui::{Bounds, point, px, size};
 
     #[test]
     fn it_scrolls_no_further_than_it_must() {
@@ -204,5 +209,21 @@ mod tests {
         is(shift(2.0, 98.0, 0.0, 100.0, 8.0), 0.0);
         // What does not fit shows its start.
         is(shift(50.0, 250.0, 0.0, 100.0, 8.0), -42.0);
+    }
+
+    /// The whole may lie outside what the inner area shows, where the outer one would lead away
+    /// from the focus.
+    #[test]
+    fn what_a_ring_is_a_part_of_is_for_the_area_it_lies_in_alone() {
+        covers!(UI: "UX-121");
+        let at = |top: f32| Bounds::new(point(px(0.0), px(top)), size(px(50.0), px(20.0)));
+        let ring = passed_on(Ring {
+            bounds: at(40.0),
+            whole: Some(at(10.0)),
+            asked: None,
+            inner: false,
+        });
+        assert_eq!((ring.bounds, ring.whole), (at(40.0), None));
+        assert!(ring.inner);
     }
 }

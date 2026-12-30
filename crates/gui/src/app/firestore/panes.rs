@@ -49,6 +49,7 @@ use super::panel_rows::Items;
 use super::panels::{Panels, PlaceOf};
 use super::query::Inputs;
 use super::show::{Documents, KIND, LINE, Lead, Lines, NAME, Nodes, Showing, VALUE, fields_of};
+use super::writing::cell;
 use crate::components::Use;
 use crate::components::cards::{self, Cards, Line};
 use crate::components::details::{Details, Dismissed, Opened};
@@ -1357,7 +1358,11 @@ impl AppView {
         }
         self.front.open_inspector(self.class, show);
         self.settle(window, cx);
-        if !show && let Some(Surface::Grid(table)) = self.current_surface(tab) {
+        // Who types in a cell goes on there.
+        if !show
+            && !cell::is_focused(window)
+            && let Some(Surface::Grid(table)) = self.current_surface(tab)
+        {
             let focus = gpui::Focusable::focus_handle(table.read(cx), cx);
             window.focus(&focus, cx);
         }

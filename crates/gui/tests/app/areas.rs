@@ -8,7 +8,8 @@ use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::app::front::firestore::collection::PanelView;
 
 use crate::below::deep;
-use crate::editing::select;
+use crate::cells::open;
+use crate::editing::{part, select};
 use crate::firestore::{collection, menu_of, stocked, tabs};
 use crate::panel_views::{along, shows};
 use crate::panels::{heads, in_use};
@@ -16,7 +17,7 @@ use crate::pictures::first;
 use crate::pressing::in_a_browser;
 use crate::querying::building;
 use crate::rig::{Rig, window};
-use crate::say::has;
+use crate::say::{has, says};
 use crate::several::{peopled, result};
 
 /// Each area as the tree has it. One that lies in another comes before that.
@@ -302,6 +303,90 @@ fn nothing_happens_under_an_open_list_and_the_editor_of_a_cell() {
         rig.press(&mut stage, key);
         assert!(has(&mut stage, "Button", "Save…"), "{key}");
         assert_eq!(focused(&mut stage), before, "{key}");
+    }
+}
+
+/// The number in the cell of ada's age becomes 77, in a window where the details leave little room.
+fn typing_an_age(rig: &Rig) -> Stage<AppView> {
+    let mut stage = rig.mount(first());
+    collection(rig, &mut stage, "users");
+    rig.adapt(&mut stage, window(800.0, 800.0));
+    open(rig, &mut stage, "36");
+    rig.press(&mut stage, "secondary-a");
+    stage.enter("77");
+    rig.settle(&mut stage);
+    stage
+}
+
+/// The value that is typed in the cell, whose editor is drawn.
+fn typed(stage: &mut Stage<AppView>) -> String {
+    part(stage, "age of ada", "TextInput", "Value").value
+}
+
+#[test]
+fn a_cell_that_is_typed_in_comes_back_into_view_when_the_details_take_its_room() {
+    covers!(UI: "UX-390", "UX-105", "UX-121");
+    let rig = stocked();
+    let mut stage = typing_an_age(&rig);
+    let before = focused(&mut stage);
+    for open in [true, false] {
+        rig.press(&mut stage, "secondary-i");
+        rig.settle(&mut stage);
+        assert_eq!(has(&mut stage, "Splitter", "Width of the details"), open);
+        assert!(!says(&mut stage, "whose cell is not in view"), "{open}");
+        assert_eq!(typed(&mut stage), "77");
+        assert!(!stage.rings().is_empty(), "no ring is seen");
+        let now = focused(&mut stage);
+        let name = |it: &str| it.split(" at ").next().unwrap().to_owned();
+        assert_eq!(name(&now), name(&before));
+        // It lies over the window, so the keys stay in it.
+        for key in ["f6", "shift-f6"] {
+            rig.press(&mut stage, key);
+            assert_eq!(focused(&mut stage), now, "{key}");
+        }
+    }
+}
+
+#[test]
+fn the_keys_go_on_from_elsewhere_while_a_cell_is_edited() {
+    covers!(UI: "UX-390", "UX-105");
+    let rig = stocked();
+    let mut stage = typing_an_age(&rig);
+    // From the drawer, which closes.
+    rig.press(&mut stage, "secondary-b");
+    assert!(focused(&mut stage).contains("Close navigator"));
+    assert_eq!(led(&rig, &mut stage, "f6", 1), ["tabs"]);
+    assert!(!has(&mut stage, "Button", "Close navigator"));
+    assert_eq!(typed(&mut stage), "77");
+    // Back in the cell, where it was before, the typing goes on.
+    rig.press(&mut stage, "f6 f6");
+    assert!(focused(&mut stage).contains("Value"));
+    stage.enter("8");
+    rig.settle(&mut stage);
+    assert!(typed(&mut stage).contains('8'));
+    assert_eq!(rig.network.commits(), 0);
+}
+
+#[test]
+fn the_keys_go_on_from_find_and_not_from_the_cell_beside_it() {
+    covers!(UI: "UX-390", "UX-108");
+    let rig = stocked();
+    let mut stage = typing_an_age(&rig);
+    rig.press(&mut stage, "secondary-f");
+    let find = focused(&mut stage);
+    assert!(find.contains("Find"), "{find}");
+    assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["toolbar"]);
+    assert_eq!(led(&rig, &mut stage, "f6", 1), ["view"]);
+    assert_eq!(focused(&mut stage), find);
+    assert_eq!(typed(&mut stage), "77");
+    // The bar stays open while the value is typed on.
+    let field = part(&mut stage, "age of ada", "TextInput", "Value");
+    stage.click(&field);
+    rig.settle(&mut stage);
+    let now = focused(&mut stage);
+    for key in ["f6", "shift-f6"] {
+        rig.press(&mut stage, key);
+        assert_eq!(focused(&mut stage), now, "{key}");
     }
 }
 

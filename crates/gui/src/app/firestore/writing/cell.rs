@@ -40,6 +40,15 @@ use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::{OUTSIDE, Theme};
 
+/// What the keys that are pressed in the editor of a cell are pressed in.
+const IN_CELL: &str = "cell-editor";
+
+/// Whether the focus is in the editor of a cell, which lies over the tab, as it is drawn.
+pub(in crate::app) fn is_focused(window: &Window) -> bool {
+    let within = window.context_stack();
+    within.iter().any(|context| context.contains(IN_CELL))
+}
+
 /// The cell that is being edited.
 pub(super) struct CellEdit {
     tab: TabId,
@@ -339,10 +348,13 @@ impl AppView {
         }
     }
 
-    /// Whether the editor of a cell lies over the tab in front, and takes the pointer for itself.
-    pub(in crate::app) fn is_cell_covering(&self) -> bool {
+    /// The editor went out of view with its cell while the focus was in it, because there is less
+    /// room for the table. The typing goes on in the cell, which comes back into view.
+    fn follow_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cell = self.editors.cell.as_ref();
-        cell.is_some_and(|cell| Some(cell.tab) == self.tab_in_front()) && !self.is_finding()
+        if cell.is_some_and(|cell| self.is_in_front(cell) && cell.place().is_some()) {
+            self.go_to_cell(window, cx);
+        }
     }
 
     fn number_of_cell(&self) -> Option<(u64, bool)> {
@@ -555,6 +567,13 @@ impl AppView {
         let layer = container_query(move |_, window, cx| {
             let body = this.update(cx, |this, cx| this.cell_editor(tab, cx));
             if body.is_none() != said {
+                // The frame before is the one that still had the editor.
+                if !said && is_focused(window) {
+                    let this = this.clone();
+                    window.defer(cx, move |window, cx| {
+                        this.update(cx, |this, cx| this.follow_cell(window, cx));
+                    });
+                }
                 // Whether its line is there is to be drawn anew.
                 window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
             }
@@ -601,6 +620,7 @@ impl AppView {
         let named = named.map(|name| short_name(name));
         let body = popup::panel(theme)
             .id("cell-editor")
+            .key_context(keys::context(IN_CELL))
             .semantics(Role::Group, name, States::default())
             .described(tr!(
                 "Enter shows what is saved. Escape leaves the value as it was."

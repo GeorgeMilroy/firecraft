@@ -56,6 +56,7 @@ use gpui::{
 
 #[cfg(feature = "probe")]
 pub use self::firestore::copying::blocks_collected;
+use self::firestore::writing::cell;
 use self::rows::Rows;
 pub use self::wake::Wake;
 use crate::components::field::{Breaks, TextField};
@@ -678,7 +679,7 @@ impl AppView {
             Action::ToggleNavigator => self.toggle_navigator(window, cx),
             // What has the focus lies over the window.
             Action::NextArea | Action::PreviousArea
-                if popup::is_open(window, cx) || self.is_cell_covering() => {}
+                if popup::is_open(window, cx) || cell::is_focused(window) => {}
             Action::NextArea => self.go_to_area(true, window, cx),
             Action::PreviousArea => self.go_to_area(false, window, cx),
             action => self.perform(action, window, cx),

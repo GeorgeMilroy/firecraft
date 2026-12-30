@@ -4,7 +4,7 @@
 //!
 //! What is typed and what is under way is `firecraft_ui_core::app::front::firestore::writing`'s.
 
-mod cell;
+pub(in crate::app) mod cell;
 mod dialogs;
 mod files;
 mod many;

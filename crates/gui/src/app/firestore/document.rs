@@ -11,9 +11,10 @@ use firecraft_ui_core::data_views::rows::DataRow;
 use firecraft_ui_core::dates::{number, size as in_units};
 use firecraft_ui_core::status::Status;
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, div};
+use gpui::{AnyElement, Context, Window, div};
 
 use super::super::AppView;
+use super::super::offers::{Deed, Offer};
 use super::super::parts::{banner, caption, empty, facts, id_of, say};
 use super::panes::{Surface, Way};
 use super::show::{Showing, times_of};
@@ -111,13 +112,17 @@ impl AppView {
             return Vec::new();
         };
         let edit = self.edit_in(tab);
-        let controls = if document.row().is_some() && edit.is_none() {
+        let controls = if document.row().is_none() || edit.is_some() {
+            Vec::new()
+        } else if self.is_tight(tab) {
+            // What it shows is chosen in the menu.
+            let edit = self.edit_button(tab, spot, cx).without_words();
+            vec![edit.into_any_element()]
+        } else {
             vec![
                 Self::sections(tab, document, cx),
                 self.edit_button(tab, spot, cx).into_any_element(),
             ]
-        } else {
-            Vec::new()
         };
         let mut parts = vec![self.tab_bar(tab, spot, controls, theme, cx)];
         if let Some(halted) = document.halted() {
@@ -186,14 +191,43 @@ impl AppView {
             .unwrap_or(0);
         Choice::segments("section", tr!("Show"), items, chosen)
             .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
-                if let (Some(section), Some(document)) =
-                    (Section::ALL.get(at), this.front.firestore.document_mut(tab))
-                {
-                    document.section = *section;
+                if let Some(section) = Section::ALL.get(at) {
+                    this.show_document_as(tab, *section, window, cx);
                 }
-                this.settle(window, cx);
             }))
             .into_any_element()
+    }
+
+    fn show_document_as(
+        &mut self,
+        tab: TabId,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(document) = self.front.firestore.document_mut(tab) {
+            document.section = section;
+        }
+        self.settle(window, cx);
+    }
+
+    /// The same in the menu of the tab, where the bar leaves its room to the document.
+    pub(super) fn section_offer(&self, tab: TabId) -> Option<Offer> {
+        let document = self.front.firestore.document(tab)?;
+        if !self.is_tight(tab) || document.row().is_none() || self.edit_in(tab).is_some() {
+            return None;
+        }
+        let sections = Section::ALL.iter().map(|section| {
+            let section = *section;
+            let icon = Some(section_icon(section));
+            let deed = Deed::does(section.name(), icon, move |this, window, cx| {
+                this.show_document_as(tab, section, window, cx);
+            });
+            deed.one_of(section == document.section).into()
+        });
+        let icon = Some(section_icon(document.section));
+        let deed = Deed::new(tr!("Show"), icon, Vec::new());
+        Some(deed.inner(sections.collect()).into())
     }
 
     fn missing(

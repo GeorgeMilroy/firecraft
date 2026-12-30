@@ -400,7 +400,7 @@ fn a_cell_without_room_gives_the_focus_to_the_line_that_leads_back_to_it() {
     let rig = stocked();
     let mut stage = typing_an_age(&rig);
     let button = "Go on editing ada";
-    let low = window(800.0, 230.0);
+    let low = window(800.0, 170.0);
     for again in ["the window", "the button"] {
         if again == "the button" {
             // Its buttons are in the editor too.

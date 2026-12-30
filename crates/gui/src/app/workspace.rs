@@ -150,6 +150,12 @@ impl AppView {
     }
 
     /// The layout class for what `tab` shows: a narrow pane is laid out as a narrow window is.
+    /// Whether what the bar of `tab` offers is in its menu alone, because the window is low and the
+    /// tab narrow.
+    pub(super) fn is_tight(&self, tab: TabId) -> bool {
+        self.is_low && self.class_in(tab) == LayoutClass::Compact
+    }
+
     pub(super) fn class_in(&self, tab: TabId) -> LayoutClass {
         if !self.is_split() {
             return self.class;

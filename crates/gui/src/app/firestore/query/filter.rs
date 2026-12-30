@@ -10,12 +10,14 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Focusable as _, Role, Window, div, px, relative};
 
 use super::super::super::AppView;
+use super::super::super::offers::{Deed, Offer};
 use super::super::super::parts::say;
 use super::super::tab::{read, strip};
 use super::Drawn;
 use super::inputs::{Over, Text, Which};
 use crate::components::button::{Button, Height, Kind};
 use crate::components::scroll::ScrollArea;
+use crate::icons::Icon;
 use crate::semantics::{Describe as _, States};
 use crate::text::Type;
 use crate::theme::Theme;
@@ -45,6 +47,25 @@ impl AppView {
                 this.unfold_filter(tab, !open, window, cx);
             }))
             .into_any_element()
+    }
+
+    /// The same in the menu of the tab, where the line under the rows has no room for the button.
+    pub(in crate::app::firestore) fn unfold_filter_offer(
+        tab: TabId,
+        filter: &LocalFilter,
+        of: Option<&str>,
+    ) -> Offer {
+        let open = filter.open;
+        let label = match (open, of) {
+            (false, None) => tr!("Filter loaded rows"),
+            (true, None) => tr!("Fold the filter"),
+            (false, Some(name)) => tr!("Filter loaded rows of {name}", name = name),
+            (true, Some(name)) => tr!("Fold the filter of {name}", name = name),
+        };
+        Deed::does(label, Some(Icon::Search), move |this, window, cx| {
+            this.unfold_filter(tab, !open, window, cx);
+        })
+        .into()
     }
 
     fn unfold_filter(

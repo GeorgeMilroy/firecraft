@@ -65,6 +65,20 @@ impl AppView {
             }))
     }
 
+    /// The same in the menu of the tab, where the bar has no room for the button.
+    pub(super) fn across_offer(&self, tab: TabId) -> Offer {
+        let on = self.gathers(tab, Way::Tree);
+        let label = if on {
+            tr!("Select under one parent")
+        } else {
+            tr!("Select across parents")
+        };
+        Deed::does(label, Some(Icon::ListTree), move |this, window, cx| {
+            this.select_across(tab, Way::Tree, !on, window, cx);
+        })
+        .into()
+    }
+
     /// Whether items under different parents are selected together in the tree `way`.
     pub(super) fn gathers(&self, tab: TabId, way: Way) -> bool {
         self.pane(tab).is_some_and(|pane| match way {

@@ -165,7 +165,7 @@ impl AppView {
         parts.extend(self.cell_line(tab, theme, cx));
         parts.extend(self.edited_elsewhere(tab, theme, cx));
         parts.extend(self.unseen_edits(tab, theme, cx));
-        parts.push(self.foot(tab, collection, theme, cx));
+        parts.extend(self.foot(tab, collection, theme, cx));
         parts
     }
 
@@ -175,6 +175,9 @@ impl AppView {
         collection: &Collection,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.is_tight(tab) {
+            return Vec::new();
+        }
         let compact = self.class_in(tab) == LayoutClass::Compact;
         let views = DataView::ALL
             .iter()
@@ -243,10 +246,7 @@ impl AppView {
                 .height(Height::Compact)
                 .pressed(as_table)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(collection) = this.front.firestore.collection_mut(tab) {
-                        collection.looks.as_table = !as_table;
-                    }
-                    this.settle(window, cx);
+                    this.show_as_table(tab, !as_table, window, cx);
                 }))
                 .into_any_element()
         } else {
@@ -267,6 +267,74 @@ impl AppView {
                 .into_any_element()
         });
         controls
+    }
+
+    /// Shows the documents of a narrow window in columns, or as cards.
+    fn show_as_table(&mut self, tab: TabId, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.looks.as_table = on;
+        }
+        self.settle(window, cx);
+    }
+
+    /// What the bar over the documents offers, where that leaves its room to them.
+    fn bar_offers(&self, tab: TabId, collection: &Collection) -> Vec<Offer> {
+        if !self.is_tight(tab) {
+            return Vec::new();
+        }
+        let mut offers = vec![self.query_offer(tab, collection)];
+        if collection.looks.view == DataView::Table {
+            let on = !collection.looks.as_table;
+            let (label, icon) = if on {
+                (tr!("Show as table"), Icon::Table)
+            } else {
+                (tr!("Show as cards"), Icon::FileText)
+            };
+            let deed = Deed::does(label, Some(icon), move |this, window, cx| {
+                this.show_as_table(tab, on, window, cx);
+            });
+            offers.push(deed.into());
+        }
+        if collection.looks.view == DataView::Tree {
+            offers.push(self.across_offer(tab));
+        }
+        offers
+    }
+
+    /// What the line under the documents offers, where that is one line of text.
+    fn foot_offers(&self, tab: TabId, collection: &Collection) -> Vec<Offer> {
+        if !self.is_low {
+            return Vec::new();
+        }
+        let name = self.named_beside_panels(tab);
+        let reads = collection
+            .is_loading()
+            .then(|| tr!("A page is being read."));
+        let mut offers = vec![Self::unfold_filter_offer(
+            tab,
+            collection.filter(),
+            name.as_deref(),
+        )];
+        let of_panels = collection.looks.view == DataView::Panels;
+        if collection.has_next() && (!of_panels || self.panel_alone(tab) == Some(0)) {
+            let more = if of_panels {
+                Reading::Panel(tab, 0)
+            } else {
+                Reading::MoreInTab(tab)
+            };
+            let more = Deed::new(tr!("Load more"), Some(Icon::ChevronDown), vec![read(more)]);
+            offers.push(more.unless(reads.clone()).into());
+        }
+        if collection.has_previous() {
+            let label = match &name {
+                Some(name) => tr!("Previous page of {collection}", collection = name),
+                None => tr!("Previous page"),
+            };
+            let previous = vec![read(Reading::PreviousInTab(tab))];
+            let previous = Deed::new(label, Some(Icon::ChevronUp), previous);
+            offers.push(previous.unless(reads).into());
+        }
+        offers
     }
 
     pub(in crate::app) fn view_as(
@@ -454,14 +522,12 @@ impl AppView {
             usize::from(json.form == JsonForm::Plain),
         )
         .on_choose(cx.processor(move |this: &mut Self, at: usize, window, cx| {
-            if let Some(json) = this.json_mut(tab, Way::Json) {
-                json.form = if at == 0 {
-                    JsonForm::Typed
-                } else {
-                    JsonForm::Plain
-                };
-            }
-            this.settle(window, cx);
+            let form = if at == 0 {
+                JsonForm::Typed
+            } else {
+                JsonForm::Plain
+            };
+            this.json_as(tab, form, window, cx);
         }));
         let fold = |id: &'static str, label: String, all: bool| {
             let button = Button::new(id, label)
@@ -471,14 +537,7 @@ impl AppView {
                 return button.disabled(tr!("The text is too large to fold."));
             }
             button.on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(json) = this.json_mut(tab, Way::Json) {
-                    if all {
-                        json.fold_all();
-                    } else {
-                        json.unfold_all();
-                    }
-                }
-                this.folded(tab, window, cx);
+                this.fold_json(tab, all, window, cx);
             }))
         };
         let copy_all = Button::new("copy-all", tr!("Copy all"))
@@ -491,19 +550,90 @@ impl AppView {
                 this.copy_json(tab, Way::Json, window, cx);
             })),
         };
-        strip("json-bar", theme)
-            .border_b(theme.hairline)
-            .child(
-                say(&said, Type::Caption, c.text_secondary, theme)
-                    .flex_1()
-                    .min_w(px(theme.widths.tab[1])),
-            )
-            .child(forms)
-            .child(fold("fold-all", tr!("Fold all"), true))
-            .child(fold("unfold-all", tr!("Unfold all"), false))
-            .child(copy_all)
-            .child(self.json_button(tab, cx))
-            .into_any_element()
+        let bar = strip("json-bar", theme).border_b(theme.hairline);
+        if self.is_tight(tab) {
+            let said = say(&said, Type::Caption, c.text_secondary, theme);
+            return bar
+                .flex_nowrap()
+                .child(said.flex_1().min_w_0())
+                .child(self.json_button(tab, cx))
+                .into_any_element();
+        }
+        bar.child(
+            say(&said, Type::Caption, c.text_secondary, theme)
+                .flex_1()
+                .min_w(px(theme.widths.tab[1])),
+        )
+        .child(forms)
+        .child(fold("fold-all", tr!("Fold all"), true))
+        .child(fold("unfold-all", tr!("Unfold all"), false))
+        .child(copy_all)
+        .child(self.json_button(tab, cx))
+        .into_any_element()
+    }
+
+    fn json_as(&mut self, tab: TabId, form: JsonForm, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(json) = self.json_mut(tab, Way::Json) {
+            json.form = form;
+        }
+        self.settle(window, cx);
+    }
+
+    fn fold_json(&mut self, tab: TabId, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(json) = self.json_mut(tab, Way::Json) {
+            if all {
+                json.fold_all();
+            } else {
+                json.unfold_all();
+            }
+        }
+        self.folded(tab, window, cx);
+    }
+
+    /// What the line over JSON offers, where that leaves its room to the text.
+    fn json_offers(&self, tab: TabId) -> Vec<Offer> {
+        if !self.is_tight(tab) || self.current_way(tab) != Some(Way::Json) {
+            return Vec::new();
+        }
+        let state = &self.front.firestore;
+        let (json, not_all) = match (state.collection(tab), state.document(tab)) {
+            (Some(collection), _) => (&collection.looks.json, collection.why_not_all()),
+            (None, Some(document)) => (&document.json, None),
+            (None, None) => return Vec::new(),
+        };
+        let forms = [
+            (tr!("Typed"), JsonForm::Typed),
+            (tr!("Plain"), JsonForm::Plain),
+        ];
+        let forms = forms.map(|(name, form)| {
+            let deed = Deed::does(name, None, move |this, window, cx| {
+                this.json_as(tab, form, window, cx);
+            });
+            deed.one_of(form == json.form).into()
+        });
+        let large = json.is_large();
+        let fold = |name: String, all: bool| {
+            let deed = Deed::does(name, None, move |this, window, cx| {
+                this.fold_json(tab, all, window, cx);
+            });
+            deed.unless(large.then(|| tr!("The text is too large to fold.")))
+                .into()
+        };
+        let copy = Deed::does(
+            tr!("Copy all"),
+            Some(Icon::Copy),
+            move |this, window, cx| {
+                this.copy_json(tab, Way::Json, window, cx);
+            },
+        );
+        vec![
+            Deed::new(tr!("JSON as"), Some(Icon::Braces), Vec::new())
+                .inner(forms.into())
+                .into(),
+            fold(tr!("Fold all"), true),
+            fold(tr!("Unfold all"), false),
+            copy.unless(not_all).into(),
+        ]
     }
 
     /// What leads from the text, which is read-only, to editing the document that it means
@@ -570,9 +700,10 @@ impl AppView {
         collection: &Collection,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let c = theme.colors;
-        let name = self.named_beside_panels(tab);
+        let alone = self.panel_alone(tab);
+        let name = self.named_beside_panels(tab).filter(|_| alone != Some(0));
         let count = collection.count();
         let count = match &name {
             Some(_) if collection.is_group() => tr!(
@@ -625,6 +756,7 @@ impl AppView {
         if !collection.server_sort().is_empty() {
             said.push(tr!("Sorted by the server"));
         }
+        let is_short = said.len() == 1;
         let time = |text: &str| self.read_at(text);
         match collection.read_times() {
             Some((last, Some(first))) => said.push(tr!(
@@ -638,6 +770,7 @@ impl AppView {
             }
             None => {}
         }
+        let with_time = said.len();
         if collection.laid().not_shown() > 0 {
             said.push(tr!(
                 one: "{count} field has no column; the tree and JSON show it",
@@ -659,7 +792,8 @@ impl AppView {
         let loading = collection.is_loading();
         // Each panel loads what is next in it.
         let of_panels = collection.looks.view == DataView::Panels;
-        let more = ((collection.has_next() || loading) && !of_panels).then(|| {
+        let low = self.is_low;
+        let more = ((collection.has_next() || loading) && !of_panels && !low).then(|| {
             let button = Button::new("load-more", tr!("Load more")).height(Height::Compact);
             if loading {
                 button.usable(Use::Busy)
@@ -667,7 +801,7 @@ impl AppView {
                 button.on_click(self.on(read(Reading::MoreInTab(tab)), cx))
             }
         });
-        let previous = collection.has_previous().then(|| {
+        let previous = (collection.has_previous() && !low).then(|| {
             let label = match &name {
                 Some(name) => tr!("Previous page of {collection}", collection = name),
                 None => tr!("Previous"),
@@ -706,8 +840,12 @@ impl AppView {
             .tone(Tone::Info)
             .icon(Icon::Info)
         });
-        foot_strip("collection-foot", theme)
-            .min_h(theme.control)
+        let is_short = is_short && said.len() == with_time && partial.is_none() && !loading;
+        if is_short && alone.is_some_and(|level| level > 0) {
+            return None;
+        }
+        let foot = foot_strip("collection-foot", theme)
+            .when(!low, |el| el.min_h(theme.control))
             .children(partial)
             .children(said.into_iter().enumerate().map(|(at, said)| {
                 // It goes while something is read, so that the same number is announced again.
@@ -720,15 +858,18 @@ impl AppView {
             .child(div().flex_1())
             .children(
                 self.create_here_button(tab, cx)
+                    .filter(|_| !low)
                     .map(|button| button.kind(Kind::Quiet).fits()),
             )
             // It is about what is loaded, unlike the query over the documents.
-            .child(Self::filter_button(tab, collection.filter(), name.as_deref(), cx))
+            .children((!low).then(|| {
+                Self::filter_button(tab, collection.filter(), name.as_deref(), cx)
+            }))
             .children(stop_below)
             .children(stop)
             .children(previous)
-            .children(more)
-            .into_any_element()
+            .children(more);
+        Some(foot.into_any_element())
     }
 
     /// What can be done with what `tab` shows.
@@ -739,6 +880,9 @@ impl AppView {
         let mut offers = Vec::new();
         if let Some(collection) = self.front.firestore.collection(tab) {
             offers.push(Self::view_as_offer(tab, collection.looks.view));
+            offers.extend(self.bar_offers(tab, collection));
+            offers.extend(self.json_offers(tab));
+            offers.extend(self.foot_offers(tab, collection));
             offers.extend(self.panel_views_offer(tab));
             offers.push(Offer::Line);
             // Beside the panels it is said what is of the tab, and not of the one in use.
@@ -818,6 +962,11 @@ impl AppView {
                     .into(),
                 );
             }
+        }
+        if let Some(section) = self.section_offer(tab) {
+            offers.push(section);
+            offers.extend(self.json_offers(tab));
+            offers.push(Offer::Line);
         }
         let spot = self.front.spot_of(tab);
         if spot.is_some_and(|spot| spot.kind() == SpotKind::Collection) {

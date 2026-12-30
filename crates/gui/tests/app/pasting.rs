@@ -359,7 +359,7 @@ fn notices(stage: &mut Stage<AppView>) -> (Vec<Node>, f32) {
     let tree = stage.tree();
     let notices = tree.all("Status");
     let notices = notices.filter(|it| it.name == "The document was saved.");
-    let [_, foot, ..] = tree.get("Button", "Filter loaded rows").bounds.unwrap();
+    let [_, foot, ..] = tree.starting("Status", "7 documents").bounds.unwrap();
     (notices.cloned().collect(), foot)
 }
 

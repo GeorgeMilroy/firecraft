@@ -3,14 +3,15 @@
 //! and a held shortcut do there.
 
 use firecraft_gui::app::AppView;
+use firecraft_gui::theme::Mode;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Stage, Tree};
 
 use crate::firestore::{collection, stocked};
 use crate::pictures::furnished;
 use crate::querying::building;
-use crate::rig::window;
-use crate::say::{fill, has};
+use crate::rig::{Rig, window};
+use crate::say::{fill, has, says};
 use crate::shell::is_walked;
 
 /// The smallest window that the app asks its host for (UX-042).
@@ -408,18 +409,178 @@ fn the_menu_shows_its_ring_to_the_keyboard_and_not_to_the_pointer() {
     assert_eq!(stage.rings().len(), 1);
 }
 
-/// Home and a table in the smallest window.
+/// Chooses `offer` in the menu of the tab that shows `users`.
+fn chooses(rig: &Rig, stage: &mut Stage<AppView>, offers: &[(&str, &str)]) {
+    rig.click(stage, "Button", "Actions for users");
+    for (role, name) in offers {
+        rig.click(stage, role, name);
+    }
+}
+
+/// The names of the `role` that stand whole between the bars of the tab in front, one of each
+/// line.
+fn whole_lines(stage: &mut Stage<AppView>, role: &str) -> Vec<String> {
+    let tree = stage.tree();
+    let bar = tree.get("Toolbar", "Path and view").bounds.unwrap()[3];
+    let headers = tree.all("ColumnHeader").filter_map(|it| it.bounds);
+    let top = headers.map(|it| it[3]).fold(bar, f32::max);
+    let feet = tree
+        .nodes
+        .iter()
+        .filter(|it| it.name.contains("7 documents"));
+    let bottom = feet
+        .filter_map(|it| it.bounds)
+        .map(|it| it[1])
+        .fold(f32::MAX, f32::min);
+    assert!(top < bottom, "{top} to {bottom}");
+    let mut last = f32::MIN;
+    let mut found = Vec::new();
+    for node in tree.all(role) {
+        let [_, above, _, below] = node.bounds.unwrap();
+        if above > last + 1.0 && above >= top - 1.0 && below <= bottom + 1.0 {
+            last = above;
+            found.push(node.name.clone());
+        }
+    }
+    found
+}
+
+/// Home, and the documents of a collection in every view, in the smallest window.
 #[test]
 fn pictures_of_the_smallest_window() {
     covers!(UI: "UX-046", "UX-042");
     let rig = stocked();
-    let setup = window(SMALLEST.0, SMALLEST.1);
-    let mut stage = rig.mount(setup);
+    let light = window(SMALLEST.0, SMALLEST.1);
+    let dark = light.mode(Mode::Dark);
+    let mut stage = rig.mount(light);
     stage.matches("smallest-home-light-360");
     drop(stage);
     let mut stage = rig.mount(window(1_280.0, 800.0));
     collection(&rig, &mut stage, "users");
-    rig.adapt(&mut stage, setup);
-    rig.settle(&mut stage);
-    stage.matches("smallest-table-light-360");
+    rig.adapt(&mut stage, light);
+    type Offers = &'static [(&'static str, &'static str)];
+    let views: [(&str, Offers, &str, usize); 4] = [
+        ("cards", &[], "ListItem", 1),
+        ("table", &[("MenuItem", "Show as table")], "GridCell", 3),
+        (
+            "tree",
+            &[("MenuItem", "View as"), ("MenuItemRadio", "Tree")],
+            "GridCell",
+            3,
+        ),
+        (
+            "panels",
+            &[("MenuItem", "View as"), ("MenuItemRadio", "Panels")],
+            "GridCell",
+            3,
+        ),
+    ];
+    for (name, offers, role, least) in views {
+        if !offers.is_empty() {
+            chooses(&rig, &mut stage, offers);
+        }
+        let lines = whole_lines(&mut stage, role);
+        assert!(lines.len() >= least, "{name}: {lines:?}");
+        for (mode, setup) in [("dark", dark), ("light", light)] {
+            rig.adapt(&mut stage, setup);
+            stage.matches(&format!("smallest-{name}-{mode}-360"));
+        }
+        comes_into_view(name, &mut stage, SMALLEST);
+    }
+}
+
+/// What the bars of a tab offer in a higher window is in its menu, and does the same there.
+#[test]
+fn what_the_bars_leave_out_in_a_low_window_is_in_the_menu_of_the_tab() {
+    covers!(UI: "UX-042");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    collection(&rig, &mut stage, "orders");
+    let there = [
+        "Query",
+        "Show as table",
+        "Create a document",
+        "Filter loaded rows",
+        "Load more",
+    ];
+    rig.adapt(&mut stage, window(SMALLEST.0, 480.0));
+    for button in there {
+        assert!(has(&mut stage, "Button", button), "{button}");
+    }
+    assert!(has(&mut stage, "RadioButton", "Tree"));
+    rig.adapt(&mut stage, window(SMALLEST.0, 479.0));
+    for button in there {
+        assert!(!has(&mut stage, "Button", button), "{button}");
+    }
+    assert!(!has(&mut stage, "RadioButton", "Tree"));
+    let chooses = |stage: &mut Stage<AppView>, offer: &str| {
+        rig.click(stage, "Button", "Actions for orders");
+        rig.click(stage, "MenuItem", offer);
+    };
+    chooses(&mut stage, "Load more");
+    assert!(says(&mut stage, "100 documents loaded"));
+    chooses(&mut stage, "Previous page");
+    assert!(says(&mut stage, "50 documents loaded"));
+    chooses(&mut stage, "Show as table");
+    assert!(has(&mut stage, "ColumnHeader", "ID"));
+    chooses(&mut stage, "Show as cards");
+    assert!(!has(&mut stage, "ColumnHeader", "ID"));
+    chooses(&mut stage, "Edit the query");
+    assert!(has(&mut stage, "Form", "Query"));
+    chooses(&mut stage, "Fold the query");
+    assert!(!has(&mut stage, "Form", "Query"));
+    chooses(&mut stage, "Filter loaded rows");
+    assert_eq!(in_focus(&mut stage).role, "TextInput");
+    assert!(has(&mut stage, "Button", "Clear the filter"));
+    chooses(&mut stage, "Fold the filter");
+    assert!(!has(&mut stage, "Button", "Clear the filter"));
+    chooses(&mut stage, "Create a document…");
+    assert!(stage.tree().all("Dialog").next().is_some());
+}
+
+/// The first panel is what the tab shows, whose line says what is loaded; under another panel it
+/// is that panel's own.
+#[test]
+fn a_low_window_has_one_line_under_a_panel() {
+    covers!(UI: "UX-042");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    collection(&rig, &mut stage, "users");
+    rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
+    let panels = [("MenuItem", "View as"), ("MenuItemRadio", "Panels")];
+    chooses(&rig, &mut stage, &panels);
+    let count = |stage: &mut Stage<AppView>, words: &str| {
+        let tree = stage.tree();
+        let nodes = tree.nodes.iter();
+        nodes.filter(|it| it.name.contains(words)).count()
+    };
+    assert_eq!(count(&mut stage, "7 documents"), 1);
+    assert!(says(&mut stage, "As of "));
+    let ada = stage.tree().starting("GridCell", "ada");
+    stage.click(&ada);
+    rig.press(&mut stage, "right");
+    assert!(has(&mut stage, "Button", "Back to users"));
+    assert_eq!(count(&mut stage, "7 documents"), 0);
+    assert_eq!(count(&mut stage, " items"), 1);
+}
+
+/// A window that is made low takes away the control that has the focus: something else has it then.
+#[test]
+fn a_window_made_low_leaves_the_focus_on_something() {
+    covers!(UI: "UX-042", "UX-121", "UX-372");
+    let rig = stocked();
+    for name in ["Query", "Show as table", "Filter loaded rows"] {
+        let mut stage = rig.mount(window(1_280.0, 800.0));
+        collection(&rig, &mut stage, "users");
+        rig.adapt(&mut stage, window(SMALLEST.0, 700.0));
+        goes_to(&mut stage, "tab", name);
+        rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
+        let now = in_focus(&mut stage);
+        let tree = stage.tree();
+        let main = tree.get("Main", "Workspace");
+        let is_main = now.id == main.id;
+        assert!(is_main || tree.is_inside(&now, main), "{name}: {now}");
+        rig.press(&mut stage, "tab");
+        assert_eq!(stage.rings().len(), 1, "{name}");
+    }
 }

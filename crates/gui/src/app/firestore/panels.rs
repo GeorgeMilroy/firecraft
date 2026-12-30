@@ -876,6 +876,16 @@ impl AppView {
         })
     }
 
+    /// The level of the only panel that `tab` shows, where a low window has room for one line below
+    /// it: that of the tab under the first panel, which is what the tab shows, and that of the panel
+    /// under any other.
+    pub(super) fn panel_alone(&self, tab: TabId) -> Option<usize> {
+        let collection = self.front.firestore.collection(tab)?;
+        let of_panels = collection.looks.view == DataView::Panels;
+        let pane = self.pane(tab).filter(|_| of_panels && self.is_tight(tab))?;
+        Some(pane.panels.focused)
+    }
+
     /// The line of the panel at `level` that `row` of what it shows stands for, by its place among
     /// all that it lists; none for what is deeper than those, and for the lines of a text.
     fn line_of(&self, tab: TabId, level: usize, row: usize) -> Option<usize> {
@@ -1628,7 +1638,7 @@ impl AppView {
             .children(filter)
             .children(self.text_line(tab, level, theme))
             .child(div().flex_1().min_h_0().w_full().child(body))
-            .child(self.panel_foot(tab, level, (panel, &there.load), &name, theme, cx))
+            .children(self.panel_foot(tab, level, (panel, &there.load), &name, theme, cx))
             // Without lines the panel itself has the focus.
             .when(is_ringed(&there.area, Look::Live, window), |el| {
                 el.child(inner_ring(theme, theme.radius_row))
@@ -1740,7 +1750,7 @@ impl AppView {
         name: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Option<Div> {
         let c = theme.colors;
         let foot = div()
             .flex_none()
@@ -1756,7 +1766,7 @@ impl AppView {
             .border_t(theme.hairline)
             .border_color(c.border);
         if matches!(panel.of, PanelOf::Absent) {
-            return foot;
+            return Some(foot);
         }
         let count = (panel.read && panel.loaded > 0).then(|| counted(panel));
         let selected = self.selected_in(tab, level);
@@ -1778,6 +1788,13 @@ impl AppView {
             Some(Tail::More) | None => None,
         };
         let busy = is_busy(panel);
+        let has_more = matches!(panel.ending, Some(Tail::More));
+        let is_plain = count.is_some() && (has_more || panel.ending.is_none());
+        let notes = [&selected, &block, &unread, &said];
+        let is_said_by_the_tab = self.panel_alone(tab) == Some(0);
+        if is_said_by_the_tab && is_plain && notes.iter().all(|it| it.is_none()) {
+            return None;
+        }
         let load = load_words(panel).map(|label| {
             let about = tr!("{action}: {name}", action = label.as_str(), name = name);
             let button = Button::new(("panel-load", level), about)
@@ -1790,25 +1807,27 @@ impl AppView {
                 None => button.on_click(self.on(read(Reading::Panel(tab, level)), cx)),
             }
         });
-        foot.children(count.map(|said| {
-            told(
-                ("panel-count", level),
-                &said,
-                &said,
-                (Type::Caption, c.text),
-                theme,
+        let foot = foot
+            .children(count.map(|said| {
+                told(
+                    ("panel-count", level),
+                    &said,
+                    &said,
+                    (Type::Caption, c.text),
+                    theme,
+                )
+            }))
+            .children(busy.then(|| loading(("panel-loading", level), &tr!("Loading…"), theme)))
+            .children(
+                selected
+                    .into_iter()
+                    .chain(block)
+                    .chain(unread)
+                    .chain(said)
+                    .map(|said| say(&said, Type::Caption, c.text_secondary, theme)),
             )
-        }))
-        .children(busy.then(|| loading(("panel-loading", level), &tr!("Loading…"), theme)))
-        .children(
-            selected
-                .into_iter()
-                .chain(block)
-                .chain(unread)
-                .chain(said)
-                .map(|said| say(&said, Type::Caption, c.text_secondary, theme)),
-        )
-        .children(load.map(|load| div().ml_auto().child(load)))
+            .children(load.map(|load| div().ml_auto().child(load)));
+        Some(foot)
     }
 
     /// The edge after a panel, which is dragged or moved with the keys; pressed twice, the panel is

@@ -19,7 +19,7 @@ use firecraft_ui_core::tokens::color::{self, Color, DataInks, Palette, Token};
 use firecraft_ui_core::tokens::contrast::{EDGES, MUTED, Use, first_seen};
 use firecraft_ui_core::tokens::workbench::{self, control, home, icon, palette, radius, row, text};
 use firecraft_ui_core::tokens::{
-    self, data, elevation, focus, motion, part, shape, shell, space, stroke, target,
+    self, breakpoint, data, elevation, focus, motion, part, shape, shell, space, stroke, target,
 };
 use gpui::{App, BoxShadow, Global, Hsla, Pixels, Rgba, px};
 
@@ -502,6 +502,12 @@ impl Theme {
     #[must_use]
     pub fn layout(&self, width: Pixels) -> LayoutClass {
         LayoutClass::of_window(f32::from(width), self.scale)
+    }
+
+    /// Whether a window `height` high is too low at this scale for the bars of a tab (UX-042).
+    #[must_use]
+    pub fn is_low(&self, height: Pixels) -> bool {
+        f32::from(height) < breakpoint::LOW * self.scale
     }
 
     /// The facts about the appearance that the interface core sizes things by.

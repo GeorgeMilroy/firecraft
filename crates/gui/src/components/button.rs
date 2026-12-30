@@ -464,6 +464,16 @@ impl Button {
         }
     }
 
+    /// Shows its icon alone. Its name is said as before, and in its tooltip.
+    #[must_use]
+    pub fn without_words(self) -> Self {
+        Self {
+            label: false,
+            kind: Kind::Quiet,
+            ..self
+        }
+    }
+
     /// As [`Self::icon_only`], with an SVG in place of the icon, drawn in the color of the
     /// text.
     #[must_use]

@@ -247,6 +247,10 @@ pub mod breakpoint {
     /// 720 screen points at an interface scale of 200%, more than a 1366 by 768 screen has once
     /// the title bar and the taskbar are taken off.
     pub const SHORTEST: f32 = 320.0;
+    /// Below this height a tab gives its room to the documents (UX-042): what its bars offer is in
+    /// its menu then. The bars of a narrow window take 270 points of it, which leaves 210, more
+    /// than a card and a half.
+    pub const LOW: f32 = 480.0;
 }
 
 /// The window on the screen of a desktop.

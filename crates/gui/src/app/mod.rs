@@ -74,6 +74,8 @@ pub struct AppView {
     mode: Mode,
     /// The layout class of the window as it was last drawn.
     class: LayoutClass,
+    /// Whether that window was a low one, whose bars give way to the documents.
+    is_low: bool,
     /// The edge of a side panel is being dragged.
     edge_dragged: bool,
     /// Whether the saved data has been opening for long enough to say so.
@@ -224,9 +226,11 @@ impl AppView {
         });
         // A window of another width class shows the same documents in another view.
         let resized = cx.observe_window_bounds(window, |this, window, cx| {
-            let class = Theme::of(cx).layout(window.viewport_size().width);
-            if class != this.class {
-                this.class = class;
+            let size = window.viewport_size();
+            let class = Theme::of(cx).layout(size.width);
+            let is_low = Theme::of(cx).is_low(size.height);
+            if (class, is_low) != (this.class, this.is_low) {
+                (this.class, this.is_low) = (class, is_low);
                 this.settle(window, cx);
             }
         });
@@ -253,6 +257,7 @@ impl AppView {
             renderer: None,
             mode: mode_of(window.appearance()),
             class: Theme::of(cx).layout(window.viewport_size().width),
+            is_low: Theme::of(cx).is_low(window.viewport_size().height),
             edge_dragged: false,
             opening_shown: false,
             opening: None,
@@ -831,6 +836,7 @@ impl Render for AppView {
         self.note_focus(window, cx);
         let theme = Theme::of(cx);
         self.class = theme.layout(window.viewport_size().width);
+        self.is_low = theme.is_low(window.viewport_size().height);
         self.note_side(window, cx);
         self.rows.clear();
         self.held.clear_rows();

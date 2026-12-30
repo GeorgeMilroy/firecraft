@@ -573,6 +573,12 @@ impl AppView {
             tr!("There is nothing to go forward to."),
         );
         let path = self.path_bar(tab, spot, theme, cx);
+        // A low window has one line for all of it.
+        let (beside, controls) = if self.is_tight(tab) {
+            (controls, Vec::new())
+        } else {
+            (Vec::new(), controls)
+        };
         // Except in the widest windows the field of the path has the whole line while it is open.
         let typed = self.class_in(tab) != LayoutClass::Wide && self.is_path_edited(tab);
         let stacked = compact || typed;
@@ -591,6 +597,7 @@ impl AppView {
                 .child(refresh)
                 .children(clear)
                 .children(path)
+                .children(beside)
                 .child(menu)
         };
         let line = div()
@@ -606,7 +613,7 @@ impl AppView {
             .child(first)
             .children(self.path_refusal(tab, theme).filter(|_| stacked))
             // The path of a narrow window leaves out what is further up, the database among it.
-            .when(compact && spot.trail().len() > 2, |el| {
+            .when(compact && !self.is_low && spot.trail().len() > 2, |el| {
                 let text = tr!("In the database {database}", database = spot.database.as_str());
                 el.child(
                     say(&text, Type::Caption, theme.colors.text_secondary, theme)

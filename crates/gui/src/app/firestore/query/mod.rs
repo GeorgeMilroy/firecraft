@@ -106,6 +106,22 @@ impl AppView {
             .into_any_element()
     }
 
+    /// The same in the menu of the tab, where the bar has no room for the button.
+    pub(super) fn query_offer(&self, tab: TabId, collection: &Collection) -> Offer {
+        let open = collection.builder.open;
+        let label = match (open, self.named_beside_panels(tab)) {
+            (false, None) => tr!("Edit the query"),
+            (true, None) => tr!("Fold the query"),
+            (false, Some(name)) => tr!("Edit the query of {collection}", collection = name),
+            (true, Some(name)) => tr!("Fold the query of {collection}", collection = name),
+        };
+        let icon = if open { Icon::ChevronUp } else { Icon::Pencil };
+        Deed::does(label, Some(icon), move |this, window, cx| {
+            this.unfold_query(tab, !open, window, cx);
+        })
+        .into()
+    }
+
     pub(super) fn unfold_query(
         &mut self,
         tab: TabId,

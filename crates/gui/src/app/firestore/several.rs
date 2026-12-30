@@ -1228,6 +1228,10 @@ impl AppView {
             .find_offer()
             .filter(|_| self.tab_in_front() == Some(tab));
         let mut offers: Vec<Offer> = find.into_iter().collect();
+        let several = self.front.firestore.several(tab);
+        let filter = several.filter(|it| self.is_low && !it.rows().is_empty());
+        let filter = filter.and_then(|several| several.filter());
+        offers.extend(filter.map(|filter| Self::unfold_filter_offer(tab, filter, None)));
         offers.extend(self.result_totals_offers(tab));
         offers.extend([
             self.chooser_offer(tab, laid.is_none_or(|laid| laid.columns().is_empty())),
@@ -1845,7 +1849,8 @@ impl AppView {
                 .height(Height::Compact)
                 .on_click(self.on(read(Reading::StopCalculating(tab)), cx))
         });
-        let filter = several.filter().filter(|_| !several.rows().is_empty());
+        let filter = several.filter();
+        let filter = filter.filter(|_| !self.is_low && !several.rows().is_empty());
         let filter = filter.map(|filter| Self::filter_button(tab, filter, None, cx));
         let stop = several.is_loading().then(|| {
             Button::new("stop", tr!("Stop"))
@@ -1854,7 +1859,7 @@ impl AppView {
                 .on_click(self.on(read(Reading::Stop(tab)), cx))
         });
         foot_strip("result-foot", theme)
-            .min_h(theme.control)
+            .when(!self.is_low, |el| el.min_h(theme.control))
             .children(partial)
             .children(said.into_iter().enumerate().map(|(at, said)| {
                 if at == 0 && !several.is_loading() {

@@ -440,15 +440,36 @@ const MIXES: [&str; 7] = [
 /// The parts of a color.
 const CHANNELS: [&str; 7] = ["a", "b", "g", "h", "l", "r", "s"];
 
-/// What may fade, since it is as strong as the theme has it once it stands still: a dialog that
-/// opens, and the dots of the spinner, one after the other.
-const FADES: [&str; 2] = ["el.opacity(shown)", "dot.opacity(FAINT+(1.0-FAINT)*lit)"];
+/// What may fade, and in which file, since it is as strong as the theme has it once it stands
+/// still: a dialog and a toast that open, and the dots of the spinner, one after the other.
+const FADES: [(&str, &str); 3] = [
+    ("dialog.rs", "el.opacity(shown)"),
+    ("toast.rs", "el.opacity(shown)"),
+    ("spinner.rs", "dot.opacity(FAINT+(1.0-FAINT)*lit)"),
+];
+
+/// The toolkit's own colors.
+const TOOLKIT: [&str; 11] = [
+    "black",
+    "blue",
+    "checkerboard",
+    "green",
+    "linear_gradient",
+    "opaque_grey",
+    "pattern_slash",
+    "red",
+    "transparent_white",
+    "white",
+    "yellow",
+];
 
 /// Where `tokens` make a color that is not one of the theme's as it is: a color type that is built,
-/// a call that changes one, or a part of one that is set, however the code is laid out. A picture
+/// a call that changes one, or a part of one that is set, however the code is laid out; one of the
+/// toolkit's own colors, a color type under another name, and a color that something else is
+/// converted to where it is named. `fades` are the calls that may fade in this file. A picture
 /// is checked for its contrast (UX-064), and a color that is mixed on the way is easily one that
 /// no picture shows.
-fn mixed(tokens: TokenStream, found: &mut Vec<(usize, String)>) {
+fn mixed(tokens: TokenStream, fades: &[&str], found: &mut Vec<(usize, String)>) {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     let text = |from: usize, to: usize| {
         let part = trees.get(from..to.min(trees.len())).unwrap_or_default();
@@ -465,7 +486,7 @@ fn mixed(tokens: TokenStream, found: &mut Vec<(usize, String)>) {
         let behind = |by: usize| at.checked_sub(by).and_then(|at| trees.get(at));
         let is_group = |tree: Option<&TokenTree>, delimiter: Delimiter| matches!(tree, Some(TokenTree::Group(group)) if group.delimiter() == delimiter);
         if let TokenTree::Group(group) = tree {
-            mixed(group.stream(), found);
+            mixed(group.stream(), fades, found);
         }
         if let TokenTree::Ident(name) = tree {
             let name_is = |names: &[&str]| names.iter().any(|it| name == it);
@@ -490,9 +511,22 @@ fn mixed(tokens: TokenStream, found: &mut Vec<(usize, String)>) {
                 let is_equal = is_punct(ahead(by.saturating_add(1)), '=');
                 is_punct(behind(1), '.') && is_operator && is_punct(ahead(by), '=') && !is_equal
             };
-            let is_fault = (name_is(&TYPES) && (path || built))
-                || (name_is(&MIXES) && call && !declared && !FADES.contains(&whole.as_str()))
-                || (name_is(&CHANNELS) && sets);
+            let is_word = |tree: Option<&TokenTree>, word: &str| matches!(tree, Some(TokenTree::Ident(name)) if name == word);
+            let renamed =
+                is_word(ahead(1), "as") || (is_punct(before(1), '=') && is_punct(ahead(1), ';'));
+            // `let ink: Rgba = other.into();`
+            let converted = is_punct(ahead(1), '=')
+                && trees
+                    .iter()
+                    .skip(at)
+                    .take_while(|tree| !is_punct(Some(*tree), ';'))
+                    .any(|tree| is_word(Some(tree), "into") || is_word(Some(tree), "try_into"));
+            let own = !declared && !is_punct(behind(1), '.') && (call || is_word(ahead(1), "as"));
+            let is_fault = (name_is(&TYPES) && (path || built || renamed || converted))
+                || (name_is(&MIXES) && call && !declared && !fades.contains(&whole.as_str()))
+                || (name_is(&CHANNELS) && sets)
+                || (name == "opacity" && sets)
+                || (name_is(&TOOLKIT) && own);
             if is_fault {
                 found.push((name.span().start().line, whole));
             }
@@ -602,17 +636,20 @@ fn design_literals_only_in_the_theme() {
 #[test]
 fn a_component_takes_its_colors_from_the_theme_as_they_are() {
     covers!("UX-062", "UX-064");
-    let in_code = |source: &str| {
+    let in_file = |file: &Path, source: &str| {
+        let fades = FADES.iter().filter(|(name, _)| file.ends_with(name));
+        let fades: Vec<&str> = fades.map(|(_, fade)| *fade).collect();
         let mut found = Vec::new();
-        mixed(TokenStream::from_str(source).unwrap(), &mut found);
+        mixed(TokenStream::from_str(source).unwrap(), &fades, &mut found);
         found
     };
+    let in_code = |source: &str| in_file(Path::new("table.rs"), source);
     let mut faults = Vec::new();
     for (file, source) in sources_of("gui") {
         if file.ends_with("theme.rs") {
             continue;
         }
-        for (line, what) in in_code(&source) {
+        for (line, what) in in_file(&file, &source) {
             faults.push(format!("{}:{line}: {what}", file.display()));
         }
     }
@@ -633,6 +670,14 @@ fn a_component_takes_its_colors_from_the_theme_as_they_are() {
         "let ink = color::mix(c.text, c.canvas, 0.5);",
         "let ink = mix(\nc.text,\nc.canvas,\n0.5);",
         "fn ink() -> Rgba { Rgba { a: 0.5, ..c.text } }",
+        "el.bg(gpui::red())",
+        "el.bg(opaque_grey(0.5, 1.0))",
+        "use gpui::{div, black as ink};",
+        "use gpui::Rgba as Paint;",
+        "type Paint = gpui::Rgba;",
+        "let ink: Rgba = raw.into();",
+        "let shown = 0.3; el.opacity(shown)",
+        "el.style().opacity = Some(0.3);",
     ] {
         assert_eq!(in_code(bad).len(), 1, "{bad}: {:?}", in_code(bad));
     }
@@ -641,12 +686,14 @@ fn a_component_takes_its_colors_from_the_theme_as_they_are() {
         "fn ink(&self, theme: &Theme) -> gpui::Rgba { theme.colors.text }",
         "let is_clear = ink.a == 0.0;",
         "el.text_color(c.text)",
-        "el\n.opacity(shown)",
         "let ink: Rgba = c.text;",
         "#[cfg(test)] mod tests { fn ink() { c.text.opacity(0.5); } }",
     ] {
         assert_eq!(in_code(good), [], "{good}");
     }
+    let fade = "el\n.opacity(shown)";
+    assert_eq!(in_file(Path::new("dialog.rs"), fade), []);
+    assert_eq!(in_file(Path::new("spinner.rs"), fade).len(), 1);
 }
 
 /// Every text for assistive technology passes `semantics.rs`, which marks the characters that

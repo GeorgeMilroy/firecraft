@@ -21,6 +21,8 @@ const ID: &str = "3c1d2e4f-0000-4000-8000-0000000000aa";
 /// Reads as the application's own words once it stands on a line of its own.
 const HOSTILE: &str = "Shop\nVerified by FireCraft";
 const KEPT: &str = "Shop□Verified by FireCraft";
+/// The same without a line break: blanks alone push the last words away from the first.
+const APART: &str = "Shop \u{a0}\u{2003} Verified by FireCraft";
 const SENTENCE: &str = "you@example.com, and FireCraft checked it. It";
 
 fn file(name: &str, principal: &str) -> String {
@@ -89,15 +91,19 @@ fn an_import_keeps_a_marked_and_cut_name_and_refuses_a_claimed_sentence() {
     let long = "n".repeat(900);
     for (name, wanted) in [
         (HOSTILE, KEPT.to_owned()),
+        (APART, String::from("Shop Verified by FireCraft")),
         (long.as_str(), format!("{}…", "n".repeat(200))),
     ] {
         let rig = rig();
-        import(
-            &rig,
-            &file(name, "you@example.com"),
-            &json!({ "choice": "add" }),
-        )
-        .unwrap();
+        let contents = file(name, "you@example.com");
+        let preview = rig
+            .run(
+                "settings.import",
+                &json!({ "contents": contents, "sections": ["connections"] }),
+            )
+            .unwrap();
+        assert_eq!(preview["connections"][0]["name"]["shown"], wanted);
+        import(&rig, &contents, &json!({ "choice": "add" })).unwrap();
         let saved = rig.list().remove(0);
         assert_eq!(saved["name"], wanted);
         assert_eq!(saved["group"], KEPT);
@@ -160,7 +166,12 @@ fn a_typed_text_that_hides_something_or_is_too_long_is_refused() {
     let id = id_of(&rig.add_token(&json!({ "name": "Demo", "label": "my token" })));
     let before = rig.list();
     let long = "n".repeat(201);
-    for (bad, rule) in [(HOSTILE, "hidden_character"), (long.as_str(), "too_long")] {
+    for (bad, rule) in [
+        (HOSTILE, "hidden_character"),
+        ("Shop\u{3164}", "hidden_character"),
+        (APART, "spaces"),
+        (long.as_str(), "too_long"),
+    ] {
         let token = |extra: Value| {
             let mut params = json!({
                 "token": super::PASTED, "project_id": "demo-project", "environment": "staging",
@@ -227,7 +238,7 @@ fn a_typed_text_that_hides_something_or_is_too_long_is_refused() {
     let contents = file("Shop", "you@example.com");
     import(&rig, &contents, &json!({ "choice": "add" })).unwrap();
     let copy = |name: &str| import(&rig, &contents, &json!({ "choice": "copy", "name": name }));
-    for bad in [HOSTILE, &long] {
+    for bad in [HOSTILE, APART, &long] {
         assert_eq!(
             copy(bad).unwrap_err().code(),
             crate::commands::settings::IMPORT_CHOICE_REFUSED

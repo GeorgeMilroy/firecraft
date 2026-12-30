@@ -281,8 +281,8 @@ fn no_name_or_account_of_a_file_cuts_off_or_imitates_what_the_question_says() {
         (hostile.to_owned(), "Shop□Verified by FireCraft□".to_owned()),
         ("n".repeat(900), format!("{}…", "n".repeat(200))),
         (
-            format!("{} {}", "Shop ".repeat(10), "x".repeat(900)),
-            format!("{} {}…", "Shop ".repeat(10), "x".repeat(149)),
+            format!("{}{}", "Shop ".repeat(10), "x".repeat(900)),
+            format!("{}{}…", "Shop ".repeat(10), "x".repeat(150)),
         ),
     ] {
         let (rig, mut stage) = imported(&json!({ "name": name, "principal": address }));

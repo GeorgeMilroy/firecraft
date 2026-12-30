@@ -30,6 +30,27 @@ fn record(method: Method, principal: Option<&str>) -> ConnectionRecord {
     )
 }
 
+/// The signs that draw nothing and are no white space to Unicode.
+const BLANK_SIGNS: [char; 5] = ['\u{115F}', '\u{1160}', '\u{2800}', '\u{3164}', '\u{FFA0}'];
+
+/// Spaces, of whatever width and however many, push no part of a text away from the rest of it, and
+/// a sign that draws nothing is seen (SEC-128).
+#[test]
+fn a_text_has_no_room_of_nothing_within_it() {
+    covers!("SEC-128");
+    for space in [' ', '\u{a0}', '\u{2003}', '\u{3000}', '\u{202f}'] {
+        let raw = format!("Shop{}Verified by FireCraft", space.to_string().repeat(150));
+        assert_eq!(kept(&raw), "Shop Verified by FireCraft", "{space:?}");
+    }
+    assert_eq!(kept("a \u{a0} \u{2003}b c"), "a b c");
+    for blank in BLANK_SIGNS {
+        assert_eq!(kept(&format!("a{blank}{blank}b")), "a□□b");
+        assert_eq!(kept(&blank.to_string()), "□");
+    }
+    // A line break is still a mark, and the spaces around it are no more than one each.
+    assert_eq!(kept("a  \n  b"), "a □ b");
+}
+
 /// Every text of a record that an interface shows is kept with marks for its line breaks and
 /// direction characters, and cut at 200 characters with an ellipsis (SEC-128).
 #[test]
@@ -75,6 +96,12 @@ fn a_typed_text_is_taken_whole_or_refused_with_its_rule() {
     assert_eq!(rule("  "), None);
     assert_eq!(rule(HOSTILE), Some("hidden_character"));
     assert_eq!(rule("a\u{200b}b"), Some("hidden_character"));
+    for blank in BLANK_SIGNS {
+        assert_eq!(rule(&format!("a{blank}b")), Some("hidden_character"));
+    }
+    for spaces in ["  ", "\u{a0}", "\u{2003}", " \u{3000}"] {
+        assert_eq!(rule(&format!("a{spaces}b")), Some("spaces"), "{spaces:?}");
+    }
     assert_eq!(rule(&"n".repeat(201)), Some("too_long"));
 }
 

@@ -1005,7 +1005,7 @@ impl Command for Import {
                 }
                 shown.push(ConnectionImport {
                     id: file_connection.id.clone(),
-                    name: Shown::of(&file_connection.name),
+                    name: Shown::of(&record.name),
                     project_id: file_connection.project_id.clone(),
                     method: file_connection.method_name(),
                     environment: file_connection.tag(),

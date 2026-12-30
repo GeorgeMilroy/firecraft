@@ -142,7 +142,8 @@ pub fn required(connection: &ConnectionImport) -> impl Iterator<Item = &String> 
 /// only the start is taken.
 pub fn copy_name(connection: &ConnectionImport) -> String {
     let copy_of = |name: &str| tr!("{name} (copy)", name = name);
-    let name = connection.name.shown.as_str();
+    // Two spaces in a row are refused, and the words added begin with one.
+    let name = connection.name.shown.trim_end();
     let whole = copy_of(name);
     let over = whole.chars().count().saturating_sub(SHOWN_CHARACTERS);
     if over == 0 {
@@ -536,3 +537,4 @@ mod tests {
         );
     }
 }
+        assert_eq!(copy_of("Shop "), "Shop (copy)");

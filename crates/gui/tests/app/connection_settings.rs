@@ -580,6 +580,10 @@ fn a_typed_name_that_hides_something_or_is_too_long_says_why_it_is_refused() {
             "a\u{200b}b",
             "holds a line break or another character that cannot be seen",
         ),
+        (
+            "a  b",
+            "holds several spaces in a row, or a space that is not an ordinary one",
+        ),
         (long.as_str(), "is longer than 200 characters"),
     ];
     offer(&rig, &mut stage, "Gamma", "Settings");

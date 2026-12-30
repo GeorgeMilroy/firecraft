@@ -10,7 +10,7 @@
 //!
 //! A text that the user types is refused by [`typed`] instead of being changed silently.
 
-use firecraft_model::outside::SHOWN_CHARACTERS;
+use firecraft_model::outside::{MARK, SHOWN_CHARACTERS};
 use firecraft_model::{Error, OutsideText, StaticText, must_escape, text};
 use firecraft_store::records::{ConnectionRecord, Method};
 
@@ -24,11 +24,37 @@ const MAX_ADDRESS_CHARACTERS: usize = 254;
 /// bucket's name are shorter.
 const MAX_RESOURCE_NAME_CHARACTERS: usize = 253;
 
-/// `text` as it is kept: with a visible mark for every character that hides or disguises, and cut
-/// at 200 characters with an ellipsis (SEC-128). A text in this form stays as it is.
+/// Whether `c` is a letter or a sign that draws nothing but takes a place, as a space does, though
+/// Unicode does not call it white space: the fillers of Hangul and the empty pattern of Braille.
+const fn is_blank_sign(c: char) -> bool {
+    matches!(
+        c,
+        '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}'
+    )
+}
+
+/// Whether `c` is white space that does not end a line: a space of any width.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() && !must_escape(c)
+}
+
+/// `text` as it is kept: with a visible mark for every character that hides or disguises or that
+/// draws nothing, one ordinary space for spaces that follow each other or are of another width, and
+/// cut at 200 characters with an ellipsis (SEC-128). So a text cannot push a part of itself to a
+/// line of its own with what nobody sees. A text in this form stays as it is.
 #[must_use]
 pub fn kept(text: &str) -> String {
-    OutsideText::clean(text).shown().to_owned()
+    let mut shown = String::with_capacity(text.len());
+    let mut after_space = false;
+    for c in text.chars() {
+        if !is_space(c) {
+            shown.push(if is_blank_sign(c) { MARK } else { c });
+        } else if !after_space {
+            shown.push(' ');
+        }
+        after_space = is_space(c);
+    }
+    OutsideText::clean(&shown).shown().to_owned()
 }
 
 /// `value` of the setting `setting` as the user typed it.
@@ -36,14 +62,19 @@ pub fn kept(text: &str) -> String {
 /// # Errors
 ///
 /// [`SETTING_INVALID`](super::view::SETTING_INVALID) with the setting, when it is blank or not in
-/// the form it would be kept in; for the latter the fact `rule` says why: `hidden_character`, or
-/// `too_long` with the `limit`.
+/// the form it would be kept in; for the latter the fact `rule` says why: `hidden_character`,
+/// `spaces` for spaces that follow each other or are no ordinary ones, or `too_long` with the
+/// `limit`.
 pub(crate) fn typed(value: String, setting: StaticText) -> Result<String, Error> {
     if value.trim().is_empty() {
         return Err(setting_refused(setting));
     }
-    if value.contains(must_escape) {
+    if value.contains(|c| must_escape(c) || is_blank_sign(c)) {
         return Err(setting_refused(setting).with_fact(text!("rule"), text!("hidden_character")));
+    }
+    let is_odd = |c: char| is_space(c) && c != ' ';
+    if value.contains("  ") || value.contains(is_odd) {
+        return Err(setting_refused(setting).with_fact(text!("rule"), text!("spaces")));
     }
     if kept(&value) != value {
         return Err(setting_refused(setting)

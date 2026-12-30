@@ -52,6 +52,11 @@ pub fn text_refusal(error: &Error) -> Option<String> {
             "{text} holds a line break or another character that cannot be seen",
             text = what
         ))
+    } else if rule == wire!("spaces") {
+        Some(tr!(
+            "{text} holds several spaces in a row, or a space that is not an ordinary one",
+            text = what
+        ))
     } else if rule == wire!("too_long") {
         Some(tr!(
             "{text} is longer than {limit} characters",

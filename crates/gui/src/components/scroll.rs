@@ -532,7 +532,10 @@ impl Kept {
             self.ring = in_content;
         }
         if moved || lost {
-            let ring = seen.ring.map(|ring| ring.bounds);
+            let ring = seen.ring.map(|ring| {
+                let whole = ring.whole.filter(|it| it.size.height <= view.size.height);
+                whole.unwrap_or(ring.bounds)
+            });
             wanted = wanted.or(ring).or(own);
         }
         let shown =

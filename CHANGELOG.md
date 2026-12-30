@@ -992,6 +992,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - In a low and narrow window the query and the filter of the loaded rows are no longer unfolded
   together, which left no room for the documents: unfolding one folds the other, and keeps what was
   written in it.
+- In the smallest window the conditions of the filter of the loaded rows can be edited: they had no
+  height there. The condition that has the focus is seen whole, in the query too where it fits.
 - In a very low window, closing Find and the keys that go from area to area lead to the cell that is
   edited or to the button that leads back to it, and not to a table that shows no row.
 - Replacing a credential with a pasted key now says that the key is still in the clipboard, and

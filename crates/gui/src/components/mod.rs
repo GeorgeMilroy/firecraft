@@ -29,6 +29,7 @@ pub(crate) mod popup;
 mod reveal;
 #[cfg(feature = "probe")]
 pub use reveal::drawn;
+pub(crate) use reveal::whole;
 pub mod scroll;
 pub mod select;
 pub mod selectable;

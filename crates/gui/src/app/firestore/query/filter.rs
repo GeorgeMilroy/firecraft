@@ -183,6 +183,9 @@ impl AppView {
         } else {
             theme.widths.query.share
         };
+        // In a low and narrow window all of it scrolls, and a condition takes the room of the rows.
+        let tight = self.is_tight(tab);
+        let grows = tight && !drawn.form.conditions().is_empty();
         let around = self.pane(tab).map(|pane| &pane.filtering);
         let about = if filter.is_unfinished() {
             tr!("Loaded rows only. The conditions apply once each of them is complete.")
@@ -214,7 +217,15 @@ impl AppView {
             .child(div().flex_1())
             .child(clear)
             .children(on_server);
-        let body = div()
+        let about = say(&about, Type::Caption, c.text_secondary, theme);
+        let notes = div()
+            .flex_none()
+            .px(theme.space.m)
+            .pb(theme.space.xs)
+            .child(about)
+            .children(unread)
+            .children(missed);
+        let conditions = div()
             .w_full()
             .flex()
             .flex_col()
@@ -223,7 +234,12 @@ impl AppView {
             .py(theme.space.xs)
             .child(self.conditions_of(&drawn, drawn.form.root(), true, cx))
             .children(drawn.said(At::Whole, |_| false));
-        let about = say(&about, Type::Caption, c.text_secondary, theme);
+        let head = [bar.into_any_element(), notes.into_any_element()];
+        let (head, body) = if tight {
+            (None, div().w_full().children(head).child(conditions))
+        } else {
+            (Some(head), conditions)
+        };
         Some(
             div()
                 .id("local-filter")
@@ -233,24 +249,20 @@ impl AppView {
                     tr!("Filter of the loaded rows"),
                     States::default(),
                 )
-                .flex_none()
                 .w_full()
-                .max_h(relative(share))
+                .map(|el| {
+                    if grows {
+                        el.min_h_0()
+                    } else {
+                        el.flex_none().max_h(relative(share))
+                    }
+                })
                 .flex()
                 .flex_col()
                 .bg(c.surface)
                 .border_b(theme.hairline)
                 .border_color(c.border)
-                .child(bar)
-                .child(
-                    div()
-                        .flex_none()
-                        .px(theme.space.m)
-                        .pb(theme.space.xs)
-                        .child(about)
-                        .children(unread)
-                        .children(missed),
-                )
+                .children(head.into_iter().flatten())
                 .child(
                     ScrollArea::new(
                         "filter-parts",

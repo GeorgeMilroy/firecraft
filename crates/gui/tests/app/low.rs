@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::firestore::{DEFAULT, collection, says, select, stocked};
 use crate::library::older;
 use crate::pictures::first;
-use crate::querying::{building, run, types};
+use crate::querying::{building, condition, run, types};
 use crate::rig::{Rig, window};
 use crate::say::has;
 use crate::several::{asks_where, confirm};
@@ -299,4 +299,91 @@ fn a_low_narrow_window_unfolds_the_query_or_the_filter_and_not_both() {
     assert_eq!(unfolded(&mut stage), [true, true]);
     rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
     assert_eq!(unfolded(&mut stage), [true, false]);
+}
+
+/// With the bar over them and the notes under that, the conditions had no height at all.
+#[test]
+fn a_condition_of_the_filter_is_seen_whole_in_the_smallest_window_while_it_is_edited() {
+    covers!(UI: "UX-042", "UX-121", "FS-053");
+    /// The place of the condition that has the focus, all of which is in view, if one has it.
+    #[track_caller]
+    fn edited(stage: &mut Stage<AppView>) -> Option<usize> {
+        let tree = stage.tree();
+        let owner = tree.focus_owner().unwrap().clone();
+        assert_eq!(stage.rings().len(), 1, "{owner}");
+        let filter = tree.get("Form", "Filter of the loaded rows");
+        let [_, top, _, bottom] = filter.bounds.unwrap();
+        let end = tree.get("ContentInfo", "Status bar").bounds.unwrap()[1];
+        assert!(bottom <= end, "{filter}");
+        let at = (1..=3).find(|at| {
+            let one = tree.find("Group", &format!("Condition {at}"));
+            one.is_some_and(|one| tree.is_inside(&owner, one))
+        })?;
+        let one = tree.get("Group", &format!("Condition {at}"));
+        let [_, from, _, to] = one.bounds.unwrap();
+        let is_whole = from >= top && to <= bottom;
+        assert!(is_whole, "{owner}: {one} in {filter}");
+        Some(at)
+    }
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Filter loaded rows");
+    condition(&rig, &mut stage, "age", ">=", "30");
+    condition(&rig, &mut stage, "name", "==", "Ada");
+    rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
+    let mut stops = Vec::new();
+    for key in ["shift-tab", "tab"] {
+        for _ in 0..14 {
+            rig.press(&mut stage, key);
+            stops.extend(edited(&mut stage));
+        }
+    }
+    let of = |at| stops.iter().filter(|stop| **stop == at).count();
+    assert!(of(1) >= 6 && of(2) >= 6, "{stops:?}");
+    // One is added and written with the keys alone.
+    for _ in 0..60 {
+        let tree = stage.tree();
+        if tree
+            .focus_owner()
+            .is_some_and(|it| it.name == "Add condition")
+        {
+            break;
+        }
+        rig.press(&mut stage, "tab");
+    }
+    rig.press(&mut stage, "enter");
+    assert_eq!(edited(&mut stage), Some(3));
+    types(&rig, &mut stage, "active");
+    assert_eq!(edited(&mut stage), Some(3));
+    stage.matches("smallest-filter-light-360");
+}
+
+/// There is less room than a condition of the query needs, so the control that has the focus is
+/// what is seen.
+#[test]
+fn each_control_of_a_condition_of_the_query_is_seen_in_the_smallest_window() {
+    covers!(UI: "UX-042", "UX-121");
+    let rig = stocked();
+    let mut stage = building(&rig);
+    condition(&rig, &mut stage, "age", ">=", "30");
+    rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
+    let mut names = Vec::new();
+    for _ in 0..10 {
+        rig.press(&mut stage, "shift-tab");
+        let tree = stage.tree();
+        let owner = tree.focus_owner().unwrap().clone();
+        assert_eq!(stage.rings().len(), 1, "{owner}");
+        if tree.is_inside(&owner, tree.get("Group", "Condition 1")) {
+            names.push(owner.name);
+        }
+    }
+    assert!(names.len() >= 2, "{names:?}");
+    for _ in 0..12 {
+        rig.press(&mut stage, "tab");
+        let owner = stage.tree().focus_owner().unwrap().clone();
+        assert_eq!(stage.rings().len(), 1, "{owner}");
+        names.push(owner.name);
+    }
+    assert!(names.iter().any(|name| name == "Value"), "{names:?}");
 }

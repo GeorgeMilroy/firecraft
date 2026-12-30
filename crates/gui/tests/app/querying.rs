@@ -632,6 +632,10 @@ fn each_state(setups: &[Setup], mut check: impl FnMut(&str, Setup, &mut Stage<Ap
         rig.adapt(stage, first());
     };
     everywhere("empty", &mut stage);
+    // It is in view as long as nothing below it was scrolled to.
+    rig.click(&mut stage, "CheckBox", "Every collection named users");
+    let every = stage.node("CheckBox", "Every collection named users");
+    assert_eq!(every.toggled.as_deref(), Some("True"));
     condition(&rig, &mut stage, "age", ">", "x");
     condition(&rig, &mut stage, "tags", "array-contains-any", "");
     rig.click(&mut stage, "Button", "Add a value");
@@ -646,7 +650,6 @@ fn each_state(setups: &[Setup], mut check: impl FnMut(&str, Setup, &mut Stage<Ap
         types(&rig, &mut stage, "age");
         rig.press(&mut stage, "escape");
     }
-    rig.click(&mut stage, "CheckBox", "Every collection named users");
     everywhere("every part", &mut stage);
     rig.click(&mut stage, "Button", "Clear");
     condition(&rig, &mut stage, "name", "==", "Ada Example");

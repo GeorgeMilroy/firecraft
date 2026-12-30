@@ -39,6 +39,7 @@ use crate::components::choice::{Choice, Item};
 use crate::components::paste;
 use crate::components::scroll::ScrollArea;
 use crate::components::toggle::Toggle;
+use crate::components::whole;
 use crate::icons::Icon;
 use crate::keys;
 use crate::semantics::{Describe as _, States};
@@ -1114,6 +1115,8 @@ impl AppView {
             .when(!said.is_empty(), |el| {
                 el.child(div().flex().flex_wrap().gap(theme.space.s).children(said))
             })
+            .relative()
+            .child(whole())
             .into_any_element()
     }
 

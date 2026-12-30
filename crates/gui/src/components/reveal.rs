@@ -11,6 +11,8 @@ use gpui::{App, Bounds, EntityId, Global, IntoElement, Pixels, Point, canvas, po
 #[derive(Clone, Copy)]
 pub(crate) struct Ring {
     pub bounds: Bounds<Pixels>,
+    /// What it is a part of, which is to be seen whole with it where there is room for that.
+    pub whole: Option<Bounds<Pixels>>,
     /// Of a caret, whose it is and how often it was asked for: it is brought into view again by
     /// whatever is done at it, and by nothing else. A control is brought there when it is at
     /// another place than the one before.
@@ -47,9 +49,26 @@ pub(crate) fn mark() -> impl IntoElement {
         |bounds, _, cx| {
             seen(cx).ring = Some(Ring {
                 bounds,
+                whole: None,
                 asked: None,
                 inner: false,
             });
+        },
+        |_, (), _, _| (),
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Goes into something as its last part, and has it seen whole when the focus is in it.
+pub(crate) fn whole() -> impl IntoElement {
+    canvas(
+        |bounds, _, cx| {
+            if let Some(ring) = &mut seen(cx).ring
+                && bounds.contains(&ring.bounds.center())
+            {
+                ring.whole = Some(bounds);
+            }
         },
         |_, (), _, _| (),
     )
@@ -61,6 +80,7 @@ pub(crate) fn mark() -> impl IntoElement {
 pub(crate) fn at(bounds: Bounds<Pixels>, field: EntityId, asked: usize, cx: &mut App) {
     seen(cx).ring = Some(Ring {
         bounds,
+        whole: None,
         asked: Some((field, asked)),
         inner: false,
     });
@@ -94,6 +114,8 @@ pub(crate) fn end(before: Seen, cx: &mut App) -> Seen {
     let inside = std::mem::take(seen(cx));
     let passed_on = inside.ring.map(|ring| Ring {
         inner: true,
+        // It is a part of what that area shows.
+        whole: None,
         ..ring
     });
     *seen(cx) = Seen {
@@ -108,14 +130,17 @@ pub(crate) fn end(before: Seen, cx: &mut App) -> Seen {
 /// Says that the area moves the ring in it by `by`, which an area around it is to go by.
 pub(crate) fn moved(by: Point<Pixels>, cx: &mut App) {
     if let Some(ring) = &mut seen(cx).ring {
-        let at = ring.bounds.origin;
         let sum = |at: Pixels, by: Pixels| px(f32::from(at) + f32::from(by));
+        let at = ring.bounds.origin;
         ring.bounds.origin = point(sum(at.x, by.x), sum(at.y, by.y));
     }
 }
 
-/// How far to scroll so that `from..to` lies in `low..high`, with `margin` left around it.
+/// How far to scroll so that `from..to` lies in `low..high`, with `margin` left around it, or
+/// what there is room for.
 pub(crate) fn shift(from: f32, to: f32, low: f32, high: f32, margin: f32) -> f32 {
+    let left = (high - low - (to - from)) / 2.0;
+    let margin = if left < 0.0 { margin } else { margin.min(left) };
     if from - margin < low || to - from + 2.0 * margin > high - low {
         low + margin - from
     } else if to + margin > high {
@@ -174,6 +199,9 @@ mod tests {
         is(shift(20.0, 40.0, 0.0, 100.0, 8.0), 0.0);
         is(shift(90.0, 110.0, 0.0, 100.0, 8.0), -18.0);
         is(shift(-30.0, -10.0, 0.0, 100.0, 8.0), 38.0);
+        // What fits is seen whole, with less around it.
+        is(shift(50.0, 146.0, 0.0, 100.0, 8.0), -48.0);
+        is(shift(2.0, 98.0, 0.0, 100.0, 8.0), 0.0);
         // What does not fit shows its start.
         is(shift(50.0, 250.0, 0.0, 100.0, 8.0), -42.0);
     }

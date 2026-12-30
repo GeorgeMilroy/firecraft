@@ -781,5 +781,12 @@ fn a_spinner_out_of_view_asks_for_no_frames() {
         stage.wait(Duration::from_secs(1));
         let drawn = stage.wait(Duration::from_secs(1));
         assert_eq!(drawn > 0, above < 1.0, "{above}: {drawn}");
+        // It turns again when it is brought into view, and stops when it leaves that.
+        for (by, turns) in [(-1_000.0, above > 1.0), (1_000.0, above < 1.0)] {
+            stage.wheel((100.0, 100.0), (0.0, by));
+            stage.wait(Duration::from_secs(1));
+            let drawn = stage.wait(Duration::from_secs(1));
+            assert_eq!(drawn > 0, turns, "{above}, scrolled by {by}: {drawn}");
+        }
     }
 }

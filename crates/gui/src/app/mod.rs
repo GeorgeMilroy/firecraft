@@ -226,11 +226,9 @@ impl AppView {
         });
         // A window of another width class shows the same documents in another view.
         let resized = cx.observe_window_bounds(window, |this, window, cx| {
-            let size = window.viewport_size();
-            let class = Theme::of(cx).layout(size.width);
-            let is_low = Theme::of(cx).is_low(size.height);
-            if (class, is_low) != (this.class, this.is_low) {
-                (this.class, this.is_low) = (class, is_low);
+            let class = Theme::of(cx).layout(window.viewport_size().width);
+            if class != this.class {
+                this.class = class;
                 this.settle(window, cx);
             }
         });

@@ -932,9 +932,10 @@ pub fn exported(file: &ExportOutput) -> String {
     }
     if file.marks_left_out > 0 {
         said.push(tr!(
-            one: "{count} read-only mark is not in the file, because no resource can have its name.",
+            one: "{count} read-only mark is not in the file, because no resource can have its name. It \
+                  stays in force on this device.",
             other: "{count} read-only marks are not in the file, because no resource can have their \
-                    names.",
+                    names. They stay in force on this device.",
             count = file.marks_left_out,
         ));
     }
@@ -1161,14 +1162,15 @@ mod tests {
         assert_eq!(
             says(1),
             format!(
-                "{held} 1 read-only mark is not in the file, because no resource can have its name."
+                "{held} 1 read-only mark is not in the file, because no resource can have its name. \
+                 It stays in force on this device."
             )
         );
         assert_eq!(
             says(2),
             format!(
                 "{held} 2 read-only marks are not in the file, because no resource can have their \
-                 names."
+                 names. They stay in force on this device."
             )
         );
     }

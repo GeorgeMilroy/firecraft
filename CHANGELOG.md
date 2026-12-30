@@ -1254,6 +1254,8 @@ All notable changes to FireCraft are recorded here. The format follows
   settings file, for it would look like another. A mark that an earlier version saved with such a
   name stays in force. An export cannot hold it and says how many it left out, a copy made at an
   import takes it over, and a bucket whose name is what it is shown as gets a mark of its own.
+  A resource that you added by hand with such a name is no longer listed, and a settings file with
+  one is refused.
 - A default database that you type is refused with the reason when no database can have its ID. It
   was saved, and then opened nowhere. In one from a settings file a character that draws nothing is
   marked, so that it does not look like another database.

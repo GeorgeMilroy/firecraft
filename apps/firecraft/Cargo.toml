@@ -51,9 +51,8 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 #
 # `accesskit` hands the accessibility tree to the system's assistive technology (UX-120): through
 # UI Automation on Windows and NSAccessibility on macOS. On Linux it would go over D-Bus with
-# `zbus` 5, which RUSTSEC-2026-0724 concerns and for which no release of the bridge offers the
-# corrected version. The Linux build is not a product before M11 and does without the bridge; the
-# tree itself is part of the toolkit on every system, where the tests read it.
+# `zbus` 5. The Linux build is not a product before M11 and does without the bridge; the tree
+# itself is part of the toolkit on every system, where the tests read it.
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 eframe = { workspace = true, features = ["accesskit", "clipboard"] }
 

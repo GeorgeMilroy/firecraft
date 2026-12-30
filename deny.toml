@@ -21,30 +21,21 @@ all-features = true
 #
 # A notice that a crate is unmaintained fails the check only for a crate that one of the
 # workspace's own names as a dependency. That is cargo-deny's default (`unmaintained =
-# "workspace"`). With `"all"` the check would fail today (2026-12-28) for these four, which other
+# "workspace"`). With `"all"` the check would fail today (2026-12-30) for these four, which other
 # crates bring along:
 # - `ttf-parser` 0.25.1 (RUSTSEC-2026-0192), a reader of font files, by `gpui`, `fontdb` and
 #   `gpui_renderer_wgpu`. It is in the program `firecraft-gpui` and in the tests of that interface.
 #   No release build has it while both interfaces exist (ADR-0019), nor do the CLI and the web app.
-# - `zvariant` 5.15.1 (RUSTSEC-2026-0370), `zbus_names` 4.3.5 (RUSTSEC-2026-0371) and
-#   `zvariant_derive` 5.15.1 (RUSTSEC-2026-0372), by the `zbus` of the entry below. They are in no
-#   program and no build for any target above, for the reason given there.
+# - `zvariant` 5.15.2 (RUSTSEC-2026-0370), `zbus_names` 4.3.5 (RUSTSEC-2026-0371) and
+#   `zvariant_derive` 5.15.1 (RUSTSEC-2026-0372), by `zbus` 5. They are in no program and no build
+#   for any target above: only the Linux bridge between egui and assistive technology uses them,
+#   below eframe's `accesskit` feature, which `apps/firecraft` turns on for Windows and macOS
+#   alone. `cargo tree --locked --workspace --all-features -e all -i zbus --target <t>` prints
+#   nothing for each of the targets. cargo-deny joins the features of every target, so it still
+#   counts them.
 unsound = "all"
-ignore = [
-  # `zbus` 5.19.0, a D-Bus client: a message with an unknown header field cuts a program off from
-  # the bus. It is corrected from 6.9.0. The crate is in the lock file, and in no build for any of
-  # the targets above: only the Linux bridge between egui and assistive technology uses it, below
-  # eframe's `accesskit` feature, which `apps/firecraft` turns on for Windows and macOS alone.
-  # `cargo tree --locked --workspace --all-features -e all -i zbus --target <t>` prints nothing
-  # for each of the targets; only `--target all` shows it. cargo-deny joins the features of every
-  # target, so it still counts the edge.
-  # No update helps yet (looked for on 2026-12-27): the newest `accesskit_unix` (0.24.2) asks for
-  # `zbus` ^5.19 and the newest `atspi-common` and `atspi-proxies` (0.14.0) for ^5.5.
-  # This entry goes when the bridge accepts `zbus` 6.9, when the egui interface is removed
-  # (ADR-0019), or before `accesskit` is turned on for Linux (M11), whichever is first.
-  # cargo-deny warns once the lock file no longer holds the crate.
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5 is in the lock file but in no build: only the Linux accessibility bridge of egui uses it, which is turned off there" },
-]
+# None is ignored. An entry says why the advisory does not apply and when the entry goes.
+ignore = []
 # A yanked version was withdrawn by its authors, usually for a defect; none may stay in the lock
 # file.
 yanked = "deny"

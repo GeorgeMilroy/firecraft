@@ -1782,3 +1782,17 @@ fn about_lists_what_the_app_contains_with_its_versions() {
         u64::try_from(read.entries.len().saturating_add(1)).ok()
     );
 }
+
+/// The sentence comes with what it is about: it goes once something is saved.
+#[test]
+fn a_device_with_nothing_saved_says_so_and_what_will_be_kept() {
+    covers!(UI: "CON-127", "UX-160");
+    let nothing = "Nothing is saved yet. Settings you change are kept here, and connections once \
+                   you add one.";
+    let rig = Rig::over(PlatformKind::Desktop, Some(&Saved::new()));
+    let mut stage = open(&rig, tall(), "Data");
+    assert_says(&mut stage, nothing);
+    rig.set("appearance.theme", "dark");
+    rig.settle(&mut stage);
+    assert!(!says(&mut stage, nothing));
+}

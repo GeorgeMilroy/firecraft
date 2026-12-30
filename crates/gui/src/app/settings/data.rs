@@ -120,6 +120,13 @@ impl AppView {
             );
         }
         let mut notes: Vec<String> = Vec::new();
+        let is_saved = summary.families.iter().any(|family| family.bytes > 0);
+        if !is_saved && summary.copy.is_none() {
+            notes.push(tr!(
+                "Nothing is saved yet. Settings you change are kept here, and connections once \
+                 you add one."
+            ));
+        }
         if summary.below_root {
             notes.push(below_root());
         }

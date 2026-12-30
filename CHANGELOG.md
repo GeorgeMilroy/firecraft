@@ -994,6 +994,11 @@ All notable changes to FireCraft are recorded here. The format follows
   written in it.
 - In the smallest window the conditions of the filter of the loaded rows can be edited: they had no
   height there. The condition that has the focus is seen whole, in the query too where it fits.
+- In a low and narrow window a query that is pasted, or opened from a file, the history or the saved
+  queries, is shown in place of the filter of the loaded rows, and so is why it is refused.
+- In a low and narrow window the query or the filter folds when a key leads to the documents, which
+  had no room under it, so that nobody saw what the next key acts on.
+- A card that is higher than the list it is in shows its title and a whole focus ring.
 - In a very low window, closing Find and the keys that go from area to area lead to the cell that is
   edited or to the button that leads back to it, and not to a table that shows no row.
 - Replacing a credential with a pasted key now says that the key is still in the clipboard, and

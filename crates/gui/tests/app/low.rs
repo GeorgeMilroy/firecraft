@@ -2,13 +2,14 @@
 //! every scale, and as the buttons would (UX-042).
 
 use firecraft_gui::app::AppView;
+use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Stage};
 use gpui::Modifiers;
 use serde_json::{Map, Value, json};
 
-use crate::firestore::{DEFAULT, collection, says, select, stocked};
-use crate::library::older;
+use crate::firestore::{DEFAULT, collection, menu_of, says, select, stocked};
+use crate::library::{older, to_file};
 use crate::pictures::first;
 use crate::querying::{building, condition, run, types};
 use crate::rig::{Rig, window};
@@ -252,10 +253,6 @@ fn a_low_document_leaves_out_the_name_of_its_database() {
 #[test]
 fn a_low_narrow_window_unfolds_the_query_or_the_filter_and_not_both() {
     covers!(UI: "UX-042", "UX-121");
-    let (query, filter) = (("Form", "Query"), ("Form", "Filter of the loaded rows"));
-    let unfolded = |stage: &mut Stage<AppView>| {
-        [query, filter].map(|(role, name)| stage.tree().find(role, name).is_some())
-    };
     let has_room = |stage: &mut Stage<AppView>, least: f32| {
         let list = stage.node("List", "Documents of users");
         assert!(list.height() >= least, "{list}");
@@ -386,4 +383,220 @@ fn each_control_of_a_condition_of_the_query_is_seen_in_the_smallest_window() {
         names.push(owner.name);
     }
     assert!(names.iter().any(|name| name == "Value"), "{names:?}");
+}
+
+/// Whether the query and the filter of the loaded rows are unfolded.
+fn unfolded(stage: &mut Stage<AppView>) -> [bool; 2] {
+    let tree = stage.tree();
+    ["Query", "Filter of the loaded rows"].map(|name| tree.find("Form", name).is_some())
+}
+
+/// Chooses `command` in the command palette, with the keys alone.
+fn commands(rig: &Rig, stage: &mut Stage<AppView>, command: &str) {
+    rig.press(stage, "secondary-k");
+    types(rig, stage, command);
+    rig.press(stage, "enter");
+}
+
+/// What is brought to the query wins over the filter, whose search has the focus: else neither the
+/// query nor why it is refused is seen.
+#[test]
+fn a_query_that_comes_from_elsewhere_is_seen_in_place_of_the_filter() {
+    covers!(UI: "UX-042", "UX-121", "FS-210");
+    let query = r#"{"structuredQuery": {
+        "from": [{"collectionId": "users"}],
+        "where": {"fieldFilter": {"field": {"fieldPath": "age"}, "op": "GREATER_THAN",
+            "value": {"integerValue": "30"}}}}}"#;
+    let refusal = "What was pasted is not a query";
+    for (from, text) in [
+        ("Paste a query", query),
+        ("Paste a query", "not a query"),
+        ("Open a query from a file", ""),
+        ("~age", ""),
+    ] {
+        let rig = stocked();
+        let mut stage = building(&rig);
+        older(&rig, &mut stage);
+        let saved = to_file(&rig, &mut stage);
+        run(&rig, &mut stage);
+        rig.click(&mut stage, "Button", "Clear");
+        rig.click(&mut stage, "Button", "Query");
+        rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
+        offered(&rig, &mut stage, "users", &["Filter loaded rows"]);
+        types(&rig, &mut stage, "a");
+        assert_eq!(unfolded(&mut stage), [false, true]);
+        stage.set_clipboard(text);
+        let file = FakeFileSource::new("ages.json", saved);
+        rig.picker.choose_files(vec![file]);
+        commands(&rig, &mut stage, from);
+        assert_eq!(unfolded(&mut stage), [true, false], "{from}: {text}");
+        let tree = stage.tree();
+        let form = tree.get("Form", "Query");
+        let owner = tree.focus_owner().unwrap();
+        assert!(
+            owner.id == form.id || tree.is_inside(owner, form),
+            "{from}: {owner}"
+        );
+        let is_refused = text == "not a query";
+        assert_eq!(has(&mut stage, "TextInput", "Value"), !is_refused, "{from}");
+        assert_eq!(says(&mut stage, refusal), is_refused);
+        if is_refused {
+            let tree = stage.tree();
+            let end = tree.get("ContentInfo", "Status bar").bounds.unwrap()[1];
+            let mut nodes = tree.nodes.iter();
+            let said = nodes.find(|it| it.name.contains(refusal)).unwrap();
+            let [_, top, _, bottom] = said.bounds.unwrap();
+            assert!(top > 0.0 && bottom <= end, "{said}");
+        }
+        // The next key goes on in the query.
+        rig.press(&mut stage, "tab");
+        assert_eq!(unfolded(&mut stage), [true, false], "{from}");
+        assert_eq!(stage.rings().len(), 1, "{from}");
+        // What was typed in the filter is kept.
+        offered(&rig, &mut stage, "users", &["Filter loaded rows"]);
+        let search = stage.tree().starting("TextInput", "Search the loaded rows");
+        assert_eq!(search.value, "a");
+    }
+}
+
+/// Over the documents there may be no room for one of them, where nobody saw what the keys act on.
+#[test]
+fn what_is_unfolded_folds_when_a_key_leads_to_the_documents_in_the_smallest_window() {
+    covers!(UI: "UX-042", "UX-121", "UX-390");
+    for view in ["Cards", "Table", "Tree", "Panels"] {
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "users");
+        for part in ["Query", "Filter loaded rows"] {
+            rig.click(&mut stage, "Button", part);
+            condition(&rig, &mut stage, "name", "!=", "x");
+            rig.click(&mut stage, "Button", part);
+        }
+        rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
+        match view {
+            "Cards" => {}
+            "Table" => offered(&rig, &mut stage, "users", &["Show as table"]),
+            _ => {
+                offered(&rig, &mut stage, "users", &["View as"]);
+                rig.click(&mut stage, "MenuItemRadio", view);
+            }
+        }
+        for part in ["Edit the query", "Filter loaded rows"] {
+            // Beside other panels it says what it is of.
+            let of = if view == "Panels" { " of users" } else { "" };
+            let item = format!("{part}{of}");
+            for key in ["tab", "shift-tab", "f6", "shift-f6"] {
+                if unfolded(&mut stage) == [false, false] {
+                    offered(&rig, &mut stage, "users", &[&item]);
+                }
+                assert_ne!(unfolded(&mut stage), [false, false], "{view}, {item}");
+                leads_to_documents(&rig, &mut stage, key, &format!("{view}, {item}"));
+            }
+        }
+    }
+}
+
+/// Presses `key` until the focus is in the documents, which is where what is unfolded folds. What
+/// has the focus is seen all the while.
+#[track_caller]
+fn leads_to_documents(rig: &Rig, stage: &mut Stage<AppView>, key: &str, of: &str) {
+    let documents = ["List", "Grid", "GridCell", "TreeGrid", "ListItem"];
+    let mut is_there = false;
+    for _ in 0..60 {
+        rig.press(stage, key);
+        let owner = stage.tree().focus_owner().unwrap().clone();
+        assert_eq!(stage.rings().len(), 1, "{of}, {key}: {owner}");
+        is_there = documents.contains(&owner.role.as_str());
+        assert_eq!(unfolded(stage) == [false, false], is_there, "{owner}");
+        if is_there {
+            break;
+        }
+    }
+    // A key between the areas may come back to the filter, which is in the area of the documents.
+    if !is_there && key.ends_with("f6") {
+        return;
+    }
+    assert!(is_there, "{of}, {key}");
+    for key in ["down", "down", "down", "up"] {
+        rig.press(stage, key);
+        assert_eq!(stage.rings().len(), 1, "{of}: {key}");
+    }
+}
+
+/// A press on a row that is still in view opens nothing else, and the rows stay under the pointer.
+#[test]
+fn a_press_on_a_row_folds_nothing_that_is_unfolded() {
+    covers!(UI: "UX-042");
+    let rig = stocked();
+    let mut stage = low(&rig, "users", "Table");
+    offered(&rig, &mut stage, "users", &["Show as table"]);
+    offered(&rig, &mut stage, "users", &["Filter loaded rows"]);
+    let header = stage.tree().starting("ColumnHeader", "ID");
+    stage.click(&header);
+    rig.settle(&mut stage);
+    assert_eq!(unfolded(&mut stage), [false, true]);
+    let owner = stage.tree().focus_owner().unwrap().clone();
+    assert!(
+        ["Grid", "GridCell", "ColumnHeader"].contains(&owner.role.as_str()),
+        "{owner}"
+    );
+    rig.press(&mut stage, "down");
+    assert_eq!(unfolded(&mut stage), [false, false]);
+    assert_eq!(stage.rings().len(), 1);
+}
+
+/// The key that chooses it left the focus in the rows, which would fold the filter again.
+#[test]
+fn a_condition_that_a_key_adds_to_the_filter_of_a_result_is_seen_in_a_low_window() {
+    covers!(UI: "UX-042", "UX-205");
+    let rig = crate::several::peopled();
+    let mut stage = crate::several::result(&rig);
+    rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
+    menu_of(&rig, &mut stage, "ColumnHeader", "ID");
+    let tree = stage.tree();
+    let mut items = tree.all("MenuItem");
+    let before = items.position(|item| item.name == "Filter by this column");
+    for _ in 0..=before.unwrap() {
+        rig.press(&mut stage, "down");
+    }
+    rig.press(&mut stage, "enter");
+    assert_eq!(unfolded(&mut stage), [false, true]);
+    rig.press(&mut stage, "tab");
+    assert_eq!(unfolded(&mut stage), [false, true]);
+    assert_eq!(stage.rings().len(), 1);
+}
+
+/// Under the line of the filter the smallest window has less room than a card needs.
+#[test]
+fn a_card_that_is_higher_than_the_list_is_seen_from_its_title_on_and_the_ring_is_around_the_list() {
+    covers!(UI: "UX-042", "UX-043", "UX-121");
+    let rig = stocked();
+    let mut stage = rig.mount(first());
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "Button", "Filter loaded rows");
+    condition(&rig, &mut stage, "name", "!=", "x");
+    rig.click(&mut stage, "Button", "Filter loaded rows");
+    rig.adapt(&mut stage, window(SMALLEST.0, 700.0));
+    for _ in 0..60 {
+        let owner = stage.tree().focus_owner().cloned();
+        if owner.is_some_and(|it| ["List", "ListItem"].contains(&it.role.as_str())) {
+            break;
+        }
+        rig.press(&mut stage, "tab");
+    }
+    for (height, is_cut) in [(700.0, false), (SMALLEST.1, true)] {
+        rig.adapt(&mut stage, window(SMALLEST.0, height));
+        for name in ["berto", "chidi", "dana"] {
+            rig.press(&mut stage, "down");
+            let rings = stage.rings();
+            let [[_, top, _, bottom]] = rings.as_slice() else {
+                panic!("{height}, {name}: {rings:?}");
+            };
+            let tree = stage.tree();
+            let [_, from, _, to] = tree.starting("ListItem", name).bounds.unwrap();
+            assert!(from >= top - 8.0, "{height}, {name}: {from} {top}");
+            assert_eq!(to > bottom + 8.0, is_cut, "{height}, {name}: {to} {bottom}");
+        }
+        rig.press(&mut stage, "home");
+    }
 }

@@ -130,36 +130,82 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if open && self.is_tight(tab) {
-            self.fold_filter(tab);
-        }
         if let Some(collection) = self.front.firestore.collection_mut(tab) {
             collection.builder.open = open;
         }
         self.settle(window, cx);
     }
 
-    /// Folds the query or the local filter of `tab` when both are unfolded where a low and narrow
-    /// window has no room for the documents then: the filter, unless the focus is in it.
+    /// Whether the query and the local filter of `tab` are unfolded.
+    pub(super) fn unfolded(&self, tab: TabId) -> [bool; 2] {
+        let query = self.front.firestore.collection(tab);
+        let query = query.is_some_and(|it| it.builder.open);
+        [query, self.over(tab).is_some_and(|it| it.filter().open)]
+    }
+
+    /// Sees to it that a low and narrow window, which has no room for the query and the local filter
+    /// of `tab` at once, has one of them unfolded: the one that was unfolded just now, which has the
+    /// focus then, whatever unfolded it. When the window became so low with both, the filter stays
+    /// if the focus is in it, and otherwise the query.
     pub(in crate::app::firestore) fn fold_one(
         &mut self,
         tab: TabId,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        let collection = self.front.firestore.collection(tab);
-        let both = collection.is_some_and(|it| it.builder.open && it.filter().open);
-        if !both || !self.is_tight(tab) {
+        let now = self.unfolded(tab);
+        let before = self.pane(tab).and_then(|pane| pane.unfolded);
+        if self.is_tight(tab) {
+            let comes = |at: usize| {
+                let was = before.map(|before| before.get(at) == Some(&true));
+                was == Some(false) && now.get(at) == Some(&true)
+            };
+            let [query_comes, filter_comes] = [comes(0), comes(1)];
+            if now == [true, true] {
+                let pane = self.pane(tab);
+                let in_filter =
+                    pane.is_some_and(|pane| pane.filtering.contains_focused(window, cx));
+                if filter_comes || (in_filter && !query_comes) {
+                    self.fold_query(tab);
+                } else {
+                    self.fold_filter(tab);
+                }
+            }
+            // The filter is given it where it is unfolded.
+            if query_comes && let Some(bar) = self.pane(tab).map(|pane| pane.written.clone()) {
+                window.focus(&bar, cx);
+            }
+        }
+        let now = self.unfolded(tab);
+        if let Some(pane) = self.panes.get_mut(&tab) {
+            pane.unfolded = Some(now);
+        }
+    }
+
+    fn fold_query(&mut self, tab: TabId) {
+        if let Some(collection) = self.front.firestore.collection_mut(tab) {
+            collection.builder.open = false;
+        }
+    }
+
+    /// Folds what is unfolded over the documents of a low and narrow window once a key led the focus
+    /// to them: they may have no room under it, where nobody would see what the keys act on.
+    pub(in crate::app) fn make_room(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_in_front().filter(|tab| self.is_tight(*tab)) else {
+            return;
+        };
+        let covers = self.unfolded(tab) != [false, false];
+        let data = self.data_focus(window, cx);
+        let is_in_data = data.is_some_and(|data| data.contains_focused(window, cx));
+        if !covers || !window.last_input_was_keyboard() || !is_in_data {
             return;
         }
-        let pane = self.pane(tab);
-        if pane.is_some_and(|pane| pane.filtering.contains_focused(window, cx)) {
-            if let Some(collection) = self.front.firestore.collection_mut(tab) {
-                collection.builder.open = false;
-            }
-        } else {
-            self.fold_filter(tab);
-        }
+        // It is found while the window is drawn.
+        cx.defer_in(window, move |this, window, cx| {
+            this.fold_query(tab);
+            this.fold_filter(tab);
+            this.settle(window, cx);
+        });
     }
 
     /// The builder, or while it is folded what the documents below were asked for.

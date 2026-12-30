@@ -48,7 +48,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{App, Div, ElementId, FocusHandle, KeyDownEvent, Pixels, SharedString, Window, div};
+use gpui::{
+    App, Div, ElementId, FocusHandle, KeyDownEvent, Pixels, SharedString, Window, canvas, div,
+};
 
 use crate::theme::Theme;
 
@@ -152,6 +154,27 @@ pub(crate) fn still_ring(theme: &Theme, radius: Pixels) -> Div {
 /// A ring drawn on the inside of the edge, where something outside would cut it off.
 pub(crate) fn inner_ring(theme: &Theme, radius: Pixels) -> Div {
     inset_ring(theme, 0.0, f32::from(radius)).child(reveal::mark())
+}
+
+/// Goes over all of an element that is `relative`, as its last part, and shows `part` there if
+/// `wanted` says so, which is asked once what comes before it in the element is laid out.
+pub(crate) fn drawn_if(wanted: impl FnOnce(&App) -> bool + 'static, part: Div) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            wanted(cx).then(|| {
+                let mut part = div().relative().size_full().child(part).into_any_element();
+                part.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                part
+            })
+        },
+        |_, part, window, cx| {
+            if let Some(mut part) = part {
+                part.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// The ring of the entry of an open list or menu that the keys act on, which the list brings into

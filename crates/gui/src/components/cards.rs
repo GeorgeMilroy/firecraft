@@ -15,7 +15,7 @@ use gpui::{
 use super::choice::asks_for_menu;
 use super::table::{Cell, Finds, Rows, frame_around, to_f64, whole};
 use super::tooltip::{Tip, attach};
-use super::{Look, inner_ring, is_ringed};
+use super::{Look, drawn_if, inner_ring, is_ringed};
 use firecraft_i18n::tr;
 use firecraft_ui_core::data_views::search::Found;
 use firecraft_ui_core::data_views::value::approximately_label;
@@ -140,9 +140,27 @@ impl Cards {
         let row = row.min(self.rows.count().saturating_sub(1));
         self.pointed &= self.active == row;
         self.active = row;
-        self.scroll
-            .scroll_to_item(self.active, ScrollStrategy::Nearest);
+        self.follow();
         cx.notify();
+    }
+
+    /// Brings the active card into view, from its title on where there is no room for all of it.
+    fn follow(&self) {
+        let strategy = if self.is_cut() {
+            ScrollStrategy::Top
+        } else {
+            ScrollStrategy::Nearest
+        };
+        self.scroll.scroll_to_item(self.active, strategy);
+    }
+
+    /// Whether the list, as it was laid out last, is lower than one card.
+    fn is_cut(&self) -> bool {
+        let state = self.scroll.0.borrow();
+        let room = state.last_item_size.map(|size| size.item.height);
+        let room = room.map(|room| f64::from(f32::from(room)));
+        room.zip(self.height())
+            .is_some_and(|(room, height)| room < height)
     }
 
     fn height(&self) -> Option<f64> {
@@ -214,8 +232,7 @@ impl Cards {
         };
         self.pointed = true;
         cx.stop_propagation();
-        self.scroll
-            .scroll_to_item(self.active, ScrollStrategy::Nearest);
+        self.follow();
         cx.notify();
     }
 
@@ -412,6 +429,7 @@ impl Render for Cards {
                     cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                         let theme = Theme::of(cx);
                         // Another list can be in view beside this one.
+                        let ringed = ringed && !this.is_cut();
                         let focus = (this.focus.is_focused(window), ringed);
                         range
                             .map(|row| this.card(row, focus, &theme, cx).into_any_element())
@@ -421,5 +439,13 @@ impl Render for Cards {
                 .track_scroll(&self.scroll)
                 .size_full(),
             )
+            // Around a card that is higher than the list no ring could be seen whole.
+            .when(ringed, |el| {
+                let cards = cx.entity();
+                el.relative().child(drawn_if(
+                    move |cx| cards.read(cx).is_cut(),
+                    inner_ring(&theme, theme.radius_card),
+                ))
+            })
     }
 }

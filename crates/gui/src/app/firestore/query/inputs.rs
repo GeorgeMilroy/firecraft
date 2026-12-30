@@ -362,19 +362,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<T> {
-        let is_open = |this: &Self| {
-            let collection = this.front.firestore.collection(tab);
-            collection.is_some_and(|it| it.filter().open)
-        };
-        let was_open = is_open(self);
+        let was_open = self.unfolded(tab).ends_with(&[true]);
         let changed = self.set_filter(tab, how);
-        let opens = !was_open && is_open(self);
+        let opens = !was_open && self.unfolded(tab).ends_with(&[true]);
+        // The rows under it may have no room there.
         if opens
             && self.is_tight(tab)
-            && let Some(collection) = self.front.firestore.collection_mut(tab)
+            && let Some(bar) = self.filter_inputs(tab).map(|(_, bar)| bar.clone())
         {
-            // There is no room for both.
-            collection.builder.open = false;
+            window.focus(&bar, cx);
         }
         self.settle(window, cx);
         changed

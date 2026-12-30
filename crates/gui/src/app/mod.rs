@@ -841,6 +841,7 @@ impl Render for AppView {
         self.class = theme.layout(window.viewport_size().width);
         self.is_low = theme.is_low(window.viewport_size().height);
         self.note_side(window, cx);
+        self.make_room(window, cx);
         self.rows.clear();
         self.held.clear_rows();
         keys::root(

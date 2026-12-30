@@ -418,6 +418,8 @@ pub(in crate::app) struct Pane {
     pub(super) filtered: FocusHandle,
     /// The local filter as a whole.
     pub(super) filtering: FocusHandle,
+    /// Whether the query and the filter were unfolded when the view was brought in line last.
+    pub(super) unfolded: Option<[bool; 2]>,
     /// The button that begins an edit, where the focus goes when one ends.
     pub(super) begin: FocusHandle,
     /// The edge between the table and the details.
@@ -797,6 +799,7 @@ impl AppView {
             filter: None,
             filtered: cx.focus_handle(),
             filtering: cx.focus_handle(),
+            unfolded: None,
             begin: cx.focus_handle().tab_stop(true),
             edge: cx.focus_handle().tab_stop(true),
             panels: Panels::default(),

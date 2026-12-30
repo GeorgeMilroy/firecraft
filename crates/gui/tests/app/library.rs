@@ -754,7 +754,7 @@ fn from_file(rig: &Rig, stage: &mut Stage<AppView>, bytes: &[u8]) {
 }
 
 /// The query above forty, saved to a file.
-fn to_file(rig: &Rig, stage: &mut Stage<AppView>) -> Vec<u8> {
+pub fn to_file(rig: &Rig, stage: &mut Stage<AppView>) -> Vec<u8> {
     let (sink, contents) = FakeFileSink::new();
     rig.picker.choose_save(Some(sink));
     rig.click(stage, "Button", "Actions for the query");

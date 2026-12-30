@@ -16,6 +16,9 @@ pub const SHOWN_CHARACTERS: usize = 1_000;
 /// How many characters of names a sentence lists: with the longest name in it (SEC-128), the words
 /// around the list still have their place in what is drawn of a sentence.
 pub const LISTED_CHARACTERS: usize = 400;
+/// How many names of a list that a sentence has no room for are shown at each press of its button
+/// (SEC-065): a file may bring any number of them, and all are drawn at once.
+pub const NAMES_AT_ONCE: usize = 100;
 /// A value larger than this many bytes is shown in **Expand value** as the JSON view shows a
 /// large value: with a warning, without coloring (UX-107, UX-111).
 pub const LARGE_VALUE_BYTES: usize = 1_024 * 1_024;

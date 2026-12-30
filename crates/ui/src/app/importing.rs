@@ -9,6 +9,7 @@ use firecraft_i18n::tr;
 
 use super::data::{DIALOG_DATA, DIALOG_TEXT};
 use super::emulators;
+use crate::components::button::Button;
 use crate::components::chip::environment_tag;
 use crate::components::choice::{checkbox, radio_group};
 use crate::fonts::{self, Type};
@@ -165,8 +166,15 @@ pub fn replace(ui: &mut Ui, connection: &ConnectionImport, picks: &mut Picks, pa
         );
     }
     for difference in &connection.differences {
-        for line in difference_lines(difference) {
-            ui.label(Type::Small.wrapped(line).color(DIALOG_TEXT.color(palette)));
+        for line in difference_lines(&connection.id, difference) {
+            ui.label(
+                Type::Small
+                    .wrapped(line.words)
+                    .color(DIALOG_TEXT.color(palette)),
+            );
+            if let Some(names) = line.names {
+                all_names(ui, &names, picks, palette);
+            }
         }
         if let Some(key) = &difference.confirm {
             confirmation(ui, picks, key, &confirmation_words(difference));
@@ -183,6 +191,20 @@ pub fn replace(ui: &mut Ui, connection: &ConnectionImport, picks: &mut Picks, pa
             ),
         );
     }
+}
+
+/// The names that a line has no room for, as far as the user had them shown, and the button that
+/// shows more of them (SEC-065).
+fn all_names(ui: &mut Ui, names: &Names, picks: &mut Picks, palette: &Palette) {
+    for name in names.first(picks.listed(names)) {
+        ui.label(Type::Small.wrapped(name).color(DIALOG_DATA.color(palette)));
+    }
+    ui.push_id(names.key.as_str(), |ui| {
+        let more = Button::quiet(picks.list_words(names));
+        if ui.horizontal_wrapped(|ui| more.show(ui)).inner.clicked() {
+            picks.list_more(&names.key, names.count());
+        }
+    });
 }
 
 /// A box that confirms the change `key`, labelled `words`.

@@ -17,16 +17,16 @@ use firecraft_engine::commands::settings::{
     Choice, ConnectionChoice, ConnectionImport, ImportOutput,
 };
 use firecraft_engine::connections::transfer::{
-    Difference, FileEmulator, FileMethod, FileQuotaProject, FileService, FileTag, Member,
-    ResourceNamed,
+    Difference, FileEmulator, FileMethod, FileQuotaProject, FileResourceKind, FileService, FileTag,
+    Member, ResourceNamed,
 };
 use firecraft_engine::connections::view::{MethodName, Shown, Tag};
 use firecraft_i18n::tr;
 use firecraft_model::outside::SHOWN_CHARACTERS;
 
-use super::connections::some_of;
+use super::connections::{first_of, some_of};
 use crate::status::Environment;
-use crate::tokens::data::LISTED_CHARACTERS;
+use crate::tokens::data::{LISTED_CHARACTERS, NAMES_AT_ONCE};
 use crate::wire;
 
 /// What the user chose for the connections of a file, kept while the dialog is open.
@@ -36,6 +36,8 @@ pub struct Picks {
     choices: BTreeMap<String, Choice>,
     /// The confirmation keys of the changes the user ticked.
     confirmed: BTreeSet<String>,
+    /// How many names are shown of each list that a line has no room for, by the list's key.
+    listed: BTreeMap<String, usize>,
 }
 
 impl Picks {
@@ -60,6 +62,54 @@ impl Picks {
             self.confirmed.insert(key.to_owned());
         } else {
             self.confirmed.remove(key);
+        }
+    }
+
+    /// How many names of `names` are shown below its line; none until the user asks for them.
+    pub fn listed(&self, names: &Names) -> usize {
+        let listed = self.listed.get(&names.key).copied().unwrap_or_default();
+        listed.min(names.count())
+    }
+
+    /// Shows the next of the `count` names of the list `key`, or none once all of them are shown.
+    pub fn list_more(&mut self, key: &str, count: usize) {
+        let listed = self.listed.entry(key.to_owned()).or_default();
+        *listed = if *listed < count {
+            listed.saturating_add(NAMES_AT_ONCE)
+        } else {
+            0
+        };
+    }
+
+    /// What the button below the line of `names` does.
+    pub fn list_words(&self, names: &Names) -> String {
+        let (listed, count) = (self.listed(names), names.count());
+        let next = listed.saturating_add(NAMES_AT_ONCE);
+        match (names.is_added, listed == count, next < count) {
+            (true, true, _) => tr!("Hide the names of what is added"),
+            (false, true, _) => tr!("Hide the names of what is taken away"),
+            (true, _, true) => tr!(
+                one: "Show {next} of {count} that is added",
+                other: "Show {next} of {count} that are added",
+                count = count,
+                next = next,
+            ),
+            (false, _, true) => tr!(
+                one: "Show {next} of {count} that is taken away",
+                other: "Show {next} of {count} that are taken away",
+                count = count,
+                next = next,
+            ),
+            (true, ..) => tr!(
+                one: "Show the {count} that is added",
+                other: "Show all {count} that are added",
+                count = count,
+            ),
+            (false, ..) => tr!(
+                one: "Show the {count} that is taken away",
+                other: "Show all {count} that are taken away",
+                count = count,
+            ),
         }
     }
 
@@ -365,40 +415,107 @@ fn emulators(difference: &Difference, file: bool) -> Vec<String> {
     emulators.into_iter().flatten().map(words).collect()
 }
 
-/// The names of `resources`, each cleaned and cut (SEC-128), as many as a line has room for and how
-/// many more there are; `None` when there is none.
-fn names(resources: &[ResourceNamed]) -> Option<String> {
-    let names = resources.iter().map(|it| Shown::of(it.name).shown);
-    let names: Vec<String> = names.collect();
-    (!names.is_empty()).then(|| some_of(&names))
+/// A resource with its kind, for two of different kinds may have the same name. The name is cleaned,
+/// and cut unless it is `whole` (SEC-128).
+fn named(resource: &ResourceNamed, whole: bool) -> String {
+    let name = Shown::of(resource.name);
+    let name = if whole { name.details } else { name.shown };
+    match resource.kind {
+        FileResourceKind::FirestoreDatabase => tr!("Firestore database {name}", name = name),
+        FileResourceKind::DatabaseInstance => tr!("Realtime Database {name}", name = name),
+        FileResourceKind::Bucket => tr!("bucket {name}", name = name),
+    }
 }
 
-/// What of a saved connection `difference` changes, in lines. Of a list of resources that is what
-/// is added to it and what is taken away: those that stay would hide it.
-pub fn difference_lines(difference: &Difference) -> Vec<String> {
+/// The names of `resources`, as many as a line has room for and how many more there are; `None`
+/// when there is none.
+fn names(resources: &[ResourceNamed]) -> Option<String> {
+    // A line has no room for more of them, however short they are.
+    let first = resources.iter().take(LISTED_CHARACTERS);
+    let first: Vec<String> = first.map(|it| named(it, false)).collect();
+    (!first.is_empty()).then(|| first_of(&first, resources.len()))
+}
+
+/// The resources that a line names only in part, all of which the user can have shown before the
+/// change is confirmed (SEC-065).
+pub struct Names<'a> {
+    /// Tells the list from the others of the dialog.
+    pub key: String,
+    /// Whether they are added, or else taken away.
+    is_added: bool,
+    resources: Vec<ResourceNamed<'a>>,
+}
+
+impl Names<'_> {
+    /// How many there are.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.resources.len()
+    }
+
+    /// The first `count` of them, each whole.
+    pub fn first(&self, count: usize) -> impl Iterator<Item = String> {
+        self.resources.iter().take(count).map(|it| named(it, true))
+    }
+}
+
+/// A line that says what a replace changes.
+pub struct Line<'a> {
+    pub words: String,
+    /// All the names, when the line has no room for each of them.
+    pub names: Option<Names<'a>>,
+}
+
+impl From<String> for Line<'_> {
+    fn from(words: String) -> Self {
+        Self { words, names: None }
+    }
+}
+
+/// What of the saved connection `id` `difference` changes, in lines. Of a list of resources that is
+/// what is added to it and what is taken away: those that stay would hide it. What weakens the
+/// protection stands first: the read-only marks that are taken away, and the resources that are
+/// added to those that may be used.
+pub fn difference_lines<'a>(id: &str, difference: &'a Difference) -> Vec<Line<'a>> {
     let setting = member_words(difference.member);
     let [saved, file] = [false, true].map(|file| difference.resources(file));
     // A file may name any number of them.
-    let but = |these: &[ResourceNamed], those: &[ResourceNamed]| {
+    let but = |these: &[ResourceNamed<'a>], those: &[ResourceNamed<'a>], is_added: bool| {
         let those: BTreeSet<_> = those.iter().collect();
         let others = these.iter().filter(|it| !those.contains(it));
-        names(&others.copied().collect::<Vec<_>>())
+        let resources: Vec<_> = others.copied().collect();
+        let listed = names(&resources)?;
+        let words = if is_added {
+            tr!(
+                "{setting}, added: {names}",
+                setting = setting,
+                names = listed
+            )
+        } else {
+            tr!(
+                "{setting}, taken away: {names}",
+                setting = setting,
+                names = listed
+            )
+        };
+        let all = resources.iter().take(LISTED_CHARACTERS);
+        let all = all.map(|it| named(it, true)).collect::<Vec<_>>();
+        let is_whole = listed == all.join(", ");
+        let names = (!is_whole).then(|| Names {
+            key: format!("{id}:{:?}:{is_added}", difference.member),
+            is_added,
+            resources,
+        });
+        Some(Line { words, names })
     };
-    let added = but(&file, &saved).map(|names| {
-        tr!(
-            "{setting}, added: {names}",
-            setting = setting,
-            names = names
-        )
-    });
-    let removed = but(&saved, &file).map(|names| {
-        tr!(
-            "{setting}, taken away: {names}",
-            setting = setting,
-            names = names
-        )
-    });
-    let changed: Vec<String> = added.into_iter().chain(removed).collect();
+    let added = but(&file, &saved, true);
+    let removed = but(&saved, &file, false);
+    let (first, second) = if difference.member == Member::ReadOnlyResources {
+        (removed, added)
+    } else {
+        (added, removed)
+    };
+    let changed: Vec<Line> = first.into_iter().chain(second).collect();
     if !changed.is_empty() {
         return changed;
     }
@@ -415,14 +532,15 @@ pub fn difference_lines(difference: &Difference) -> Vec<String> {
             )
         };
         let saved = saved.iter().map(now);
-        return saved.chain(file.iter().map(in_file)).collect();
+        let lines = saved.chain(file.iter().map(in_file));
+        return lines.map(Line::from).collect();
     }
-    vec![tr!(
+    vec![Line::from(tr!(
         "{setting}: {from} to {to}",
         setting = setting,
         from = value_words(difference, false),
         to = value_words(difference, true)
-    )]
+    ))]
 }
 
 /// The words of the box that confirms the change of `difference` on its own (SEC-065).
@@ -530,7 +648,7 @@ mod tests {
     use firecraft_engine::connections::transfer::{Difference, Member};
     use serde_json::{Value, json};
 
-    use super::{confirmation_words, copy_name, difference_lines, title_for};
+    use super::{Picks, confirmation_words, copy_name, difference_lines, title_for};
 
     fn difference(member: Member, saved: Value, file: Value) -> Difference {
         Difference {
@@ -539,6 +657,12 @@ mod tests {
             file,
             confirm: None,
         }
+    }
+
+    /// The words of the lines that say `change`.
+    fn said(change: &Difference) -> Vec<String> {
+        let lines = difference_lines("one", change).into_iter();
+        lines.map(|line| line.words).collect()
     }
 
     /// Resources as they are compared: without the mark that says how each came into the set.
@@ -557,29 +681,102 @@ mod tests {
             (Member::AddedResources, "Resources added by hand"),
             (Member::ReadOnlyResources, "Read-only resources"),
         ] {
-            let lines = |saved, file| difference_lines(&difference(member, saved, file));
+            let lines = |saved, file| said(&difference(member, saved, file));
             let many = lines(Value::Null, buckets(0..41));
             assert_eq!(many.len(), 1, "{many:?}");
-            assert!(
-                many[0].starts_with(&format!("{setting}, added: demo-bucket-0, demo-bucket-1, "))
-            );
+            assert!(many[0].starts_with(&format!(
+                "{setting}, added: bucket demo-bucket-0, bucket demo-bucket-1, "
+            )));
             assert!(many[0].ends_with(" more"), "{many:?}");
             assert!(many[0].chars().count() < 700, "{many:?}");
-            assert_eq!(
-                lines(buckets(0..3), buckets(1..4)),
-                [
-                    format!("{setting}, added: demo-bucket-3"),
-                    format!("{setting}, taken away: demo-bucket-0"),
-                ]
-            );
+            // What weakens the protection stands first.
+            let mut changes = [
+                format!("{setting}, added: bucket demo-bucket-3"),
+                format!("{setting}, taken away: bucket demo-bucket-0"),
+            ];
+            if member == Member::ReadOnlyResources {
+                changes.reverse();
+            }
+            assert_eq!(lines(buckets(0..3), buckets(1..4)), changes);
             // Another order alone is said with the names as well.
             assert_eq!(
                 lines(buckets(0..2), json!([buckets(1..2)[0], buckets(0..1)[0]])),
                 [format!(
-                    "{setting}: demo-bucket-0, demo-bucket-1 to demo-bucket-1, demo-bucket-0"
+                    "{setting}: bucket demo-bucket-0, bucket demo-bucket-1 to bucket \
+                     demo-bucket-1, bucket demo-bucket-0"
                 )]
             );
         }
+    }
+
+    /// A mark that moves from a resource to one of another kind with the same name is said with
+    /// both kinds (SEC-065).
+    #[test]
+    fn a_mark_that_moves_to_a_namesake_of_another_kind_is_told_apart() {
+        firecraft_testkit::covers!("SEC-065", "SEC-128");
+        let one = |kind: &str| json!([{ "kind": kind, "name": "prod" }]);
+        let moves =
+            |from: &str, to: &str| said(&difference(Member::ReadOnlyResources, one(from), one(to)));
+        assert_eq!(
+            moves("firestoreDatabase", "bucket"),
+            [
+                "Read-only resources, taken away: Firestore database prod",
+                "Read-only resources, added: bucket prod",
+            ]
+        );
+        assert_eq!(
+            moves("bucket", "databaseInstance"),
+            [
+                "Read-only resources, taken away: bucket prod",
+                "Read-only resources, added: Realtime Database prod",
+            ]
+        );
+    }
+
+    /// Every name that a line has no room for can be shown, a hundred at a time, whatever the order
+    /// of the file; a line that names all of them has no list (SEC-065).
+    #[test]
+    fn every_name_that_a_line_leaves_out_can_be_shown() {
+        firecraft_testkit::covers!("SEC-065", "SEC-128");
+        let change = difference(
+            Member::ReadOnlyResources,
+            buckets(0..230),
+            buckets(200..271),
+        );
+        let lines = difference_lines("one", &change);
+        let names: Vec<_> = lines
+            .iter()
+            .map(|line| line.names.as_ref().unwrap())
+            .collect();
+        let [removed, added] = names[..] else {
+            panic!("two lists");
+        };
+        let mut picks = Picks::default();
+        assert_eq!(picks.listed(removed), 0);
+        assert_eq!(picks.list_words(added), "Show all 41 that are added");
+        for (words, listed) in [
+            ("Show 100 of 200 that are taken away", 100),
+            ("Show all 200 that are taken away", 200),
+            ("Hide the names of what is taken away", 0),
+        ] {
+            assert_eq!(picks.list_words(removed), words);
+            picks.list_more(&removed.key, removed.count());
+            assert_eq!(picks.listed(removed), listed);
+            assert_eq!(picks.listed(added), 0, "the other list has its own state");
+        }
+        let all: Vec<_> = removed.first(removed.count()).collect();
+        assert_eq!(all.len(), 200);
+        assert_eq!(all[199], "bucket demo-bucket-199");
+
+        let few = difference(Member::ResourceSet, Value::Null, buckets(0..3));
+        assert!(difference_lines("one", &few)[0].names.is_none());
+        // One name that is cut is whole in its list.
+        let long = "n".repeat(253);
+        let cut = json!([{ "kind": "bucket", "name": long }]);
+        let cut = difference(Member::ResourceSet, Value::Null, cut);
+        let lines = difference_lines("one", &cut);
+        let names = lines[0].names.as_ref().unwrap();
+        assert_eq!(names.first(1).next().unwrap(), format!("bucket {long}"));
     }
 
     /// Every address that a replace brings is read whole, however long the others are, and the
@@ -599,7 +796,7 @@ mod tests {
             Value::Array(services.iter().map(one).collect())
         };
         let change = difference(Member::Emulators, all("saved"), all("file"));
-        let lines = difference_lines(&change);
+        let lines = said(&change);
         assert_eq!(lines.len(), 8, "{lines:?}");
         for (line, end) in lines
             .iter()
@@ -614,7 +811,7 @@ mod tests {
 
         let short = |port| json!([{ "service": "firestore", "address": format!("http://127.0.0.1:{port}") }]);
         assert_eq!(
-            difference_lines(&difference(Member::Emulators, short(8080), short(8081))),
+            said(&difference(Member::Emulators, short(8080), short(8081))),
             [
                 "Emulator addresses: Firestore at http://127.0.0.1:8080 to Firestore at \
               http://127.0.0.1:8081"

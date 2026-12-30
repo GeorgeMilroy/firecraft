@@ -1446,7 +1446,7 @@ fn a_saved_connection_is_replaced_only_once_each_change_is_ticked() {
 }
 
 /// What a file does to the resource set is said by name where it is confirmed, however many there
-/// are (SEC-065).
+/// are, and every name can be shown before the box is ticked (SEC-065).
 #[test]
 fn a_replace_names_the_resources_that_a_file_brings() {
     covers!("SEC-065");
@@ -1458,13 +1458,30 @@ fn a_replace_names_the_resources_that_a_file_brings() {
     file["connections"][0]["resourceSet"] = (0..41).map(bucket).collect();
     import(&rig, &mut stage, &file.to_string());
     rig.click(&mut stage, "RadioButton", "Replace");
-    assert_says(&mut stage, "Resource set, added: bucket-0, bucket-1, ");
+    assert_says(
+        &mut stage,
+        "Resource set, added: bucket bucket-0, bucket bucket-1, ",
+    );
     assert!(!says(&mut stage, "none to none"));
     assert!(has(
         &mut stage,
         "CheckBox",
         "Apply this change to Resource set"
     ));
+    let listed = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let labels = tree.all("Label").map(|label| label.name.clone());
+        labels
+            .filter(|name| name.starts_with("bucket bucket-"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&mut stage), Vec::<String>::new());
+    rig.click(&mut stage, "Button", "Show all 41 that are added");
+    let all: Vec<_> = (0..41).map(|at| format!("bucket bucket-{at}")).collect();
+    assert_eq!(listed(&mut stage), all);
+    assert_eq!(stage.tree().problems(), Vec::<String>::new());
+    rig.click(&mut stage, "Button", "Hide the names of what is added");
+    assert_eq!(listed(&mut stage), Vec::<String>::new());
 }
 
 #[test]

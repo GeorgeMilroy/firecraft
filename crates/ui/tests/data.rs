@@ -1637,6 +1637,42 @@ fn an_imported_emulator_connection_is_not_shown_as_needing_a_credential() {
     );
 }
 
+/// Every resource that a file adds to a saved connection can be read by name before the change is
+/// confirmed (SEC-065).
+#[test]
+fn a_replace_shows_every_resource_that_a_file_brings() {
+    covers!("SEC-065");
+    let home = HomeRig::new();
+    home.add_key("Billing", ACCOUNT, 3, Tag::Production);
+    let mut harness = mount_over(&home);
+    open_data(&home.rig, &mut harness);
+    let file = export(&home.rig, &mut harness);
+    let bucket = |number: usize| {
+        format!("{{\"kind\": \"bucket\", \"name\": \"bucket-{number}\", \"mark\": \"confirmed\"}}")
+    };
+    let buckets: Vec<_> = (0..41).map(bucket).collect();
+    let next = "\"defaultDatabase\"";
+    let with = format!("\"resourceSet\": [{}], {next}", buckets.join(", "));
+    let edited = file.replace(next, &with);
+    assert_ne!(edited, file);
+    import(&home.rig, &mut harness, "laptop.json", &edited);
+    activate(&mut harness, Role::RadioButton, "Replace");
+    assert!(!shows(&harness, "bucket bucket-40"));
+    activate(&mut harness, Role::Button, "Show all 41 that are added");
+    for number in 0..41 {
+        assert!(
+            shows(&harness, &format!("bucket bucket-{number}")),
+            "{number}"
+        );
+    }
+    activate(
+        &mut harness,
+        Role::Button,
+        "Hide the names of what is added",
+    );
+    assert!(!shows(&harness, "bucket bucket-40"));
+}
+
 #[test]
 fn a_saved_connection_is_replaced_only_once_each_change_is_confirmed_in_words() {
     covers!(UI: "LOC-041");

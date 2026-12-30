@@ -211,7 +211,9 @@ impl fmt::Debug for FileQuotaProject {
 }
 
 /// The kind of a resource of a connection, as the file names it (CON-042, SEC-110).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum FileResourceKind {
     /// A Firestore database, by its ID.
@@ -1052,8 +1054,8 @@ pub struct Difference {
 /// A resource that a list of a connection names.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ResourceNamed<'a> {
-    /// Its kind, as the file writes it.
-    pub kind: &'a str,
+    /// Its kind; a resource set has two of them.
+    pub kind: FileResourceKind,
     /// Its name.
     pub name: &'a str,
 }
@@ -1082,10 +1084,9 @@ impl Difference {
         entries
             .iter()
             .filter_map(|entry| {
-                let text = |name: &str| entry.get(name)?.as_str();
                 Some(ResourceNamed {
-                    kind: text("kind")?,
-                    name: text("name")?,
+                    kind: FileResourceKind::deserialize(entry.get("kind")?).ok()?,
+                    name: entry.get("name")?.as_str()?,
                 })
             })
             .collect()

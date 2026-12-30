@@ -149,6 +149,9 @@ name, project, method and tag, and nothing is chosen for it at first:
 asks you to tick, one by one, other emulator addresses, another environment tag, read-only turned
 on or off, and a dropped link to its credential: a replace keeps the credential only when the
 method, the project and the account stay the same. The credential itself stays saved either way.
+A change of the resources of a connection names what is added and what is taken away, each with its
+kind. When there are more names than a line has room for, a button below it, such as
+**Show all 41 that are added**, lists every one of them, a hundred at a time.
 
 A connection that is added or copied comes without its credential: give it its key, paste a
 token, confirm the Google Cloud CLI's location or sign in again before it can be used. Until then

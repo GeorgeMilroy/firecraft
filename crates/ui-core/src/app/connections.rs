@@ -388,6 +388,11 @@ pub fn claim(name: &str, account: &str) -> String {
 /// many more there are.
 #[must_use]
 pub fn some_of(names: &[String]) -> String {
+    first_of(names, names.len())
+}
+
+/// As [`some_of`], of `count` names of which `names` are the first: at least as many as could fit.
+pub(super) fn first_of(names: &[String], count: usize) -> String {
     let mut length = 0_usize;
     let fitting = names
         .iter()
@@ -399,7 +404,7 @@ pub fn some_of(names: &[String]) -> String {
         .max(1);
     let listed: Vec<&str> = names.iter().take(fitting).map(String::as_str).collect();
     let listed = listed.join(", ");
-    match names.len().saturating_sub(fitting) {
+    match count.saturating_sub(fitting) {
         0 => listed,
         more => tr!(
             one: "{names} and {count} more",

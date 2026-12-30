@@ -20,8 +20,8 @@ use firecraft_ui_core::app::front::data::{Asking, Exporting, Review};
 use firecraft_ui_core::app::front::settings::{Scope, reset_words};
 use firecraft_ui_core::app::front::vault::{Deed, Vault};
 use firecraft_ui_core::app::importing::{
-    choice_words, confirmation_words, copy_name, difference_lines, environment_of, method_words,
-    needs_words, unusable_words,
+    Names, choice_words, confirmation_words, copy_name, difference_lines, environment_of,
+    method_words, needs_words, unusable_words,
 };
 use firecraft_ui_core::app::kept::setting_of;
 use firecraft_ui_core::app::settings::Setting;
@@ -36,7 +36,7 @@ use crate::app::firestore::library::filing::File;
 use crate::app::home::guarded;
 use crate::app::parts::{banner, environment_tag, failure, id_of, line, loading, say, titled};
 use crate::components::Use;
-use crate::components::button::{Button, Kind as Look};
+use crate::components::button::{Button, Height, Kind as Look};
 use crate::components::choice::{Choice, Item};
 use crate::components::field::{Breaks, TextField};
 use crate::components::tag::{Tag, Tone};
@@ -801,6 +801,35 @@ impl AppView {
         }
     }
 
+    /// The names that a line has no room for, as far as the user had them shown, and the button that
+    /// shows more of them (SEC-065).
+    fn import_names(
+        review: &Review,
+        names: &Names,
+        theme: &Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let ink = theme.colors.text_secondary;
+        let listed = names.first(review.picks.listed(names));
+        let listed = listed.map(|name| say(&name, Type::Small, ink, theme));
+        let (key, count) = (names.key.clone(), names.count());
+        let more = Button::new("more", review.picks.list_words(names))
+            .kind(Look::Quiet)
+            .height(Height::Compact)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.review(|review| review.picks.list_more(&key, count), cx);
+            }));
+        div()
+            .id(id_of("import-names", &names.key))
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .children(listed)
+            .child(more)
+            .into_any_element()
+    }
+
     /// What a replace changes, with a box under each change that is confirmed on its own.
     fn import_differences(
         &self,
@@ -826,10 +855,12 @@ impl AppView {
             rows.push(say(&same, Type::Small, c.text, theme).into_any_element());
         }
         for difference in &one.differences {
-            let lines = difference_lines(difference).into_iter();
-            rows.extend(
-                lines.map(|line| say(&line, Type::Small, c.text, theme).into_any_element()),
-            );
+            for line in difference_lines(&one.id, difference) {
+                rows.push(say(&line.words, Type::Small, c.text, theme).into_any_element());
+                if let Some(names) = line.names {
+                    rows.push(Self::import_names(review, &names, theme, cx));
+                }
+            }
             if let Some(key) = &difference.confirm {
                 rows.push(confirm(key, confirmation_words(difference)));
             }

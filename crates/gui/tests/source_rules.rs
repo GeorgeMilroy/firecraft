@@ -502,15 +502,15 @@ fn mixed(tokens: TokenStream, found: &mut Vec<(usize, String)>) {
 }
 
 /// The motion that a line of code begins and spec 006 does not know, if any. What moves lasts as
-/// long as the theme says, 200 milliseconds at the most; only the spinner turns for longer. The
-/// check of the contrast passes over what is still fading (UX-064), so a fade must end.
+/// long as the theme says, 200 milliseconds at the most. The check of the contrast passes over what
+/// is still fading (UX-064), so a fade must end. Only the spinner turns for longer, and it asks for
+/// its frames itself, so that it asks for none out of view (ARC-043).
 fn lasting(line: &str) -> Option<String> {
+    if line.contains("request_animation_frame(") {
+        return Some(line.trim().to_owned());
+    }
     let (_, begun) = line.split_once("Animation::new(")?;
-    let known = [
-        "theme.motion)",
-        "theme.motion_panel)",
-        "theme.spinner_turn).repeat()",
-    ];
+    let known = ["theme.motion)", "theme.motion_panel)"];
     let is_known = known.iter().any(|it| {
         let rest = begun.strip_prefix(it);
         rest.is_some_and(|rest| !rest.contains("repeat"))
@@ -523,7 +523,7 @@ fn what_moves_is_no_longer_than_the_motion_of_the_theme() {
     covers!("UX-062", "UX-064");
     let mut found = Vec::new();
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    scan(&sources, "theme.rs", lasting, &mut found);
+    scan(&sources, "spinner.rs", lasting, &mut found);
     assert!(found.is_empty(), "{}", found.join("\n"));
     let most = std::time::Duration::from_millis(200);
     assert!(firecraft_ui_core::tokens::motion::STANDARD <= most);
@@ -532,15 +532,12 @@ fn what_moves_is_no_longer_than_the_motion_of_the_theme() {
         "Animation::new(Duration::from_secs(5)),",
         "Animation::new(theme.toast_stays),",
         "Animation::new(theme.motion_panel).repeat(),",
-        "Animation::new(theme.spinner_turn),",
+        "Animation::new(theme.spinner_turn).repeat(),",
+        "window.request_animation_frame();",
     ] {
         assert!(lasting(bad).is_some(), "{bad}");
     }
     assert_eq!(lasting("Animation::new(theme.motion_panel),"), None);
-    assert_eq!(
-        lasting("Animation::new(theme.spinner_turn).repeat(),"),
-        None
-    );
 }
 
 /// The toolkit's builders that give assistive technology a text.

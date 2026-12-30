@@ -5,7 +5,9 @@ use std::time::Duration;
 use firecraft_gui::components::button::Button;
 use firecraft_gui::components::field::{Breaks, TextField};
 use firecraft_gui::components::scroll::{Axis, Extent, ScrollArea, ScrollBar};
+use firecraft_gui::components::spinner::spinner;
 use firecraft_gui::keys;
+use firecraft_gui::theme::Theme;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use firecraft_ui_core::data_views::json::Hint;
@@ -751,5 +753,33 @@ fn the_wheel_draws_nothing_where_nothing_scrolls() {
         stage.change(|_, window, _| window.refresh());
         stage.settle();
         assert!(stage.tree().find("ScrollBar", "Down").is_none());
+    }
+}
+
+/// What turns is drawn again while it is in view, and not while it is scrolled out of it.
+#[test]
+fn a_spinner_out_of_view_asks_for_no_frames() {
+    covers!("ARC-043");
+    for above in [0.0, 1_000.0] {
+        let mut stage = scene(Setup::new(232.0, 232.0).moving(), move |_, cx| {
+            let theme = Theme::of(cx);
+            let turns = spinner("turns", px(16.0), theme.colors.text.into(), &theme);
+            let body = div()
+                .child(div().h(px(above)))
+                .child(turns)
+                .child(div().h(px(500.0)));
+            div()
+                .size(px(200.0))
+                .child(ScrollArea::new(
+                    "area",
+                    ["Rows".into(), "Rows, across".into()],
+                    body,
+                ))
+                .into_any_element()
+        });
+        // The first frame, and those in which the area learns how large it is.
+        stage.wait(Duration::from_secs(1));
+        let drawn = stage.wait(Duration::from_secs(1));
+        assert_eq!(drawn > 0, above < 1.0, "{above}: {drawn}");
     }
 }

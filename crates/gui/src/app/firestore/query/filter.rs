@@ -183,6 +183,7 @@ impl AppView {
         } else {
             theme.widths.query.share
         };
+        let around = self.pane(tab).map(|pane| &pane.filtering);
         let about = if filter.is_unfinished() {
             tr!("Loaded rows only. The conditions apply once each of them is complete.")
         } else {
@@ -226,6 +227,7 @@ impl AppView {
         Some(
             div()
                 .id("local-filter")
+                .when_some(around, |el, around| el.track_focus(around))
                 .semantics(
                     Role::Form,
                     tr!("Filter of the loaded rows"),

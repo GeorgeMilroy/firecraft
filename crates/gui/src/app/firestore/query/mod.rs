@@ -129,10 +129,36 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if open && self.is_tight(tab) {
+            self.fold_filter(tab);
+        }
         if let Some(collection) = self.front.firestore.collection_mut(tab) {
             collection.builder.open = open;
         }
         self.settle(window, cx);
+    }
+
+    /// Folds the query or the local filter of `tab` when both are unfolded where a low and narrow
+    /// window has no room for the documents then: the filter, unless the focus is in it.
+    pub(in crate::app::firestore) fn fold_one(
+        &mut self,
+        tab: TabId,
+        window: &Window,
+        cx: &Context<Self>,
+    ) {
+        let collection = self.front.firestore.collection(tab);
+        let both = collection.is_some_and(|it| it.builder.open && it.filter().open);
+        if !both || !self.is_tight(tab) {
+            return;
+        }
+        let pane = self.pane(tab);
+        if pane.is_some_and(|pane| pane.filtering.contains_focused(window, cx)) {
+            if let Some(collection) = self.front.firestore.collection_mut(tab) {
+                collection.builder.open = false;
+            }
+        } else {
+            self.fold_filter(tab);
+        }
     }
 
     /// The builder, or while it is folded what the documents below were asked for.

@@ -247,3 +247,56 @@ fn a_low_document_leaves_out_the_name_of_its_database() {
         assert_eq!(says(&mut stage, words), is_said, "{size:?}");
     }
 }
+
+/// Under both of them there was no room for a single document.
+#[test]
+fn a_low_narrow_window_unfolds_the_query_or_the_filter_and_not_both() {
+    covers!(UI: "UX-042", "UX-121");
+    let (query, filter) = (("Form", "Query"), ("Form", "Filter of the loaded rows"));
+    let unfolded = |stage: &mut Stage<AppView>| {
+        [query, filter].map(|(role, name)| stage.tree().find(role, name).is_some())
+    };
+    let has_room = |stage: &mut Stage<AppView>, least: f32| {
+        let list = stage.node("List", "Documents of users");
+        assert!(list.height() >= least, "{list}");
+    };
+    let rig = stocked();
+    let mut stage = building(&rig);
+    rig.click(&mut stage, "Button", "Filter loaded rows");
+    types(&rig, &mut stage, "a");
+    assert_eq!(unfolded(&mut stage), [true, true]);
+    // The one with the focus stays when the window gets low, and what was typed in it.
+    rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
+    assert_eq!(unfolded(&mut stage), [false, true]);
+    types(&rig, &mut stage, "d");
+    let search = stage.tree().starting("TextInput", "Search the loaded rows");
+    assert_eq!(search.value, "ad");
+    assert_eq!(stage.rings().len(), 1);
+    has_room(&mut stage, 48.0);
+    // Unfolding one folds the other, wherever the focus is.
+    offered(&rig, &mut stage, "users", &["Edit the query"]);
+    assert_eq!(unfolded(&mut stage), [true, false]);
+    // The line that says that the rows are filtered stands there too.
+    has_room(&mut stage, 20.0);
+    offered(&rig, &mut stage, "users", &["Filter loaded rows"]);
+    assert_eq!(unfolded(&mut stage), [false, true]);
+    // The focus is in what was unfolded.
+    types(&rig, &mut stage, "a");
+    let search = stage.tree().starting("TextInput", "Search the loaded rows");
+    assert_eq!(search.value.len(), 3);
+    // So it is where the focus comes back to the filter.
+    rig.press(&mut stage, "secondary-k");
+    stage.enter("Edit the query");
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "enter");
+    assert_eq!(unfolded(&mut stage), [true, false]);
+    // With room for both nothing is folded, and without the focus in the filter the query stays.
+    rig.adapt(&mut stage, first());
+    rig.click(&mut stage, "Button", "Edit the filter");
+    rig.click(&mut stage, "Tab", "users");
+    assert_eq!(unfolded(&mut stage), [true, true]);
+    rig.adapt(&mut stage, window(SMALLEST.0, 900.0));
+    assert_eq!(unfolded(&mut stage), [true, true]);
+    rig.adapt(&mut stage, window(SMALLEST.0, SMALLEST.1));
+    assert_eq!(unfolded(&mut stage), [true, false]);
+}

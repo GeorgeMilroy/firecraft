@@ -416,6 +416,8 @@ pub(in crate::app) struct Pane {
     /// The same of the local filter.
     pub(super) filter: Option<Inputs>,
     pub(super) filtered: FocusHandle,
+    /// The local filter as a whole.
+    pub(super) filtering: FocusHandle,
     /// The button that begins an edit, where the focus goes when one ends.
     pub(super) begin: FocusHandle,
     /// The edge between the table and the details.
@@ -769,6 +771,7 @@ impl AppView {
             self.front.firestore.left_scrolled(tab, spot, at);
         }
         for tab in self.front.tabs_in_view(self.class) {
+            self.fold_one(tab, window, cx);
             if let Some(spot) = self.front.spot_of(tab) {
                 self.sync_pane(tab, spot, window, cx);
             }
@@ -793,6 +796,7 @@ impl AppView {
             builder: cx.focus_handle(),
             filter: None,
             filtered: cx.focus_handle(),
+            filtering: cx.focus_handle(),
             begin: cx.focus_handle().tab_stop(true),
             edge: cx.focus_handle().tab_stop(true),
             panels: Panels::default(),

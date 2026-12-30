@@ -362,18 +362,38 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<T> {
+        let is_open = |this: &Self| {
+            let collection = this.front.firestore.collection(tab);
+            collection.is_some_and(|it| it.filter().open)
+        };
+        let was_open = is_open(self);
+        let changed = self.set_filter(tab, how);
+        let opens = !was_open && is_open(self);
+        if opens
+            && self.is_tight(tab)
+            && let Some(collection) = self.front.firestore.collection_mut(tab)
+        {
+            // There is no room for both.
+            collection.builder.open = false;
+        }
+        self.settle(window, cx);
+        changed
+    }
+
+    pub(super) fn fold_filter(&mut self, tab: TabId) {
+        self.set_filter(tab, |filter| filter.open = false);
+    }
+
+    fn set_filter<T>(&mut self, tab: TabId, how: impl FnOnce(&mut LocalFilter) -> T) -> Option<T> {
         let (settings, system) = self.front.display();
         let display = (settings, SystemTime::new(system.port()));
         let edition = self.front.firestore.edition_in(tab);
         let state = &mut self.front.firestore;
-        let changed = if let Some(several) = state.several_mut(tab) {
-            several.change_filter(how, display, edition)
-        } else {
-            let collection = state.collection_mut(tab);
-            collection.map(|it| it.change_filter(how, display, edition))
-        };
-        self.settle(window, cx);
-        changed
+        if let Some(several) = state.several_mut(tab) {
+            return several.change_filter(how, display, edition);
+        }
+        let collection = state.collection_mut(tab)?;
+        Some(collection.change_filter(how, display, edition))
     }
 
     /// Changes the query by adding or taking away a part, and goes on at the part that `how`

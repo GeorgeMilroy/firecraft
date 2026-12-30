@@ -106,6 +106,7 @@ mod showing;
 mod standing;
 mod staying;
 mod tab_menus;
+mod translated;
 mod tree_copied;
 mod typed_json;
 mod unread;

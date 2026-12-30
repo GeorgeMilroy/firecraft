@@ -26,7 +26,7 @@ fn frames(rig: &Rig, stage: &mut Stage<AppView>, seconds: u32) -> usize {
 
 #[test]
 fn no_screen_is_drawn_again_while_nothing_happens() {
-    covers!(UI: "ARC-062");
+    covers!(UI: "ARC-043", "ARC-062");
     for motion in [Motion::Reduced, Motion::Full] {
         let mut rig = stocked();
         rig.system.motion = Some(motion);
@@ -69,7 +69,7 @@ fn no_screen_is_drawn_again_while_nothing_happens() {
 /// window rests again.
 #[test]
 fn a_window_is_drawn_while_something_moves_and_rests_after_it() {
-    covers!(UI: "ARC-062", "UX-125");
+    covers!(UI: "ARC-043", "ARC-062", "UX-125");
     for motion in [Motion::Reduced, Motion::Full] {
         let mut rig = stocked();
         rig.system.motion = Some(motion);

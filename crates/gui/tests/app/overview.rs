@@ -206,7 +206,7 @@ fn a_connection_that_cannot_be_read_offers_nothing_and_says_why() {
 /// offered where the results would stand.
 #[test]
 fn a_connection_that_cannot_be_used_opens_with_the_reason_and_what_mends_it() {
-    covers!(UI: "UX-361", "UX-006");
+    covers!(UI: "UX-361", "UX-006", "CON-027");
     let rig = varied();
     let mut stage = open(&rig, "Gamma");
     let why = "Credential needed. A pasted token is kept only while FireCraft runs.";

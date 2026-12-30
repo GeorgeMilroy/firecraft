@@ -81,7 +81,8 @@ pub fn ending(setup: Setup) -> String {
 }
 
 /// Shows what `stage` shows in every window, or in the two of [`is_brief`], and takes a picture of
-/// it in those that `name` has one in.
+/// it in those that `name` has one in. Each is in both themes, and [`Stage::picture`] fails where
+/// something on it is weaker than UX-064 says, in the windows without a picture as well.
 pub fn pictures(rig: &Rig, stage: &mut Stage<AppView>, name: &str, brief: bool) {
     let whole = IN_EVERY_WINDOW.contains(&name);
     assert!(!(brief && whole), "{name} is not shown in every window");
@@ -160,7 +161,7 @@ pub fn furnished() -> Rig {
 
 #[test]
 fn home() {
-    covers!(UI: "UX-046");
+    covers!(UI: "UX-046", "UX-064", "UX-122");
     let rig = furnished();
     pictures(&rig, &mut rig.mount(first()), "home", false);
 }
@@ -186,7 +187,7 @@ fn home_with_the_projects_of_an_account() {
 
 #[test]
 fn overview() {
-    covers!(UI: "UX-046");
+    covers!(UI: "UX-046", "UX-064", "UX-122");
     let rig = furnished();
     let mut stage = rig.mount(first());
     rig.open_project(&mut stage, "Shop, live");
@@ -214,7 +215,7 @@ fn what_opens_over_a_screen() {
 
 #[test]
 fn dialogs() {
-    covers!(UI: "UX-046");
+    covers!(UI: "UX-046", "UX-064", "UX-122");
     let rig = furnished();
     for (offer, name, brief) in [
         ("Settings", "dialog-settings", false),

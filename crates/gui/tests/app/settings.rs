@@ -97,7 +97,7 @@ pub fn change_elsewhere(rig: &Rig, key: &str, value: serde_json::Value) {
 
 #[test]
 fn each_section_in_every_window() {
-    covers!(UI: "UX-046");
+    covers!(UI: "UX-046", "UX-064", "UX-122");
     let rig = Rig::open();
     let mut stage = rig.mount(first());
     rig.press(&mut stage, "secondary-,");
@@ -518,6 +518,11 @@ fn a_shorter_period_says_in_its_row_what_it_deletes() {
     assert_eq!(names(&rig), 3, "nothing goes before it is confirmed");
     rig.confirm(&mut stage);
     assert_eq!(names(&rig), 0);
+    // Where the data is listed, what the clean-up took away is said, and why.
+    assert_says(
+        &mut stage,
+        "The last clean-up removed 6 records older than their retention.",
+    );
 }
 
 const COPY_GOES: &str = "The copy of your saved data kept before an update is deleted too";
@@ -566,7 +571,7 @@ fn a_lowered_limit_and_a_reset_say_everything_that_goes_with_the_copy() {
 
 #[test]
 fn a_reset_of_the_size_limit_says_that_undo_is_lost() {
-    covers!(UI: "LOC-044", "LOC-051");
+    covers!(UI: "LOC-044", "LOC-051", "LOC-033");
     let rig = Rig::open();
     rig.set("store.size_limit_mib", 2_048);
     let mut stage = open(&rig, tall(), "Data");

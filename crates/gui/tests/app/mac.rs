@@ -1,10 +1,12 @@
 //! The application with the keyboard of a Mac, which every machine can play.
 
+use firecraft_engine::connections::view::Tag;
+use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
 use gpui::{Modifiers, MouseButton};
 
 use crate::firestore::{collection, select, stocked, tabs};
-use crate::rig::{Rig, window};
+use crate::rig::{PROJECT, Rig, Saved, window};
 use crate::say::{assert_says, has, says};
 
 const PALETTE: &str = "Search or run a command";
@@ -72,4 +74,48 @@ fn its_shortcuts_are_named_as_on_a_mac() {
     rig.click(&mut stage, "Button", "Behavior");
     assert_says(&mut stage, "Cmd+K");
     assert!(!says(&mut stage, "Ctrl+K"));
+}
+
+/// Command-W closes one tab however long it is held. In a page it is the browser's.
+#[test]
+fn command_w_closes_one_tab_and_none_in_a_page() {
+    covers!(UI: "UX-007", "UX-140");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 4_000.0).mac());
+    for name in ["Shop, live", "Analytics", "On this machine"] {
+        rig.click(&mut stage, "Button", "Home");
+        rig.open_project(&mut stage, name);
+    }
+    let before = tabs(&mut stage);
+    // Neither the letter alone, nor Command with another key held as well.
+    for other in [
+        "w",
+        "ctrl-w",
+        "cmd-shift-w",
+        "cmd-alt-w",
+        "cmd-ctrl-w",
+        "cmd-m",
+    ] {
+        rig.press(&mut stage, other);
+        assert_eq!(tabs(&mut stage), before, "{other}");
+    }
+    stage.hold("cmd-w");
+    rig.settle(&mut stage);
+    for _ in 0..5 {
+        stage.repeat("cmd-w");
+        rig.settle(&mut stage);
+    }
+    stage.let_go("cmd-w");
+    assert_eq!(tabs(&mut stage), before[..2]);
+
+    let rig = Rig::over(PlatformKind::Web, Some(&Saved::new()));
+    let mut stage = rig.mount(window(1_280.0, 4_000.0).mac());
+    rig.click(&mut stage, "Button", "Skip");
+    rig.add_key("Alpha", Tag::Development, PROJECT);
+    rig.settle(&mut stage);
+    rig.open_project(&mut stage, "Alpha");
+    let before = tabs(&mut stage);
+    assert_eq!(before.len(), 1);
+    rig.press(&mut stage, "cmd-w");
+    assert_eq!(tabs(&mut stage), before);
 }

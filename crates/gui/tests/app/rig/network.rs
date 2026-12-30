@@ -37,6 +37,8 @@ pub enum Answer {
     /// The token endpoint refuses the OAuth client while it comes with the secret of
     /// `client_file` (`invalid_client`).
     RefuseClient,
+    /// Every service refuses the token itself with 401, as one that is over or was revoked.
+    RefuseAccess,
 }
 
 /// What the Emulator Hub does.
@@ -389,6 +391,10 @@ impl Network {
         match state.answer {
             Answer::Refused => Ok(response(403, DENIED)),
             Answer::Disabled => Ok(response(403, &disabled(&host))),
+            Answer::RefuseAccess => Ok(response(
+                401,
+                r#"{"error":{"code":401,"status":"UNAUTHENTICATED"}}"#,
+            )),
             Answer::Unreachable => unreachable(),
             Answer::Reachable
             | Answer::RefuseTokens

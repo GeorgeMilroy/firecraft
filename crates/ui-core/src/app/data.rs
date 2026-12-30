@@ -1124,3 +1124,45 @@ pub fn import_leaves_out(review: &ImportOutput) -> Vec<String> {
 pub fn import_skips() -> String {
     tr!("These sections of the file are skipped, because they are not imported here:")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::retention_sentence;
+    use firecraft_engine::{RemovedRecords, RetentionReport};
+    use firecraft_testkit::covers;
+
+    /// A clean-up for want of room says so, also when a part of what it removed was only old.
+    #[test]
+    fn a_clean_up_for_want_of_room_says_how_much_went_and_why() {
+        covers!("LOC-033");
+        let of = |family, reason, records| RemovedRecords {
+            family,
+            reason,
+            records,
+        };
+        let says = |removed: Vec<RemovedRecords>| {
+            retention_sentence(&RetentionReport {
+                removed,
+                ..RetentionReport::default()
+            })
+        };
+        let snapshots = of("undo_snapshots", "size_limit", 3);
+        let entries = of("activity", "size_limit", 1);
+        let old = of("query_history", "age", 2);
+        assert_eq!(
+            says(vec![old.clone(), snapshots, entries.clone()]).unwrap(),
+            "The last clean-up removed 6 old records, some of them to keep the saved data under \
+             its size limit."
+        );
+        assert_eq!(
+            says(vec![entries]).unwrap(),
+            "The last clean-up removed 1 old record, some of them to keep the saved data under \
+             its size limit."
+        );
+        assert_eq!(
+            says(vec![old]).unwrap(),
+            "The last clean-up removed 2 records older than their retention."
+        );
+        assert_eq!(says(Vec::new()), None);
+    }
+}

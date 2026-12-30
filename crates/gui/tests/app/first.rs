@@ -110,12 +110,15 @@ pub fn is_above(stage: &mut Stage<AppView>, words: &str, role: &str, name: &str)
 
 pub const SAFER: &str = "is the safer choice";
 pub const UNREAD: &str = "cannot read this web version yet";
+/// Where that leads those who need it.
+pub const READ_BY_THE_DESKTOP_APP: &str = "the desktop app works with them";
 
 #[test]
 fn the_web_says_first_where_production_is_safer_and_that_it_is_not_read_aloud() {
     covers!(UI: "SEC-074", "UX-132", "UX-165");
     let rig = Rig::over(PlatformKind::Web, Some(&Saved::new()));
     let mut stage = rig.mount(window(1_280.0, 2_000.0));
+    assert_says(&mut stage, READ_BY_THE_DESKTOP_APP);
     for (words, before) in [(SAFER, "Add project"), (UNREAD, "Add project")] {
         assert!(is_above(&mut stage, words, "Button", before), "{words}");
     }
@@ -125,7 +128,9 @@ fn the_web_says_first_where_production_is_safer_and_that_it_is_not_read_aloud() 
     let tree = stage.tree();
     let mut told = tree.nodes.iter().filter(|node| node.role == "Status");
     let notice = told.find(|node| node.name.contains(SAFER)).unwrap();
-    assert!(notice.name.contains(UNREAD), "{}", notice.name);
+    for said in [UNREAD, READ_BY_THE_DESKTOP_APP] {
+        assert!(notice.name.contains(said), "{}", notice.name);
+    }
     assert!(notice.height() < 200.0, "{}", notice.height());
     let rig = Rig::new();
     let mut stage = rig.mount(window(1_280.0, 2_000.0));

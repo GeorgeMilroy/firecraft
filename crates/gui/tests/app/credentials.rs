@@ -15,6 +15,7 @@ use crate::adding::{
 };
 use crate::questions::{copied, in_dialog};
 use crate::rig::key::key_file;
+use crate::rig::network::Answer;
 use crate::rig::{ACCOUNT, CLIENT_ID, PROJECT, Rig, Saved, client_file};
 use crate::say::{assert_says, enabled, everything, has, says};
 
@@ -331,4 +332,41 @@ fn a_key_that_an_unreadable_connection_may_use_is_said_to_be_kept() {
     let kept = "Alpha was removed. Its service account key was kept, because a saved connection \
                 that cannot be read may still use it. Settings → Data lists what cannot be read.";
     assert_says(&mut stage, kept);
+}
+
+/// Google's answer to a request is how it is learned: nothing is asked about the token itself. What
+/// was open with it stays, and goes on with the next one.
+#[test]
+fn a_token_that_google_takes_no_longer_is_asked_for_anew_and_its_tab_stays() {
+    covers!(UI: "CON-028", "CON-053");
+    let rig = crate::firestore::stocked();
+    let name = "Shop, staging";
+    let mut stage = rig.mount(tall());
+    crate::firestore::browse(&rig, &mut stage, name);
+    rig.click(&mut stage, "TreeItem", "(default)");
+    rig.click(&mut stage, "TreeItem", "users");
+    assert_says(&mut stage, "2024-02-11T09:30");
+    let open = crate::firestore::tabs(&mut stage);
+    rig.network.answer(Answer::RefuseAccess);
+    rig.network.forget_sent();
+    press(&rig, &mut stage, "Refresh");
+    let sent = rig.network.sent();
+    assert!(!sent.is_empty());
+    assert!(
+        sent.iter().all(|it| it.starts_with("firestore.")),
+        "{sent:?}"
+    );
+    assert_says(&mut stage, "Needs attention");
+    assert_eq!(crate::firestore::tabs(&mut stage), open);
+
+    rig.network.answer(Answer::Reachable);
+    press(&rig, &mut stage, "Paste token");
+    paste(&rig, &mut stage, "Access token", "synthetic-next-token");
+    press(&rig, &mut stage, "Use this token");
+    press(&rig, &mut stage, "Done");
+    assert!(!says(&mut stage, "Needs attention"));
+    assert_eq!(crate::firestore::tabs(&mut stage), open);
+    rig.click(&mut stage, "Tab", "users");
+    press(&rig, &mut stage, "Refresh");
+    assert_says(&mut stage, "2024-02-11T09:30");
 }

@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::activity::creates;
 use crate::firestore::stocked;
-use crate::first::{SAFER, UNREAD, is_above};
+use crate::first::{READ_BY_THE_DESKTOP_APP, SAFER, UNREAD, is_above};
 use crate::pictures::{first, furnished, pictures};
 use crate::querying::last;
 use crate::rig::network::Answer;
@@ -121,6 +121,7 @@ fn home_on_the_web_says_where_production_is_safer_and_that_it_is_not_read_aloud(
     assert!(!says(&mut stage, "Welcome to FireCraft"));
     assert!(is_above(&mut stage, SAFER, "Button", "Add project"));
     assert!(says(&mut stage, UNREAD));
+    assert!(says(&mut stage, READ_BY_THE_DESKTOP_APP));
     pictures(&rig, &mut stage, "home-web", true);
     rig.adapt(&mut stage, window(1_280.0, 800.0));
     // Not where nothing is added.
@@ -574,6 +575,21 @@ fn an_account_that_may_not_list_its_projects_says_so() {
     rig.click(&mut stage, "Button", "Show projects");
     assert!(says(&mut stage, "Google refused to list the projects"));
     assert!(says(&mut stage, "firebase.projects.list"));
+}
+
+#[test]
+fn an_account_without_a_project_says_so_and_offers_to_type_one() {
+    covers!(UI: "CON-127");
+    let rig = Rig::open();
+    rig.sign_in();
+    rig.network.has_projects(0);
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    let none = "This account reaches no Firebase project.";
+    assert!(!says(&mut stage, none), "nothing was asked yet");
+    rig.click(&mut stage, "Button", "Show projects");
+    assert!(says(&mut stage, none));
+    rig.click(&mut stage, "Button", "Type a project ID");
+    assert!(stage.tree().find("TextInput", "Project ID").is_some());
 }
 
 #[test]

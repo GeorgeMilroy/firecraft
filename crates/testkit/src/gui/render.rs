@@ -624,6 +624,9 @@ impl Canvas {
             ((frame.right + 1.5, y), (frame.right - width[2] - 1.5, y)),
             ((x, frame.bottom + 1.5), (x, frame.bottom - width[3] - 1.5)),
         ];
+        if is_fill && points.iter().all(|((x, y), _)| self.at(*x, *y).is_none()) {
+            seen.sheet(frame.edges());
+        }
         let alpha = line.a;
         let line = premultiplied(line);
         for (side, (outside, inside)) in points.into_iter().enumerate() {

@@ -172,3 +172,32 @@ pub fn sentences(state: Option<Result<Persistence, ()>>, seven_days: bool) -> Ve
     }
     sentences
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Persistence, sentences};
+    use firecraft_testkit::covers;
+
+    /// Whether persistence exempts a site is not settled (KC-341), so no answer of the browser
+    /// takes the sentence away.
+    #[test]
+    fn safari_s_seven_days_are_said_whatever_the_browser_answered() {
+        covers!("SEC-077");
+        let warns = "The browser may clear what FireCraft saved here.";
+        let days = "Safari deletes a site's saved data after seven days of use";
+        for (state, is_kept) in [
+            (None, false),
+            (Some(Ok(Persistence::Granted)), true),
+            (Some(Ok(Persistence::NotGranted)), false),
+            (Some(Ok(Persistence::NotOffered)), false),
+            (Some(Err(())), false),
+        ] {
+            for seven_days in [true, false] {
+                let said = sentences(state, seven_days);
+                let says = |text| said.iter().any(|it| it.starts_with(text));
+                assert_eq!(says(days), seven_days, "{state:?}: {said:?}");
+                assert_eq!(says(warns), !is_kept, "{state:?}: {said:?}");
+            }
+        }
+    }
+}

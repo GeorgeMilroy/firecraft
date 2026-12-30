@@ -10,7 +10,7 @@ use gpui::prelude::*;
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable, IntoElement, KeyDownEvent, MouseMoveEvent, Pixels, Point, Role, ScrollHandle,
-    SharedString, Subscription, Task, Window, anchored, canvas, deferred, div, point, px,
+    SharedString, Size, Subscription, Task, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use super::button::Button;
@@ -149,6 +149,9 @@ pub enum Event {
     /// The item with this id.
     Chosen(SharedString),
     Closed,
+    /// It closed because its button is not drawn in a window of another size, and nor is what had the
+    /// focus before it.
+    Stranded,
 }
 
 /// An open menu or submenu.
@@ -183,6 +186,10 @@ pub struct Menu {
     opener: Opener,
     /// Where the button that opened it is drawn now.
     button: Option<Bounds<Pixels>>,
+    /// Whether that button was drawn in the frame that is drawn now.
+    is_beside: bool,
+    /// How large the window was when that button was drawn last.
+    window: Option<Size<Pixels>>,
     levels: Vec<Level>,
     typed: String,
     forget: Option<Task<()>>,
@@ -225,6 +232,8 @@ impl Menu {
             focus,
             opener,
             button: None,
+            is_beside: false,
+            window: None,
             levels: vec![Level::new(0, first)],
             typed: String::new(),
             forget: None,
@@ -250,6 +259,7 @@ impl Menu {
     /// The button that opened it is drawn at `place`, which may be another one in a window that got
     /// another size.
     pub(crate) fn stands_beside(&mut self, place: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.is_beside = true;
         if self
             .button
             .replace(place)
@@ -257,6 +267,26 @@ impl Menu {
         {
             popup::follows(cx.weak_entity(), cx);
         }
+    }
+
+    /// Closes the menu when the window got another size and has no button any more that the menu
+    /// stands beside. One that goes for another reason leaves it: the choice says then what became of
+    /// that. Called once all that lies under the menu is drawn.
+    fn leaves_with_its_button(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let size = window.viewport_size();
+        if std::mem::take(&mut self.is_beside) {
+            self.window = Some(size);
+        }
+        if self.window.is_none_or(|before| before == size) || self.done {
+            return;
+        }
+        cx.defer_in(window, |this, window, cx| {
+            if this.opener.is_drawn(window) {
+                this.close(window, cx);
+            } else {
+                this.finish(Event::Stranded, cx);
+            }
+        });
     }
 
     /// Whether it was neither closed nor chosen from yet.
@@ -716,7 +746,7 @@ pub enum Place {
 /// Draws an open menu over the view, at `place`. A press outside closes it and is not passed on.
 pub fn overlay(menu: &Entity<Menu>, place: Place, cx: &App) -> AnyElement {
     let theme = Theme::of(cx);
-    let outside = menu.clone();
+    let (outside, drawn) = (menu.clone(), menu.clone());
     let shown = anchored()
         .snap_to_window_with_margin(theme.space.s)
         .map(|el| match place {
@@ -741,6 +771,12 @@ pub fn overlay(menu: &Entity<Menu>, place: Place, cx: &App) -> AnyElement {
                         }),
                 ),
             )
+            .child(canvas(
+                |_, _, _| (),
+                move |_, (), window, cx| {
+                    drawn.update(cx, |menu, cx| menu.leaves_with_its_button(window, cx));
+                },
+            ))
             .child(shown),
     )
     .with_priority(popup::MENU)

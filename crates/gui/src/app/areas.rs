@@ -182,6 +182,14 @@ impl AppView {
         cx.notify();
     }
 
+    /// Gives the focus to what the workspace shows, where a ring can be seen.
+    pub(super) fn focus_view(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.stop_in(Area::View, window, cx) {
+            Some(stop) => window.focus(&stop, cx),
+            None => self.focus_workspace(window, cx),
+        }
+    }
+
     /// Where the focus goes in `area`: to what had it there last, to what the area is there for, or
     /// to its first control. None where nothing is drawn that takes it.
     fn stop_in(

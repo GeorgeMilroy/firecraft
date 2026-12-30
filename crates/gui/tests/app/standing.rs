@@ -9,6 +9,7 @@ use firecraft_engine::commands::connections::{
 };
 use firecraft_engine::connections::view::{ConnectionView, ResourceKindName, Tag};
 use firecraft_gui::app::AppView;
+use firecraft_gui::theme::Mode;
 use firecraft_ports::PlatformKind;
 use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
@@ -261,11 +262,12 @@ fn compact_lists_the_rest_of_the_status_bar_under_one_button() {
     let mut stage = rig.mount(first());
     rig.open_project(&mut stage, "On this machine");
     assert_says(&mut stage, "Security Rules are not applied");
-    rig.adapt(&mut stage, compact);
+    rig.adapt(&mut stage, compact.mode(Mode::Dark));
     assert!(!says(&mut stage, "Security Rules are not applied"));
     rig.click(&mut stage, "Button", "Status");
     assert_says(&mut stage, "Security Rules are not applied");
-    pictures(&rig, &mut stage, "status-list", true);
+    // A wider window has no such button.
+    stage.matches("status-list-dark-360");
 }
 
 #[test]

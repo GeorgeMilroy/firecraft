@@ -343,6 +343,9 @@ impl AppView {
                     this.perform(action, window, cx);
                 }
             }
+            if *event == menu::Event::Stranded {
+                this.focus_view(window, cx);
+            }
             if let Some(opener) = &from_panel {
                 this.regain_panel(opener, window, cx);
             }

@@ -987,6 +987,8 @@ All notable changes to FireCraft are recorded here. The format follows
   when the window gets another size, and no longer stay where it was and lie over it.
 - The shortcuts of the command palette and of **Go to path** no longer close and open them again
   while they are held down.
+- A menu whose button a window of another size does not have, such as **Status** in a wider one, closes
+  and leaves the focus in the workspace. It stayed open at its old place.
 - In a very low window, closing Find and the keys that go from area to area lead to the cell that is
   edited or to the button that leads back to it, and not to a table that shows no row.
 - Replacing a credential with a pasted key now says that the key is still in the clipboard, and

@@ -9,6 +9,7 @@ use crate::firestore::{collection, stocked};
 use crate::pictures::furnished;
 use crate::querying::building;
 use crate::rig::{Rig, window};
+use crate::say::has;
 
 /// The buttons in view that say that they have a menu, by role, name and place.
 fn with_menu(stage: &mut Stage<AppView>, height: f32) -> Vec<Node> {
@@ -117,6 +118,43 @@ fn a_menu_goes_with_its_button_when_the_window_gets_another_size() {
             item[0] < button[2] && item[2] > button[0],
             "{width}: {item:?}"
         );
+    }
+}
+
+/// A wider window says what the menu held, and has no such button.
+#[test]
+fn a_menu_whose_button_goes_with_the_width_closes_and_leaves_the_focus_in_view() {
+    covers!(UI: "UX-372", "UX-121");
+    for with_keys in [true, false] {
+        let rig = stocked();
+        let mut stage = rig.mount(window(1_280.0, 800.0));
+        collection(&rig, &mut stage, "users");
+        rig.adapt(&mut stage, window(360.0, 800.0));
+        let button = stage.node("Button", "Status");
+        if with_keys {
+            for _ in 0..200 {
+                if stage.tree().focused().is_some_and(|it| it.id == button.id) {
+                    break;
+                }
+                stage.press("tab");
+            }
+            rig.press(&mut stage, "enter");
+        } else {
+            stage.click(&button);
+        }
+        assert!(has(&mut stage, "Menu", "Status"));
+        stage.resize_and_wait(1_280.0, 800.0);
+        assert!(!has(&mut stage, "Button", "Status"));
+        assert!(!has(&mut stage, "Menu", "Status"), "{with_keys}");
+        // It is on what had it last under the menu, or else on the documents.
+        let tree = stage.tree();
+        let (owner, view) = (tree.focus_owner().unwrap(), tree.get("Main", "Workspace"));
+        assert!(
+            owner.id != view.id && tree.is_inside(owner, view),
+            "{owner}"
+        );
+        assert_eq!(owner.role == "Grid", !with_keys, "{owner}");
+        assert_eq!(stage.rings().len(), usize::from(with_keys));
     }
 }
 

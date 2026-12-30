@@ -353,7 +353,9 @@ fn pictures_of_the_views_of_a_panel() {
     shows(&rig, &mut stage, 0, PanelView::Table);
     shows(&rig, &mut stage, 1, PanelView::Tree);
     drawn(&rig, &mut stage, "panels-next");
+    // A narrow window has no such button.
+    rig.adapt(&mut stage, window(1_280.0, 800.0));
     let button = stage.node("Button", "View the panel orders as, now List");
     stage.click(&button);
-    drawn(&rig, &mut stage, "panels-view-menu");
+    stage.matches("panels-view-menu-light-1280");
 }

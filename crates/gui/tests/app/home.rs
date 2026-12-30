@@ -72,8 +72,14 @@ fn saved_data_that_opens_slowly_is_said_to_open() {
     let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
     let mut stage = rig.mount(window(1_280.0, 800.0));
     assert!(!says(&mut stage, "Opening your saved data"));
+    let place = |stage: &mut Stage<AppView>| {
+        [("Main", "Workspace"), ("Button", "Add project")]
+            .map(|(role, name)| stage.node(role, name).bounds)
+    };
+    let before = place(&mut stage);
     stage.advance(std::time::Duration::from_secs(2));
     assert!(says(&mut stage, "Opening your saved data"));
+    assert_eq!(place(&mut stage), before, "nothing moves");
     assert!(stage.node("Button", "Add project").disabled);
     saved.gate.release();
     rig.settle(&mut stage);
@@ -115,6 +121,8 @@ fn home_on_the_web_says_where_production_is_safer_and_that_it_is_not_read_aloud(
     assert!(!says(&mut stage, "Welcome to FireCraft"));
     assert!(is_above(&mut stage, SAFER, "Button", "Add project"));
     assert!(says(&mut stage, UNREAD));
+    pictures(&rig, &mut stage, "home-web", true);
+    rig.adapt(&mut stage, window(1_280.0, 800.0));
     // Not where nothing is added.
     rig.press(&mut stage, "secondary-,");
     assert!(!says(&mut stage, SAFER));

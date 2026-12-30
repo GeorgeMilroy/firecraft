@@ -11,7 +11,7 @@ use firecraft_ui_core::appearance::Motion;
 use crate::editing::editing;
 use crate::firestore::{collection, stocked};
 use crate::pictures::{first, furnished};
-use crate::rig::Rig;
+use crate::rig::{Rig, window};
 use crate::settings::SECTIONS;
 
 /// The frames of `seconds` in which neither the user nor the engine has anything to do.
@@ -46,6 +46,17 @@ fn no_screen_is_drawn_again_while_nothing_happens() {
         }
         rig.press(&mut stage, "secondary-k");
         assert_eq!(frames(&rig, &mut stage, 60), 0, "palette, {motion:?}");
+    }
+    for width in [360.0, 800.0] {
+        let rig = stocked();
+        let mut stage = rig.mount(first());
+        collection(&rig, &mut stage, "users");
+        rig.adapt(&mut stage, window(width, 800.0));
+        assert_eq!(frames(&rig, &mut stage, 60), 0, "a collection, {width}");
+        rig.press(&mut stage, "secondary-b");
+        assert_eq!(frames(&rig, &mut stage, 60), 0, "the navigator, {width}");
+        rig.press(&mut stage, "secondary-,");
+        assert_eq!(frames(&rig, &mut stage, 60), 0, "Settings, {width}");
     }
     // A field that is typed in, whose caret does not blink.
     let rig = stocked();

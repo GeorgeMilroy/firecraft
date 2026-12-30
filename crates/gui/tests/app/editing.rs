@@ -978,12 +978,17 @@ fn what_is_not_saved_is_asked_about_before_it_is_left() {
     let close = |rig: &Rig, stage: &mut Stage<AppView>| rig.press(stage, "ctrl-w");
     let other = |rig: &Rig, stage: &mut Stage<AppView>| rig.click(stage, "TreeItem", "teams");
     let back = |rig: &Rig, stage: &mut Stage<AppView>| rig.click(stage, "Button", "Back");
-    let ways: [Way; 4] = [&refresh, &close, &other, &back];
+    let by_key = |rig: &Rig, stage: &mut Stage<AppView>| rig.press(stage, "alt-left");
+    let ways: [Way; 5] = [&refresh, &close, &other, &back, &by_key];
     rig.network.forget_sent();
     for leave in ways {
         leave(&rig, &mut stage);
         assert!(has(&mut stage, "Dialog", question));
         assert!(has(&mut stage, "Label", "users/ada"));
+        // It is asked once, and the safe choice has the focus.
+        let tree = stage.tree();
+        assert_eq!(tree.all("Dialog").count(), 1);
+        assert_eq!(tree.focused().unwrap().name, "Stay");
         rig.press(&mut stage, "escape");
         assert_eq!(part(&mut stage, "name", "TextInput", "Value").value, "Mine");
     }

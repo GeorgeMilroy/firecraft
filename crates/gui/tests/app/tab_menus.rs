@@ -97,6 +97,45 @@ fn every_entry_of_a_tabs_menu_acts_on_that_tab() {
 }
 
 #[test]
+fn a_tabs_menu_has_every_entry_and_says_why_one_is_disabled() {
+    covers!(UI: "UX-028", "UX-021", "UX-083");
+    let rig = furnished();
+    let mut stage = three(&rig);
+    let [first, middle] = ["Shop, live", "Analytics"].map(|tab| {
+        menu_of(&rig, &mut stage, "Tab", tab);
+        let tree = stage.tree();
+        rig.press(&mut stage, "escape");
+        tree
+    });
+    for offer in [
+        "Close tab",
+        "Close other tabs",
+        "Close tabs to the right",
+        "Pin tab",
+        "Duplicate tab",
+        "Rename tab…",
+        "Change connection…",
+        "Move tab left",
+        "Move tab right",
+        "Move tab to the next pane",
+        "Split right",
+        "Split below",
+        "Go to the next pane",
+        "Go to the previous pane",
+    ] {
+        let entry = middle.get("MenuItem", offer);
+        assert!(!entry.disabled || !entry.description.is_empty(), "{entry}");
+    }
+    let why = "There is no place to move it to.";
+    assert!(!middle.get("MenuItem", "Move tab left").disabled);
+    let left = first.get("MenuItem", "Move tab left");
+    assert!(left.disabled && left.description.contains(why), "{left}");
+    let pane = middle.get("MenuItem", "Move tab to the next pane");
+    let why = "There is only one pane.";
+    assert!(pane.disabled && pane.description.contains(why), "{pane}");
+}
+
+#[test]
 fn a_tabs_menu_changes_the_connection_of_that_tab() {
     covers!(UI: "UX-028", "UX-309");
     let rig = stocked();
@@ -315,6 +354,33 @@ fn back_and_forward_with_nowhere_to_go_ask_nothing() {
             .find(|entry| entry.name.starts_with(word));
         assert!(offered.is_none(), "{offered:?}");
         rig.press(&mut stage, "escape");
+    }
+}
+
+#[test]
+fn forward_with_somewhere_to_go_asks_first() {
+    covers!(UI: "UX-023", "UX-365", "UX-141");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 1_600.0));
+    collection(&rig, &mut stage, "users");
+    rig.click(&mut stage, "TreeItem", "teams");
+    rig.click(&mut stage, "Button", "Back");
+    rig.click(&mut stage, "Button", "Load");
+    rig.click(&mut stage, "Button", "Details");
+    select(&rig, &mut stage, "ada");
+    rig.click(&mut stage, "Button", "Edit");
+    types(&rig, &mut stage, "name", "Value", "Mine");
+    for by_key in [true, false] {
+        if by_key {
+            rig.press(&mut stage, "alt-right");
+        } else {
+            rig.click(&mut stage, "Button", "Forward");
+        }
+        assert!(has(&mut stage, "Dialog", LEAVE), "{by_key}");
+        assert_eq!(in_focus(&mut stage).1, "Stay");
+        rig.press(&mut stage, "escape");
+        assert_eq!(part(&mut stage, "name", "TextInput", "Value").value, "Mine");
+        assert!(is_unsaved(&mut stage, "users"));
     }
 }
 

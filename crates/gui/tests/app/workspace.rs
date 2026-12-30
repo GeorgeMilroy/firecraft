@@ -740,6 +740,16 @@ fn a_pane_is_split_and_resized_and_left_with_the_keys() {
     rig.press(&mut stage, "home");
     assert!((pane(&mut stage, "Pane 1 of 2").width() - 240.0).abs() < 2.0);
     assert_eq!(focused(&mut stage), name);
+    // It says where it is, and between what.
+    let bar = stage.node("Splitter", name);
+    let (least, most) = bar.range.unwrap();
+    let is_near = |one: f64, other: f64| (one - other).abs() < 1.0;
+    assert!(is_near(bar.number.unwrap(), least) && is_near(least, 240.0));
+    rig.press(&mut stage, "end");
+    let bar = stage.node("Splitter", name);
+    assert!(is_near(bar.number.unwrap(), most) && most > least, "{bar}");
+    let other = pane(&mut stage, "Pane 2 of 2").width();
+    assert!((other - 240.0).abs() < 2.0, "{other}");
 
     // The tab goes to the other pane, and the pane it leaves closes.
     rig.click(&mut stage, "Button", "Load");
@@ -795,6 +805,32 @@ fn a_key_that_types_a_sign_in_a_field_is_no_shortcut_there() {
     rig.settle(&mut stage);
     let second = pane(&mut stage, "Pane 2 of 2").description;
     assert!(second.contains("in use"), "{second}");
+    // A shortcut with Ctrl or Command acts from a field, and types nothing in it.
+    let path = within(
+        &mut stage,
+        "Pane 2 of 2",
+        "TextInput",
+        "Path in the database",
+    )[0]
+    .clone();
+    stage.advance(std::time::Duration::from_secs(1));
+    stage.click(&path);
+    rig.settle(&mut stage);
+    let typed = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        let field = tree.focused().unwrap();
+        (field.role.clone(), field.value.clone())
+    };
+    let before = typed(&mut stage);
+    assert_eq!(before.0, "TextInput");
+    let shown = |stage: &mut Stage<AppView>| {
+        let tree = stage.tree();
+        tree.find("Navigation", "Navigator").is_some()
+    };
+    let was = shown(&mut stage);
+    rig.press(&mut stage, "secondary-b");
+    assert_ne!(shown(&mut stage), was);
+    assert_eq!(typed(&mut stage), before);
 }
 
 #[test]
@@ -991,11 +1027,48 @@ fn the_menu_of_a_tab_gives_the_focus_back_to_it() {
     covers!(UI: "UX-028", "UX-372");
     let rig = furnished();
     let mut stage = three_tabs(&rig);
-    rig.press(&mut stage, "shift-f10");
-    assert!(has(&mut stage, "MenuItem", "Close tab"));
+    for key in ["shift-f10", "menu"] {
+        rig.press(&mut stage, key);
+        assert!(has(&mut stage, "MenuItem", "Close tab"), "{key}");
+        rig.press(&mut stage, "escape");
+        assert_eq!(stage.tree().all("MenuItem").count(), 0);
+        assert_eq!(tab_in_focus(&mut stage), "On this machine", "{key}");
+    }
+}
+
+/// What is told of a tab, its connection with the environment, is shown below it as well.
+#[test]
+fn a_tab_shows_its_connection_and_environment_under_the_pointer_and_with_the_focus() {
+    covers!(UI: "UX-004", "UX-083");
+    let rig = furnished();
+    let mut stage = three_tabs(&rig);
+    let tab = stage.node("Tab", "Shop, live");
+    assert!(tab.description.contains("Production"), "{tab:?}");
+    stage.point_at((900.0, 500.0));
+    stage.advance(std::time::Duration::from_secs(1));
+    let rest = stage.picture();
+    let [left, _, _, bottom] = tab.bounds.unwrap();
+    let shown = |picture: &image::RgbaImage| {
+        let below = |(x, y, pixel): (u32, u32, &image::Rgba<u8>)| {
+            let (across, down) = (f64::from(x), f64::from(y));
+            let is_near = across > f64::from(left) && across < f64::from(left) + 300.0;
+            is_near && down > f64::from(bottom) + 4.0 && rest.get_pixel(x, y) != pixel
+        };
+        picture.enumerate_pixels().filter(|it| below(*it)).count()
+    };
+    stage.hover(&tab);
+    stage.advance(std::time::Duration::from_secs(1));
+    assert!(shown(&stage.picture()) > 1_000, "on hover");
+    stage.point_at((900.0, 500.0));
+    stage.advance(std::time::Duration::from_secs(1));
+    assert_eq!(shown(&stage.picture()), 0);
+    // The same tab, reached with the keyboard.
+    rig.press(&mut stage, "home");
+    assert_eq!(tab_in_focus(&mut stage), "Shop, live");
+    let with_focus = stage.picture();
     rig.press(&mut stage, "escape");
-    assert_eq!(stage.tree().all("MenuItem").count(), 0);
-    assert_eq!(tab_in_focus(&mut stage), "On this machine");
+    assert!(stage.picture() != with_focus, "Escape puts it away");
+    assert_eq!(tab_in_focus(&mut stage), "Shop, live");
 }
 
 /// Three projects, each in a tab, with the focus on the last tab.
@@ -1123,6 +1196,20 @@ fn a_fifth_pane_and_one_too_small_are_refused_with_the_reason() {
     rig.settle(&mut stage);
     let split = stage.node("MenuItem", "Split below");
     assert!(split.disabled && split.description.contains("four panes"));
+}
+
+#[test]
+fn a_pane_too_low_is_not_split_below_and_says_so() {
+    covers!(UI: "UX-022", "UX-083");
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_920.0, 1_000.0));
+    collection(&rig, &mut stage, "users");
+    rig.adapt(&mut stage, window(1_920.0, 340.0));
+    menu_of(&rig, &mut stage, "Tab", "users");
+    let [below, right] = ["Split below", "Split right"].map(|it| stage.node("MenuItem", it));
+    assert!(below.disabled && !right.disabled);
+    let why = "There is no room for another pane.";
+    assert!(below.description.contains(why), "{}", below.description);
 }
 
 #[test]

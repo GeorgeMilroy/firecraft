@@ -186,3 +186,29 @@ fn what_is_read_with_an_option_is_marked_as_it_is_drawn() {
         assert_eq!(stage.node("ListBoxOption", name).description, description);
     }
 }
+
+#[test]
+fn a_disabled_select_says_why_and_opens_nothing() {
+    covers!(UI: "UX-083", "UX-081");
+    let mut stage = stage();
+    stage.press("tab");
+    let before = stage.picture();
+    stage.change(|form, window, cx| {
+        form.select.update(cx, |select, cx| {
+            select.set_usable(Use::Disabled("Not in this region.".into()), window, cx);
+        });
+    });
+    stage.settle();
+    let node = stage.node("ComboBox", "Location");
+    assert!(node.disabled);
+    assert_eq!(node.description, "Not in this region.");
+    let [_, _, _, bottom] = node.bounds.unwrap();
+    let after = stage.picture();
+    let below = after.enumerate_pixels().filter(|(x, y, pixel)| {
+        f64::from(*y) > f64::from(bottom) + 4.0 && before.get_pixel(*x, *y) != *pixel
+    });
+    assert!(below.count() > 50, "the reason is shown below it");
+    stage.press("enter");
+    assert_eq!(stage.tree().all("ListBoxOption").count(), 0);
+    assert_eq!(chosen(&mut stage), Vec::<usize>::new());
+}

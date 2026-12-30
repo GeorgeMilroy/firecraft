@@ -175,6 +175,14 @@ fn the_groups_come_in_their_order_and_a_mark_keeps_to_one() {
         assert!(!pressed(&mut stage, group), "{group}");
         assert_eq!(titles(&mut stage), all, "after {mark}");
     }
+    // What was used is there only while it is among what is looked for.
+    look_for(&rig, &mut stage, "Density");
+    let found = titles(&mut stage);
+    assert!(found.iter().any(|one| one == "Density"), "{found:#?}");
+    assert!(!found.iter().any(|one| one == "Theme"), "{found:#?}");
+    look_for(&rig, &mut stage, "qqq");
+    assert_eq!(titles(&mut stage), Vec::<String>::new());
+    assert_says(&mut stage, "Nothing was found");
 }
 
 #[test]

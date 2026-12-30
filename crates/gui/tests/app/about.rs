@@ -108,6 +108,27 @@ fn about_shows_an_error_with_what_to_do_and_reads_again_when_asked() {
     assert_says(&mut stage, COMMIT);
 }
 
+/// Opening About again reads again what could not be read, from Home and where it is open.
+#[test]
+fn about_that_is_opened_again_reads_again_what_failed() {
+    covers!(UI: "UX-160", "UX-166");
+    for from_home in [true, false] {
+        let rig = Rig::open();
+        let mut stage = rig.mount(tall());
+        rig.click(&mut stage, "Button", "Menu");
+        next_fails(&rig);
+        rig.click(&mut stage, "MenuItem", "About FireCraft");
+        assert_says(&mut stage, NOT_READ);
+        if from_home {
+            rig.click(&mut stage, "Button", "Home");
+        }
+        rig.click(&mut stage, "Button", "Menu");
+        rig.click(&mut stage, "MenuItem", "About FireCraft");
+        assert!(!says(&mut stage, NOT_READ), "{from_home}");
+        assert_says(&mut stage, COMMIT);
+    }
+}
+
 #[test]
 fn about_lists_what_the_platform_cannot_do_and_why() {
     covers!(UI: "ARC-022", "PRD-003");

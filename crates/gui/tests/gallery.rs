@@ -75,6 +75,20 @@ fn pictures_of_foundations() {
     pictures(Page::Foundations);
 }
 
+/// The pages with the controls and the rows that are lower in this density.
+#[test]
+fn pictures_in_the_compact_density() {
+    covers!(UI: "UX-080");
+    for page in [Page::Actions, Page::Choices, Page::Data] {
+        for (mode, theme) in MODES {
+            let (width, height) = SIZES[1];
+            let setup = Setup::new(width, height).mode(mode);
+            let mut stage = gallery(page, setup.density(Density::Compact));
+            stage.matches(&format!("{}-compact-{theme}-{width}", page.id()));
+        }
+    }
+}
+
 /// Moves the focus with Tab to the button `name`, which comes into view.
 fn go_to(stage: &mut Stage<Gallery>, name: &str) {
     for _ in 0..100 {

@@ -274,6 +274,15 @@ fn the_navigator_is_beside_the_workspace_over_it_or_in_its_place() {
     assert!(stage.tree().find("Navigation", "Navigator").is_none());
     stage.press("secondary-b");
     assert!((stage.node("Navigation", "Navigator").width() - navigator.width()).abs() < 1.0);
+    // Whether it is beside the workspace is kept while the window has no room for it.
+    for beside in [true, false] {
+        assert_eq!(navigator_shown(&mut stage), beside);
+        rig.adapt(&mut stage, window(800.0, 800.0));
+        assert!(!navigator_shown(&mut stage));
+        rig.adapt(&mut stage, window(1_280.0, 800.0));
+        assert_eq!(navigator_shown(&mut stage), beside);
+        rig.press(&mut stage, "secondary-b");
+    }
 
     // Over it, until it is closed.
     let mut stage = rig.mount(window(800.0, 800.0));
@@ -959,8 +968,22 @@ fn tabs_open_switch_move_pin_and_close() {
         tabs(&mut stage),
         ["Analytics", "Shop, live", "On this machine"]
     );
+    // The cross at the end of a tab is for the pointer alone, and told to nobody.
+    let cross = |stage: &mut Stage<AppView>, tab: &str| {
+        let [_, top, right, bottom] = stage.node("Tab", tab).bounds.unwrap();
+        stage.advance(std::time::Duration::from_secs(1));
+        stage.click_at((right - 14.0, f32::midpoint(top, bottom)));
+        rig.settle(stage);
+    };
+    cross(&mut stage, "On this machine");
+    assert_eq!(tabs(&mut stage), ["Analytics", "Shop, live"]);
+    rig.press(&mut stage, "secondary-shift-t");
+    assert_eq!(tabs(&mut stage).len(), 3);
     menu(&mut stage, "On this machine", "Pin tab");
     assert_eq!(tabs(&mut stage)[0], "On this machine");
+    // A pinned tab has no cross to close it by mistake.
+    cross(&mut stage, "On this machine");
+    assert_eq!(tabs(&mut stage).len(), 3);
 
     rig.click(&mut stage, "Tab", "On this machine");
     rig.press(&mut stage, "secondary-w");
@@ -1158,6 +1181,19 @@ fn the_interface_scales_with_its_shortcut_and_holds_together() {
     assert!(stage.node("Button", "Add project").height() > before);
     rig.press(&mut stage, "secondary-0");
     assert!((stage.node("Button", "Add project").height() - before).abs() < 0.5);
+    // By a tenth each time, to twice and to four fifths of the size, and no further.
+    let percent = || rig.setting("appearance.scale_percent");
+    assert_eq!(percent(), 100);
+    for (keys, step, last) in [("secondary-=", 10, 200), ("secondary--", -10, 80)] {
+        let mut now = percent().as_i64().unwrap();
+        while now != last {
+            now = now.saturating_add(step);
+            rig.press(&mut stage, keys);
+            assert_eq!(percent(), now, "{keys}");
+        }
+        rig.press(&mut stage, keys);
+        assert_eq!(percent(), last, "{keys}");
+    }
 }
 
 /// The default database is marked read-only and the connection is not: both bars say so.

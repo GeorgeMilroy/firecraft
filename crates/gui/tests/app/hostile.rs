@@ -10,7 +10,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use serde_json::{Map, Value, json};
 
-use crate::editing::beside;
+use crate::editing::{beside, held, types};
 use crate::firestore::{DEFAULT, collection, stocked};
 use crate::querying::last;
 use crate::rig::{Rig, window};
@@ -154,6 +154,11 @@ fn hostile_titles_are_plain_text_wherever_a_tab_is_named() {
     for text in &hostile {
         tabs.push(tab("users", Some(text)));
         tabs.push(tab(text, None));
+        // What a later version keeps in a tab, which this one cannot show.
+        tabs.push(Tab {
+            tab_type: String::from("later.kind"),
+            ..tab(text, None)
+        });
     }
     let count = tabs.len();
     let session = SessionView {
@@ -171,10 +176,37 @@ fn hostile_titles_are_plain_text_wherever_a_tab_is_named() {
     rig.press(&mut stage, "secondary-k");
     is_inert(&mut stage, "the palette", marks);
     rig.press(&mut stage, "escape");
+    // The question for another name says the one that the tab has by itself.
+    let named = stage.tree();
+    let named = named.all("Tab").find(|it| it.name.contains(MARK)).unwrap();
+    stage.click(named);
+    rig.press(&mut stage, "shift-f10");
+    rig.click(&mut stage, "MenuItem", "Rename tab…");
+    assert!(stage.tree().all("Dialog").next().is_some());
+    is_inert(&mut stage, "another name", marks);
+    rig.press(&mut stage, "escape");
     for _ in 1..count {
         rig.press(&mut stage, "secondary-w");
     }
     rig.click(&mut stage, "Button", "Menu");
     rig.click(&mut stage, "MenuItem", "Recently closed");
     is_inert(&mut stage, "Recently closed", 3);
+}
+
+#[test]
+fn hostile_fields_that_nobody_touched_are_saved_as_they_were() {
+    covers!(UI: "SEC-030");
+    let rig = tricked();
+    let before = held(&rig, "users/ada").unwrap();
+    let mut stage = beside(&rig, "ada");
+    rig.click(&mut stage, "Button", "Edit");
+    let tree = stage.tree();
+    let mut fields = tree.all("Group").filter(|node| node.name.contains("bell"));
+    let field = fields.next().unwrap().name.clone();
+    types(&rig, &mut stage, &field, "Value", "2");
+    rig.press(&mut stage, "ctrl-s");
+    rig.click(&mut stage, "Button", "Save");
+    let mut expected = before;
+    expected[HOSTILE[1]] = json!({"integerValue": "2"});
+    assert_eq!(held(&rig, "users/ada").unwrap(), expected);
 }

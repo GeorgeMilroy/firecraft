@@ -658,6 +658,42 @@ fn a_disabled_field_takes_nothing_and_an_invalid_one_says_why() {
     assert_eq!(stage.tree().problems(), Vec::<String>::new());
 }
 
+/// How many pixels within 40 points below the field are not as in `before`.
+fn changed_below(stage: &mut Stage<Form>, before: &image::RgbaImage) -> usize {
+    let [_, _, _, bottom] = stage.node("TextInput", "Path").bounds.unwrap();
+    let now = stage.picture();
+    let is_below = |y: u32| {
+        let y = f64::from(y) - f64::from(bottom);
+        (4.0..40.0).contains(&y)
+    };
+    let pixels = now.enumerate_pixels();
+    pixels
+        .filter(|(x, y, pixel)| is_below(*y) && before.get_pixel(*x, *y) != *pixel)
+        .count()
+}
+
+#[test]
+fn why_a_field_is_disabled_or_wrong_is_shown_right_below_it() {
+    covers!(UI: "UX-083", "UX-129");
+    for (usable, error) in [
+        (Use::Disabled("Read-only.".into()), None),
+        (Use::Ready, Some("There is no such path.")),
+    ] {
+        let mut stage = form(|field| field.text("a"));
+        let before = stage.picture();
+        assert_eq!(changed_below(&mut stage, &before), 0);
+        stage.change(|form, _, cx| {
+            form.field.update(cx, |field, cx| {
+                field.set_usable(usable.clone(), cx);
+                field.set_error(error.map(Into::into), cx);
+            });
+        });
+        stage.settle();
+        let changed = changed_below(&mut stage, &before);
+        assert!(changed > 50, "{error:?}: {changed}");
+    }
+}
+
 /// Text from outside in the hint, the error, the reason and the placeholder is read with the
 /// marks it is drawn with.
 #[test]

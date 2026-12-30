@@ -6,6 +6,7 @@ use firecraft_gui::app::AppView;
 use firecraft_gui::theme::Mode;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Stage, Tree};
+use firecraft_ui_core::app::layout::LayoutClass;
 
 use crate::firestore::{collection, stocked};
 use crate::pictures::furnished;
@@ -382,6 +383,21 @@ fn a_held_shortcut_acts_once_and_its_repeats_reach_nothing_else() {
             "{key}"
         );
     }
+    // Nor does a held shortcut close one tab after the other.
+    let tabs = |stage: &mut Stage<AppView>| stage.tree().all("Tab").count();
+    for name in ["Analytics", "On this machine"] {
+        rig.click(&mut stage, "Button", "Home");
+        rig.open_project(&mut stage, name);
+    }
+    let before = tabs(&mut stage);
+    stage.hold("secondary-w");
+    rig.settle(&mut stage);
+    for _ in 0..7 {
+        stage.repeat("secondary-w");
+        rig.settle(&mut stage);
+    }
+    stage.let_go("secondary-w");
+    assert_eq!(tabs(&mut stage), before.saturating_sub(1));
 }
 
 #[test]
@@ -538,6 +554,61 @@ fn what_the_bars_leave_out_in_a_low_window_is_in_the_menu_of_the_tab() {
     assert!(stage.tree().all("Dialog").next().is_some());
 }
 
+/// The same of the views of one document, of a tree, of JSON and of a result of several targets.
+#[test]
+fn what_other_views_leave_out_in_a_low_window_is_in_the_menu_of_the_tab() {
+    covers!(UI: "UX-042");
+    let low = window(SMALLEST.0, SMALLEST.1);
+    let rig = stocked();
+    let mut stage = rig.mount(window(1_280.0, 800.0));
+    collection(&rig, &mut stage, "users");
+    rig.adapt(&mut stage, low);
+    let item = "MenuItem";
+    let one_of = "MenuItemRadio";
+    chooses(&rig, &mut stage, &[(item, "View as"), (one_of, "Tree")]);
+    chooses(&rig, &mut stage, &[(item, "Select across parents")]);
+    chooses(&rig, &mut stage, &[(item, "Select under one parent")]);
+    chooses(&rig, &mut stage, &[(item, "View as"), (one_of, "JSON")]);
+    let copies = |stage: &mut Stage<AppView>, name: &str| {
+        rig.click(stage, "Button", name);
+        for offer in ["JSON as", "Fold all", "Unfold all", "Copy all"] {
+            assert!(has(stage, item, offer), "{name}: {offer}");
+        }
+        rig.press(stage, "escape");
+    };
+    copies(&mut stage, "Actions for users");
+    chooses(&rig, &mut stage, &[(item, "View as"), (one_of, "Table")]);
+    chooses(&rig, &mut stage, &[(item, "Show as table")]);
+    let ada = stage.tree().starting("GridCell", "ada");
+    stage.click(&ada);
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "enter");
+    let shows = |stage: &mut Stage<AppView>, section: &str| {
+        let tree = stage.tree();
+        let menu = tree.starting("Button", "Actions for ");
+        stage.click(&menu);
+        rig.settle(stage);
+        rig.click(stage, item, "Show");
+        rig.click(stage, one_of, section);
+        menu.name
+    };
+    assert!(!has(&mut stage, "RadioButton", "Metadata"));
+    let name = shows(&mut stage, "JSON");
+    copies(&mut stage, &name);
+    shows(&mut stage, "Metadata");
+    assert!(says(&mut stage, "Created"));
+    shows(&mut stage, "Fields");
+    assert!(!says(&mut stage, "Created"));
+
+    let rig = crate::several::peopled();
+    let mut stage = crate::several::result(&rig);
+    rig.adapt(&mut stage, low);
+    assert!(!has(&mut stage, "Button", "Filter loaded rows"));
+    rig.click(&mut stage, "Button", "Actions for the result");
+    rig.click(&mut stage, item, "Filter loaded rows");
+    assert_eq!(in_focus(&mut stage).role, "TextInput");
+}
+
 /// The first panel is what the tab shows, whose line says what is loaded; under another panel it
 /// is that panel's own.
 #[test]
@@ -582,5 +653,21 @@ fn a_window_made_low_leaves_the_focus_on_something() {
         assert!(is_main || tree.is_inside(&now, main), "{name}: {now}");
         rig.press(&mut stage, "tab");
         assert_eq!(stage.rings().len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn each_layout_class_begins_at_its_width_at_every_scale() {
+    covers!(UI: "UX-040");
+    for (width, before, from) in [
+        (640.0, LayoutClass::Compact, LayoutClass::Medium),
+        (1_024.0, LayoutClass::Medium, LayoutClass::Expanded),
+        (1_440.0, LayoutClass::Expanded, LayoutClass::Wide),
+    ] {
+        for scale in [0.8, 1.0, 1.5, 2.0] {
+            let class = |points: f32| LayoutClass::of_window(points * scale, scale);
+            assert_eq!(class(width - 1.0), before, "{width}, {scale}");
+            assert_eq!(class(width), from, "{width}, {scale}");
+        }
     }
 }

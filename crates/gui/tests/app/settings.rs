@@ -268,6 +268,45 @@ fn a_verbose_log_is_said_wherever_the_user_is_until_it_is_off() {
 }
 
 #[test]
+fn a_verbose_log_ends_with_the_session() {
+    covers!(UI: "SEC-041");
+    let is_verbose = |stage: &mut Stage<AppView>| stage.read(|view| view.front().is_verbose());
+    let saved = Saved::new();
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    let mut stage = rig.mount(tall());
+    rig.click(&mut stage, "Button", "Skip");
+    rig.press(&mut stage, "secondary-,");
+    rig.click(&mut stage, "Button", "About");
+    assert!(!is_verbose(&mut stage));
+    rig.click(&mut stage, "Switch", "Keep a verbose log for this session");
+    assert!(is_verbose(&mut stage), "the logger writes more");
+    drop(stage);
+    drop(rig);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved.after_restart()));
+    let mut stage = rig.mount(tall());
+    assert!(!is_verbose(&mut stage), "nothing saved it");
+    let indicator = firecraft_ui_core::app::diagnostics::verbose_indicator();
+    assert!(!says(&mut stage, &indicator));
+}
+
+#[test]
+fn what_is_half_typed_stays_while_the_window_is_resized() {
+    covers!(UI: "UX-040", "UX-164");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "Behavior");
+    let port = "Emulator UI port";
+    fill(&rig, &mut stage, port, "41");
+    for width in [WIDTHS[0], 800.0, 1_920.0, 1_280.0] {
+        rig.adapt(&mut stage, window(width, 4_000.0));
+        let field = stage.node("TextInput", port);
+        assert_eq!(field.value, "41", "{width}");
+        let focused = stage.tree().focused().map(|it| it.name.clone());
+        assert_eq!(focused.as_deref(), Some(port), "{width}");
+        assert_eq!(rig.setting("behavior.emulator_ui_port"), 4_000, "{width}");
+    }
+}
+
+#[test]
 fn the_diagnostics_are_copied_without_an_identifier() {
     covers!(UI: "ARC-082", "SEC-041");
     let rig = furnished();
@@ -523,6 +562,18 @@ fn a_lowered_limit_and_a_reset_say_everything_that_goes_with_the_copy() {
     rig.confirm(&mut stage);
     assert_eq!(names(&rig), 0);
     assert_eq!(rig.setting(NAMES_KEPT), 30);
+}
+
+#[test]
+fn a_reset_of_the_size_limit_says_that_undo_is_lost() {
+    covers!(UI: "LOC-044", "LOC-051");
+    let rig = Rig::open();
+    rig.set("store.size_limit_mib", 2_048);
+    let mut stage = open(&rig, tall(), "Data");
+    rig.click(&mut stage, "Button", "Reset all settings");
+    assert_says(&mut stage, &format!("{SAVED_SIZE}: 2048 to 1024"));
+    assert_says(&mut stage, "so they can no longer be undone");
+    assert_eq!(rig.setting("store.size_limit_mib"), 2_048);
 }
 
 #[test]
@@ -886,6 +937,7 @@ fn everything_is_erased_only_with_the_word_and_the_first_start_follows() {
     covers!("SEC-092", "LOC-042");
     let rig = furnished();
     rig.set("safety.large_read_items", 10);
+    let before = rig.saved.keys.created();
     let mut stage = open(&rig, tall(), "Data");
     rig.click(&mut stage, "Button", "Erase all data");
     // What goes is said, down to what no other screen shows.
@@ -916,6 +968,8 @@ fn everything_is_erased_only_with_the_word_and_the_first_start_follows() {
     rig.confirm(&mut stage);
     assert!(no_dialog(&mut stage));
     assert!(rig.connections().is_empty());
+    let after = rig.saved.keys.created();
+    assert!(after > before, "the key is a new one: {before}, {after}");
     assert_eq!(rig.setting("safety.large_read_items"), 1_000);
     assert!(has(&mut stage, "Heading", "Welcome to FireCraft"));
     // The place to revoke the sign-in stays until it was read.
@@ -1372,6 +1426,21 @@ fn a_saved_connection_is_replaced_only_once_each_change_is_ticked() {
     rig.click(&mut stage, "Button", "Import 1 change");
     assert_eq!(rig.connections().remove(0).environment, Tag::Staging);
     assert_says(&mut stage, "1 replaced");
+    // Each of several changes has a box, and all of them have to be ticked.
+    let other = "other@demo-project.iam.gserviceaccount.com";
+    let file = export(&rig, &mut stage)
+        .replace(ACCOUNT, other)
+        .replace("\"readOnly\": false", "\"readOnly\": true");
+    import(&rig, &mut stage, &file);
+    rig.click(&mut stage, "RadioButton", "Replace");
+    for part in ["Make it read-only", "Drop its link to its credential"] {
+        assert!(!enabled(&mut stage, "Import 1 change"), "{part}");
+        let change = stage.tree().starting("CheckBox", part);
+        stage.click(&change);
+        rig.settle(&mut stage);
+    }
+    rig.click(&mut stage, "Button", "Import 1 change");
+    assert!(rig.connections().remove(0).read_only);
     rig.click(&mut stage, "Button", "Show projects");
     assert!(has(&mut stage, "Heading", "Projects"));
 }
@@ -1403,13 +1472,19 @@ fn a_file_that_is_no_settings_file_and_a_picker_that_is_closed_change_nothing() 
     covers!(UI: "LOC-040");
     let rig = Rig::open();
     let mut stage = open(&rig, tall(), "Data");
-    import(
-        &rig,
-        &mut stage,
-        "{\"firecraft\": \"settings\", \"formatVersion\": 7}",
-    );
-    assert!(no_dialog(&mut stage));
-    assert_says(&mut stage, "laptop.json");
+    // One that is broken says where; one of a later version, that it is.
+    for (contents, why) in [
+        ("{\n  \"firecraft\": settings\n}", "line 2"),
+        (
+            "{\"firecraft\": \"settings\", \"formatVersion\": 7}",
+            "version",
+        ),
+    ] {
+        import(&rig, &mut stage, contents);
+        assert!(no_dialog(&mut stage));
+        assert_says(&mut stage, "laptop.json");
+        assert_says(&mut stage, why);
+    }
     rig.picker.choose_files(Vec::new());
     rig.click(&mut stage, "Button", "Import settings");
     assert!(no_dialog(&mut stage));
@@ -1606,4 +1681,87 @@ fn the_time_zone_that_the_system_reports_is_said_and_that_it_reports_none() {
         rig.time_format.set(offset, clock);
         assert_says(&mut open(&rig, tall(), "Appearance"), said);
     }
+}
+
+#[test]
+fn a_copy_that_keeps_nothing_says_once_in_settings_why() {
+    covers!(UI: "PRD-003", "SEC-125");
+    for (platform, why) in [
+        (
+            PlatformKind::Desktop,
+            "This copy of FireCraft keeps nothing on this device: your settings last until it \
+             closes.",
+        ),
+        (
+            PlatformKind::Web,
+            "FireCraft keeps nothing in this browser: your settings last until the tab closes.",
+        ),
+    ] {
+        let rig = Rig::over(platform, None);
+        let mut stage = open(&rig, tall(), "Data");
+        let tree = stage.tree();
+        let said: Vec<String> = tree
+            .nodes
+            .iter()
+            .filter(|it| it.role != "TextRun" && it.name.contains(why))
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(said.len(), 1, "{platform:?}: {said:#?}");
+    }
+}
+
+#[test]
+fn privacy_in_settings_holds_every_line_of_the_statement() {
+    covers!(UI: "SEC-093");
+    let rig = Rig::open();
+    let mut stage = open(&rig, window(1_280.0, 8_000.0), "Privacy");
+    let whole = "Read the whole privacy statement";
+    if has(&mut stage, "Button", whole) {
+        rig.click(&mut stage, "Button", whole);
+    }
+    for text in firecraft_ui_core::app::privacy::statement_texts() {
+        assert_says(&mut stage, &text);
+    }
+}
+
+/// The fonts with their versions, and every row of the list of libraries, with the keyboard.
+#[test]
+fn about_lists_what_the_app_contains_with_its_versions() {
+    covers!(UI: "UX-166", "UX-120", "UX-121");
+    let rig = Rig::open();
+    let mut stage = open(&rig, tall(), "About");
+    for one in firecraft_ui_core::app::about::bundled() {
+        assert!(one.name.contains(|sign: char| sign.is_ascii_digit()));
+        assert_says(&mut stage, &one.name);
+    }
+    let read = firecraft_ui_core::app::about::Libraries::embedded();
+    let (first, last) = (&read.entries[0], read.entries.last().unwrap());
+    for one in [first, last] {
+        assert!(!one.version.is_empty() && !one.license.is_empty());
+    }
+    let row = |stage: &mut Stage<AppView>, of: [&str; 3]| {
+        let tree = stage.tree();
+        of.iter().all(|cell| {
+            let mut cells = tree.all("GridCell");
+            cells.any(|it| it.name.starts_with(cell))
+        })
+    };
+    let parts = |one: &firecraft_ui_core::app::about::Library| {
+        [one.name.clone(), one.version.clone(), one.license.clone()]
+    };
+    let [name, version, license] = parts(first);
+    assert!(row(&mut stage, [&name, &version, &license]));
+    let cell = stage.tree().starting("GridCell", &name);
+    stage.click(&cell);
+    rig.settle(&mut stage);
+    rig.press(&mut stage, "ctrl-end");
+    let [name, version, license] = parts(last);
+    // The columns in the middle go under the pinned one when the last is brought into view.
+    assert!(row(&mut stage, [&name, &name, &license]), "{name}");
+    rig.press(&mut stage, "left");
+    assert!(row(&mut stage, [&name, &version, &version]), "{name}");
+    assert_eq!(
+        stage.tree().all("Grid").next().unwrap().rows,
+        u64::try_from(read.entries.len().saturating_add(1)).ok()
+    );
 }

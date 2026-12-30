@@ -1,13 +1,14 @@
 //! The first start: what FireCraft keeps and sends, and the ways on.
 
 use firecraft_gui::app::AppView;
-use firecraft_gui::theme::Pointer;
+use firecraft_gui::theme::{Mode, Pointer};
 use firecraft_ports::PlatformKind;
 use firecraft_ports::system::process::{NamedFile, SignInFiles};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 use firecraft_ui_core::app::privacy::statement_texts;
 
+use crate::appearance::{mode, system};
 use crate::pictures::{first, pictures};
 use crate::rig::{GCLOUD, Rig, Saved, window};
 use crate::say::{assert_says, has, says};
@@ -27,6 +28,10 @@ fn the_first_start_says_what_is_sent_and_is_seen_in_every_window() {
     }
     assert_says(&mut stage, "It sends requests only to Google");
     assert_says(&mut stage, "does not look for new versions by itself");
+    // It looks for none when it is asked to either: nothing is offered that would.
+    for role in ["Switch", "CheckBox"] {
+        assert_eq!(stage.tree().all(role).count(), 0, "{role}");
+    }
     assert_says(&mut stage, "risk-free");
     assert_says(&mut stage, "install the Firebase CLI");
     assert_says(&mut stage, "firebase emulators:start");
@@ -190,4 +195,16 @@ fn a_sign_in_found_on_the_computer_is_offered_and_neither_run_nor_read() {
     rig.click(&mut stage, "Button", "Use the Google Cloud CLI found");
     assert!(has(&mut stage, "Button", "Run this program"));
     assert!(rig.process.runs().is_empty(), "it waits to be confirmed");
+}
+
+#[test]
+fn the_first_start_follows_the_theme_of_the_system() {
+    covers!(UI: "UX-165");
+    let rig = Rig::new();
+    let mut stage = rig.mount(first());
+    assert!(has(&mut stage, "Heading", WELCOME));
+    for now in [Mode::Dark, Mode::Light, Mode::Dark] {
+        system(&mut stage, now);
+        assert_eq!(mode(&mut stage), now);
+    }
 }

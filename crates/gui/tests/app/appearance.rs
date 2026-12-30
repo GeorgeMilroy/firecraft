@@ -12,11 +12,11 @@ use crate::pictures::{first, furnished};
 use crate::rig::{Rig, window};
 use crate::say::has;
 
-fn mode(stage: &mut Stage<AppView>) -> Mode {
+pub fn mode(stage: &mut Stage<AppView>) -> Mode {
     stage.change(|_, _, cx| Theme::of(cx).mode)
 }
 
-fn system(stage: &mut Stage<AppView>, mode: Mode) {
+pub fn system(stage: &mut Stage<AppView>, mode: Mode) {
     stage.change(|view, _, cx| view.set_system_mode(mode, cx));
 }
 

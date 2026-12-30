@@ -116,6 +116,14 @@ fn a_change_made_here_keeps_one_made_elsewhere() {
     assert_eq!(rig.setting("appearance.density"), "compact");
     let compact = stage.node("RadioButton", "Compact");
     assert_eq!(compact.toggled.as_deref(), Some("True"));
+    // Both are there after a restart.
+    drop(stage);
+    let again = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    let mut stage = open(&again, tall(), "Appearance");
+    for name in ["Dark", "Compact"] {
+        let choice = stage.node("RadioButton", name);
+        assert_eq!(choice.toggled.as_deref(), Some("True"), "{name}");
+    }
 }
 
 // ----- a page that keeps nothing -----------------------------------------------------------------
@@ -340,6 +348,10 @@ fn an_exported_connection_comes_to_another_device_and_asks_for_its_credential() 
     let one = Rig::open();
     one.add_key("Billing", Tag::Production, PROJECT);
     let mut stage = open(&one, tall(), "Data");
+    assert_says(
+        &mut stage,
+        "your 1 saved connection, and never a credential",
+    );
     let file = export(&one, &mut stage);
     assert_says(
         &mut stage,

@@ -317,18 +317,18 @@ pub const fn environment_of(tag: Tag) -> Environment {
 
 /// Who the connection acts as (UX-360, CON-029), as every screen names it: the principal of its
 /// credential, cleaned as the engine gives it (SEC-128); for a pasted token, "Unknown (pasted
-/// token)", or the label the user typed with words that say it is a pasted token and was not
-/// checked. The label never counts as a principal (CON-101): it is only shown.
+/// token)", or the label the user typed after words that say it is a pasted token and was not
+/// checked: a long label cannot push them out of sight. The label never counts as a principal
+/// (CON-101): it is only shown.
 pub fn principal(view: &ConnectionView) -> String {
     if let Some(principal) = &view.principal {
         return principal.shown.clone();
     }
     match (view.method, &view.principal_label) {
         (MethodName::Emulator, _) => tr!("Emulator"),
-        (MethodName::PastedToken, Some(label)) => tr!(
-            "{label} (pasted token, not checked)",
-            label = label.as_str()
-        ),
+        (MethodName::PastedToken, Some(label)) => {
+            tr!("Pasted token, not checked: {label}", label = label.as_str())
+        }
         (MethodName::PastedToken, None) => tr!("Unknown (pasted token)"),
         _ => tr!("Account not known"),
     }
@@ -1160,8 +1160,16 @@ pub(crate) mod tests {
         let labelled = of("Gamma", MethodName::PastedToken, None, Some("Ops laptop"));
         assert_eq!(
             principal(&labelled),
-            "Ops laptop (pasted token, not checked)"
+            "Pasted token, not checked: Ops laptop"
         );
+        // What it says of a long label stands before it, where no row cuts it off (SEC-128).
+        let long = of(
+            "Gamma",
+            MethodName::PastedToken,
+            None,
+            Some(&"n".repeat(200)),
+        );
+        assert!(principal(&long).starts_with("Pasted token, not checked: "));
         // A label typed for another kind is not shown as its principal (CON-101).
         let key = of(
             "Alpha",

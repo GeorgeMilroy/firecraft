@@ -43,10 +43,9 @@ other words.
   settings export. FireCraft never sends it anywhere to inspect it; it sends it only to Google's
   services with your requests.
 - FireCraft does not know whose token it is. When the connection is saved, its principal is shown
-  as "Unknown (pasted token)", or as your label followed by "(pasted token, not checked)". On
-  **Home** and in the switcher it is shown as "Account not known", or as your label followed by
-  ", as you named it". When the switcher groups connections by credential, each pasted token is
-  a group of its own, under that name.
+  as "Unknown (pasted token)", or as your label after "Pasted token, not checked:". When the
+  switcher groups connections by credential, each pasted token is a group of its own, under that
+  name.
 
 Read-only is enforced by FireCraft alone with this method: the token itself still allows writing.
 

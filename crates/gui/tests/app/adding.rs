@@ -694,7 +694,7 @@ fn a_token_is_added_and_an_unknown_project_can_be_corrected() {
     press(&rig, &mut stage, "Try again");
     assert_says(&mut stage, "Connection saved: demo-project.");
     assert_says(&mut stage, "kept in memory only and never saved");
-    assert_says(&mut stage, "Ops laptop (pasted token, not checked)");
+    assert_says(&mut stage, "Pasted token, not checked: Ops laptop");
     assert!(!stage.read(|view| view.front().adding.as_ref().unwrap().holds_secret()));
     press(&rig, &mut stage, "Done");
     assert_opened(&mut stage, "demo-project");

@@ -613,7 +613,7 @@ fn a_pasted_token_is_added_with_the_notices_the_engine_names() {
     choose_tag(&mut harness, "Development");
     press(&adding, &mut harness, "Add and test");
     assert!(says(&harness, "Connection saved: demo-project."));
-    assert!(says(&harness, "Ops laptop (pasted token, not checked)"));
+    assert!(says(&harness, "Pasted token, not checked: Ops laptop"));
     let text = everything(&harness);
     assert!(text.contains("memory"), "{text}");
     assert!(!text.contains(PASTED));

@@ -128,7 +128,7 @@ fn a_token_is_copied_from_no_field_and_is_in_no_text_once_it_is_saved() {
     choose(&rig, &mut stage, "Development");
     press(&rig, &mut stage, ADD);
     assert_says(&mut stage, "Connection saved: demo-project.");
-    assert_says(&mut stage, "Ops laptop (pasted token, not checked)");
+    assert_says(&mut stage, "Pasted token, not checked: Ops laptop");
     assert!(!everything(&mut stage).contains(TOKEN));
     press(&rig, &mut stage, "Done");
     assert!(!everything(&mut stage).contains(TOKEN));

@@ -950,6 +950,8 @@ All notable changes to FireCraft are recorded here. The format follows
   changed resource set was shown as "none to none".
 - A connection whose account has a letter outside ASCII keeps its credential when its own export is
   imported again.
+- "Pasted token, not checked" stands before the label of a pasted token, so that a long label no
+  longer cuts it off.
 - The title of an open dialog that names a connection follows the connection when it is renamed.
 - A change of how a tab is shown, such as its view, the width of a panel or what is chosen in it, is
   saved within about a second, as other changes are. It was written only with the next thing that

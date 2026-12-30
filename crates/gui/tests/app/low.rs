@@ -2,6 +2,7 @@
 //! every scale, and as the buttons would (UX-042).
 
 use firecraft_gui::app::AppView;
+use firecraft_gui::components::drawn;
 use firecraft_ports::fakes::FakeFileSource;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Node, Stage};
@@ -524,6 +525,7 @@ fn leads_to_documents(rig: &Rig, stage: &mut Stage<AppView>, key: &str, of: &str
 }
 
 /// A press on a row that is still in view opens nothing else, and the rows stay under the pointer.
+/// Nor does a key that leads away from them fold anything.
 #[test]
 fn a_press_on_a_row_folds_nothing_that_is_unfolded() {
     covers!(UI: "UX-042");
@@ -531,15 +533,35 @@ fn a_press_on_a_row_folds_nothing_that_is_unfolded() {
     let mut stage = low(&rig, "users", "Table");
     offered(&rig, &mut stage, "users", &["Show as table"]);
     offered(&rig, &mut stage, "users", &["Filter loaded rows"]);
-    let header = stage.tree().starting("ColumnHeader", "ID");
-    stage.click(&header);
-    rig.settle(&mut stage);
-    assert_eq!(unfolded(&mut stage), [false, true]);
-    let owner = stage.tree().focus_owner().unwrap().clone();
-    assert!(
-        ["Grid", "GridCell", "ColumnHeader"].contains(&owner.role.as_str()),
-        "{owner}"
-    );
+    let is_in_rows = |stage: &mut Stage<AppView>| {
+        let owner = stage.tree().focus_owner().unwrap().clone();
+        ["Grid", "GridCell", "ColumnHeader"].contains(&owner.role.as_str())
+    };
+    let presses = |stage: &mut Stage<AppView>| {
+        let header = stage.tree().starting("ColumnHeader", "ID");
+        stage.click(&header);
+        rig.settle(stage);
+        assert_eq!(unfolded(stage), [false, true]);
+        assert!(is_in_rows(stage));
+    };
+    for key in ["shift-tab", "tab", "f6", "secondary-k", "secondary-f"] {
+        presses(&mut stage);
+        rig.press(&mut stage, key);
+        assert_eq!(unfolded(&mut stage), [false, true], "{key}");
+        assert!(!is_in_rows(&mut stage), "{key}");
+        // The palette has one around its field and one around the entry that the keys act on.
+        assert!(!stage.rings().is_empty(), "{key}");
+        if key == "secondary-k" {
+            rig.press(&mut stage, "escape");
+            // The focus is in the rows again, by a key.
+            assert_eq!(unfolded(&mut stage), [false, false]);
+            offered(&rig, &mut stage, "users", &["Filter loaded rows"]);
+        }
+    }
+    rig.press(&mut stage, "escape");
+    assert_eq!(unfolded(&mut stage), [false, false]);
+    offered(&rig, &mut stage, "users", &["Filter loaded rows"]);
+    presses(&mut stage);
     rig.press(&mut stage, "down");
     assert_eq!(unfolded(&mut stage), [false, false]);
     assert_eq!(stage.rings().len(), 1);
@@ -592,6 +614,12 @@ fn a_card_that_is_higher_than_the_list_is_seen_from_its_title_on_and_the_ring_is
             let [[_, top, _, bottom]] = rings.as_slice() else {
                 panic!("{height}, {name}: {rings:?}");
             };
+            // Nor is there one that is cut off.
+            stage.change(|_, window, _| window.refresh());
+            let drawn = stage.change(|_, _, cx| drawn::take(cx));
+            let first = drawn.first().unwrap().ring;
+            let is_one = drawn.iter().all(|it| it.ring == first);
+            assert!(is_one, "{height}, {name}: {drawn:?}");
             let tree = stage.tree();
             let [_, from, _, to] = tree.starting("ListItem", name).bounds.unwrap();
             assert!(from >= top - 8.0, "{height}, {name}: {from} {top}");

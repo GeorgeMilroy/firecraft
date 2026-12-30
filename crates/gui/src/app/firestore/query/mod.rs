@@ -195,13 +195,16 @@ impl AppView {
             return;
         };
         let covers = self.unfolded(tab) != [false, false];
-        let data = self.data_focus(window, cx);
-        let is_in_data = data.is_some_and(|data| data.contains_focused(window, cx));
-        if !covers || !window.last_input_was_keyboard() || !is_in_data {
+        if !covers || !window.last_input_was_keyboard() {
             return;
         }
-        // It is found while the window is drawn.
+        // The press of a key draws the window before the key does anything, and it may lead away from
+        // the documents.
         cx.defer_in(window, move |this, window, cx| {
+            let data = this.data_focus(window, cx);
+            if !data.is_some_and(|data| data.contains_focused(window, cx)) {
+                return;
+            }
             this.fold_query(tab);
             this.fold_filter(tab);
             this.settle(window, cx);

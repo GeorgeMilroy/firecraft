@@ -1250,7 +1250,10 @@ All notable changes to FireCraft are recorded here. The format follows
   of a name onto a line of its own. A name that you type with them is refused.
 - A name of a bucket that hides a character or has a run of marks on one letter is refused with the
   reason when you add the bucket or mark it read-only. It was taken, and its read-only mark was
-  gone at the next start. A mark that an earlier version saved with such a name stays in force.
+  gone at the next start. So is a name with a blank or a mark that draws nothing, typed or in a
+  settings file, for it would look like another. A mark that an earlier version saved with such a
+  name stays in force. An export cannot hold it and says how many it left out, a copy made at an
+  import takes it over, and a bucket whose name is what it is shown as gets a mark of its own.
 - A letter in such a name keeps at most eight accents or other marks on it. A run of a hundred of
   them made a text that was not wrapped and left its place. A name that you type with more is
   refused.

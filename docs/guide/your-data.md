@@ -177,6 +177,12 @@ own with blanks that you do not see; a long name still continues on the next lin
 is narrow. When you type such a name yourself, FireCraft changes nothing in it: it refuses the name
 and says why.
 
+The name of a bucket or a database in the file is never changed: with such a character FireCraft
+refuses the file. An earlier version took such names. A read-only mark that it saved with one stays
+in force on this device, and the export says how many of those marks are not in the file. If you
+import the file here, a replaced connection keeps them and a copy gets them too; on another device
+they are missing.
+
 A connection that is well formed but that this platform cannot use does not stop the import. In
 the web app, that is a connection to an emulator on another computer, which a web page cannot
 reach. It is listed with the others, with the reason in place of its choices, and it is left out;

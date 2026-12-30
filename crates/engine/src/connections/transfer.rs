@@ -1181,12 +1181,17 @@ pub fn keeps_credential(saved: &ConnectionRecord, incoming: &ConnectionRecord) -
             || is_left_out(saved) && incoming.principal.is_none())
 }
 
-/// Gives `record`, which replaces `saved`, the read-only marks of `saved` that no file can name, for
-/// an earlier version took their names: a file without them does not ask for them to go (SEC-110).
-pub(crate) fn keep_unwritten_marks(saved: &ConnectionRecord, record: &mut ConnectionRecord) {
+/// The read-only marks of `saved` that no file can name, for an earlier version took their names.
+pub(crate) fn unwritten_marks(saved: &ConnectionRecord) -> impl Iterator<Item = &Resource> {
     let marks = saved.read_only_resources.iter();
-    let unwritten = marks.filter(|resource| !is_resource_name(&resource.name));
-    record.read_only_resources.extend(unwritten.cloned());
+    marks.filter(|resource| !is_resource_name(&resource.name))
+}
+
+/// Gives `record`, which replaces `saved` or is saved as a copy of it, the [`unwritten_marks`] of
+/// `saved`: a file without them does not ask for them to go (SEC-110).
+pub(crate) fn keep_unwritten_marks(saved: &ConnectionRecord, record: &mut ConnectionRecord) {
+    let unwritten = unwritten_marks(saved).cloned();
+    record.read_only_resources.extend(unwritten);
 }
 
 /// Whether an export leaves the principal of `saved` out, which a credential named.

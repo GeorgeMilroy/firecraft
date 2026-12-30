@@ -573,6 +573,44 @@ fn an_old_mark_is_not_taken_for_one_of_another_kind() {
     assert_eq!(kinds(&rig), ["firestore_database"]);
 }
 
+/// An export counts the marks that no file can name, over every connection it holds, and a copy of
+/// a saved connection takes those of it over (SEC-110, LOC-045).
+#[test]
+fn an_export_counts_the_marks_it_leaves_out_and_a_copy_takes_them_over() {
+    covers!("SEC-110", "LOC-045");
+    let rig = rig();
+    let id = id_of(&rig.add_token(&json!({})));
+    let old = ["shop\u{200d}", "shop\u{fe0f}"];
+    let marks = [
+        (ResourceKind::Bucket, old[0]),
+        (ResourceKind::Bucket, old[1]),
+        (ResourceKind::Bucket, BUCKET),
+    ];
+    let rig = with_old_marks(rig, &id, &marks);
+    let exported = rig.run("settings.export", &json!({})).unwrap();
+    assert_eq!(exported["marks_left_out"], 2);
+    let without = json!({"sections": ["settings"]});
+    let without = rig.run("settings.export", &without).unwrap();
+    assert_eq!(without["marks_left_out"], 0, "no connection was asked for");
+
+    let copy = json!({
+        "contents": exported["contents"], "sections": ["connections"], "apply": true,
+        "connections": [{ "id": id, "choice": "copy", "name": "Copy" }],
+    });
+    rig.run("settings.import", &copy).unwrap();
+    let copy = rig.list().into_iter().find(|one| one["name"] == "Copy");
+    let copy = copy.unwrap()["id"].as_str().unwrap().to_owned();
+    assert_ne!(copy, id);
+    for name in [old[0], old[1], BUCKET] {
+        for connection in [&id, &copy] {
+            let refused = rig.write_to(connection, "bucket", name).unwrap_err();
+            assert_eq!(refused.code(), crate::safety::READ_ONLY, "{name:?}");
+        }
+    }
+    let exported = rig.run("settings.export", &json!({})).unwrap();
+    assert_eq!(exported["marks_left_out"], 4, "of both connections");
+}
+
 /// Removing a resource that carries a mark asks for its name, and takes the mark with it; the
 /// resource's writes are then no longer refused by it (CON-042, SEC-110).
 #[test]

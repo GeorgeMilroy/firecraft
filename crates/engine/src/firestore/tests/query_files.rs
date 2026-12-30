@@ -639,6 +639,7 @@ fn a_settings_file_holds_the_sections_that_are_chosen() {
         crate::commands::settings::ExportOutput {
             contents: SECRET.to_owned(),
             connections: 0,
+            marks_left_out: 0,
             queries: 0,
             queries_left_out: 0,
             not_chosen: Vec::new(),

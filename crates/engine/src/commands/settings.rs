@@ -480,6 +480,9 @@ pub struct ExportOutput {
     pub contents: String,
     /// How many connections the file holds, without their credentials.
     pub connections: usize,
+    /// How many read-only marks of those connections are not in it, because no resource can have
+    /// the name they were set with in an earlier version (SEC-110): they stay in force here.
+    pub marks_left_out: usize,
     /// How many saved queries it holds.
     pub queries: usize,
     /// How many saved queries are not in it because this build cannot read them.
@@ -563,10 +566,16 @@ impl Command for Export {
                 None
             };
             let (_, _, book) = slot.connections()?;
+            let mut marks_left_out: usize = 0;
             let connections: Option<Vec<FileConnection>> =
                 has(FileSection::Connections).then(|| {
                     let held = in_order(book).into_iter();
-                    held.map(|held| FileConnection::of(&held.record)).collect()
+                    held.map(|held| {
+                        let unwritten = transfer::unwritten_marks(&held.record).count();
+                        marks_left_out = marks_left_out.saturating_add(unwritten);
+                        FileConnection::of(&held.record)
+                    })
+                    .collect()
                 });
             let mut queries_left_out = 0;
             let queries = saved.map(|saved| {
@@ -580,6 +589,7 @@ impl Command for Export {
             Ok(ExportOutput {
                 contents: query_files::within_bound(contents)?,
                 connections: connections.map_or(0, |all| all.len()),
+                marks_left_out,
                 queries: queries.map_or(0, |all| all.len()),
                 queries_left_out,
                 not_chosen: FileSection::ALL
@@ -1106,7 +1116,7 @@ impl Command for Import {
                 let mut record = record.clone();
                 match (choice, saved) {
                     (Choice::Add, _) => {}
-                    (Choice::Copy, _) => {
+                    (Choice::Copy, copied) => {
                         // A new ID that no saved connection, no connection of the file and no
                         // copy made here already has: a copy never takes another's place.
                         let random = context.local().random()?;
@@ -1120,6 +1130,9 @@ impl Command for Import {
                         record.id = id;
                         if let Some(name) = name {
                             record.name = name;
+                        }
+                        if let Some(held) = copied {
+                            transfer::keep_unwritten_marks(&held.record, &mut record);
                         }
                     }
                     (Choice::Replace, Some(held)) => {

@@ -930,6 +930,14 @@ pub fn exported(file: &ExportOutput) -> String {
             count = connections,
         )),
     }
+    if file.marks_left_out > 0 {
+        said.push(tr!(
+            one: "{count} read-only mark is not in the file, because no resource can have its name.",
+            other: "{count} read-only marks are not in the file, because no resource can have their \
+                    names.",
+            count = file.marks_left_out,
+        ));
+    }
     if !file.not_chosen.contains(&settings::saved_queries::SECTION) {
         said.push(tr!(
             one: "{count} saved query was exported.",
@@ -1127,9 +1135,43 @@ pub fn import_skips() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::retention_sentence;
+    use super::{exported, retention_sentence};
+    use firecraft_engine::commands::settings::ExportOutput;
     use firecraft_engine::{RemovedRecords, RetentionReport};
     use firecraft_testkit::covers;
+
+    /// An export says how many read-only marks the file does not hold, and nothing when it holds
+    /// them all.
+    #[test]
+    fn an_export_says_how_many_marks_are_not_in_the_file() {
+        covers!("SEC-110");
+        let says = |marks_left_out| {
+            exported(&ExportOutput {
+                contents: String::new(),
+                connections: 1,
+                marks_left_out,
+                queries: 0,
+                queries_left_out: 0,
+                not_chosen: vec!["settings", "savedQueries"],
+                settings_left_out: false,
+            })
+        };
+        let held = "1 connection was exported, without its credential.";
+        assert_eq!(says(0), held);
+        assert_eq!(
+            says(1),
+            format!(
+                "{held} 1 read-only mark is not in the file, because no resource can have its name."
+            )
+        );
+        assert_eq!(
+            says(2),
+            format!(
+                "{held} 2 read-only marks are not in the file, because no resource can have their \
+                 names."
+            )
+        );
+    }
 
     /// A clean-up for want of room says so, also when a part of what it removed was only old.
     #[test]

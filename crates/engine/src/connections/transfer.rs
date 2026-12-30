@@ -1157,12 +1157,21 @@ pub fn weakening_keys(incoming: &ConnectionRecord) -> Vec<String> {
 
 /// Whether replacing `saved` by `incoming` keeps the link to `saved`'s credential: only when the
 /// method, the project and the principal stay the same, so that a file can never point a
-/// credential the user holds at another project or account.
+/// credential the user holds at another project or account. A principal that a credential named but
+/// that is not written to a file, for an import would refuse it, stays the same when the file
+/// names none.
 #[must_use]
 pub fn keeps_credential(saved: &ConnectionRecord, incoming: &ConnectionRecord) -> bool {
     saved.method == incoming.method
         && saved.project_id == incoming.project_id
-        && saved.principal == incoming.principal
+        && (saved.principal == incoming.principal
+            || is_left_out(saved) && incoming.principal.is_none())
+}
+
+/// Whether an export leaves the principal of `saved` out, which a credential named.
+fn is_left_out(saved: &ConnectionRecord) -> bool {
+    let principal = saved.principal.as_ref();
+    principal.is_some_and(|principal| !texts::may_claim(saved.method, principal))
 }
 
 #[cfg(test)]

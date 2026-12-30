@@ -516,6 +516,52 @@ fn a_copy_gets_a_new_id_and_no_credential() {
     assert_eq!(listed(&list, &key)["state"]["state"], "ready");
 }
 
+/// An export leaves out an account that an import would refuse, one with a letter outside ASCII.
+/// The same file read again keeps the link to the credential and the account; a file that names
+/// another one still drops it (SEC-065).
+#[test]
+fn a_connection_keeps_its_credential_when_its_own_export_leaves_its_account_out() {
+    covers!("SEC-065", "LOC-045");
+    let (rig, key, _) = every_method();
+    let account = "zo\u{eb}@example.com";
+    let id = RecordId::parse(&key).unwrap();
+    rig.with_store(async |store| {
+        let found = store.list::<Connections>().await.unwrap().records;
+        let held = found.into_iter().find(|held| held.record.id == id);
+        let mut record = held.unwrap().record;
+        record.principal = Some(account.to_owned());
+        store
+            .put::<Connections>(id.record_key(), record)
+            .await
+            .unwrap();
+    });
+    let rig = rig.restarted(&WITH_VAULT);
+    let mut file: Value = serde_json::from_str(&exported(&rig)).unwrap();
+    let all = file["connections"].as_array_mut().unwrap();
+    let one = all
+        .iter_mut()
+        .find(|one| one["id"] == key.as_str())
+        .unwrap();
+    assert!(one["principal"].is_null(), "{one}");
+    one["name"] = json!("Renamed");
+    let replace = json!({ "apply": true, "connections": choices(&[(&key, "replace")]) });
+    import(&rig, &file.to_string(), &replace).unwrap();
+    let list = rig.list();
+    let now = listed(&list, &key);
+    assert_eq!(now["name"], "Renamed");
+    assert_eq!(now["state"]["state"], "ready", "the same credential");
+    assert_eq!(now["principal"]["shown"], account);
+
+    let all = file["connections"].as_array_mut().unwrap();
+    let one = all
+        .iter_mut()
+        .find(|one| one["id"] == key.as_str())
+        .unwrap();
+    one["principal"] = json!("other@example.com");
+    let refused = import(&rig, &file.to_string(), &replace).unwrap_err();
+    assert_eq!(refused.code(), IMPORT_UNCONFIRMED);
+}
+
 /// `replace` gives the saved connection the file's values. With the same method, project and
 /// principal it keeps its credential; a change of the tag or the read-only state is applied only
 /// when confirmed by its own key; a change of the project drops the credential link, which is

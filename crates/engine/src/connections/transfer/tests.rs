@@ -478,6 +478,18 @@ fn a_replace_lists_each_difference_and_what_must_be_confirmed() {
         assert!(!keeps_credential(&saved_one, &other));
     }
 
+    // An account that no file may name is left out of every file, so none is the same one. With
+    // another project it is not (SEC-065).
+    let mut unwritten = saved_one.clone();
+    unwritten.principal = Some(String::from("zo\u{eb}@example.com"));
+    let mut other = saved_one.clone();
+    other.principal = None;
+    assert!(keeps_credential(&unwritten, &other));
+    assert!(differences(&unwritten, &other).is_empty());
+    assert!(!keeps_credential(&unwritten, &saved_one));
+    other.project_id = String::from("demo-other");
+    assert!(!keeps_credential(&unwritten, &other));
+
     let emulator = saved(Method::Emulator);
     let mut moved = emulator.clone();
     moved.emulators[0].port = 8081;

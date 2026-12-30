@@ -1135,6 +1135,7 @@ impl Command for Import {
                         }
                         if keeps {
                             record.credential.clone_from(&held.record.credential);
+                            record.principal.clone_from(&held.record.principal);
                             record.last_used = held.record.last_used;
                         }
                         saving.push(Saving {

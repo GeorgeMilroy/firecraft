@@ -19,8 +19,8 @@ use firecraft_ui_core::data_views::value::inert;
 use firecraft_ui_core::shortcuts;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, Focusable as _, KeyDownEvent, Pixels, Point, Role,
-    Subscription, Window, anchored, container_query, deferred, div,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, Pixels,
+    Point, Role, Subscription, Window, anchored, container_query, deferred, div,
 };
 
 use super::super::super::AppView;
@@ -62,6 +62,8 @@ pub(super) struct CellEdit {
     placed: Option<(Seen, Option<Place>)>,
     /// Once the document was read whole.
     editor: Option<(Entity<ValueEditor>, [Subscription; 2])>,
+    /// The button that leads back to the cell while it is out of view.
+    back: FocusHandle,
 }
 
 impl CellEdit {
@@ -177,6 +179,7 @@ impl AppView {
             seen: Cell::default(),
             placed: None,
             editor: None,
+            back: cx.focus_handle(),
         };
         // In a tree the name of a value leads to it too, and in a list its menu does.
         if self.table_place(tab, way).is_none()
@@ -348,8 +351,21 @@ impl AppView {
         }
     }
 
-    /// The editor went out of view with its cell while the focus was in it, because there is less
-    /// room for the table. The typing goes on in the cell, which comes back into view.
+    /// Whether the focus is on what is not drawn any more, now that the editor `is_drawn` or not:
+    /// in the editor, which the frame before still had, or on the button that leads back to it.
+    fn is_cell_to_follow(&self, is_drawn: bool, window: &Window, cx: &App) -> bool {
+        let Some(cell) = &self.editors.cell else {
+            return false;
+        };
+        if is_drawn {
+            return cell.back.is_focused(window);
+        }
+        let editor = cell.editor.as_ref();
+        is_focused(window)
+            || editor.is_some_and(|(editor, _)| editor.focus_handle(cx).is_focused(window))
+    }
+
+    /// The typing goes on in the cell, which comes back into view if there is room.
     fn follow_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cell = self.editors.cell.as_ref();
         if cell.is_some_and(|cell| self.is_in_front(cell) && cell.place().is_some()) {
@@ -450,8 +466,11 @@ impl AppView {
             && let Some((editor, _)) = &cell.editor
             && let Some(table) = self.table_of(tab, way)
         {
+            let (typed, back) = (editor.focus_handle(cx), cell.back.clone());
             table.update(cx, |table, cx| table.go_to(place, cx));
-            editor.focus_handle(cx).focus(window, cx);
+            // Where there is no room for it, the line that says so has the focus until there is.
+            let is_seen = self.cell_bounds(tab, cx).is_some();
+            window.focus(if is_seen { &typed } else { &back }, cx);
         } else {
             self.leave_cell(window, cx);
             self.edit_document(tab, spot, window, cx);
@@ -561,6 +580,7 @@ impl AppView {
                         tr!("Go on editing {document}", document = document),
                     )
                     .shown(tr!("Go on editing"))
+                    .focus(cell.back.clone())
                     .icon(Icon::Pencil)
                     .height(Height::Compact)
                     .fits()
@@ -586,14 +606,14 @@ impl AppView {
         let this = cx.entity();
         let layer = container_query(move |_, window, cx| {
             let body = this.update(cx, |this, cx| this.cell_editor(tab, cx));
-            if body.is_none() != said {
-                // The frame before is the one that still had the editor.
-                if !said && is_focused(window) {
-                    let this = this.clone();
-                    window.defer(cx, move |window, cx| {
-                        this.update(cx, |this, cx| this.follow_cell(window, cx));
-                    });
-                }
+            let is_drawn = body.is_some();
+            if this.read(cx).is_cell_to_follow(is_drawn, window, cx) {
+                let this = this.clone();
+                window.defer(cx, move |window, cx| {
+                    this.update(cx, |this, cx| this.follow_cell(window, cx));
+                });
+            }
+            if is_drawn == said {
                 // Whether its line is there is to be drawn anew.
                 window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
             }

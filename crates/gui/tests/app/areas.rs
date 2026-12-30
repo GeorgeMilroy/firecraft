@@ -349,7 +349,7 @@ fn a_cell_that_is_typed_in_comes_back_into_view_when_the_details_take_its_room()
 
 #[test]
 fn the_keys_go_on_from_elsewhere_while_a_cell_is_edited() {
-    covers!(UI: "UX-390", "UX-105");
+    covers!(UI: "UX-390", "UX-105", "UX-372");
     let rig = stocked();
     let mut stage = typing_an_age(&rig);
     // From the drawer, which closes.
@@ -358,12 +358,12 @@ fn the_keys_go_on_from_elsewhere_while_a_cell_is_edited() {
     assert_eq!(led(&rig, &mut stage, "f6", 1), ["tabs"]);
     assert!(!has(&mut stage, "Button", "Close navigator"));
     assert_eq!(typed(&mut stage), "77");
-    // Back in the cell, where it was before, the typing goes on.
+    // Back in the cell, where it was before, the key selects what is there (UX-372).
     rig.press(&mut stage, "f6 f6");
     assert!(focused(&mut stage).contains("Value"));
     stage.enter("8");
     rig.settle(&mut stage);
-    assert!(typed(&mut stage).contains('8'));
+    assert_eq!(typed(&mut stage), "8");
     assert_eq!(rig.network.commits(), 0);
 }
 
@@ -391,6 +391,75 @@ fn escape_on_the_table_closes_the_editor_of_a_cell_that_is_seen_over_it() {
     assert!(!says(&mut stage, line));
     assert!(!is_unsaved(&mut stage, "users"));
     assert!(focused(&mut stage).starts_with("Grid"));
+    assert_eq!(rig.network.commits(), 0);
+}
+
+#[test]
+fn a_cell_without_room_gives_the_focus_to_the_line_that_leads_back_to_it() {
+    covers!(UI: "UX-105", "UX-372", "UX-390");
+    let rig = stocked();
+    let mut stage = typing_an_age(&rig);
+    let button = "Go on editing ada";
+    let low = window(800.0, 230.0);
+    for again in ["the window", "the button"] {
+        if again == "the button" {
+            // Its buttons are in the editor too.
+            stage.press("tab");
+            assert!(focused(&mut stage).contains("Save"));
+        }
+        rig.adapt(&mut stage, low);
+        rig.settle(&mut stage);
+        assert!(!has(&mut stage, "Group", "age of ada"), "{again}");
+        assert!(focused(&mut stage).contains(button), "{again}");
+        assert_eq!(area(&mut stage), "view");
+        // There is no room for it yet.
+        rig.press(&mut stage, "enter");
+        assert!(focused(&mut stage).contains(button), "{again}");
+        if again == "the button" {
+            // The focus is elsewhere when there is room again, and nothing takes it from there.
+            assert_eq!(led(&rig, &mut stage, "shift-f6", 1), ["toolbar"]);
+        }
+        rig.adapt(&mut stage, window(800.0, 800.0));
+        rig.settle(&mut stage);
+        let now = focused(&mut stage);
+        assert_eq!(now.contains("Value"), again == "the window", "{now}");
+        assert_eq!(typed(&mut stage), "77");
+    }
+    // The caret is where it was: nothing was selected on the way.
+    let field = part(&mut stage, "age of ada", "TextInput", "Value");
+    stage.click(&field);
+    rig.press(&mut stage, "end");
+    rig.adapt(&mut stage, low);
+    rig.adapt(&mut stage, window(800.0, 800.0));
+    rig.settle(&mut stage);
+    stage.enter("8");
+    rig.settle(&mut stage);
+    assert_eq!(typed(&mut stage), "778");
+    // So it is when the editing begins where there is no room.
+    rig.press(&mut stage, "escape");
+    rig.adapt(&mut stage, low);
+    rig.press(&mut stage, "f2");
+    assert!(focused(&mut stage).contains(button));
+    rig.adapt(&mut stage, window(800.0, 800.0));
+    rig.settle(&mut stage);
+    assert_eq!(typed(&mut stage), "36");
+    assert!(focused(&mut stage).contains("Value"));
+}
+
+#[test]
+fn escape_on_the_table_closes_find_before_the_editor_of_a_cell() {
+    covers!(UI: "UX-105", "UX-108", "UX-372");
+    let rig = stocked();
+    let mut stage = typing_an_age(&rig);
+    rig.press(&mut stage, "secondary-f");
+    to_edge(&mut stage, "Grid");
+    rig.press(&mut stage, "escape");
+    assert!(!has(&mut stage, "SearchInput", "Find"));
+    assert_eq!(typed(&mut stage), "77");
+    assert!(focused(&mut stage).starts_with("Grid"));
+    rig.press(&mut stage, "escape");
+    assert!(!has(&mut stage, "Group", "age of ada"));
+    assert!(!is_unsaved(&mut stage, "users"));
     assert_eq!(rig.network.commits(), 0);
 }
 

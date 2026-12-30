@@ -285,11 +285,11 @@ const CHECKS: &[Check] = &[
     },
     Check {
         // The fuzz targets have a workspace and a lock file of their own, which the row above does
-        // not read. Only the lock file is judged, by the same `deny.toml`: the targets need a
-        // nightly toolchain to be built, and no row builds them. The three lints that are allowed
-        // here say only that an entry of `deny.toml` matches nothing, as most do for so small a
-        // tree; the row above still gives them for the workspace. No finding about a dependency
-        // is among them.
+        // not read. The root's `deny.toml` is named, because cargo-deny would take one beside the
+        // manifest instead. Only the lock file is judged: the targets need a nightly toolchain to
+        // be built, and no row builds them. The three lints that are allowed here say only that an
+        // entry of `deny.toml` matches nothing, as most do for so small a tree; the row above
+        // still gives them for the workspace. No finding about a dependency is among them.
         name: "fuzz lock",
         requirement: "SEC-080",
         action: Action::CargoTool {
@@ -298,6 +298,8 @@ const CHECKS: &[Check] = &[
                 "deny",
                 "--manifest-path",
                 "fuzz/Cargo.toml",
+                "--config",
+                "deny.toml",
                 "--locked",
                 "check",
                 "--allow",

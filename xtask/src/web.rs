@@ -881,14 +881,18 @@ mod tests {
         });
         assert!(skips);
         assert!(command.get_current_dir().unwrap().ends_with(super::APP_DIR));
-        // Nothing else of `cargo xtask` starts Trunk to build.
-        let source = include_str!("web.rs");
-        assert_eq!(
-            source
-                .matches(concat!("Command::new(\"", "trunk\")"))
-                .count(),
-            1
-        );
+        // Its name stands in three places of `cargo xtask`: the list of the tools, whose version
+        // alone is asked for, the call above, and a test that reads a lock file. The words of the
+        // command stand in one, which says that the build failed. A new place is looked at before
+        // it is counted here.
+        for (text, count) in [
+            (concat!("\"", "trunk\""), 3),
+            (concat!("trunk ", "build"), 1),
+            (concat!("trunk.", "exe"), 0),
+        ] {
+            let places = crate::repo::places_in_xtask(text);
+            assert_eq!(places, vec!["xtask/src/web.rs"; count], "{text}");
+        }
     }
 
     #[test]

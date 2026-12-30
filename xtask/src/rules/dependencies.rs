@@ -13,7 +13,7 @@
 //!   `deny`, and the license policy an allow list (a non-empty `allow` and none of the old keys
 //!   that widened it). Its `exceptions` are those of [`ACCEPTED_LICENSE_EXCEPTIONS`], each for its
 //!   crate and its licenses alone, and nothing beside them admits a license: no `clarify`, and no
-//!   file of [`EXCEPTION_FILES`].
+//!   other file of [`CONFIGURATIONS`] anywhere in the repository.
 //!
 //! What it cannot show: that a license is the one the crate really carries, and that the pull
 //! request that added a dependency justified it. `cargo deny` reads the licenses; the review
@@ -85,11 +85,15 @@ const ACCEPTED_LICENSE_EXCEPTIONS: &[(&str, &[&str])] = &[
     ("dwrote", &["MPL-2.0"]),
 ];
 
-/// The files beside `deny.toml` from which `cargo deny` takes license exceptions too.
-const EXCEPTION_FILES: &[&str] = &[
+/// The names under which `cargo deny` looks for its configuration and for more license exceptions:
+/// in the folder of the manifest it is given, in `.cargo` and `.config` there, and in every folder
+/// above. One beside the lock file of the fuzz targets would count in place of the root's
+/// `deny.toml`, or beside it, and nobody would see it.
+const CONFIGURATIONS: &[&str] = &[
+    "deny.toml",
+    ".deny.toml",
     "deny.exceptions.toml",
     ".deny.exceptions.toml",
-    ".cargo/deny.exceptions.toml",
 ];
 
 /// Whether `entry` of `[licenses] exceptions` is one of [`ACCEPTED_LICENSE_EXCEPTIONS`], or
@@ -115,17 +119,25 @@ fn is_accepted_exception(entry: &toml::Value) -> bool {
         })
 }
 
-/// The findings for the files of [`EXCEPTION_FILES`] among `files`.
-fn check_exception_files(files: &[String]) -> Vec<Finding> {
+/// The findings for the files among `files` that `cargo deny` could read, other than the root's
+/// `deny.toml`. A name in other case is the same file on Windows and macOS.
+fn check_configurations(files: &[String]) -> Vec<Finding> {
     files
         .iter()
-        .filter(|file| EXCEPTION_FILES.contains(&file.as_str()))
+        .filter(|file| file.as_str() != DENY)
+        .filter(|file| {
+            let name = file.rsplit('/').next().unwrap_or_default();
+            CONFIGURATIONS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(name))
+        })
         .map(|file| {
             finding(
                 file,
                 1,
                 ID,
-                "a license exception belongs in `deny.toml`, where this check reads it",
+                "the root's `deny.toml` is the one configuration of cargo-deny, for every lock file: \
+                 a rule or a license exception belongs there, where this check reads it",
             )
         })
         .collect()
@@ -619,7 +631,7 @@ pub fn run() -> Result<Vec<Finding>, String> {
         out.extend(check_manifest(manifest));
     }
     out.extend(check_deny(&repo::read(DENY)?));
-    out.extend(check_exception_files(&repo::files()?));
+    out.extend(check_configurations(&repo::files()?));
     Ok(out)
 }
 
@@ -916,15 +928,29 @@ mod tests {
         }
         let clarified = format!("{real}\n[[licenses.clarify]]\ncrate = \"x\"\n");
         assert_eq!(check_deny(&clarified).len(), 1);
-        let files = [
-            super::DENY,
-            "crates/deny.exceptions.toml",
+    }
+
+    #[test]
+    fn cargo_deny_has_one_configuration_for_every_lock_file() {
+        covers!("ARC-005", "SEC-080");
+        let found = |file: &str| super::check_configurations(&[file.to_owned()]).len();
+        for allowed in [super::DENY, "docs/deny.toml.md", "crates/model/Cargo.toml"] {
+            assert_eq!(found(allowed), 0, "{allowed}");
+        }
+        for refused in [
             "deny.exceptions.toml",
-        ];
-        assert_eq!(
-            super::check_exception_files(&files.map(str::to_owned)).len(),
-            1
-        );
+            ".cargo/deny.exceptions.toml",
+            ".deny.toml",
+            "Deny.toml",
+            "fuzz/deny.toml",
+            "fuzz/.config/deny.toml",
+            "fuzz/.deny.toml",
+            "fuzz/.cargo/deny.toml",
+            "crates/model/.deny.exceptions.toml",
+        ] {
+            assert_eq!(found(refused), 1, "{refused}");
+        }
+        assert!(super::check_configurations(&repo::files().unwrap()).is_empty());
     }
 
     const FACTS: &str = "[workspace.dependencies]\n\

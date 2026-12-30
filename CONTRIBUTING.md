@@ -188,9 +188,9 @@ does not build them. When a dependency of a crate they use changes, renew it wit
 
 Nothing proposes updates by itself. Look for them at least before a stage is closed, and whenever the
 dependency check reports an advisory: `cargo deny check` for advisories and yanked versions (and
-`cargo deny --manifest-path fuzz/Cargo.toml --locked check` for the fuzz targets' own lock file),
-`cargo update --dry-run --verbose` for newer versions within and beyond what `Cargo.toml` allows, and
-the release pages of the tools above. An update is a change like any other (SEC-081, SEC-082).
+`cargo deny --manifest-path fuzz/Cargo.toml --config deny.toml --locked check` for the fuzz targets' own
+lock file), `cargo update --dry-run --verbose` for newer versions within and beyond what `Cargo.toml`
+allows, and the release pages of the tools above. An update is a change like any other (SEC-081, SEC-082).
 
 ## Licensing of contributions
 

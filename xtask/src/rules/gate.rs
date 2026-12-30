@@ -11,8 +11,9 @@
 //! a push is never judged by an old copy, and without an argument after `check` it checks all it
 //! knows. Each of the two rows therefore passes exactly what [`DENY_ARGS`] gives: an option could
 //! keep it from fetching (`--offline`), name another configuration or leave a crate out, and an
-//! argument after `check` can narrow what is checked. The arguments that `fuzz lock` has there only
-//! keep it from warning of entries of the shared `deny.toml` that match nothing in its small tree.
+//! argument after `check` can narrow what is checked. `fuzz lock` names the root's `deny.toml`,
+//! because cargo-deny would take one beside its manifest instead. The arguments that it has after
+//! `check` only keep it from warning of entries of that file that match nothing in its small tree.
 //!
 //! The table is read from the source of `ci.rs` with the Rust tokenizer, so that the rule sees
 //! the rows that run, not a copy of them.
@@ -40,6 +41,8 @@ const DENY_ARGS: &[(&str, &[&str])] = &[
             "deny",
             "--manifest-path",
             "fuzz/Cargo.toml",
+            "--config",
+            "deny.toml",
             "--locked",
             "check",
             "--allow",
@@ -294,7 +297,7 @@ const CHECKS: &[Check] = &[
         action: Action::CargoTool {
             tool: "deny",
             args: &[
-                "deny", "--manifest-path", "fuzz/Cargo.toml", "--locked", "check",
+                "deny", "--manifest-path", "fuzz/Cargo.toml", "--config", "deny.toml", "--locked", "check",
                 "--allow", "license-exception-not-encountered", "--allow", "unused-wrapper", "--allow", "advisory-not-detected",
             ],
         },
@@ -397,12 +400,17 @@ const CHECKS: &[Check] = &[
         // The fuzz targets' row, narrowed, or pointed at the workspace that is checked already.
         for (from, to) in [
             (
-                "\"fuzz/Cargo.toml\", \"--locked\", \"check\"",
-                "\"fuzz/Cargo.toml\", \"--locked\", \"check\", \"bans\"",
+                "\"fuzz/Cargo.toml\", \"--config\", \"deny.toml\", \"--locked\", \"check\"",
+                "\"fuzz/Cargo.toml\", \"--config\", \"deny.toml\", \"--locked\", \"check\", \"bans\"",
             ),
             // A lint about a dependency, silenced as those about unused entries are.
             ("\"advisory-not-detected\"", "\"vulnerability\""),
             ("\"fuzz/Cargo.toml\"", "\"Cargo.toml\""),
+            // A `deny.toml` beside the lock file would be read in place of the shared one.
+            (
+                "\"fuzz/Cargo.toml\", \"--config\", \"deny.toml\"",
+                "\"fuzz/Cargo.toml\"",
+            ),
         ] {
             let found = mutated(from, to);
             assert_eq!(found.len(), 1, "{to}: {found:?}");

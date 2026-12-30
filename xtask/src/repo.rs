@@ -112,6 +112,21 @@ pub fn report(check: &str, problems: &[Problem]) -> Result<(), String> {
     }
 }
 
+/// The Rust files of `xtask/src`, each named as often as `text` stands in it: for the tests that
+/// hold a call to the places it is meant for. Such a test writes `text` so that it
+/// does not find itself.
+#[cfg(test)]
+pub fn places_in_xtask(text: &str) -> Vec<String> {
+    let mut places = Vec::new();
+    for file in files().unwrap() {
+        if file.starts_with("xtask/src/") && file.ends_with(".rs") {
+            let count = read(&file).unwrap().matches(text).count();
+            places.extend(std::iter::repeat_n(file, count));
+        }
+    }
+    places
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;

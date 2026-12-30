@@ -677,7 +677,8 @@ impl FileConnection {
         if self.colour.is_some_and(|colour| !(1..=8).contains(&colour)) {
             return Err(refused(text!("colour")));
         }
-        if self.default_database.trim().is_empty() {
+        // A blank one is taken as the one that every project may have, as in the store.
+        if self.default_database.is_empty() {
             return Err(refused(text!("defaultDatabase")));
         }
         if !(1..=MAX_REQUEST_CONCURRENCY).contains(&self.request_concurrency) {

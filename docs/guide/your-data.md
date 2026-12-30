@@ -178,7 +178,8 @@ is narrow. When you type such a name yourself, FireCraft changes nothing in it: 
 and says why.
 
 The name of a bucket or a database that was added by hand or marked read-only is never changed:
-with such a character FireCraft refuses the file. The default database is cleaned as a name is. An
+with such a character FireCraft refuses the file. The default database is cleaned as a name is,
+and a blank one becomes `(default)`. An
 earlier version took such names. A resource that you added by hand with one is no longer listed. A
 read-only mark that was saved with one stays in force on this device, and the export says how many of those marks are not in the file. If you
 import the file here, a replaced connection keeps them and a copy gets them too; on another device

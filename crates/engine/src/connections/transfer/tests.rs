@@ -334,10 +334,6 @@ fn a_connection_that_fails_a_check_is_a_located_refusal() {
             "defaultDatabase",
         ),
         (
-            changed(&good, "defaultDatabase", json!("  ")),
-            "defaultDatabase",
-        ),
-        (
             changed(&good, "requestConcurrency", json!(0)),
             "requestConcurrency",
         ),
@@ -370,6 +366,21 @@ fn a_connection_that_fails_a_check_is_a_located_refusal() {
     // Not a list.
     let object = read_section(&json!({}), 2).unwrap_err();
     assert_eq!(text_fact(&object, "problem"), Some("not_a_list"));
+}
+
+/// A blank default database is read from a file as it is read from the store: it names none, and is
+/// the one that every project may have.
+#[test]
+fn a_blank_default_database_of_a_file_is_the_one_that_every_project_has() {
+    covers!("LOC-045", "SEC-128");
+    let good = serde_json::to_value(FileConnection::of(&saved(Method::ServiceAccountKey))).unwrap();
+    for blank in [" ", "  ", "\u{a0}\u{2003}"] {
+        let mut connection = good.clone();
+        connection["defaultDatabase"] = json!(blank);
+        let file: FileConnection = serde_json::from_value(connection).unwrap();
+        let record = file.record(1).unwrap();
+        assert_eq!(record.default_database, "(default)", "{blank:?}");
+    }
 }
 
 /// The section holds at most 1,000 connections (SEC-061): one more is refused before any is read.

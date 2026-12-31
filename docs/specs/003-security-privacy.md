@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Approved |
 | Version | 0.2 |
-| Last updated | 2026-12-27 |
+| Last updated | 2027-01-01 |
 
 ## 1. Purpose
 
@@ -588,6 +588,14 @@ Stated so that nobody assumes more protection than exists.
   macOS and Linux a `gcloud` that is running when FireCraft is killed keeps running until it
   ends by itself, and a process it started in a session of its own is not ended at the time
   limit either (SEC-119).
+- **A store on a network drive is accepted without a word.** Where the user's application data
+  folder lies on another computer, as it can with a home folder on a network, FireCraft keeps its
+  store there as anywhere else: it does not look for this and does not say so. That a crash leaves
+  the saved data whole (LOC-030) and that only one FireCraft writes it (LOC-031) rests on the file
+  system: on its locks, and on its writing to the disk what it is told to. Whether a network drive
+  does both, also for two computers that use the same folder, is not known (KC-633). What is saved
+  is encrypted there as well, but whoever runs the other computer can do what the item on old
+  records above says.
 
 ## 14. Open questions
 

@@ -64,6 +64,8 @@ pub struct Machine {
     /// The `PATH` of every run; none keeps an empty one, so that no program of this computer is
     /// found.
     path: Option<PathBuf>,
+    /// The folder every run starts in; none keeps the test's own.
+    folder: Option<PathBuf>,
 }
 
 impl Machine {
@@ -77,6 +79,7 @@ impl Machine {
             extra: BTreeMap::new(),
             routing: None,
             path: None,
+            folder: None,
         }
     }
 
@@ -123,6 +126,10 @@ impl Machine {
 
     pub fn search_path(&mut self, path: &Path) {
         self.path = Some(path.to_path_buf());
+    }
+
+    pub fn start_in(&mut self, folder: &Path) {
+        self.folder = Some(folder.to_path_buf());
     }
 
     /// Runs the CLI with `args`.
@@ -184,6 +191,9 @@ impl Machine {
         }
         for (name, value) in &self.extra {
             command.env(name, value);
+        }
+        if let Some(folder) = &self.folder {
+            command.current_dir(folder);
         }
         command
     }

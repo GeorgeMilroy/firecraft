@@ -17,15 +17,17 @@
 
 mod end_to_end;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use end_to_end::{Google, Machine, ServiceKey, assert_nowhere, fact, files_under, routed_machine};
 use firecraft_model::SecretBytes;
-use firecraft_platform_native::store_setup::{FileKeychain, TEST_KEY_FILE};
+use firecraft_platform_native::paths::Os;
+use firecraft_platform_native::store_setup::{FileKeychain, TEST_DATA_VARIABLE, TEST_KEY_FILE};
 use firecraft_platform_native::{
-    DesktopKeyProtector, FileInstanceLock, OsRandom, RedbStore, SystemClock,
+    DesktopKeyProtector, FileInstanceLock, OsRandom, RedbStore, SystemClock, store_directory_for,
 };
 use firecraft_ports::keys::NONCE_LEN;
 use firecraft_ports::{
@@ -44,6 +46,7 @@ use firecraft_store::{
 };
 use firecraft_testkit::covers;
 use firecraft_testkit::kv::block_on;
+use firecraft_testkit::standins::gcloud::{FakeGcloud, recorded};
 use serde_json::{Value, json};
 
 const PASTED: &str = "synthetic-pasted-token";
@@ -130,6 +133,131 @@ fn everything_saved_is_under_the_store_directory() {
         .filter(|file| file.file_name().is_none_or(|name| name != "firecraft.lock"))
         .collect();
     assert_eq!(left, Vec::<PathBuf>::new());
+}
+
+/// Every file and folder under `dir`, a file with its content.
+fn listing(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path.clone());
+                found.insert(path, None);
+            } else {
+                let content = std::fs::read(&path).unwrap();
+                found.insert(path, Some(content));
+            }
+        }
+    }
+    found
+}
+
+/// A whole run of the CLI writes only in the folder that spec 004 gives the store: a user's
+/// profile, with the temporary folder and the folder the CLI is started in, is listed before and
+/// after a session of commands that save, read, export, test, look for `gcloud` and emulators,
+/// fail, are refused, erase and crash. No file or folder appears elsewhere, none stays in the
+/// temporary folder, and the user's own files keep their content (LOC-005).
+///
+/// A test build does not find the store's folder by itself: the test gives it the documented one
+/// of this system inside the profile. The file beside the store stands in for the keychain's
+/// item. What the system itself writes about a program (KC-357) goes where no variable points,
+/// so this listing does not show it.
+#[test]
+fn a_whole_run_writes_nothing_outside_the_documented_folder() {
+    covers!("LOC-005");
+    let google = Google::start();
+    let mut machine = routed_machine("cli-writes-where", &google);
+    let profile = machine.root().join("profile");
+    let folders = [
+        ("HOME", profile.clone()),
+        ("USERPROFILE", profile.clone()),
+        ("APPDATA", profile.join("AppData").join("Roaming")),
+        ("LOCALAPPDATA", profile.join("AppData").join("Local")),
+        ("XDG_CONFIG_HOME", profile.join(".config")),
+        ("XDG_CACHE_HOME", profile.join(".cache")),
+        ("XDG_DATA_HOME", profile.join(".local").join("share")),
+        ("XDG_STATE_HOME", profile.join(".local").join("state")),
+        ("TEMP", profile.join("temporary")),
+        ("TMP", profile.join("temporary")),
+        ("TMPDIR", profile.join("temporary")),
+    ];
+    let work = profile.join("work");
+    for folder in folders.iter().map(|(_, folder)| folder).chain([&work]) {
+        std::fs::create_dir_all(folder).unwrap();
+        // A file of the user's in each, which must stay as it is.
+        std::fs::write(folder.join("notes.txt"), "the user's own").unwrap();
+    }
+    let store = store_directory_for(Os::current(), |name| {
+        let folder = folders.iter().find(|(variable, _)| *variable == name);
+        folder.map(|(_, folder)| folder.clone().into_os_string())
+    })
+    .unwrap();
+    assert!(store.starts_with(&profile), "{store:?}");
+    let ours = store.parent().unwrap();
+    for (name, folder) in &folders {
+        machine.set(name, folder.to_str().unwrap());
+    }
+    machine.set(TEST_DATA_VARIABLE, ours.to_str().unwrap());
+    machine.start_in(&work);
+    let bin = machine.root().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let gcloud = FakeGcloud::install(&bin, &recorded::PRINT_ACCESS_TOKEN).unwrap();
+    machine.search_path(&bin);
+
+    let before = listing(machine.root());
+    let nothing_else = |machine: &Machine, after_what: &str| {
+        let after = listing(machine.root());
+        for (path, content) in &before {
+            assert_eq!(after.get(path), Some(content), "{after_what}: {path:?}");
+        }
+        let elsewhere: Vec<&PathBuf> = after
+            .keys()
+            .filter(|path| !before.contains_key(*path))
+            // The store's folder, all in it, and the folders that lead to it.
+            .filter(|path| !path.starts_with(&store) && !store.starts_with(path))
+            // The device key of a test build, which a release build keeps in the keychain.
+            .filter(|path| **path != ours.join(TEST_KEY_FILE))
+            // The test's own egress record, which the test build writes where the test said.
+            .filter(|path| **path != machine.record_path())
+            .collect();
+        assert_eq!(elsewhere, Vec::<&PathBuf>::new(), "{after_what}");
+    };
+
+    // What opens no store writes nothing at all.
+    assert_eq!(machine.cli(&["--version"]).status.code(), Some(0));
+    assert_eq!(machine.cli(&["commands", "list"]).status.code(), Some(0));
+    assert_eq!(machine.cli(&["--colour"]).status.code(), Some(2));
+    assert_eq!(listing(machine.root()), before, "without a store");
+
+    let key = ServiceKey::new("deploy");
+    session(&machine, &[&key]);
+    assert!(store.is_dir(), "the session saved in the documented folder");
+    nothing_else(&machine, "a session");
+
+    // Looking for `gcloud` and for emulators, whose files are in the temporary folder.
+    machine.ok("connections.add_gcloud", &json!({}));
+    assert!(gcloud.starts().unwrap().is_empty(), "nothing started");
+    machine.ok("connections.discover_emulators", &json!({}));
+    nothing_else(&machine, "looking for programs");
+
+    // A command that fails, one that is not confirmed and one that does not exist.
+    machine.fails("connections.test", &json!({ "connection": "none" }));
+    machine.fails("data.erase_all", &json!({}));
+    machine.fails("no.such_command", &json!({}));
+    nothing_else(&machine, "refused commands");
+
+    machine.confirmed("data.erase_all", &json!({}), "erase");
+    nothing_else(&machine, "erasing");
+
+    // A crash, whose note goes to standard error alone.
+    #[cfg(feature = "crash-test")]
+    {
+        machine.set("FIRECRAFT_CLI_CRASH_TEST", "1");
+        assert_eq!(machine.cli(&["run", "app.info"]).status.code(), Some(70));
+        nothing_else(&machine, "a crash");
+    }
 }
 
 /// No secret is under the store directory in clear or in base64 after two keys, a pasted token,

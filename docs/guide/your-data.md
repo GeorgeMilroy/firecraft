@@ -329,9 +329,9 @@ If FireCraft cannot open what it saved, it says why, changes nothing, and offers
 - FireCraft's own folder, or a folder or file in it, is a link to another place or has a second name
   elsewhere: see [below](#when-firecrafts-folder-is-a-link).
 
-When you clear the site's data in the browser while the web app is open, or another tab erases it,
-the app says that your saved data was closed in this tab. It then saves nothing more in that tab:
-reload it.
+When you clear the site's data in the browser while the web app is open, the app says that your
+saved data was closed in this tab. The same can happen when another tab erases it. It then saves
+nothing more in that tab: reload it.
 
 **Erase all data** starts again with nothing saved, but it is a separate action that you choose
 yourself: FireCraft never offers it as the answer to the failure, because nothing saved can be

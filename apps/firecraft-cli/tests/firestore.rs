@@ -14,16 +14,21 @@
     reason = "test code; a failed assumption fails the test"
 )]
 
+mod end_to_end;
+
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
+use firecraft_platform_native::kv::STORE_FILE;
 use firecraft_platform_native::store_setup::TEST_DATA_VARIABLE;
 use firecraft_ports::routing::ROUTING_VARIABLE;
 use firecraft_testkit::documents::Documents;
 use firecraft_testkit::standins::server::{Answer, Handler, ReceivedRequest, Server};
 use firecraft_testkit::{TempDir, covers};
 use serde_json::{Value, json};
+
+use end_to_end::{assert_nowhere, holders};
 
 const ROOT: &str = "/v1/projects/demo-project/databases/(default)/documents";
 
@@ -250,6 +255,59 @@ fn a_change_and_its_undo_run_from_the_cli_and_a_refused_one_prints_both_versions
         held.lock().unwrap().fields("(default)", "users/alice"),
         Some(&json!({"age": {"integerValue": "42"}}))
     );
+}
+
+/// Of a change that is in the log with its undo snapshot, no file holds in clear the document's
+/// collection and ID, the field's name, the value written or the one replaced (LOC-010, LOC-013).
+/// The log is read back first, so that these are known to be saved, and is not cleared.
+#[test]
+fn the_files_of_the_store_hold_nothing_of_a_changed_document_in_clear() {
+    covers!(E: "JOB-130");
+    const COLLECTION: &str = "marked_collection_5b21";
+    const DOCUMENT: &str = "marked-document-8d03";
+    const FIELD: &str = "marked_field_c47e";
+    const REPLACED: &str = "marked value that was replaced 19fa";
+    const WRITTEN: &str = "marked value that was written 72bd";
+    let marks = [COLLECTION, DOCUMENT, FIELD, REPLACED, WRITTEN];
+
+    let home = TempDir::new("firecraft-cli-in-clear").unwrap();
+    let (_emulator, id, held) = changing(home.path());
+    let path = format!("{COLLECTION}/{DOCUMENT}");
+    let mut fields = json!({});
+    fields[FIELD] = json!({"stringValue": REPLACED});
+    held.lock().unwrap().put("(default)", &path, fields);
+    let time = held.lock().unwrap().update_time("(default)", &path);
+    let mut fields = json!({});
+    fields[FIELD] = json!(WRITTEN);
+    let edited = run(
+        home.path(),
+        "firestore.documents.update",
+        &json!({
+            "connection": id, "database": "(default)", "path": path,
+            "update_time": time.unwrap(), "fields": fields, "updateMask": [FIELD],
+        }),
+    );
+    assert_eq!(edited["undoable"], true);
+    let exported = run(
+        home.path(),
+        "activity.export",
+        &json!({"values": true, "before_images": true}),
+    );
+    let contents = exported["contents"].as_str().unwrap();
+    for mark in marks {
+        assert!(contents.contains(mark), "{mark} is not saved: {contents}");
+    }
+
+    // The store is a folder of the test's own; beside it is only the test build's device key.
+    let store = home.path().join("store");
+    assert!(store.join(STORE_FILE).is_file());
+    let secrets = marks.map(|mark| (mark.to_owned(), mark.as_bytes().to_vec()));
+    assert_nowhere(home.path(), &secrets);
+
+    // The search reads the files of that folder: it finds a mark that is put there in clear.
+    let planted = store.join("planted");
+    std::fs::write(&planted, format!("before {path} after")).unwrap();
+    assert_eq!(holders(home.path(), DOCUMENT.as_bytes()), [planted]);
 }
 
 /// A question says that its change cannot be undone, and only an answer to that question sends it:

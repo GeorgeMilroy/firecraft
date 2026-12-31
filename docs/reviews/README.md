@@ -64,6 +64,8 @@ record before it.
 - A record is never edited or removed once committed; a new review gets a new file.
 - A change that meets a trigger of SEC-101 is reviewed, and its record written, before it is
   pushed. Any other change is reviewed before the stage that contains it is completed.
+- A record that a deep review was carried out also gets its row in the
+  [list for an outside reviewer](../quality/deep-security-reviews.md) (QA-041).
 
 ## What is checked
 

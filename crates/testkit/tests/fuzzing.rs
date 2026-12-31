@@ -819,7 +819,8 @@ fn the_fuzz_crate_has_one_target_per_harness_each_calling_its_harness() {
 #[test]
 fn the_ordinary_tests_run_the_harness_of_every_fuzz_target() {
     covers!("QA-045");
-    // The code alone: a test that is commented out runs nothing.
+    // Without the lines that are comments: a test that is commented out line by line runs nothing.
+    // One inside a block comment would still be counted here.
     let source: String = include_str!("fuzzing.rs")
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))

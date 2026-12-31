@@ -1248,6 +1248,10 @@ All notable changes to FireCraft are recorded here. The format follows
   reason, in the form of a document and in its details. Only **Save** said it for a name against the rules.
 - A screen reader reads why a value is shown approximately in sentences. It read a sign for a hidden
   character between them.
+- **Settings → Data** no longer offers to clear the activity log while its undo snapshots are stored
+  in a form that this version does not read, nor the other way round. The two change together, so
+  clearing one asked first and then failed. The button now says why it is disabled, and the page says
+  what removes both.
 
 ### Security
 

@@ -704,19 +704,45 @@ pub fn retention_sentence(report: &RetentionReport) -> Option<String> {
 #[must_use]
 pub fn is_nothing_saved(summary: &SummaryOutput) -> bool {
     let is_empty = |family: &FamilySummary| {
-        family.records == 0 && family.bytes == 0 && family_problems(family).is_empty()
+        family.records == 0 && family.bytes == 0 && family_problems(family, summary).is_empty()
     };
     summary.copy.is_none() && summary.families.iter().all(is_empty)
 }
 
-/// Why this kind of data cannot be cleared as it is stored: the engine clears nothing that it
-/// refuses to read, whatever its size (LOC-023), and what is empty needs no clearing.
+/// Whether `family`, which holds something that is read, cannot be cleared because the kind of data
+/// that changes with it is refused: the activity log goes with its undo snapshots (JOB-123), and
+/// without them its entries are marked (JOB-139), so the engine clears neither while it does not read
+/// the other.
+fn is_held(family: &FamilySummary, saved: &SummaryOutput) -> bool {
+    let partner = match family.family {
+        DataFamily::Activity => DataFamily::UndoSnapshots,
+        DataFamily::UndoSnapshots => DataFamily::Activity,
+        _ => return false,
+    };
+    let mut others = saved.families.iter();
+    family.refusal.is_none()
+        && family.bytes > 0
+        && others.any(|other| other.family == partner && other.refusal.is_some())
+}
+
+/// Why `family`, one of the kinds of data `saved`, cannot be cleared as it is stored: the engine
+/// clears nothing that it refuses to read, whatever its size (LOC-023), nor what changes together
+/// with that; and what is empty needs no clearing.
 #[must_use]
-pub fn not_cleared(summary: &FamilySummary) -> Option<String> {
-    if summary.refusal.is_some() {
+pub fn not_cleared(family: &FamilySummary, saved: &SummaryOutput) -> Option<String> {
+    if family.refusal.is_some() {
         return Some(tr!("This version cannot clear what it does not read."));
     }
-    (summary.bytes == 0).then(|| tr!("Nothing of this kind is saved."))
+    if family.bytes == 0 {
+        return Some(tr!("Nothing of this kind is saved."));
+    }
+    is_held(family, saved).then(|| {
+        if family.family == DataFamily::Activity {
+            tr!("Clearing it clears the undo snapshots too, which this version does not read.")
+        } else {
+            tr!("Clearing them changes the activity log too, which this version does not read.")
+        }
+    })
 }
 
 /// Why a family is not used while its migration to this version has stopped (LOC-021), in words
@@ -1103,10 +1129,11 @@ pub fn copy_kept(copy: &CopySummary) -> String {
     )
 }
 
-/// What there is to say of a kind of saved data beside how much of it there is: the records that
-/// cannot be read, and why it is not used (LOC-015, LOC-021).
+/// What there is to say of a kind of the `saved` data beside how much of it there is: the records
+/// that cannot be read, why it is not used (LOC-015, LOC-021), and what is left to do where it cannot
+/// be cleared on its own (LOC-042).
 #[must_use]
-pub fn family_problems(summary: &FamilySummary) -> Vec<String> {
+pub fn family_problems(summary: &FamilySummary, saved: &SummaryOutput) -> Vec<String> {
     let mut said = Vec::new();
     if summary.unreadable > 0 {
         said.push(tr!(
@@ -1125,6 +1152,14 @@ pub fn family_problems(summary: &FamilySummary) -> Vec<String> {
         said.push(tr!(
             "A newer version may read it; {erase} removes it only together with everything else \
              that FireCraft saved.",
+            erase = tr!("Erase all data")
+        ));
+    }
+    if is_held(summary, saved) {
+        said.push(tr!(
+            "This version cannot clear the activity log and its undo snapshots one without the \
+             other, and does not read both. A newer version may; {erase} removes both, together \
+             with everything else that FireCraft saved.",
             erase = tr!("Erase all data")
         ));
     }
@@ -1257,19 +1292,25 @@ mod tests {
         }
     }
 
+    fn holding(families: Vec<FamilySummary>) -> SummaryOutput {
+        SummaryOutput {
+            store: "ready",
+            families,
+            copy: None,
+            retention: None,
+            below_root: false,
+        }
+    }
+
     /// Nothing is saved only where there is nothing to say of any kind of data, nor of a copy.
     #[test]
     fn nothing_is_saved_only_where_no_kind_of_data_says_anything() {
         covers!("LOC-015");
-        let empty = || SummaryOutput {
-            store: "ready",
-            families: vec![
+        let empty = || {
+            holding(vec![
                 holding_nothing(DataFamily::Settings),
                 holding_nothing(DataFamily::Connections),
-            ],
-            copy: None,
-            retention: None,
-            below_root: false,
+            ])
         };
         // Of the second kind alone, for one that says something is enough.
         let with = |change: fn(&mut FamilySummary)| {
@@ -1311,12 +1352,14 @@ mod tests {
     fn what_is_refused_is_not_cleared_whatever_its_size() {
         covers!("LOC-023");
         let family = holding_nothing(DataFamily::Settings);
+        let saved = holding(Vec::new());
         let says = |bytes, refusal| {
-            not_cleared(&FamilySummary {
+            let family = FamilySummary {
                 bytes,
                 refusal,
                 ..family.clone()
-            })
+            };
+            not_cleared(&family, &saved)
         };
         let refused = Some("This version cannot clear what it does not read.".to_owned());
         assert_eq!(says(0, Some("unreadable_pointer")), refused);
@@ -1331,9 +1374,45 @@ mod tests {
             refusal: Some("newer_schema"),
             ..family.clone()
         };
-        let said = family_problems(&refused);
+        let said = family_problems(&refused, &saved);
         assert_eq!(said.last().map(String::as_str), Some(instead), "{said:?}");
-        assert!(family_problems(&family).is_empty());
+        assert!(family_problems(&family, &saved).is_empty());
+    }
+
+    /// The activity log and its undo snapshots change together: neither is cleared while the other
+    /// is refused. No other kind of data is held by one that is refused.
+    #[test]
+    fn what_changes_with_a_refused_kind_is_not_cleared_either() {
+        covers!("LOC-023", "LOC-042");
+        let [log, snapshots] = [DataFamily::Activity, DataFamily::UndoSnapshots];
+        for refused in DataFamily::ALL {
+            let families = DataFamily::ALL.map(|family| FamilySummary {
+                bytes: 9,
+                refusal: (family == refused).then_some("newer_schema"),
+                ..holding_nothing(family)
+            });
+            let saved = holding(families.to_vec());
+            for family in &saved.families {
+                let held = [(log, snapshots), (snapshots, log)].contains(&(family.family, refused));
+                let is_free = family.family != refused && !held;
+                assert_eq!(not_cleared(family, &saved).is_none(), is_free, "{family:?}");
+                let said = family_problems(family, &saved);
+                assert_eq!(said.is_empty(), is_free, "{family:?}: {said:?}");
+                let both = "Erase all data removes both, together with everything else";
+                let names_both = said.iter().any(|said| said.contains(both));
+                assert_eq!(names_both, held, "{family:?}: {said:?}");
+            }
+        }
+        // What is empty needs no clearing, whatever the other is.
+        let refused = FamilySummary {
+            refusal: Some("newer_schema"),
+            ..holding_nothing(snapshots)
+        };
+        let empty = holding_nothing(log);
+        let saved = holding(vec![empty.clone(), refused]);
+        let nothing = Some("Nothing of this kind is saved.".to_owned());
+        assert_eq!(not_cleared(&empty, &saved), nothing);
+        assert!(family_problems(&empty, &saved).is_empty());
     }
 
     /// A clean-up says what went and why, apart for each reason, and names the undo that is lost

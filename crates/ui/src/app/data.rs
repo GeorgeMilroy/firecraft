@@ -438,7 +438,7 @@ fn summary(ui: &mut Ui, screens: &mut Screens, palette: &Palette) {
         for family in &summary.families {
             ui.add_space(space::S);
             ui.push_id(family.family.id().as_str(), |ui| {
-                family_row(ui, screens, family, writable, palette);
+                family_row(ui, screens, (family, summary), writable, palette);
             });
         }
         kept_apart(ui, screens, summary, writable, palette);
@@ -507,7 +507,7 @@ fn kept_apart(
 fn family_row(
     ui: &mut Ui,
     screens: &mut Screens,
-    summary: &FamilySummary,
+    (summary, saved): (&FamilySummary, &SummaryOutput),
     writable: bool,
     palette: &Palette,
 ) {
@@ -529,14 +529,14 @@ fn family_row(
             ))
             .color(DETAIL.color(palette)),
     );
-    for problem in family_problems(summary) {
+    for problem in family_problems(summary, saved) {
         let _ = view::partial(ui, &problem, None);
     }
     let reason = if !writable {
         Some(tr!(
             "Your saved data cannot be changed now; the notice above says why."
         ))
-    } else if let Some(blocked) = not_cleared(summary) {
+    } else if let Some(blocked) = not_cleared(summary, saved) {
         Some(blocked)
     } else if screens.data.clear.running.is_some() {
         Some(tr!("Clearing."))

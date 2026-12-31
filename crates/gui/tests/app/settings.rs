@@ -20,6 +20,7 @@ use firecraft_ui_core::app::data::{clear_action, family_name};
 use firecraft_ui_core::app::settings::Setting;
 use serde_json::json;
 
+use crate::activity::creates;
 use crate::firestore::{DEFAULT, collection, stocked};
 use crate::pictures::{first, furnished, pictures};
 use crate::rig::{ACCOUNT, PROJECT, Rig, Saved, window};
@@ -1932,6 +1933,59 @@ fn a_kind_of_data_that_is_refused_is_listed_though_it_holds_nothing_that_is_read
         .unwrap();
     let left = saved.kv.entries(RECORDS).into_iter();
     assert_eq!(left.filter(|(_, value)| *value == [1, 2, 3]).count(), 0);
+}
+
+/// The activity log and its undo snapshots change together, so neither is cleared while this version
+/// does not read the other.
+#[test]
+fn a_kind_of_data_whose_partner_is_refused_is_not_offered_for_clearing() {
+    covers!(UI: "LOC-023", "LOC-042");
+    let instead = "A newer version may; Erase all data removes both, together with everything else";
+    for (refused, id, other, confirm, why) in [
+        (
+            DataFamily::UndoSnapshots,
+            "undo_snapshots",
+            DataFamily::Activity,
+            "activity",
+            "Clearing it clears the undo snapshots too, which this version does not read.",
+        ),
+        (
+            DataFamily::Activity,
+            "activity",
+            DataFamily::UndoSnapshots,
+            "undo_snapshots",
+            "Clearing them changes the activity log too, which this version does not read.",
+        ),
+    ] {
+        let rig = stocked();
+        creates(&rig, "gina", json!({}));
+        // While both are read, both are offered.
+        let mut stage = open(&rig, tall(), "Data");
+        assert!(enabled(&mut stage, &clear_action(other)), "{other:?}");
+        let pointer = format!("_meta/g1/current/{id}").into_bytes();
+        rig.saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+        let rig = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+        // The engine deletes nothing of either.
+        let before = rig.saved.kv.entries(RECORDS);
+        let family = other;
+        let error = rig
+            .call_confirming::<Clear>(ClearParams { family }, confirm)
+            .unwrap_err();
+        assert_eq!(error.code().as_str(), "store.family.refused");
+        assert_eq!(rig.saved.kv.entries(RECORDS), before);
+        // So the button says that before it is pressed, and the row what there is to do instead.
+        let mut stage = open(&rig, tall(), "Data");
+        let clear = stage.node("Button", &clear_action(other));
+        assert!(clear.disabled, "{clear}");
+        assert_eq!(clear.description, why);
+        assert_says(&mut stage, instead);
+        assert!(!stage.node("Button", "Erase all data").disabled);
+        assert!(!enabled(&mut stage, &clear_action(refused)));
+        let small = window(360.0, 4_000.0);
+        rig.adapt(&mut stage, small);
+        is_sound("a kind of data whose partner is refused", small, &mut stage);
+        assert_says(&mut stage, instead);
+    }
 }
 
 /// What a clean-up removed is said also when nothing is left.

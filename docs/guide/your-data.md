@@ -91,7 +91,8 @@ The confirmation names the page of your Google Account where you remove FireCraf
 
 A kind that this version of FireCraft does not read as it is stored cannot be cleared on its own:
 a newer version may read it, and only **Erase all data** removes it, together with everything else
-that FireCraft saved.
+that FireCraft saved. The activity log and its undo snapshots change together: while FireCraft does
+not read one of them, it does not clear the other either.
 
 None of this can be undone.
 

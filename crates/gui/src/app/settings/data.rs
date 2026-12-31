@@ -134,7 +134,7 @@ impl AppView {
         let mut rows: Vec<AnyElement> = summary
             .families
             .iter()
-            .map(|family| self.family(family, theme, cx).into_any_element())
+            .map(|family| self.family(family, summary, theme, cx).into_any_element())
             .collect();
         if let Some(copy) = &summary.copy {
             let family = DataFamily::PremigrationCopy;
@@ -149,6 +149,7 @@ impl AppView {
     fn family(
         &self,
         summary: &FamilySummary,
+        saved: &SummaryOutput,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -159,8 +160,8 @@ impl AppView {
             size = size(summary.bytes),
             kept = retention(summary.retention),
         );
-        let problems = family_problems(summary);
-        let blocked = not_cleared(summary);
+        let problems = family_problems(summary, saved);
+        let blocked = not_cleared(summary, saved);
         self.kept(summary.family, &says, &problems, blocked, theme, cx)
     }
 

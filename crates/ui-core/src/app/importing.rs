@@ -25,6 +25,7 @@ use firecraft_i18n::tr;
 use firecraft_model::outside::SHOWN_CHARACTERS;
 
 use super::connections::{first_of, some_of};
+use super::data::family_name;
 use crate::status::Environment;
 use crate::tokens::data::{LISTED_CHARACTERS, NAMES_AT_ONCE};
 use crate::wire;
@@ -317,6 +318,20 @@ pub fn unusable_words(code: &str) -> String {
             code = code
         )
     }
+}
+
+/// Why a saved connection cannot be replaced by the file's, which leads to another project, or to an
+/// emulator in place of the real project or the other way round; nothing where it can (LOC-041).
+#[must_use]
+pub fn not_replaced(connection: &ConnectionImport) -> Option<String> {
+    connection.names_not_used.map(|kind| {
+        tr!(
+            "It cannot replace the saved connection: it leads to another project, or to an emulator \
+             in place of the real project or the other way round, and this version does not use what \
+             must be removed then, as it is stored: {kind}.",
+            kind = family_name(kind)
+        )
+    })
 }
 
 /// A member of a connection, in words.
@@ -876,6 +891,7 @@ mod tests {
                 environment: Tag::Staging,
                 saved_name: None,
                 offered: Vec::new(),
+                names_not_used: None,
                 chosen: None,
                 differences: Vec::new(),
                 drops_credential: None,

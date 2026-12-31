@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::open;
+use crate::commands::data::DataFamily;
 use crate::commands::query_files::{self, QueriesImport, QueryChoices};
 use crate::commands::saved_queries;
 use crate::commands::usage_history::copy_facts;
@@ -717,8 +718,14 @@ pub struct ConnectionImport {
     /// The name of the saved connection of the same ID, cleaned; `None` when none is saved.
     pub saved_name: Option<Shown>,
     /// The choices it takes: `add` or `skip` for a new one, `skip`, `replace` or `copy` for one
-    /// already saved, and `skip` alone for one this platform cannot use.
+    /// already saved, and `skip` alone for one this platform cannot use. `replace` is missing
+    /// where `names_not_used` is set.
     pub offered: Vec<Choice>,
+    /// The kind of saved data that keeps the saved connection from being replaced: the file's
+    /// leads to another project, or to an emulator in place of the real project or the other way
+    /// round, so its known names have to go (LOC-041), and this version does not use them as they
+    /// are stored (LOC-021, LOC-023).
+    pub names_not_used: Option<DataFamily>,
     /// The choice given for it, if any.
     pub chosen: Option<Choice>,
     /// For one already saved, each difference between the saved connection and the file's.
@@ -959,11 +966,20 @@ impl Command for Import {
             let mut shown = Vec::with_capacity(incoming.len());
             let mut chosen_list = Vec::new();
             let mut unconfirmed = settings::unconfirmed(&changes, &params.confirmed);
+            // Why the names of a project that a connection no longer reaches cannot go.
+            let names_stay = removal::names_searchable(store).err();
             for (index, (file_connection, record, unusable)) in incoming.iter().enumerate() {
                 let place = index.saturating_add(1);
                 let saved = book.get(&record.id).cloned();
+                let names_stay = names_stay.as_ref().filter(|_| {
+                    saved
+                        .as_ref()
+                        .is_some_and(|held| leaves(&held.record, record))
+                });
                 let offered = if unusable.is_some() {
                     vec![Choice::Skip]
+                } else if names_stay.is_some() {
+                    vec![Choice::Skip, Choice::Copy]
                 } else if saved.is_some() {
                     vec![Choice::Skip, Choice::Replace, Choice::Copy]
                 } else {
@@ -973,6 +989,11 @@ impl Command for Import {
                     .get(file_connection.id.as_str())
                     .filter(|_| connections_chosen);
                 if let Some(given) = given {
+                    if let Some(error) = names_stay
+                        && given.choice == Choice::Replace
+                    {
+                        return Err(error.clone());
+                    }
                     let refused = !offered.contains(&given.choice)
                         || (given.name.is_some() && given.choice != Choice::Copy)
                         || given
@@ -1023,6 +1044,7 @@ impl Command for Import {
                     environment: file_connection.tag(),
                     saved_name: saved.as_ref().map(|held| Shown::of(&held.record.name)),
                     offered,
+                    names_not_used: names_stay.map(|_| DataFamily::KnownNames),
                     chosen: given.map(|given| given.choice),
                     differences,
                     drops_credential,
@@ -1182,8 +1204,7 @@ impl Command for Import {
                 .iter()
                 .filter_map(|saving| {
                     let (held, _) = saving.replacing.as_ref()?;
-                    (ListingsOf::of(&held.record) != ListingsOf::of(&saving.record))
-                        .then(|| saving.record.id.clone())
+                    leaves(&held.record, &saving.record).then(|| saving.record.id.clone())
                 })
                 .collect();
             let names = if elsewhere.is_empty() {
@@ -1268,6 +1289,12 @@ impl Command for Import {
             })
         })
     }
+}
+
+/// Whether `held`, replaced by `record`, no longer reaches what it was listed for, so that its known
+/// names go (UX-026, LOC-041).
+fn leaves(held: &ConnectionRecord, record: &ConnectionRecord) -> bool {
+    ListingsOf::of(held) != ListingsOf::of(record)
 }
 
 /// A connection just saved by an import: not tested, not used, its project not yet listed.

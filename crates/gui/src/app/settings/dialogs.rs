@@ -21,7 +21,7 @@ use firecraft_ui_core::app::front::settings::{Scope, reset_words};
 use firecraft_ui_core::app::front::vault::{Deed, Vault};
 use firecraft_ui_core::app::importing::{
     Names, choice_words, confirmation_words, copy_name, difference_lines, environment_of,
-    method_words, needs_words, unusable_words,
+    method_words, needs_words, not_replaced, unusable_words,
 };
 use firecraft_ui_core::app::kept::setting_of;
 use firecraft_ui_core::app::settings::Setting;
@@ -789,7 +789,9 @@ impl AppView {
                 this.review(|review| review.picks.choose(&id, choice), cx);
             }
         }));
-        let shown = shown.child(choice);
+        let shown = shown
+            .children(not_replaced(one).map(|why| note(&why)))
+            .child(choice);
         match chosen {
             Some(Pick::Add) => shown.child(note(&needs_words(one.method))),
             Some(Pick::Copy) => shown

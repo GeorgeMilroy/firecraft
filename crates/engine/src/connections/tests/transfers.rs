@@ -661,6 +661,86 @@ fn a_replace_applies_only_what_was_confirmed_and_drops_a_credential_only_when_co
     );
 }
 
+/// A replace that leads a connection to another project deletes its known names. While they are
+/// refused it is not offered, which is said before anything is chosen; given all the same, it is
+/// refused in the preview as in the import, with the kind and with nothing changed. So is one by an
+/// emulator in place of the real project, or the other way round. A replace that stays where it was,
+/// and a copy, need no names (LOC-041).
+#[test]
+fn a_connection_is_not_led_elsewhere_while_its_known_names_are_refused() {
+    covers!("LOC-041", "LOC-023");
+    let (rig, key, _) = every_method();
+    let pointer = b"_meta/g1/current/known_names".to_vec();
+    rig.source.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+    let rig = rig.restarted(&WITH_VAULT);
+    let mut file: Value = serde_json::from_str(&exported(&rig)).unwrap();
+    let connections = file["connections"].as_array_mut().unwrap();
+    let of_key = connections.iter_mut().find(|one| one["id"] == key.as_str());
+    of_key.unwrap()["projectId"] = json!("demo-other");
+    let contents = file.to_string();
+
+    let preview = import(&rig, &contents, &json!({})).unwrap();
+    for shown in preview["connections"].as_array().unwrap() {
+        let elsewhere = shown["id"] == key.as_str();
+        let (offered, not_used) = if elsewhere {
+            (json!(["skip", "copy"]), json!("known_names"))
+        } else {
+            (json!(["skip", "replace", "copy"]), Value::Null)
+        };
+        assert_eq!(shown["offered"], offered, "{shown}");
+        assert_eq!(shown["names_not_used"], not_used, "{shown}");
+    }
+
+    let before = rig.source.kv.entries(RECORDS);
+    let replaces = choices(&[(&key, "replace")]);
+    let confirmed = json!([format!("connection:{key}:credential")]);
+    for extra in [
+        json!({ "connections": replaces }),
+        json!({ "connections": replaces, "apply": true }),
+        json!({ "connections": replaces, "apply": true, "confirmed": confirmed }),
+    ] {
+        let refused = import(&rig, &contents, &extra).unwrap_err();
+        assert_eq!(refused.code().as_str(), "store.family.refused");
+        let family = refused.fact("family").and_then(|name| name.as_text());
+        assert_eq!(family, Some("known_names"));
+    }
+    assert!(rig.source.kv.entries(RECORDS) == before);
+
+    let others = choices(&[(&key, "copy"), (GCLOUD_ID, "replace")]);
+    let applied = import(
+        &rig,
+        &contents,
+        &json!({ "connections": others, "apply": true }),
+    )
+    .unwrap();
+    assert_eq!(
+        (&applied["copied"], &applied["replaced"]),
+        (&json!(1), &json!(1))
+    );
+
+    // The same project, and the emulators in place of it, and the other way round.
+    let file: Value = serde_json::from_str(&exported(&rig)).unwrap();
+    let of = |method: &str| {
+        let mut all = file["connections"].as_array().unwrap().iter();
+        all.find(|one| one["method"] == method).unwrap().clone()
+    };
+    for (saved, by) in [("gcloud", "emulator"), ("emulator", "gcloud")] {
+        let mut one = of(by);
+        one["id"] = of(saved)["id"].clone();
+        one["projectId"] = of(saved)["projectId"].clone();
+        let mut led = file.clone();
+        led["connections"] = json!([one]);
+        let preview = import(&rig, &led.to_string(), &json!({})).unwrap();
+        let shown = &preview["connections"][0];
+        assert_eq!(shown["offered"], json!(["skip", "copy"]), "{shown}");
+        assert_eq!(shown["names_not_used"], "known_names", "{shown}");
+        let id = one["id"].as_str().unwrap();
+        let replaces = json!({ "connections": choices(&[(id, "replace")]), "apply": true });
+        let refused = import(&rig, &led.to_string(), &replaces).unwrap_err();
+        assert_eq!(refused.code().as_str(), "store.family.refused", "{by}");
+    }
+}
+
 /// A change of an emulator connection's hosts is listed on its own and applied only once
 /// confirmed (SEC-065, SEC-054).
 #[test]

@@ -5,8 +5,8 @@ use firecraft_engine::Caller;
 use firecraft_engine::commands::settings::{Set, SetParams};
 use firecraft_engine::connections::view::{ConnectionState, CredentialNeed};
 use firecraft_gui::app::AppView;
-use firecraft_ports::PlatformKind;
 use firecraft_ports::fakes::FakeFileSource;
+use firecraft_ports::{PlatformKind, Table};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use serde_json::{Value, json};
@@ -59,6 +59,32 @@ fn imported(file: &str) -> (Rig, Stage<AppView>) {
     rig.click(&mut stage, "Button", "Show projects");
     assert_eq!(rig.connections().len(), 1);
     (rig, stage)
+}
+
+/// Why a connection cannot be replaced is said with its choices, and the others are there.
+#[test]
+fn a_replace_that_cannot_be_made_says_why_and_is_not_offered() {
+    covers!(UI: "LOC-041", "LOC-023");
+    let (rig, stage) = imported(&file_of("gcloud", "staging", &json!({})));
+    drop(stage);
+    let pointer = b"_meta/g1/current/known_names".to_vec();
+    rig.saved
+        .kv
+        .tamper(Table::new("records"), pointer, vec![1, 2, 3]);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    for (project, said) in [("demo-project", false), ("demo-other", true)] {
+        let mut stage = open(&rig, tall(1_280.0));
+        let file = file_of("gcloud", "staging", &json!({"projectId": project}));
+        import(&rig, &mut stage, "laptop.json", &file);
+        assert!(has(&mut stage, "RadioButton", "Skip"));
+        assert_eq!(has(&mut stage, "RadioButton", "Replace"), !said);
+        let why = "It cannot replace the saved connection";
+        assert_eq!(says(&mut stage, why), said, "{project}");
+        assert_eq!(
+            says(&mut stage, "removed then, as it is stored: Known names."),
+            said
+        );
+    }
 }
 
 /// What the menu of the connection offers.

@@ -20,6 +20,7 @@ use common::{Rig, Saved, Shell, activate, click, has, settle, shows};
 use egui::Key;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use firecraft_engine::CredentialHome;
 use firecraft_engine::commands::settings::{Set, SetParams};
 use firecraft_engine::connections::view::{ConnectionState, CredentialNeed, Tag};
 use firecraft_engine::settings::{Settings, TABLE};
@@ -1744,6 +1745,37 @@ fn a_replace_shows_every_resource_that_a_file_brings() {
         "Hide the names of what is added: Resource set, Billing",
     );
     assert!(!shows(&harness, "bucket bucket-40"));
+}
+
+/// Why a connection cannot be replaced is said with its choices, and the others are there.
+#[test]
+fn a_replace_that_cannot_be_made_says_why_and_is_not_offered() {
+    covers!(UI: "LOC-041", "LOC-023");
+    let home = HomeRig::new();
+    home.add_key("Billing", ACCOUNT, 3, Tag::Production);
+    let mut harness = mount_over(&home);
+    open_data(&home.rig, &mut harness);
+    let file = export(&home.rig, &mut harness);
+    drop(harness);
+    let pointer = b"_meta/g1/current/known_names".to_vec();
+    home.saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+    for (project, said) in [("demo-project", false), ("demo-other", true)] {
+        let home = home.restarted(CredentialHome::Vault, true);
+        let mut harness = mount_over(&home);
+        open_data(&home.rig, &mut harness);
+        let from = "\"projectId\": \"demo-project\"";
+        assert!(file.contains(from), "{file}");
+        let edited = file.replace(from, &format!("\"projectId\": \"{project}\""));
+        import(&home.rig, &mut harness, "laptop.json", &edited);
+        for choice in ["Skip", "Add as a copy"] {
+            assert!(has(&harness, Role::RadioButton, choice), "{choice}");
+        }
+        assert_eq!(has(&harness, Role::RadioButton, "Replace"), !said);
+        let why = "It cannot replace the saved connection: it leads to another project, or to an \
+                   emulator in place of the real project or the other way round, and this version \
+                   does not use what must be removed then, as it is stored: Known names.";
+        assert_eq!(everything(&harness).contains(why), said, "{project}");
+    }
 }
 
 #[test]

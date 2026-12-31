@@ -60,11 +60,25 @@ const SEARCHED: [DataFamily; 7] = [
 ///
 /// The store's, with the first such family in its fact `family`.
 pub(crate) fn searchable(store: &Store) -> Result<(), Error> {
+    used(store, &SEARCHED)
+}
+
+/// The same for the known names alone, which go when a connection comes to lead to another project,
+/// or to an emulator in place of the real project or the other way round (LOC-041).
+///
+/// # Errors
+///
+/// As [`searchable`].
+pub(crate) fn names_searchable(store: &Store) -> Result<(), Error> {
+    used(store, &[DataFamily::KnownNames])
+}
+
+fn used(store: &Store, families: &[DataFamily]) -> Result<(), Error> {
     let unusable = |family: &DataFamily| {
         let error = store.unusable(family.id().as_str())?;
         Some(error.with_fact(text!("family"), family.id()))
     };
-    SEARCHED.iter().find_map(unusable).map_or(Ok(()), Err)
+    families.iter().find_map(unusable).map_or(Ok(()), Err)
 }
 
 /// Refuses the removal below the root of the origin while the store holds any record of a family

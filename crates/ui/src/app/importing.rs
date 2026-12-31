@@ -109,6 +109,9 @@ pub fn one(ui: &mut Ui, connection: &ConnectionImport, picks: &mut Picks, palett
         );
         return;
     }
+    if let Some(why) = not_replaced(connection) {
+        ui.label(Type::Small.wrapped(why).color(DIALOG_TEXT.color(palette)));
+    }
     let options: Vec<String> = connection
         .offered
         .iter()

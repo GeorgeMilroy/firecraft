@@ -24,7 +24,7 @@ periods and sizes are the defaults: see [How much is kept](#how-much-is-kept).
 | **Undo snapshots** | **Whole documents**, each as it was before FireCraft changed or deleted it, so that the change can be undone | As long as their entry in the activity log. Near the size limit of everything saved, those of the oldest changes are deleted first |
 | **Usage history** | For each day, connection, database and path, how many documents were read, written and deleted, and how many bytes | 30 days |
 | **Saved views and filters** | How you set a collection to be shown, and your filters with the values in them | Until you delete them |
-| **Copy kept before an update** | All of the above, credentials included, as it was before a new version changed its form | Until the update has finished |
+| **Copy kept before an update** | All of the above, credentials included, as it was before a new version changed its form | Until the update has finished and every kind can be used again. Earlier when saved data is deleted, also by a clean-up |
 
 So data from your projects is among it: the documents you change, and the values in your queries,
 your filters and the activity log. To keep less:
@@ -36,13 +36,15 @@ your filters and the activity log. To keep less:
   log still says which documents were changed. What was kept before stays until its entries
   expire, unless you clear it.
 
-The web app keeps the same kinds, but no credential: see
-[In the web app](#in-the-web-app).
+The web app keeps the same kinds, but no credential: see [In the web app](#in-the-web-app). Where it
+is not at the root of its address, it keeps no saved queries, query history, undo snapshots or saved
+views either, and no values in the activity log.
 
 ### What FireCraft never keeps
 
-- Documents that you only read, and what a query returned. A document is kept only when FireCraft
-  changes or deletes it, as an undo snapshot.
+- Documents that you only read, and what a query returned. A whole document is kept only when
+  FireCraft changes or deletes it, as an undo snapshot. Values that you write, in a new document
+  too, are kept in the activity log.
 - The answers of the connection test.
 - Access tokens, including a token you pasted. They are held in memory only.
 - Anything that the Google Cloud CLI keeps.
@@ -104,7 +106,8 @@ deleted too, and FireCraft says so. The same holds when you reset settings to sh
 lower limits.
 
 A clean-up at each start, and once a day, deletes what is past these periods and sizes. It leaves
-out a kind that this version cannot read as it is stored, and **Settings → Data** says so.
+out a kind that this version cannot use as it is stored, and **Settings → Data** says so. When that
+is the activity log or the undo snapshots, it leaves out both. What is left out is kept longer.
 
 ### Clearing one kind
 

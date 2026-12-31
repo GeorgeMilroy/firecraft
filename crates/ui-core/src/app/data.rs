@@ -1344,13 +1344,13 @@ pub fn import_skips() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Statement, exported, family_problems, is_nothing_saved, not_cleared, retention_sentence,
-        unknown_kinds,
+        Statement, exported, family_problems, import_deletes, is_nothing_saved, not_cleared,
+        retention_sentence, unknown_kinds,
     };
     use firecraft_engine::commands::data::{
         CopySummary, DataFamily, FamilySummary, MigrationStopped, SummaryOutput,
     };
-    use firecraft_engine::commands::settings::ExportOutput;
+    use firecraft_engine::commands::settings::{ExportOutput, ImportOutput};
     use firecraft_engine::{CONFIRMATION_REQUIRED, RemovedRecords, RetentionReport};
     use firecraft_model::{Category, Error, FactItem, text};
     use firecraft_testkit::covers;
@@ -1547,6 +1547,47 @@ mod tests {
         let nothing = Some("Nothing of this kind is saved.".to_owned());
         assert_eq!(not_cleared(&empty, &saved), nothing);
         assert!(family_problems(&empty, &saved).is_empty());
+    }
+
+    /// An import says what its settings delete at once, and after it what that leaves out because it
+    /// cannot be used. Where nothing is deleted there is nothing to leave out.
+    #[test]
+    fn an_import_says_what_it_leaves_out_of_what_it_deletes() {
+        covers!("LOC-044", "LOC-032");
+        let says = |records: u64, skipped: &[&'static str]| {
+            let removed = RemovedRecords {
+                family: "query_history",
+                reason: "age",
+                records,
+            };
+            import_deletes(&ImportOutput {
+                applied: false,
+                settings_in_file: true,
+                changes: Vec::new(),
+                deletes: Some(RetentionReport {
+                    removed: vec![removed],
+                    skipped: skipped.to_vec(),
+                    ..RetentionReport::default()
+                }),
+                unknown_settings: 0,
+                skipped_sections: Vec::new(),
+                unknown_sections: 0,
+                connections: Vec::new(),
+                added: 0,
+                copied: 0,
+                replaced: 0,
+                left_out: 0,
+                queries: None,
+            })
+        };
+        let deleted = "Saved data past the new periods and limits is deleted at once: 2 queries in \
+                       the history. That cannot be undone.";
+        let left = "Nothing of this is deleted by a clean-up, because this version cannot use all \
+                    of it as it is stored: Activity log, Undo snapshots.";
+        let pair = ["activity", "undo_snapshots"];
+        assert_eq!(says(2, &pair), [deleted, left]);
+        assert_eq!(says(2, &[]), [deleted]);
+        assert!(says(0, &pair).is_empty());
     }
 
     /// A clean-up says what went and why, apart for each reason, and names the undo that is lost

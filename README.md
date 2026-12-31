@@ -50,8 +50,8 @@ which host and when.
   own projects and to emulators you point it at, and to nothing else that you have not set up yourself,
   such as the optional release check or, in later stages, a model endpoint for the assistant. No telemetry, analytics or crash upload.
 - **Your credentials stay on your device.** On desktop, everything the app saves is encrypted with
-  a key held in the operating system's keychain. In the browser, credentials last for the session
-  unless you choose to save them under a passphrase.
+  a key held in the operating system's keychain. In the browser, credentials last for the session:
+  this version offers no way to save them there.
 - **Safe by default.** Read-only connections, production warnings, previews before bulk changes, and
   a local activity log with undo.
 - **One codebase.** The same Rust code runs natively on Windows and macOS and in the browser as

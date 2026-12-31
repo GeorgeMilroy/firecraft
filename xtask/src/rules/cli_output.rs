@@ -14,20 +14,29 @@
 //! - **What they do.** Each function of [`BODIES`] has exactly the parameters and the body listed,
 //!   without type parameters. So a writer hands on what its value gives and nothing else, and
 //!   standard output's function does not write to standard error.
-//! - **No module inside.** `output.rs` declares no module but its tests and includes no file: a
-//!   child module sees what is private to its parent.
+//! - **No module inside.** `output.rs` declares no module but its tests: a child module sees what
+//!   is private to its parent.
 //! - **No other file.** The other files of the CLI's source name none of [`ELSEWHERE`]. A field or
 //!   method after a dot, such as `.stderr` of a child process, is another thing and passes.
+//! - **Nowhere.** No file of the CLI's source names one of [`NOWHERE`]: `eprintln!` and its kin,
+//!   which the workspace's lints deny too, but an `#[expect]` lifts a lint; and `take_hook`, which
+//!   brings back the panic hook that prints a panic's message. Nor does one bring in code with
+//!   `include!` or `#[path]`, which may name a file that this rule does not read.
 //! - **`main` returns an `ExitCode`.** The standard library prints the error of a `main` that
-//!   returns a `Result`. (`eprintln!` and its kin are denied by the workspace's lints.)
+//!   returns a `Result`.
+//!
+//! The rule goes by names and by layout, so it also refuses honest code: a pattern that takes the
+//! `stderr` out of a child's output, a type `Which` or a function `write_to` of another meaning,
+//! `fn main() -> std::process::ExitCode`, and a writer whose body is broken into other statements.
+//! Such code is written another way, or the lists here are changed in review.
 //!
 //! Test code is not read: items under `#[cfg(test)]` and `#[test]`, and files such a module
 //! brings in. What the rule cannot see: a type or an imported name that is given another meaning
 //! under the same name, what the functions that make the JSON put into it, which text `args.rs`
 //! puts into its `Usage` (the CLI's property tests hold that one to escaped quotations), what
 //! `target` and `write_to` do with the stream beyond naming it, what a dependency or a child
-//! process that inherits the stream writes, a device opened by its path, and code that a macro
-//! writes from pieces.
+//! process that inherits the stream writes, what the standard library prints of a panic before the
+//! CLI has set its own hook, a device opened by its path, and code that a macro writes from pieces.
 
 use std::collections::BTreeMap;
 
@@ -131,6 +140,10 @@ pub const ELSEWHERE: &[&str] = &[
     "write_err_line",
 ];
 
+/// What no file of the CLI's source names, `output.rs` included: each writes to standard error by
+/// itself or, for `take_hook`, has the standard library do it.
+pub const NOWHERE: &[&str] = &["eprintln", "eprint", "dbg", "take_hook"];
+
 /// The words that declare an item with a name after them.
 const DECLARES: &[&str] = &[
     "fn", "static", "const", "enum", "struct", "union", "trait", "type",
@@ -182,6 +195,50 @@ fn declares(tokens: &[TokenTree], at: usize) -> bool {
             .any(|word| ident_is(name, word))
 }
 
+/// Whether the token at `at` is a field or a method: a dot stands before it, and not the two of a
+/// range.
+fn is_member(tokens: &[TokenTree], at: usize) -> bool {
+    let dot = |back: usize| punct_is(at.checked_sub(back).and_then(|at| tokens.get(at)), '.');
+    dot(1) && !dot(2)
+}
+
+/// Whether an attribute, or a `cfg_attr` in it, sets the `path` of a module.
+fn sets_path(attribute: &Group) -> bool {
+    let inner: Vec<TokenTree> = attribute.stream().into_iter().collect();
+    inner.iter().enumerate().any(|(index, token)| match token {
+        TokenTree::Group(group) => sets_path(group),
+        _ => ident_is(Some(token), "path") && punct_is(inner.get(index.saturating_add(1)), '='),
+    })
+}
+
+/// Why the token at `at` is refused in every file of the CLI's source, if it is.
+fn refused_anywhere(tokens: &[TokenTree], at: usize) -> Option<String> {
+    let token = tokens.get(at);
+    let next = tokens.get(at.saturating_add(1));
+    if punct_is(token, '#')
+        && let Some(TokenTree::Group(attribute)) = next
+        && attribute.delimiter() == Delimiter::Bracket
+        && sets_path(attribute)
+    {
+        return Some(String::from(
+            "`#[path]` may bring in a file that this rule does not read: put the module where \
+             its name says",
+        ));
+    }
+    if ident_is(token, "include") && punct_is(next, '!') {
+        return Some(String::from(
+            "`include!` may bring in code that this rule does not read",
+        ));
+    }
+    let name = NOWHERE.iter().find(|name| ident_is(token, name))?;
+    (!is_member(tokens, at)).then(|| {
+        format!(
+            "`{name}` has a text written to standard error past the functions of `output.rs` \
+             that take typed values"
+        )
+    })
+}
+
 /// The item whose declaration the scan is in.
 struct Open {
     name: String,
@@ -211,6 +268,9 @@ fn scan(tokens: &[TokenTree], within: Option<&str>, met: &mut Met) {
     let mut open: Option<Open> = None;
     for (index, token) in tokens.iter().enumerate() {
         let before = index.checked_sub(1).and_then(|before| tokens.get(before));
+        if let Some(message) = refused_anywhere(&tokens, index) {
+            met.refuse(token.span().start().line, message);
+        }
         match token {
             TokenTree::Group(group) => {
                 let inner: Vec<TokenTree> = group.stream().into_iter().collect();
@@ -250,16 +310,9 @@ fn scan(tokens: &[TokenTree], within: Option<&str>, met: &mut Met) {
                              write any text to standard error: put it beside `output.rs`",
                         ),
                     );
-                } else if name == "include" && punct_is(next, '!') {
-                    met.refuse(
-                        line,
-                        String::from(
-                            "`include!` brings code into `output.rs` that this rule does not read",
-                        ),
-                    );
                 }
                 let holder = open.as_ref().map(|open| open.name.as_str()).or(within);
-                if !may_name(&name, holder) && !punct_is(before, '.') {
+                if !may_name(&name, holder) && !is_member(&tokens, index) {
                     met.refuse(
                         line,
                         format!(
@@ -359,6 +412,9 @@ fn returns_exit_code(tokens: &[TokenTree], at: usize) -> bool {
 fn check_other(path: &str, tokens: &[TokenTree], out: &mut Vec<Finding>) {
     let tokens = without_test_items(tokens);
     for (index, token) in tokens.iter().enumerate() {
+        if let Some(message) = refused_anywhere(&tokens, index) {
+            out.push(finding(path, token.span().start().line, ID, message));
+        }
         let ident = match token {
             TokenTree::Group(group) => {
                 let inner: Vec<TokenTree> = group.stream().into_iter().collect();
@@ -371,7 +427,7 @@ fn check_other(path: &str, tokens: &[TokenTree], out: &mut Vec<Finding>) {
         let name = unraw(ident);
         let line = ident.span().start().line;
         let before = index.checked_sub(1).and_then(|before| tokens.get(before));
-        if ELSEWHERE.contains(&name.as_str()) && !punct_is(before, '.') {
+        if ELSEWHERE.contains(&name.as_str()) && !is_member(&tokens, index) {
             out.push(finding(
                 path,
                 line,
@@ -581,7 +637,7 @@ mod tests { fn any() { super::write_err_line(\"x\"); } }
         // A second function of a listed name in one.
         assert_eq!(
             added("mod child { pub fn target(t: &str) { write_line(std::io::stderr(), t); } }"),
-            [17, 1]
+            [17, 17, 1]
         );
         assert_eq!(added("include!(\"more.rs\");"), [17]);
     }
@@ -655,6 +711,42 @@ mod tests { fn g() { std::io::stderr(); } }
         }
         assert!(lines("apps/firecraft-cli/tests/cli.rs", text).is_empty());
         assert!(lines("crates/engine/src/lib.rs", text).is_empty());
+    }
+
+    #[test]
+    fn what_writes_to_standard_error_by_itself_is_refused_in_every_file() {
+        covers!("ARC-035");
+        for item in [
+            "#[expect(clippy::print_stderr, reason = \"x\")] fn a(t: &str) { eprintln!(\"{t}\"); }",
+            "fn a(t: &str) { std::eprint!(\"{t}\"); }",
+            "fn a(t: &str) { dbg!(t); }",
+            "use std::eprintln as say;",
+            "fn a() { drop(std::panic::take_hook()); }",
+            "include!(\"../../shared/err.rs\");",
+            // The dots of a range are not the dot before a field.
+            "fn a(t: &str) { (..write_err_line).end(t); }",
+        ] {
+            assert_eq!(added(item), [17], "{item}");
+            let found = check_file("apps/firecraft-cli/src/main.rs", item);
+            assert_eq!(found.len(), 1, "{item}: {found:#?}");
+        }
+        for item in [
+            "#[path = \"../../shared/err.rs\"] mod err;",
+            "#[cfg_attr(unix, path = \"../../shared/err.rs\")] mod err;",
+        ] {
+            // In `output.rs` the module is refused as well.
+            assert_eq!(added(item), [17, 17], "{item}");
+            let found = check_file("apps/firecraft-cli/src/main.rs", item);
+            assert_eq!(found.len(), 1, "{item}: {found:#?}");
+        }
+        // In tests, in texts and as a field they pass.
+        let text = "\
+/// Not `eprintln!`.
+fn a(x: &X) { let path = \"dbg\"; x.dbg.len(); }
+#[cfg(test)]
+mod tests { fn b() { eprintln!(\"x\"); } }
+";
+        assert!(check_file("apps/firecraft-cli/src/main.rs", text).is_empty());
     }
 
     #[test]

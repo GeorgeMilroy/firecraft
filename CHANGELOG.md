@@ -1291,6 +1291,9 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Security
 
+- The sign-in with a Google account stops listening for the browser's answer after five minutes in any
+  case. A program on the same computer that kept connecting could hold it open longer, and an answer
+  that came late, as after the computer slept, was still taken.
 - The web app opened over plain HTTP, other than at `localhost` or a loopback address such as
   `127.0.0.1`, no longer asks the host for `canonical-origin.txt`. It keeps nothing there and says
   so, now also where the browser was told to trust the address and at names such as `app.localhost`,

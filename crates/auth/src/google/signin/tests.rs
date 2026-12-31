@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use firecraft_model::{Category, Error, UtcTime, error_code};
 use firecraft_ports::fakes::{FakeClock, FakeHttpClient, FakeRandom, ScriptedResponse};
@@ -33,6 +34,8 @@ enum Peer {
     Sends(Vec<u8>),
     /// Sends nothing and never closes.
     Silent,
+    /// Sends these bytes after this time, which passes on the clock while it is read.
+    After(FakeClock, Duration, Vec<u8>),
 }
 
 #[derive(Clone)]
@@ -43,7 +46,12 @@ struct Connection {
 
 impl LoopbackStream for Connection {
     fn read(&mut self, max: usize) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        if let Peer::After(clock, late, bytes) = &mut self.peer {
+            clock.advance(*late);
+            self.peer = Peer::Sends(std::mem::take(bytes));
+        }
         match &mut self.peer {
+            Peer::After(..) => panic!("it sends by now"),
             Peer::Silent => Box::pin(std::future::pending()),
             Peer::Sends(bytes) => {
                 let rest = bytes.split_off(max.min(bytes.len()));
@@ -65,6 +73,8 @@ struct Queue {
     pending: Arc<Mutex<VecDeque<Connection>>>,
     bound: Arc<Mutex<u32>>,
     dropped: Arc<Mutex<u32>>,
+    /// Every page the connections were answered with.
+    written: Arc<Mutex<Vec<u8>>>,
 }
 
 struct Bound(Queue);
@@ -131,7 +141,7 @@ impl Opener for Browser {
         for peer in (self.script)(&state) {
             pending.push_back(Connection {
                 peer,
-                written: Arc::default(),
+                written: Arc::clone(&self.queue.written),
             });
         }
         drop(pending);
@@ -320,6 +330,125 @@ fn nothing_within_five_minutes_times_out_by_the_clock() {
     );
     assert!(rig.http.sent().is_empty());
     assert!(rig.listener_closed());
+}
+
+/// A listener that always has the next connection ready, one a second, as a program on this
+/// computer that never stops connecting makes it. It fails after an hour of them, so that a wait
+/// that they keep going ends too.
+struct Flood {
+    clock: FakeClock,
+    left: u32,
+    queue: Queue,
+}
+
+impl LoopbackListener for Flood {
+    fn port(&self) -> u16 {
+        52_000
+    }
+
+    fn accept(&mut self) -> BoxFuture<'_, Result<Box<dyn LoopbackStream>, Error>> {
+        self.clock.advance(Duration::from_secs(1));
+        let left = self.left.checked_sub(1);
+        self.left = left.unwrap_or_default();
+        let connection = Connection {
+            peer: get("state=other&code=1"),
+            written: Arc::clone(&self.queue.written),
+        };
+        Box::pin(async move {
+            match left {
+                Some(_) => Ok(Box::new(connection) as Box<dyn LoopbackStream>),
+                None => Err(Error::new(
+                    Category::Network,
+                    error_code!("test.flood_over"),
+                )),
+            }
+        })
+    }
+}
+
+impl Drop for Flood {
+    fn drop(&mut self) {
+        let mut dropped = self.queue.dropped.lock().unwrap();
+        *dropped = dropped.saturating_add(1);
+    }
+}
+
+struct Flooded(FakeClock, Queue);
+
+impl LocalListener for Flooded {
+    fn bind(&self) -> BoxFuture<'_, Result<Box<dyn LoopbackListener>, Error>> {
+        let mut bound = self.1.bound.lock().unwrap();
+        *bound = bound.saturating_add(1);
+        drop(bound);
+        let flood = Flood {
+            clock: self.0.clone(),
+            left: 3600,
+            queue: self.1.clone(),
+        };
+        Box::pin(async move { Ok(Box::new(flood) as Box<dyn LoopbackListener>) })
+    }
+}
+
+/// The listener closes after five minutes in any case (SEC-127): connections that are always ready
+/// do not keep it open, though nothing ever waits for the timer.
+#[test]
+fn connections_without_end_do_not_keep_the_listener_open() {
+    covers!("SEC-127", "CON-080");
+    assert_eq!(SIGN_IN_WAIT, Duration::from_secs(300));
+    let rig = Rig::new(|_| Vec::new());
+    let client = client();
+    let flooded = Flooded(rig.clock.clone(), rig.queue.clone());
+    let ports = SignInPorts {
+        listener: &flooded,
+        opener: &rig.browser,
+        http: &rig.http,
+        clock: &rig.clock,
+        random: &rig.random,
+    };
+    let request = SignInRequest {
+        client: &client,
+        scopes: ServiceSelection::projects_only().requested(),
+        mode: first(),
+        held: &[],
+    };
+    let started = rig.clock.monotonic();
+    let ended = run_advancing(&rig.clock, sign_in(ports, request, rig.gate.begin()));
+    assert_eq!(ended.unwrap_err().kind, SignInFailureKind::TimedOut);
+    let waited = rig.clock.monotonic().saturating_duration_since(started);
+    assert!(waited <= Duration::from_secs(302), "{waited:?}");
+    assert!(rig.listener_closed());
+    assert!(rig.http.sent().is_empty());
+}
+
+/// An answer that is read when the five minutes are over, as when the device slept, is not taken:
+/// nothing is exchanged, and the browser gets no page that says it worked (CON-080, SEC-127).
+#[test]
+fn an_answer_after_five_minutes_is_not_taken() {
+    covers!("CON-080", "SEC-127");
+    for (after, taken) in [(299, true), (300, false), (3600, false)] {
+        let mut rig = Rig::new(|_| Vec::new());
+        let clock = rig.clock.clone();
+        rig.browser.script = Box::new(move |state| {
+            let Peer::Sends(answer) = get(&format!("state={state}&code=4%2Fmade-up")) else {
+                panic!("a request is sent");
+            };
+            let after = Duration::from_secs(after);
+            vec![Peer::After(clock.clone(), after, answer)]
+        });
+        rig.answer_with(200, &full_answer(SUB));
+        let ended = rig.run(first(), &[]);
+        let answered = !rig.queue.written.lock().unwrap().is_empty();
+        assert_eq!(answered, taken, "{after}");
+        assert_eq!(rig.http.sent().len(), usize::from(taken), "{after}");
+        assert!(rig.listener_closed(), "{after}");
+        match ended {
+            Ok(_) => assert!(taken, "{after}"),
+            Err(failure) => {
+                assert!(!taken, "{after}");
+                assert_eq!(failure.kind, SignInFailureKind::TimedOut, "{after}");
+            }
+        }
+    }
 }
 
 #[test]

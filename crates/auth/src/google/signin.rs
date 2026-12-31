@@ -12,8 +12,13 @@
 //! (the adapter closes it after ten seconds, and keeps at most sixteen open). The five-minute
 //! wait is measured on the `Clock` port and woken by its [`Clock::sleep`], so that a test drives
 //! it with its own clock. The sign-in measures time on [`Clock::monotonic`] alone: a wake-up only
-//! makes it look again, so a sleep that ends early or late changes nothing but when. Nothing here is logged; the code, the verifier, `state` and the address live
-//! in memory that erases itself and in types whose `Debug` form shows none of them.
+//! makes it look again, so a sleep that ends early or late changes nothing but when. It also looks
+//! after everything else that happens, so that connections without end do not keep the listener open,
+//! and an answer that comes after the five minutes, as when the device slept, is not taken.
+//!
+//! Nothing here is logged. The code and the verifier live in memory that erases itself (SEC-012);
+//! the address, with `state` in it, is ordinary memory that is freed once the browser was asked to
+//! open it. The `Debug` form of none of them shows it.
 //!
 //! **One sign-in at a time.** The engine keeps one [`SignInGate`]. [`SignInGate::begin`] gives
 //! the ticket a sign-in waits with, and ends the wait of the ticket before it; dropping the
@@ -24,7 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use firecraft_model::{Category, Error, OutsideText, SecretBytes, error_code, text};
+use firecraft_model::{Category, Error, MonotonicTime, OutsideText, SecretBytes, error_code, text};
 use firecraft_ports::{
     BoxFuture, Clock, HttpClient, LocalListener, LoopbackListener, LoopbackStream, Opener, Random,
     http::limits,
@@ -335,11 +340,14 @@ enum Served {
 }
 
 /// Reads one request's head from `stream` into memory that erases itself, judges it, and
-/// answers it.
+/// answers it. One that is read at `deadline` or later gets no page: it ends nothing any more, and
+/// the page would say otherwise.
 async fn serve(
     mut stream: Box<dyn LoopbackStream>,
     redirect: RedirectAddress,
     state: &SignInState,
+    clock: &dyn Clock,
+    deadline: MonotonicTime,
 ) -> Served {
     let mut head = SecretBytes::with_capacity(MAX_REQUEST_HEAD);
     let end = loop {
@@ -359,6 +367,9 @@ async fn serve(
             return Served::Ignored;
         }
     };
+    if clock.monotonic() >= deadline {
+        return Served::Ignored;
+    }
     let verdict = judge_request(
         head.expose().get(..end).unwrap_or_default(),
         redirect,
@@ -444,20 +455,26 @@ async fn wait_for_answer(
             Poll::Pending
         })
         .await;
+        // Only a look at the clock ends the wait, and whatever happened is followed by one: an
+        // answer that is judged late is not taken, and connections that are always ready do not
+        // keep the timer from being asked.
+        let now = ports.clock.monotonic();
         match event {
             Event::Cancelled => return WaitEnd::Cancelled,
+            _ if now >= deadline => return WaitEnd::TimedOut,
+            // A wake-up before the deadline sleeps again for the rest.
             Event::Tick => {
-                let now = ports.clock.monotonic();
-                if now >= deadline {
-                    return WaitEnd::TimedOut;
-                }
-                // Only a look at the clock ends the wait: a wake-up before the deadline sleeps
-                // again for the rest.
                 tick = ports.clock.sleep(deadline.saturating_duration_since(now));
             }
             Event::Accepted(listener, Ok(stream)) => {
                 accepting = Some(accept(listener));
-                serving.push(Box::pin(serve(stream, redirect, state)));
+                serving.push(Box::pin(serve(
+                    stream,
+                    redirect,
+                    state,
+                    ports.clock,
+                    deadline,
+                )));
             }
             Event::Accepted(_, Err(error)) => return WaitEnd::ListenerFailed(error),
             Event::Served(index, served) => {

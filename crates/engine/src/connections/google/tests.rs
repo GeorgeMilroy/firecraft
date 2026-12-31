@@ -2478,6 +2478,56 @@ fn a_sign_out_that_the_store_ends_says_what_became_of_the_revocation() {
     }
 }
 
+/// While this version does not read what was saved for the connections of an account, it is not
+/// signed out, and Google is not asked. An account that no connection uses still is.
+#[test]
+fn an_account_is_not_signed_out_while_what_its_connections_saved_is_refused() {
+    covers!("CON-106", "CON-136", "LOC-023");
+    let refusals = [
+        "workspace_session",
+        "query_history",
+        "known_names",
+        "activity",
+        "undo_snapshots",
+        "usage_history",
+        "saved_views",
+    ];
+    for (refused, used) in refusals
+        .iter()
+        .flat_map(|one| [(*one, true), (*one, false)])
+    {
+        let rig = rig();
+        rig.set_client();
+        let account = rig.keep_account();
+        if used {
+            rig.add_project(&account, "demo-project");
+        }
+        let pointer = format!("_meta/g1/current/{refused}").into_bytes();
+        rig.source.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+        let rig = rig.restarted();
+        let params = json!({ "account": account });
+        let command = "connections.remove_credential";
+        let asked = rig.run(command, &params).unwrap_err();
+        if used {
+            let given = rig.run_confirmed(command, &params, Some(ADDRESS));
+            for error in [asked, given.unwrap_err()] {
+                assert_eq!(error.code().as_str(), "store.family.refused");
+                let family = error.fact("family").and_then(|family| family.as_text());
+                assert_eq!(family, Some(refused));
+            }
+            assert!(rig.google.to("/revoke").is_empty(), "{refused}");
+            assert_eq!(rig.accounts().len(), 1);
+            assert_eq!(rig.stored("connections"), 1);
+        } else {
+            assert_eq!(asked.code(), CONFIRMATION_REQUIRED, "{refused}");
+            assert_eq!(asked.fact("undo_lost"), Some(0_u64.into()));
+            rig.run_confirmed(command, &params, Some(ADDRESS)).unwrap();
+            assert_eq!(rig.google.to("/revoke").len(), 1);
+            assert!(rig.accounts().is_empty());
+        }
+    }
+}
+
 /// An account whose credential the user deleted in another way while Google was asked is signed out,
 /// and what became of the revocation is told as always (CON-106).
 #[test]

@@ -3,11 +3,13 @@
 
 use std::cell::RefCell;
 
+use firecraft_engine::commands::data::DataFamily;
 use firecraft_engine::connections::view::UNKNOWN;
 use firecraft_engine::firestore::writes::OUTCOME_UNKNOWN;
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, ErrorCode};
 
+use super::data::family_name;
 use crate::wire;
 
 thread_local! {
@@ -72,13 +74,21 @@ impl<T> Load<T> {
     }
 }
 
+/// The kind of saved data that `error` names in its fact `family`, in words.
+fn family_of(error: &Error) -> Option<String> {
+    let named = error.fact(wire!("family"))?.as_text()?;
+    let mut all = DataFamily::ALL.into_iter();
+    all.find(|family| family.id().as_str() == named)
+        .map(family_name)
+}
+
 /// The error report of ARC-050 for an engine `error` met while doing `what`: its category in
 /// words, what failed, the next step, and the code as the detail.
 ///
 /// This is the one place that turns an engine error into what the interface shows: every error
 /// panel is built here or by [`cancelled`]. The detail holds the error's code and nothing the
-/// error came with, so no payload reaches the screen unredacted: an engine error carries static
-/// text and numbers only.
+/// error came with, and the next step at most the name of a kind of saved data, so no payload
+/// reaches the screen unredacted: an engine error carries static text and numbers only.
 #[must_use]
 pub fn report(error: &Error, what: &str) -> ErrorReport {
     note((error.category(), error.code()));
@@ -95,11 +105,31 @@ pub fn report(error: &Error, what: &str) -> ErrorReport {
         (category_name(error.category()), look)
     } else if error.code().as_str() == wire!("store.family.refused") {
         // Neither this platform nor starting again has to do with it (LOC-023).
+        let erase = tr!("Erase all data");
+        let instead = match family_of(error) {
+            Some(kind) => tr!(
+                "This version does not read a part of your saved data as it is stored, and leaves \
+                 it untouched: {kind}. A newer version may read it; {erase}, in Settings under \
+                 Data, removes it together with everything else that FireCraft saved.",
+                kind = kind,
+                erase = erase
+            ),
+            None => tr!(
+                "This version does not read a part of your saved data as it is stored, and leaves \
+                 it untouched. A newer version may read it; {erase}, in Settings under Data, \
+                 removes it together with everything else that FireCraft saved.",
+                erase = erase
+            ),
+        };
+        (category_name(error.category()), instead)
+    } else if error.code().as_str() == wire!("store.family.needs_migration")
+        && let Some(kind) = family_of(error)
+    {
+        // Settings, Data gives the reason for each kind (LOC-021).
         let instead = tr!(
-            "This version does not read a part of your saved data as it is stored, and leaves it \
-             untouched. A newer version may read it; {erase}, in Settings under Data, removes it \
-             together with everything else that FireCraft saved.",
-            erase = tr!("Erase all data")
+            "A part of your saved data is not used until it is brought up to this version: {kind}. \
+             Settings, Data says why that has not ended.",
+            kind = kind
         );
         (category_name(error.category()), instead)
     } else {
@@ -227,9 +257,12 @@ pub fn file_name(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use firecraft_model::{Category, Error, error_code};
+    use firecraft_model::{Category, Error, error_code, text};
+
+    use firecraft_engine::commands::data::DataFamily;
 
     use super::{OUTCOME_UNKNOWN, UNKNOWN, cancelled, proxy_hint, report};
+    use crate::app::data::family_name;
 
     /// Whatever kept the answer away, a change that may have been made is not headed as a refusal,
     /// and nobody is told to send it again.
@@ -259,6 +292,32 @@ mod tests {
         );
         assert!(!shown.next_step.contains("Restart"));
         assert_eq!(shown.detail, "connections.unknown");
+    }
+
+    /// Where the error names the kind of saved data that is not used, so does the next step.
+    #[test]
+    fn a_kind_of_saved_data_that_is_not_used_is_named_where_the_error_names_it() {
+        firecraft_testkit::covers!("ARC-050", "LOC-023", "CON-136");
+        let refused = Error::new(Category::Unsupported, error_code!("store.family.refused"));
+        let waits = Error::new(
+            Category::Conflict,
+            error_code!("store.family.needs_migration"),
+        );
+        let start = "This version does not read a part of your saved data";
+        for family in DataFamily::ALL {
+            let name = family_name(family);
+            let of = |error: &Error| {
+                let error = error.clone().with_fact(text!("family"), family.id());
+                report(&error, "It was not removed.").next_step
+            };
+            assert!(of(&refused).starts_with(start), "{name}");
+            assert!(of(&refused).contains(&format!(": {name}. ")), "{name}");
+            assert!(of(&waits).contains(&format!(": {name}. ")), "{name}");
+            assert!(of(&waits).contains("Settings, Data"), "{name}");
+        }
+        let unnamed = report(&refused, "It was not removed.").next_step;
+        assert!(unnamed.starts_with(start));
+        assert!(!unnamed.contains(':'), "{unnamed}");
     }
 
     #[test]

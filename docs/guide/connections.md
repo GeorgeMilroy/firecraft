@@ -294,6 +294,12 @@ To remove a credential together with every connection that uses it, open a conne
 
 The confirmation lists the connections that go with it. None of this can be undone.
 
+Removing a connection also deletes what FireCraft saved for it: its query history, known names, usage
+history and undo snapshots, its open tabs, and its values in saved filters. While this version of
+FireCraft does not read one of these kinds, or the activity log, as it is stored, it removes no
+connection, because something of it would stay behind. It names the kind and asks nothing. A newer
+version may read it; see [Clearing one kind](your-data.md#clearing-one-kind).
+
 ### What removing does, and does not do, at Google
 
 Removing deletes FireCraft's copy only. It does not revoke anything at Google, except **Sign out**.

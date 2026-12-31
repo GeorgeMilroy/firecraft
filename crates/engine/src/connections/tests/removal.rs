@@ -9,6 +9,7 @@ use firecraft_ports::fakes::block_on;
 use firecraft_store::activity::{
     self, Activity, ActivityEntry, Effect, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
 };
+use firecraft_store::layout::RECORDS;
 use firecraft_store::queries::{self, HistoryEntry, KnownName, KnownNames, QueryHistory};
 use firecraft_store::records::{Environment, RecordId};
 use firecraft_store::retention::Place;
@@ -18,7 +19,7 @@ use firecraft_store::{Family, Store};
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
-use super::{Rig, id_of, rig};
+use super::{Rig, WITH_VAULT, id_of, rig};
 use crate::commands::connections::{Remove, RemoveParams};
 use crate::connections::removal::NOT_AT_ROOT;
 use crate::spec::StoreNeed;
@@ -417,6 +418,66 @@ fn below_the_root_a_removal_is_refused_while_records_wait_for_the_root() {
         .unwrap()
         .unwrap();
     rig.confirmed("connections.remove", &params, &name).unwrap();
+}
+
+/// While this version does not read a kind of data that can hold something of a connection, the
+/// connection is not removed: that is said before anything is asked, with the kind, whichever way it
+/// would go and whatever is given as the confirmation, and nothing of it is changed (CON-136).
+#[test]
+fn a_connection_is_not_removed_while_what_was_saved_for_it_is_refused() {
+    covers!("CON-136", "LOC-023");
+    for refused in [
+        "workspace_session",
+        "query_history",
+        "known_names",
+        "activity",
+        "undo_snapshots",
+        "usage_history",
+        "saved_views",
+    ] {
+        let rig = rig();
+        let id = id_of(&rig.add_key(&json!({ "name": "Shop" })));
+        rig.fill(&id);
+        rig.save_tabs(&[&id, &id]);
+        let pointer = format!("_meta/g1/current/{refused}").into_bytes();
+        rig.source.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+        let rig = rig.restarted(&WITH_VAULT);
+        assert_eq!(rig.list().len(), 1);
+        let before = rig.source.kv.entries(RECORDS);
+        for command in ["connections.remove", "connections.remove_credential"] {
+            for confirm in [None, Some("Shop")] {
+                let params = json!({ "connection": id });
+                let error = rig
+                    .run_as(Caller::Interface, command, &params, confirm)
+                    .unwrap_err();
+                assert_eq!(error.code().as_str(), "store.family.refused", "{refused}");
+                let family = error.fact("family").and_then(|family| family.as_text());
+                assert_eq!(family, Some(refused), "{command}");
+            }
+        }
+        assert_eq!(rig.list().len(), 1, "{refused}");
+        assert!(rig.source.kv.entries(RECORDS) == before, "{refused}");
+    }
+}
+
+/// What is refused and holds nothing of a connection keeps none from being removed.
+#[test]
+fn a_connection_is_removed_while_the_settings_are_refused() {
+    covers!("CON-136", "LOC-023");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({ "name": "Shop" })));
+    rig.fill(&id);
+    let pointer = b"_meta/g1/current/settings".to_vec();
+    rig.source.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+    let rig = rig.restarted(&WITH_VAULT);
+    let params = json!({ "connection": id });
+    rig.confirmed("connections.remove", &params, "Shop")
+        .unwrap();
+    assert!(rig.list().is_empty());
+    rig.with_store(async |store| {
+        assert_eq!(count::<QueryHistory>(store).await, 0);
+        assert_eq!(count::<UndoSnapshots>(store).await, 0);
+    });
 }
 
 /// A setting that weakens a protection is saved only when its key confirms it; a reset of

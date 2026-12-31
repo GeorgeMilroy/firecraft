@@ -1,6 +1,7 @@
 //! What happens to a question, a text and a selection while another window is in front (UX-121).
 
 use firecraft_gui::app::AppView;
+use firecraft_ports::{PlatformKind, Table};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::Stage;
 
@@ -10,7 +11,7 @@ use crate::firestore::{collection, menu_of, stocked};
 use crate::pictures::first;
 use crate::querying::building;
 use crate::rig::{PROJECT, Rig};
-use crate::say::has;
+use crate::say::{assert_says, has};
 
 const REMOVE: &str = "Remove connection";
 
@@ -61,6 +62,31 @@ fn a_key_that_was_pressed_in_another_window_answers_no_question() {
     rig.press(&mut stage, "enter");
     assert!(!has(&mut stage, "Button", REMOVE));
     assert_eq!(rig.connections().len().checked_add(1), Some(before));
+}
+
+/// Why a connection cannot be removed is said, with the kind of saved data, and nothing can be
+/// confirmed then.
+#[test]
+fn a_connection_whose_saved_data_is_not_read_is_not_asked_about() {
+    covers!(UI: "LOC-023", "ARC-050");
+    let rig = stocked();
+    let pointer = b"_meta/g1/current/query_history".to_vec();
+    rig.saved
+        .kv
+        .tamper(Table::new("records"), pointer, vec![1, 2, 3]);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+    let mut stage = rig.mount(first());
+    let before = rig.connections().len();
+    rig.click(&mut stage, "Button", "Actions for Shop, live");
+    rig.click(&mut stage, "MenuItem", "Remove");
+    assert_says(
+        &mut stage,
+        "This version does not read a part of your saved data",
+    );
+    assert_says(&mut stage, "Query history");
+    let confirm = stage.node("Button", REMOVE);
+    assert!(confirm.disabled, "{confirm}");
+    assert_eq!(rig.connections().len(), before);
 }
 
 /// The project ID is typed, and the field has the focus. An Enter that goes down in another window

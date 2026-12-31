@@ -141,12 +141,23 @@ async fn saved_facts(
     Ok(facts)
 }
 
-/// Refuses a removal of connections below the root of the origin while the store holds records
-/// the app does not save there (SEC-079).
-async fn removal_allowed(context: &Context, slot: &mut Slot) -> Result<(), Error> {
+/// Refuses a removal of `connections` below the root of the origin while the store holds records
+/// the app does not save there (SEC-079), and anywhere while this version does not use all that can
+/// hold something of them (CON-136). It is asked before the user is, and before Google is. Where no
+/// connection goes, nothing is refused.
+async fn removal_allowed(
+    context: &Context,
+    slot: &mut Slot,
+    connections: &[RecordId],
+) -> Result<(), Error> {
+    if connections.is_empty() {
+        return Ok(());
+    }
     let kv = slot.kv()?;
     let place = context.local().runner.retention.place();
-    removal::allowed(place, slot.store()?, &*kv).await
+    let store = slot.store()?;
+    removal::allowed(place, store, &*kv).await?;
+    removal::searchable(store)
 }
 
 /// Forgets what the engine held for connections that are removed: their tokens at once
@@ -301,7 +312,7 @@ impl Command for RemoveConnection {
             let id = parse_id(&params.connection)?;
             let mut slot = open(context).await?;
             let (name, mut facts) = removal_facts(context, &mut slot, &id).await?;
-            removal_allowed(context, &mut slot).await?;
+            removal_allowed(context, &mut slot, std::slice::from_ref(&id)).await?;
             facts.extend(saved_facts(&mut slot, std::slice::from_ref(&id)).await?);
             facts.push((text!("deletes_activity"), params.delete_activity.into()));
             Ok(Some(Confirmation {
@@ -320,7 +331,7 @@ impl Command for RemoveConnection {
             let id = parse_id(&params.connection)?;
             let mut slot = open(&context).await?;
             meant(&context, &mut slot, &id)?;
-            removal_allowed(&context, &mut slot).await?;
+            removal_allowed(&context, &mut slot, std::slice::from_ref(&id)).await?;
             let key = old_key(&mut slot, &id).await?;
             // What becomes of the key can have changed since it was said (SEC-076).
             context.still_confirmed(Vec::new(), &[StatedChange::key_given_up(key.as_ref())])?;
@@ -708,7 +719,7 @@ async fn sign_out(
     // Refused before anything is revoked, when its connections cannot be removed here.
     if !users.is_empty() {
         let mut slot = context.hold(StoreNeed::Open).await?;
-        removal_allowed(context, &mut slot).await?;
+        removal_allowed(context, &mut slot, &users).await?;
     }
     let revocation = match sign_out_decision(context, credential, &users) {
         RevocationDecision::AlreadyEndedByGoogle => Revocation::AlreadyEndedByGoogle,
@@ -843,9 +854,7 @@ impl Command for RemoveCredential {
             let mut slot = open(context).await?;
             let target = credential_users(context, &mut slot, params).await?;
             let (Target::Kept { users, .. } | Target::SignIn { users, .. }) = &target;
-            if !users.is_empty() {
-                removal_allowed(context, &mut slot).await?;
-            }
+            removal_allowed(context, &mut slot, users).await?;
             let saved = saved_facts(&mut slot, users).await?;
             drop(slot);
             let mut confirmation = match target {
@@ -921,7 +930,7 @@ impl Command for RemoveCredential {
                     ..
                 } => (credential, users, copies),
             };
-            removal_allowed(&context, &mut slot).await?;
+            removal_allowed(&context, &mut slot, &users).await?;
             let (store, keeper, book) = slot.connections()?;
             let mut failed = None;
             let removed = match credential {

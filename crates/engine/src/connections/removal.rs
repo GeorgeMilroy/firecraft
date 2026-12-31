@@ -4,7 +4,7 @@
 //! entries when the user chose so. All of it is one batch with the connection's own deletion
 //! (ARC-024), and the copy kept before a migration goes first (LOC-073).
 
-use firecraft_model::{Category, Error, ErrorCode, error_code};
+use firecraft_model::{Category, Error, ErrorCode, error_code, text};
 use firecraft_ports::{KeyRange, KvStore};
 use firecraft_store::activity::{self, Activity, ActivityEntry, SnapshotsRemoved, UndoSnapshots};
 use firecraft_store::family::{
@@ -22,6 +22,7 @@ use firecraft_store::{Change, Found, RecordKey};
 use firecraft_store::{Deletion, Store};
 use serde_json::Value;
 
+use crate::commands::data::DataFamily;
 use crate::commands::workspace_session::{TARGET_CONNECTION, TARGETS_VIEW};
 
 /// The code of a removal refused on the web below the root of the origin, while the store holds
@@ -38,6 +39,33 @@ const NOT_SAVED_BELOW_ROOT: [&str; 5] = [
     UNDO_SNAPSHOTS.id(),
     SAVED_VIEWS.id(),
 ];
+
+/// The families that hold what was saved for a connection, in the order of spec 004: a removal
+/// reads each of them whole ([`saved_for`]).
+const SEARCHED: [DataFamily; 7] = [
+    DataFamily::WorkspaceSession,
+    DataFamily::QueryHistory,
+    DataFamily::KnownNames,
+    DataFamily::Activity,
+    DataFamily::UndoSnapshots,
+    DataFamily::UsageHistory,
+    DataFamily::SavedViews,
+];
+
+/// Refuses the removal while a family that can hold something of the connection is not used by this
+/// version as it is stored (LOC-021, LOC-023): what it holds could neither be found nor deleted, and
+/// would stay behind (CON-136).
+///
+/// # Errors
+///
+/// The store's, with the first such family in its fact `family`.
+pub(crate) fn searchable(store: &Store) -> Result<(), Error> {
+    let unusable = |family: &DataFamily| {
+        let error = store.unusable(family.id().as_str())?;
+        Some(error.with_fact(text!("family"), family.id()))
+    };
+    SEARCHED.iter().find_map(unusable).map_or(Ok(()), Err)
+}
 
 /// Refuses the removal below the root of the origin while the store holds any record of a family
 /// not saved there, told by its key alone, or a copy kept before a migration, whose keys the
@@ -81,6 +109,9 @@ fn entries_of<'a>(
 ///
 /// The store's error.
 pub(crate) async fn undo_lost(store: &Store, connections: &[RecordId]) -> Result<u64, Error> {
+    if connections.is_empty() {
+        return Ok(0);
+    }
     let entries = activity::entries(store).await?;
     let lost = entries_of(&entries, connections)
         .filter(|(_, entry)| entry.keeps_snapshots())
@@ -89,7 +120,8 @@ pub(crate) async fn undo_lost(store: &Store, connections: &[RecordId]) -> Result
 }
 
 /// Everything saved for `connections`, deleted or, where a record is shared, freed of them. A
-/// record that cannot be read names nothing and stays as LOC-015 says.
+/// record that cannot be read names nothing and stays as LOC-015 says. For no connection nothing is
+/// read, so that an account that none uses is signed out whatever the store refuses.
 ///
 /// # Errors
 ///
@@ -99,6 +131,9 @@ pub(crate) async fn saved_for(
     connections: &[RecordId],
     delete_activity: bool,
 ) -> Result<Deletion, Error> {
+    if connections.is_empty() {
+        return Ok(Deletion::new());
+    }
     let numbered =
         |number: Option<u64>| number.map(|number| Change::Delete(RecordKey::Sequence(number)));
     let history = store

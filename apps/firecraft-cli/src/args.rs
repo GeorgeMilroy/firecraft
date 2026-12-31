@@ -548,10 +548,60 @@ mod tests {
         );
     }
 
+    /// The commands that name a confirmation of their own, always or only sometimes, as the engine's
+    /// source has them: the registry knows only those that always do. A command that asks from its
+    /// body, as those that change documents do by what they change, is not among them.
+    fn asking() -> BTreeSet<String> {
+        let commands = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../crates/engine/src/commands"
+        );
+        let mut folders = vec![PathBuf::from(commands)];
+        let mut asking = BTreeSet::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                for part in source.split("\nimpl Command for ").skip(1) {
+                    let body = part.split("\n}\n").next().unwrap_or_default();
+                    let asks = ["fn confirmation<", "fn confirmations<"];
+                    // One that takes the description of another is the same command.
+                    if !asks.iter().any(|asks| body.contains(asks)) || body.contains("::META;") {
+                        continue;
+                    }
+                    // Its description comes first, and its ID first in that.
+                    let id = body.split("text!(\"").nth(1).unwrap_or_default();
+                    asking.insert(id.split('"').next().unwrap_or_default().to_owned());
+                }
+            }
+        }
+        asking
+    }
+
+    /// Commands that name a confirmation and are not in the guide's table of commands, nor in the
+    /// help, each with the reason.
+    const NOT_IN_THE_TABLE: [(&str, &str); 6] = [
+        ("activity.look_up", LARGE_READ),
+        ("firestore.documents.list", LARGE_READ),
+        ("firestore.documents.query", LARGE_READ),
+        ("firestore.queries.run", LARGE_READ),
+        ("firestore.queries.run_many", LARGE_READ),
+        (
+            "connections.answer_gcloud",
+            "its decision ends with the run of the command line that was asked",
+        ),
+    ];
+    const LARGE_READ: &str = "a large read, of which the guide speaks below its tables";
+
     /// The guide's table of confirmations names every command that requires one and the same commands
     /// as the help of `--confirm`, no command that does not exist, and every kind of data that
-    /// `data.clear` takes. What a command asks only sometimes is not in the registry, so the help
-    /// and the guide hold each other to it.
+    /// `data.clear` takes. Those that ask only sometimes are not in the registry: the ones that name
+    /// their confirmation apart ([`asking`]) are read from the engine's source, and each is in the
+    /// table or has a reason not to be. One that asks from its body is not noticed when it is missing.
     #[test]
     fn the_guide_and_the_help_name_the_same_commands_that_ask_for_a_confirmation() {
         covers!("SEC-124");
@@ -576,6 +626,25 @@ mod tests {
             let id = spec.id().as_str();
             let required = spec.meta().confirm == firecraft_model::Confirm::Required;
             assert!(!required || named.contains(id), "the guide leaves out {id}");
+        }
+        let asking = asking();
+        for spec in registry.specs() {
+            let id = spec.id().as_str();
+            let required = spec.meta().confirm == firecraft_model::Confirm::Required;
+            assert!(!required || asking.contains(id), "not read: {id}");
+        }
+        for id in &asking {
+            let id = id.as_str();
+            assert!(known.contains(id), "read, and no command: {id:?}");
+            let reason = NOT_IN_THE_TABLE.iter().find(|(other, _)| *other == id);
+            assert_ne!(
+                named.contains(id),
+                reason.is_some(),
+                "{id} asks: either the guide and the help name it, or a reason is given: {reason:?}"
+            );
+        }
+        for (id, reason) in NOT_IN_THE_TABLE {
+            assert!(asking.contains(id), "{id} asks no more: {reason}");
         }
 
         let command = command();

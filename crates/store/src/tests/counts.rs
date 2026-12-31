@@ -2,13 +2,13 @@
 //! (LOC-012, LOC-061).
 
 use firecraft_model::{Category, Error, error_code};
-use firecraft_ports::KeyId;
 use firecraft_ports::fakes::FakeKvStore;
+use firecraft_ports::{KeyId, KvStore as _};
 use firecraft_testkit::covers;
 
 use super::{FAMILIES, Notes, Rig, note, note_key, run};
 use crate::family::Family;
-use crate::layout::{COUNT_BOUND, OwnRecord, Pointer};
+use crate::layout::{COUNT_BOUND, OwnRecord, Pointer, RECORDS};
 use crate::store::{Change, Fencing, Found, RecordKey};
 
 const NOTES_G1: KeyId = KeyId::Family {
@@ -59,6 +59,57 @@ fn a_count_is_raised_by_whole_steps_in_the_batch_of_its_first_seal() {
     // Several steps at once when the seals at hand need them.
     write(&mut store, 9000);
     assert_eq!(store.current("test_notes").unwrap().count, 16384);
+    assert!(!rig.keys.nonce_reused());
+}
+
+/// Writes the notes `from..to` in one batch.
+fn write_notes(store: &mut crate::Store, from: u32, to: u32) {
+    let changes = (from..to)
+        .map(|n| Change::Put(note_key(n), note(n)))
+        .collect();
+    run(store.write::<Notes>(changes)).unwrap();
+}
+
+#[test]
+fn a_new_store_under_an_existing_key_counts_anew_and_draws_new_nonces() {
+    covers!("LOC-012");
+    let rig = Rig::new().on_device(9);
+    let mut store = rig.open().unwrap();
+    write_notes(&mut store, 0, 5000);
+    assert_eq!(store.current("test_notes").unwrap().count, 8192);
+    drop(store);
+    // The store goes, and the device's key stays.
+    run(rig.kv.destroy()).unwrap();
+    assert!(rig.entries().is_empty());
+    let mut store = rig.open().unwrap();
+    assert_eq!(rig.keys.created(), 0, "the key that exists is used");
+    write_notes(&mut store, 0, 5000);
+    // The count is this store's own; the same derived key has sealed for both.
+    assert_eq!(store.current("test_notes").unwrap().count, 8192);
+    assert_eq!(rig.keys.seals_under(NOTES_G1), 10_000);
+    assert!(!rig.keys.nonce_reused());
+}
+
+#[test]
+fn an_older_copy_of_the_store_goes_on_from_its_lower_count_with_new_nonces() {
+    covers!("LOC-012");
+    let rig = Rig::new().on_device(9);
+    let mut store = rig.open().unwrap();
+    write_notes(&mut store, 0, 10);
+    let older = rig.entries();
+    write_notes(&mut store, 10, 5010);
+    assert_eq!(store.current("test_notes").unwrap().count, 8192);
+    drop(store);
+    for (key, _) in rig.entries() {
+        rig.kv.tamper_remove(RECORDS, &key);
+    }
+    for (key, value) in older {
+        rig.kv.tamper(RECORDS, key, value);
+    }
+    let mut store = rig.open().unwrap();
+    assert_eq!(store.current("test_notes").unwrap().count, 4096);
+    write_notes(&mut store, 10, 5010);
+    assert_eq!(rig.keys.seals_under(NOTES_G1), 10_010);
     assert!(!rig.keys.nonce_reused());
 }
 

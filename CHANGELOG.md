@@ -1288,9 +1288,10 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Security
 
-- The web app opened over plain HTTP, other than from this computer, no longer asks the host for
-  `canonical-origin.txt`. It keeps nothing there, as before, says so, and does not send you to the
-  site's main address any more.
+- The web app opened over plain HTTP, other than at `localhost` or a loopback address such as
+  `127.0.0.1`, no longer asks the host for `canonical-origin.txt`. It keeps nothing there and says
+  so, now also where the browser was told to trust the address and at names such as `app.localhost`,
+  and it does not send you to the site's main address any more.
 - The name of a connection from a settings file is kept with a mark for every line break and hidden
   character and cut at 200 characters, and so are its group and its label. Before, a name could put
   a line of its own into a question of FireCraft, or be so long that the end of the question was cut

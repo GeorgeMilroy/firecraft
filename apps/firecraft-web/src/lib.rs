@@ -24,8 +24,9 @@
 //!    another origin, the page goes there, keeping its path, and opens nothing here; when it cannot
 //!    be read, the app keeps nothing at this origin. When there is none (a 404 or 410 answer, or
 //!    the host's page served in its place), this origin is canonical. The root element carries
-//!    `data-fc-not-canonical` when the app keeps nothing because of this rule. A page that is no
-//!    secure context does not ask, a loopback address excepted (SEC-021): it keeps nothing.
+//!    `data-fc-not-canonical` when the app keeps nothing because of this rule. It asks
+//!    only at an `https` origin in a secure context, or at a loopback address (SEC-021): anywhere
+//!    else it keeps nothing either, and says why.
 //! 5. `Settled::run` makes the engine once the host's toolkit has its canvas. With all of what
 //!    keeping data needs, the engine gets the store in IndexedDB (`store.rs`) and opens it on a
 //!    task; without any of it, the app runs in session-only mode: it opens no store, saves

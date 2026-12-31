@@ -12,9 +12,10 @@
 //! serves the same files, so a page in the file's place means the deployment has none. The file
 //! names the origin, not the build, so one build serves every deployment.
 //!
-//! The file is not asked for on a page that is no secure context, a loopback address excepted
-//! ([`asks`]): such a page came over plain HTTP, the request would go the same way (SEC-021), and
-//! nothing is saved there whatever the file says (SEC-125).
+//! The file is asked for only at an `https` origin in a secure context, or at a loopback address
+//! ([`asks`]). The request to any other origin would go over plain HTTP (SEC-021, SEC-022), also
+//! where the user told the browser to trust that origin. Such a page saves nothing, sends the user
+//! nowhere and says why.
 //!
 //! The request is the only one of the web app that does not go through the `HttpClient` port
 //! (ARC-021). The port admits the hosts of the egress list and no other (SEC-020). The page's own
@@ -44,8 +45,8 @@ pub enum Canonical {
     /// store is opened, since this may be an origin that is not canonical, and the user is sent
     /// nowhere, since where is not known.
     Unreadable,
-    /// The file was not asked for ([`asks`]): the page is no secure context, so no store is
-    /// opened, and the reason to tell is that one (SEC-125).
+    /// The file was not asked for ([`asks`]): no store is opened, since this may be an origin that
+    /// is not canonical, and the user is sent nowhere.
     NotAsked,
 }
 
@@ -86,12 +87,16 @@ pub fn origin_of(text: &str) -> Option<String> {
     (scheme_accepted && bare).then(|| url.origin().ascii_serialization())
 }
 
-/// Whether the page asks for [`FILE`]: in a secure context, as the browser says, and at a loopback
-/// address, also where the browser does not count it as one (KC-300). Any other page came over
-/// plain HTTP or stands in one that did, and saves nothing (SEC-125), so there is nothing to ask.
+/// Whether a page at `own_origin` (as `location.origin` gives it) asks for [`FILE`]: at an `https`
+/// origin in a secure context, and over plain HTTP only at a loopback address ([`origin_of`]),
+/// also where the browser does not count that as a secure context (KC-300).
+///
+/// That the browser counts an `http` origin as secure is not enough, since its user can have it
+/// trust any. A name below `localhost` does not count as loopback either, as nowhere in the app
+/// (SEC-020): that it leads to this computer rests on the browser alone.
 #[must_use]
 pub fn asks(secure_context: bool, own_origin: &str) -> bool {
-    secure_context || origin_of(own_origin).is_some_and(|origin| origin.starts_with("http://"))
+    origin_of(own_origin).is_some_and(|origin| secure_context || origin.starts_with("http://"))
 }
 
 /// Whether an answer of this media type is the host's page served in the file's place, which a
@@ -212,19 +217,24 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_is_no_secure_context_asks_for_no_file_but_at_a_loopback_address() {
-        // The request would go over plain HTTP to a host that is not this computer.
+    fn the_file_is_asked_for_over_https_or_at_a_loopback_address_only() {
+        // Any other request would go over plain HTTP to a host that is not this computer.
         covers!("SEC-021", "REL-034");
         for own in [
             "http://firecraft.example",
             "http://192.0.2.7:8080",
-            "http://localhost.example",
             "http://[2001:db8::1]",
-            // A page that stands in one that came over plain HTTP is no secure context either.
-            "https://demo-project.web.app",
+            // Names that only look like this computer.
+            "http://localhost.example",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.example",
+            "http://x.localhost:8080",
             "null",
             "",
         ] {
+            // Also when the user told the browser to trust the origin, which then calls the page
+            // a secure context.
+            assert!(!asks(true, own), "{own:?}");
             assert!(!asks(false, own), "{own:?}");
         }
         for own in [
@@ -236,6 +246,8 @@ mod tests {
             assert!(asks(true, own), "{own}");
         }
         assert!(asks(true, "https://demo-project.web.app"));
+        // A page that stands in one that came over plain HTTP.
+        assert!(!asks(false, "https://demo-project.web.app"));
     }
 
     #[test]

@@ -88,15 +88,12 @@ impl Opened {
         // At an origin that is not the deployment's canonical one the page reads and saves no
         // local data, and sends the user to the canonical origin; it decides before anything is
         // opened (REL-034). Without the deployment's file, this origin is canonical.
-        // The interface says which of the two reasons kept it from saving (REL-034).
-        let mut asked = true;
+        // The interface says which of the reasons kept it from saving (REL-034).
         let not_canonical = match canonical::check().await {
             (Canonical::Here, _) => None,
-            // No secure context: the file was not asked for (SEC-021). The page keeps nothing, and
-            // the interface says so with the reason of the report (SEC-125).
             (Canonical::NotAsked, _) => {
-                asked = false;
-                None
+                page::mark_not_canonical("not-asked");
+                Some(NotCanonical::NotAsked)
             }
             (Canonical::Elsewhere(origin), path) => {
                 page::mark_not_canonical("elsewhere");
@@ -111,7 +108,7 @@ impl Opened {
             }
         };
         let take_over = TakeOver::new();
-        let keeps_data = asked && not_canonical.is_none();
+        let keeps_data = not_canonical.is_none();
         let store = (keeps_data && session_only(&self.report).is_none())
             .then(|| store::ports(&self.signer, &take_over));
         // Whether this browser lets an HTTPS page reach this computer's emulators (CON-030):

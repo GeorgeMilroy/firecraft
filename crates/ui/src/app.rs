@@ -300,7 +300,7 @@ impl App {
     }
 
     /// The app told that its page keeps nothing because its address is not the site's canonical
-    /// one, or that address could not be read (REL-034): where the web app says why it saves
+    /// one, or that address could not be read or was not asked for (REL-034): where the web app says why it saves
     /// nothing, it says this. The browser host gives it.
     #[must_use]
     pub fn with_not_canonical(mut self, why: capability::NotCanonical) -> Self {

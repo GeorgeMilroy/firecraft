@@ -187,6 +187,13 @@ fn at_an_address_that_is_not_the_sites_main_one_a_page_says_why_it_keeps_nothing
              one, and data saved at another address would not be found at the main one. \
              Reloading the page tries again.",
         ),
+        (
+            NotCanonical::NotAsked,
+            "FireCraft saves nothing here: this page was opened over http, which is not \
+             encrypted. Only an https address, or this computer as localhost or 127.0.0.1, can \
+             keep data. What you change lasts until the tab closes. The desktop app for Windows \
+             and macOS keeps your projects and settings on your computer.",
+        ),
     ] {
         let mut rig = Rig::over(PlatformKind::Web, None);
         rig.not_canonical = Some(why);

@@ -605,6 +605,10 @@ fn at_an_address_that_is_not_the_sites_main_one_home_and_data_say_why_nothing_is
             NotCanonical::Unreadable,
             "it could not read which address is the site's main one",
         ),
+        (
+            NotCanonical::NotAsked,
+            "this page was opened over http, which is not encrypted",
+        ),
     ] {
         let mut rig = Rig::new();
         rig.platform = PlatformKind::Web;

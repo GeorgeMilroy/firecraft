@@ -44,9 +44,9 @@ pub const CRASHED: &str = "data-fc-crashed";
 /// Set on the root element at start, with the version of the release as its value (REL-031), so
 /// that a test or a person reading the page sees which release the origin serves.
 pub const VERSION: &str = "data-fc-version";
-/// Set on the root element when the page found that its origin is not the deployment's canonical
+/// Set on the root element when the page did not find that its origin is the deployment's canonical
 /// one and opened no store (REL-034): `elsewhere` before it sends the user on, `unreadable` when
-/// the deployment's file could not be read.
+/// the deployment's file could not be read, `not-asked` when it was not asked for.
 pub const NOT_CANONICAL: &str = "data-fc-not-canonical";
 
 /// The class of the status paragraph while it only describes the canvas to assistive
@@ -175,8 +175,8 @@ pub fn mark_version(version: &str) {
     mark_with(VERSION, version);
 }
 
-/// Marks the page as one whose origin is not the canonical one (REL-034), with why: `elsewhere`
-/// or `unreadable`.
+/// Marks the page as one whose origin is not known to be the canonical one (REL-034), with why:
+/// `elsewhere`, `unreadable` or `not-asked`.
 pub fn mark_not_canonical(why: &str) {
     mark_with(NOT_CANONICAL, why);
 }

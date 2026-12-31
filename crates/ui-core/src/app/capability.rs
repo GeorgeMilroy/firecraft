@@ -104,18 +104,26 @@ const STORE_PORTS: [PortKind; 3] = [
 /// and the offer of the desktop app. `None` when the report gives every such port.
 ///
 /// Where the page keeps nothing because of its address (REL-034), `not_canonical` says why, and
-/// that is what is said: the report then lacks nothing.
+/// that is what is said. Only for a page that did not ask which address is the main one does a
+/// reason of the report come first: over plain HTTP the browser mostly withholds the ports too.
 #[must_use]
 pub fn session_only_notice(
     report: &CapabilityReport,
     not_canonical: Option<NotCanonical>,
 ) -> Option<String> {
-    if let Some(why) = not_canonical {
-        return Some(not_canonical_notice(why));
-    }
-    let reason = STORE_PORTS
-        .iter()
-        .find_map(|port| why_not(report, *port, None))?;
+    let missing = || {
+        STORE_PORTS
+            .iter()
+            .find_map(|port| why_not(report, *port, None))
+    };
+    let reason = match not_canonical {
+        Some(NotCanonical::NotAsked) => match missing() {
+            Some(reason) => reason,
+            None => return Some(not_canonical_notice(NotCanonical::NotAsked)),
+        },
+        Some(why) => return Some(not_canonical_notice(why)),
+        None => missing()?,
+    };
     Some(tr!(
         "FireCraft saves nothing in this browser: {reason}. What you change lasts until the \
          tab closes. The desktop app for Windows and macOS keeps your projects and settings \
@@ -132,6 +140,10 @@ pub enum NotCanonical {
     Elsewhere,
     /// The site's file that names its main address could not be read.
     Unreadable,
+    /// The file was not asked for, since the page came over plain HTTP from an address that is not
+    /// known to be this computer's (SEC-021). The browser may still offer all that keeping data
+    /// needs, where its user told it to trust the address.
+    NotAsked,
 }
 
 /// What the web app says, where it says why it saves nothing, when the reason is its address
@@ -147,6 +159,12 @@ pub fn not_canonical_notice(why: NotCanonical) -> String {
             "FireCraft saves nothing here: it could not read which address is the site's main \
              one, and data saved at another address would not be found at the main one. \
              Reloading the page tries again."
+        ),
+        NotCanonical::NotAsked => tr!(
+            "FireCraft saves nothing here: this page was opened over http, which is not \
+             encrypted. Only an https address, or this computer as localhost or 127.0.0.1, can \
+             keep data. What you change lasts until the tab closes. The desktop app for Windows \
+             and macOS keeps your projects and settings on your computer."
         ),
     }
 }
@@ -245,8 +263,9 @@ mod tests {
     use firecraft_ports::{CapabilityReport, PortKind, Support};
 
     use super::{
-        Browser, can_reach_loopback, capability_name, local_network_notice, operation_name,
-        reason_text, safer_choice, why_not,
+        Browser, NotCanonical, STORE_PORTS, can_reach_loopback, capability_name,
+        local_network_notice, not_canonical_notice, operation_name, reason_text, safer_choice,
+        session_only_notice, why_not,
     };
 
     #[test]
@@ -304,6 +323,38 @@ mod tests {
         assert!(why_not(&report, PortKind::Files, None).is_some());
         // What a port does as a whole says nothing of one operation that it reports apart.
         assert!(why_not(&report, PortKind::Clock, Some("other")).is_some());
+    }
+
+    #[test]
+    fn a_page_that_did_not_ask_for_the_main_address_always_says_why_it_keeps_nothing() {
+        firecraft_testkit::covers!("REL-034", "SEC-125");
+        // An http address that the user told the browser to trust: the report lacks nothing.
+        let whole = STORE_PORTS
+            .iter()
+            .fold(CapabilityReport::new(), |report, port| {
+                report.with(*port, None, Support::Supported)
+            });
+        assert_eq!(session_only_notice(&whole, None), None);
+        assert_eq!(
+            session_only_notice(&whole, Some(NotCanonical::NotAsked)),
+            Some(not_canonical_notice(NotCanonical::NotAsked))
+        );
+        // Any other one: what the browser withholds is said, as before.
+        let missing = Support::Unsupported(reasons::NOT_BUILT_YET);
+        let lacking = whole.with(PortKind::KeyProtector, None, missing);
+        let said = session_only_notice(&lacking, None);
+        assert!(said.is_some());
+        assert_eq!(
+            session_only_notice(&lacking, Some(NotCanonical::NotAsked)),
+            said
+        );
+        // The other two reasons still come before the report's.
+        for why in [NotCanonical::Elsewhere, NotCanonical::Unreadable] {
+            assert_eq!(
+                session_only_notice(&lacking, Some(why)),
+                Some(not_canonical_notice(why))
+            );
+        }
     }
 
     #[test]

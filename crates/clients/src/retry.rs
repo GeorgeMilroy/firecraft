@@ -58,11 +58,9 @@
 //!   whose outcome is unknown whenever it left without a whole answer. A change whose send was
 //!   answered and that waits for a renewal (CON-052) has nothing out: it is withdrawn as above.
 //!
-//! Dropping the runner's future ends everything at once, a change that is out included. A
-//! caller that cancels a change that way, as the engine cancels a command, runs it with
-//! [`Retrier::change_watched`] and asks its [`ChangeWatch`] afterwards: a change whose watch
-//! says it left, and that returned nothing, has an unknown outcome, which the caller settles by
-//! reading (JOB-260).
+//! Dropping the runner's future ends everything at once, a change that is out included, and then
+//! nothing says whether that change left: a caller that has to know cancels through the
+//! [`Cancellation`].
 //!
 //! # When an attempt starts
 //!
@@ -118,7 +116,6 @@ use std::future::{Future, poll_fn};
 use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -241,50 +238,6 @@ where
 {
     fn waiting(&self, wait: &RetryWait) {
         self(wait);
-    }
-}
-
-/// Whether any attempt of a change left, for a caller that may drop the runner's future before
-/// it ends (ARC-037, JOB-260). Clones share it.
-///
-/// A change run with [`Retrier::change_watched`] registers each attempt's request here. When the
-/// future was dropped and gave nothing, [`ChangeWatch::left`] says what the caller may report: no
-/// attempt left, so nothing was written; or one did, and the outcome is unknown and is settled by
-/// reading, as for [`Failure::outcome_unknown`].
-#[derive(Clone, Default)]
-pub struct ChangeWatch(Arc<Mutex<Vec<Departures>>>);
-
-impl ChangeWatch {
-    /// A watch no attempt is registered with yet.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Whether any attempt of the change left: an adapter admitted it.
-    #[must_use]
-    pub fn left(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .any(|departures| departures.sent() > 0)
-    }
-
-    fn register(&self, departures: &Departures) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(departures.clone());
-    }
-}
-
-/// Shows whether an attempt left, which says nothing about the request.
-impl fmt::Debug for ChangeWatch {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ChangeWatch")
-            .field("left", &self.left())
-            .finish()
     }
 }
 
@@ -736,31 +689,12 @@ impl Retrier<'_> {
         answer_limit: usize,
         change: Change,
     ) -> Result<Answered, Failure> {
-        self.change_watched(request, built, answer_limit, change, &ChangeWatch::new())
-            .await
-    }
-
-    /// As [`Retrier::change`], registering each attempt with `watch`, so that a caller that drops
-    /// this future learns whether any attempt left ([`ChangeWatch::left`]): if one did, the
-    /// outcome of the change is unknown (JOB-260).
-    ///
-    /// # Errors
-    ///
-    /// As [`Retrier::change`].
-    pub async fn change_watched(
-        &self,
-        request: Request,
-        built: HttpRequest,
-        answer_limit: usize,
-        change: Change,
-        watch: &ChangeWatch,
-    ) -> Result<Answered, Failure> {
         self.run(
             request,
             built,
             answer_limit,
             change.idempotence,
-            Some((change, watch)),
+            Some(change),
             None::<&mut Whole>,
         )
         .await
@@ -775,11 +709,9 @@ impl Retrier<'_> {
         built: HttpRequest,
         answer_limit: usize,
         idempotence: Idempotence,
-        changing: Option<(Change, &ChangeWatch)>,
+        change: Option<Change>,
         mut sink: Option<&mut S>,
     ) -> Result<(Answered, u64, bool), Failure> {
-        let change = changing.map(|(change, _)| change);
-        let watch = changing.map(|(_, watch)| watch);
         let mut run = Run {
             began: self.clock.monotonic(),
             first_left: None,
@@ -804,7 +736,7 @@ impl Retrier<'_> {
                     &built,
                     answer_limit,
                     start_by,
-                    watch,
+                    change.is_some(),
                     &mut run,
                     sink.as_deref_mut(),
                 )
@@ -879,11 +811,10 @@ impl Retrier<'_> {
     }
 
     /// One attempt: its request, counted and marked, raced against the instant by which it must
-    /// start and, for a change, against the limit of each send. A change, and only a change,
-    /// comes with the `watch` its attempts are registered with.
+    /// start and, for a change, against the limit of each send.
     #[expect(
         clippy::too_many_arguments,
-        reason = "one attempt's request, limits, watch, run and sink, all distinct"
+        reason = "one attempt's request, limits, kind, run and sink, all distinct"
     )]
     async fn attempt<S: ChunkSink + ?Sized>(
         &self,
@@ -891,15 +822,11 @@ impl Retrier<'_> {
         built: &HttpRequest,
         answer_limit: usize,
         start_by: Option<MonotonicTime>,
-        watch: Option<&ChangeWatch>,
+        is_change: bool,
         run: &mut Run,
         sink: Option<&mut S>,
     ) -> Ended {
         let departures = Departures::new();
-        let is_change = watch.is_some();
-        if let Some(watch) = watch {
-            watch.register(&departures);
-        }
         let mut sent = built.duplicate().with_departures(departures.clone());
         if is_change {
             sent = sent.with_retry_cutoff(match run.first_left {

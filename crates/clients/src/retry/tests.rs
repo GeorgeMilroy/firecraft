@@ -28,9 +28,9 @@ use super::support::{
     run_advancing, run_for,
 };
 use super::{
-    ATTEMPT_ABANDONED, ATTEMPT_LIMIT, Change, ChangeWatch, DocumentId, Failure, Idempotence,
-    RETRY_CANCELLED, RetryWait, START_DEADLINE, WAIT_SLICE, WriteOperation, WritePrecondition,
-    WriteShape, commit_idempotence, delay_bound,
+    ATTEMPT_ABANDONED, ATTEMPT_LIMIT, Change, DocumentId, Failure, Idempotence, RETRY_CANCELLED,
+    RetryWait, START_DEADLINE, WAIT_SLICE, WriteOperation, WritePrecondition, WriteShape,
+    commit_idempotence, delay_bound,
 };
 
 const LIMIT: usize = 64 * 1024;
@@ -1115,51 +1115,6 @@ fn cancelling_a_change_that_waits_for_its_renewal_withdraws_it() {
     assert!(!failure.outcome_unknown());
     assert!(millis(MonotonicTime::ORIGIN, clock.monotonic()) <= 10_500);
     assert_eq!(http.legs().len(), 1, "the retry was never sent");
-}
-
-/// A caller that drops the runner's future learns from the watch whether an attempt left: one
-/// that did leaves the change's outcome unknown (JOB-260); one still waiting to leave wrote
-/// nothing.
-#[test]
-fn the_watch_of_a_change_says_whether_an_attempt_left_when_the_future_is_dropped() {
-    covers!("ARC-037");
-    let clock = FakeClock::default();
-    let http = Scripted::new(&clock, vec![Step::Hang]);
-    let door = Door::default();
-    let behind = BehindDoor {
-        door: &door,
-        inner: &http,
-    };
-    let random = FakeRandom::with_seed(3);
-    let runner = retrier(&behind, &clock, &random, 5, &no_progress, &not_cancelled);
-    let watch = ChangeWatch::new();
-    {
-        let mut future = pin!(runner.change_watched(
-            REQUEST,
-            request(),
-            LIMIT,
-            change(Idempotence::NotIdempotent, &clock),
-            &watch,
-        ));
-        assert!(run_for(&clock, future.as_mut(), Duration::from_secs(1), 3).is_none());
-        assert!(!watch.left(), "it waits at the door");
-    }
-    assert!(!watch.left(), "dropped before it left: nothing was written");
-    door.open();
-    assert!(http.sent().is_empty());
-    let clone = watch.clone();
-    {
-        let mut future = pin!(runner.change_watched(
-            REQUEST,
-            request(),
-            LIMIT,
-            change(Idempotence::NotIdempotent, &clock),
-            &watch,
-        ));
-        assert!(run_for(&clock, future.as_mut(), Duration::from_secs(1), 3).is_none());
-    }
-    assert!(clone.left(), "dropped while out: the outcome is unknown");
-    assert_eq!(format!("{watch:?}"), "ChangeWatch { left: true }");
 }
 
 // ----- Withdrawal: given up before it left, never sent afterwards ---------------------------

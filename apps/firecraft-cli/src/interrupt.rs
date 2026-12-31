@@ -275,7 +275,7 @@ fn exit_interrupted() {
 
 /// Says that the command goes on after an interrupt.
 fn say_it_goes_on() {
-    output::err(&output::pretty(&output::goes_on_json()));
+    output::err_goes_on();
 }
 
 /// Starts the watcher thread and returns once its handler is installed. If the thread, its

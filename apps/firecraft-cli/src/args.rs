@@ -70,7 +70,19 @@ pub enum NotARequest {
     /// `--help` was asked for: this is the text to print.
     Help(String),
     /// The command line is not valid: this is what to tell the user.
-    Invalid(String),
+    Invalid(Usage),
+}
+
+/// What to tell the user of an invalid command line, in translated words. Only this module makes
+/// one, and it quotes the command line through [`printable`] alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Usage(String);
+
+impl Usage {
+    /// The text to print.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Parses the command line (`args` includes the program name).
@@ -128,21 +140,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, NotARe
     }
 }
 
-fn missing_what_to_do() -> String {
+fn missing_what_to_do() -> Usage {
     with_hint(&tr!(
         "Say what to do: \"commands list\", or \"run\" with a command ID."
     ))
 }
 
-fn with_hint(problem: &str) -> String {
-    tr!(
+fn with_hint(problem: &str) -> Usage {
+    Usage(tr!(
         "{problem}\nRun \"firecraft-cli --help\" to see how to use it.",
         problem = problem
-    )
+    ))
 }
 
 /// A parse error in translated words. The argument the user typed is quoted when `clap` names it.
-fn describe_error(error: &clap::Error) -> String {
+fn describe_error(error: &clap::Error) -> Usage {
     // Every quotation of the command line goes through `printable`.
     let context = |kind: ContextKind| {
         let text = match error.get(kind) {
@@ -467,9 +479,10 @@ mod tests {
             &["run", "a.b", "--\u{9b}31m"],
             &["--version", "\u{1b}[2J"],
         ] {
-            let Err(NotARequest::Invalid(text)) = parse(args(line)) else {
+            let Err(NotARequest::Invalid(usage)) = parse(args(line)) else {
                 panic!("{line:?}");
             };
+            let text = usage.as_str();
             assert!(
                 !text.chars().any(|c| c.is_control() && c != '\n'),
                 "{line:?}: {text:?}"
@@ -671,7 +684,7 @@ mod tests {
     fn mistakes_are_described_in_the_clis_own_words() {
         covers!("ARC-035", "PRD-018");
         let invalid = |line: &[&str]| match parse(args(line)) {
-            Err(NotARequest::Invalid(text)) => text,
+            Err(NotARequest::Invalid(usage)) => usage.as_str().to_owned(),
             other => panic!("{other:?}"),
         };
         assert!(invalid(&["--colour"]).starts_with("Unknown option --colour."));

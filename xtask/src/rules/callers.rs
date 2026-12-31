@@ -65,17 +65,17 @@ fn in_tests_folder(path: &str) -> bool {
     path.starts_with("tests/") || path.contains("/tests/")
 }
 
-fn tokens(text: &str) -> Option<Vec<TokenTree>> {
+pub(super) fn tokens(text: &str) -> Option<Vec<TokenTree>> {
     TokenStream::from_str(text)
         .ok()
         .map(|stream| stream.into_iter().collect())
 }
 
-fn ident_is(token: Option<&TokenTree>, name: &str) -> bool {
+pub(super) fn ident_is(token: Option<&TokenTree>, name: &str) -> bool {
     matches!(token, Some(TokenTree::Ident(ident)) if unraw(ident) == name)
 }
 
-fn punct_is(token: Option<&TokenTree>, ch: char) -> bool {
+pub(super) fn punct_is(token: Option<&TokenTree>, ch: char) -> bool {
     matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == ch)
 }
 
@@ -112,7 +112,7 @@ fn item_end(tokens: &[TokenTree], start: usize) -> usize {
 /// The tokens of `tokens` that are not test items: every item marked by a test attribute is left
 /// out, with its attributes. The result keeps groups whole; [`scan`] skips test items inside them
 /// by calling this again.
-fn without_test_items(tokens: &[TokenTree]) -> Vec<TokenTree> {
+pub(super) fn without_test_items(tokens: &[TokenTree]) -> Vec<TokenTree> {
     let mut out = Vec::new();
     let mut index = 0;
     while let Some(token) = tokens.get(index) {

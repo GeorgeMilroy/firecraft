@@ -279,7 +279,8 @@ proptest! {
                 prop_assert!(asked, "{args:?}");
             }
             Err(NotARequest::Help(_)) => {}
-            Err(NotARequest::Invalid(text)) => {
+            Err(NotARequest::Invalid(usage)) => {
+                let text = usage.as_str();
                 prop_assert!(
                     !text.chars().any(|c| c != '\n' && must_escape(c)),
                     "{args:?}: {text:?}"

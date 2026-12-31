@@ -14,6 +14,7 @@
 //! | [`log_text`] | ARC-081, CON-135 | `Literal` and serde's traits implemented by hand where log text forbids it, and `Kept` outside the store's keeping module, auth's test support and the test kit |
 //! | [`property_config`] | QA-074 | property tests configured by the test kit alone, no failure files |
 //! | [`callers`] | ARC-039 | `Caller::Interface` named only by the interface, the apps' wiring and tests |
+//! | [`cli_output`] | ARC-035 | what the CLI writes to standard error: only what the functions listed for it make of a value of their own types |
 //! | [`web_storage`] | LOC-008 | no `localStorage`, `sessionStorage`, `document.cookie` or `eframe` persistence in the web build |
 //!
 //! Each rule is a pure function over file contents, tested with fixtures, and has one test that
@@ -21,6 +22,7 @@
 //! runs all of them in its `rules` row. Every problem is printed as `path:line: message [ID]`.
 
 mod callers;
+mod cli_output;
 mod dependencies;
 mod derive_review;
 mod gate;
@@ -174,14 +176,15 @@ pub fn run() -> Result<(), String> {
     findings.extend(test_data::run()?);
     findings.extend(test_runner::run()?);
     findings.extend(log_text::run()?);
+    findings.extend(cli_output::run()?);
     findings.extend(derive_review::run()?);
     findings.extend(property_config::run()?);
     findings.extend(callers::run()?);
     findings.extend(web_storage::run()?);
     if findings.is_empty() {
         println!(
-            "rules: the repository follows ARC-001, ARC-003, ARC-005, ARC-039, ARC-081, CON-135, \
-             LOC-008, PRD-005, QA-011, QA-030, QA-042, QA-070, QA-071 and QA-074"
+            "rules: the repository follows ARC-001, ARC-003, ARC-005, ARC-035, ARC-039, ARC-081, \
+             CON-135, LOC-008, PRD-005, QA-011, QA-030, QA-042, QA-070, QA-071 and QA-074"
         );
         return Ok(());
     }

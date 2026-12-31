@@ -18,7 +18,7 @@
 //! | 130 | Interrupted with Ctrl+C. While a command runs, the first Ctrl+C cancels it and the CLI ends when it has stopped; before a command runs (while the parameters are being read, say), and on a second Ctrl+C, the CLI ends at once. The cancellation error is printed as JSON in each case. A command that has begun what cannot be stopped goes on after the first Ctrl+C and ends with the code of its outcome (see below). |
 //!
 //! The JSON form of an error is `{"error": {"category", "code", "facts": [{"name", "value"}]}}`
-//! (see `output::error_json`).
+//! (see `output::err_error`).
 //!
 //! ## A sign-in's decision answered in the same run
 //!
@@ -133,7 +133,7 @@ fn main() -> ExitCode {
         package_version!(),
         PLATFORM,
         Box::new(|note: &CrashNote| {
-            output::err(&output::pretty(&output::crash_json(note)));
+            output::err_crash(note);
             std::process::exit(i32::from(exit::INTERNAL));
         }),
     );
@@ -162,8 +162,8 @@ fn run_main(sink: Arc<RingBufferSink>) -> u8 {
             output::out(text.trim_end());
             return 0;
         }
-        Err(NotARequest::Invalid(text)) => {
-            output::err(&text);
+        Err(NotARequest::Invalid(usage)) => {
+            output::err_usage(&usage);
             return exit::USAGE;
         }
     };
@@ -368,7 +368,7 @@ async fn run_command(
             }
             let unread = unread_of(id, &result);
             if unread > 0 {
-                output::err(&output::pretty(&output::unread_json(unread)));
+                output::err_unread(unread);
             }
             not_given(id, &result).map_or(0, |error| failure(&error))
         }

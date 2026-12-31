@@ -30,6 +30,14 @@
 //! sent to `/dev/null`, and what it writes is discarded the same way.
 //!
 //! Text that quotes what the user typed passes through [`printable`] first.
+//!
+//! # What standard error says
+//!
+//! Only what these functions make of a value of a type of its own: an error's typed facts
+//! ([`err_error`]), the note of a crash ([`err_crash`]), a count ([`err_unread`]), a fixed text
+//! ([`err_goes_on`]), and what to tell of an invalid command line ([`err_usage`]). The function
+//! that writes any text is private, and `cargo xtask rules` holds this list to what it is, so
+//! that no other text, such as one from a server or a document, can be written there.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +46,8 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use firecraft_model::{Error, FactItem, FactValue, must_escape};
 use firecraft_ports::CrashNote;
 use serde_json::{Map, Value, json};
+
+use crate::args::Usage;
 
 /// Set when a write failed for a reason other than a closed pipe.
 static FAILED: AtomicBool = AtomicBool::new(false);
@@ -173,8 +183,8 @@ pub fn out(text: &str) {
     record(write_to(Which::Out, text));
 }
 
-/// Writes `text` and a line break to standard error.
-pub fn err(text: &str) {
+/// Writes `text` and a line break to standard error. Private: see the module documentation.
+fn write_err_line(text: &str) {
     record(write_to(Which::Err, text));
 }
 
@@ -185,7 +195,28 @@ pub fn out_json(value: &Value) {
 
 /// Writes `error` to standard error as JSON (see [`error_json`]).
 pub fn err_error(error: &Error) {
-    err(&pretty(&error_json(error)));
+    write_err_line(&pretty(&error_json(error)));
+}
+
+/// Writes the note of a crash to standard error as JSON (see [`crash_json`]).
+pub fn err_crash(note: &CrashNote) {
+    write_err_line(&pretty(&crash_json(note)));
+}
+
+/// Writes to standard error that `unread` documents of a result could not be read (see
+/// [`unread_json`]).
+pub fn err_unread(unread: u64) {
+    write_err_line(&pretty(&unread_json(unread)));
+}
+
+/// Writes to standard error that the command goes on after an interrupt (see [`goes_on_json`]).
+pub fn err_goes_on() {
+    write_err_line(&pretty(&goes_on_json()));
+}
+
+/// Writes to standard error what is wrong with the command line.
+pub fn err_usage(usage: &Usage) {
+    write_err_line(usage.as_str());
 }
 
 /// The longest quotation of user input that a message shows, in characters.
@@ -222,7 +253,7 @@ pub fn printable(text: &str) -> String {
 ///            "facts": [{"name": "problem", "value": "invalid_type"},
 ///                      {"name": "path", "value": "to"}]}}
 /// ```
-pub fn error_json(error: &Error) -> Value {
+fn error_json(error: &Error) -> Value {
     let facts = error
         .facts()
         .iter()
@@ -253,7 +284,7 @@ pub fn error_json(error: &Error) -> Value {
 
 /// The note of a crash in the form of an error: category `internal`, code `app.crashed`, and the
 /// facts `version`, `platform` and `location` (`file:line:column`, or null when unknown).
-pub fn crash_json(note: &CrashNote) -> Value {
+fn crash_json(note: &CrashNote) -> Value {
     let location = note
         .location
         .as_ref()
@@ -285,7 +316,7 @@ fn wrap(category: &str, code: &str, facts: Value) -> Value {
 
 /// The JSON that says beside a result that `unread` of its documents could not be read (SEC-061).
 /// It holds their number and nothing else of them.
-pub fn unread_json(unread: u64) -> Value {
+fn unread_json(unread: u64) -> Value {
     json!({"warning": {
         "code": "firestore.documents_unread",
         "facts": [{"name": "unread", "value": unread}],
@@ -294,12 +325,12 @@ pub fn unread_json(unread: u64) -> Value {
 
 /// The JSON that says after an interrupt that the command goes on, since what it has begun cannot be
 /// stopped (ARC-037, SEC-092).
-pub fn goes_on_json() -> Value {
+fn goes_on_json() -> Value {
     json!({"warning": {"code": "cli.interrupt.command_goes_on", "facts": []}})
 }
 
 /// `value` as indented JSON.
-pub fn pretty(value: &Value) -> String {
+fn pretty(value: &Value) -> String {
     // Serializing a `Value` to a string cannot fail: its keys are strings and the writer is
     // memory. The fallback keeps the program total anyway.
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())

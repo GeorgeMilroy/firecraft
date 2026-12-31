@@ -743,9 +743,11 @@ fn the_data_section_lists_each_kind_of_saved_data() {
 /// An M1 store as its build wrote it: connections and credentials at version 1, of format 1.
 const M1_STORE: &str = include_str!("../../store/tests/fixtures/connections-credentials-v1.json");
 
-/// A device holding [`M1_STORE`] with one of its connections damaged, so that its migration to
-/// this version stops (LOC-021).
-fn device_whose_migration_stops() -> Saved {
+/// A store that holds a record of every kind, as the build of M2 wrote it.
+const M2_STORE: &str = include_str!("../../store/tests/fixtures/m2-families-v1.json");
+
+/// A device holding the store of `fixture`, under the key of the fixtures.
+fn device_of(fixture: &str) -> Saved {
     let mut saved = Saved::new();
     saved.keys = FakeKeyProtector::with_device_key(1).deriving();
     let hex = |text: &str| -> Vec<u8> {
@@ -755,11 +757,18 @@ fn device_whose_migration_stops() -> Saved {
             .collect()
     };
     // The fixture is a list of pairs of hexadecimal strings, key then value.
-    let strings: Vec<&str> = M1_STORE.split('"').skip(1).step_by(2).collect();
+    let strings: Vec<&str> = fixture.split('"').skip(1).step_by(2).collect();
     for pair in strings.chunks(2) {
         let (key, value) = (pair.first().unwrap(), pair.get(1).unwrap());
         saved.kv.tamper(RECORDS, hex(key), hex(value));
     }
+    saved
+}
+
+/// A device holding [`M1_STORE`] with one of its connections damaged, so that its migration to
+/// this version stops (LOC-021).
+fn device_whose_migration_stops() -> Saved {
+    let saved = device_of(M1_STORE);
     let (key, mut value) = saved
         .kv
         .entries(RECORDS)
@@ -771,6 +780,44 @@ fn device_whose_migration_stops() -> Saved {
     *byte ^= 1;
     saved.kv.tamper(RECORDS, key, value);
     saved
+}
+
+/// The activity log and its undo snapshots change together: neither is offered for clearing while
+/// the other is refused, and the row says why. A kind that is not known is said to be here.
+#[test]
+fn what_changes_with_a_refused_kind_of_data_is_not_offered_for_clearing() {
+    covers!(UI: "LOC-023", "LOC-042");
+    for (refused, other) in [
+        ("undo_snapshots", "Clear activity log"),
+        ("activity", "Clear undo snapshots"),
+    ] {
+        let saved = device_of(M2_STORE);
+        let rig = Rig::with_saved(&saved);
+        let mut harness = mount(&rig, 1280.0);
+        open_data(&rig, &mut harness);
+        assert!(enabled(&harness, other), "{refused} is read");
+        let unknown = "of a kind that this version does not know is also here";
+        assert!(!everything(&harness).contains(unknown));
+        drop(harness);
+        let pointer = format!("_meta/g1/current/{refused}").into_bytes();
+        saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+        saved
+            .kv
+            .tamper(RECORDS, b"later/g1/00".to_vec(), vec![1; 40]);
+        let saved = saved.after_restart();
+        let before = saved.kv.entries(RECORDS);
+        let rig = Rig::with_saved(&saved);
+        let mut harness = mount(&rig, 1280.0);
+        open_data(&rig, &mut harness);
+        assert!(!enabled(&harness, other), "{refused} is refused");
+        let text = everything(&harness);
+        assert!(
+            text.contains("Erase all data removes both, together with"),
+            "{text}"
+        );
+        assert!(text.contains(unknown), "{text}");
+        assert_eq!(saved.kv.entries(RECORDS), before);
+    }
 }
 
 #[test]

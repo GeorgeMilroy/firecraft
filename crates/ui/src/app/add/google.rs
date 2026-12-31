@@ -522,6 +522,10 @@ impl Flow {
                 Err(error) if error.code().as_str() == wire!("connections.google.no_decision") => {
                     Step::Ended(Ending::Expired)
                 }
+                Err(error) if ended_meanwhile(&error) => {
+                    screens.accounts.refresh();
+                    Step::Ended(ending_of(&error))
+                }
                 Err(error) => {
                     self.problem = Some(refusal(&error));
                     return;

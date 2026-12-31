@@ -788,6 +788,8 @@ async fn end_sign_out(
         .sign_out_with(store, credential, &going, also)
         .await?;
     forget(context, book, &removed);
+    // With the store still held, so that no answer to it is written in between.
+    net.google.end_decision_about(credential);
     // One that was named and is not as it was then stays too, though it was said to go.
     let kept = named
         .iter()

@@ -21,8 +21,8 @@ use firecraft_ports::{FileFilter, FilePicker};
 use super::{Clipboard, Field, Reading, Secret, read_file, read_path, ready};
 use crate::app::add::file::{self, Mailbox, Read};
 use crate::app::add::google::{
-    CLIENT_FILES, Ending, SERVICES, client_refusal, ending_of, not_used, refusal, service_name,
-    shown_address,
+    CLIENT_FILES, Ending, SERVICES, client_refusal, ended_meanwhile, ending_of, not_used, refusal,
+    service_name, shown_address,
 };
 use crate::app::add::not_read;
 use crate::app::add::secret::parameter;
@@ -756,6 +756,9 @@ fn after_answer(result: Result<AnswerOutput, Error>, front: &mut Front) -> Resul
                 || code == wire!("connections.google.no_decision")
             {
                 Step::Ended(Ending::Expired)
+            } else if ended_meanwhile(&error) {
+                front.accounts.refresh();
+                Step::Ended(ending_of(&error))
             } else {
                 return Err(refusal(&error));
             }

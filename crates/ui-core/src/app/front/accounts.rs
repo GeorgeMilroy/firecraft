@@ -24,6 +24,7 @@ use firecraft_engine::{
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error};
 
+use crate::app::add::google::{Ending, ended_meanwhile, ending_of};
 use crate::app::confirming::overtaken;
 use crate::app::connections::Connections;
 use crate::app::following::{all_ended, ended};
@@ -265,6 +266,12 @@ impl Accounts {
                 }
                 // Nothing was held any more: the time of the question was over.
                 Err(error) if [NO_DECISION, DECISION_EXPIRED].contains(&error.code()) => {}
+                Err(error) if ended_meanwhile(&error) => {
+                    self.stale = true;
+                    if let Ending::Said { status, text } = ending_of(&error) {
+                        self.outcomes.push(Outcome::Said(status, text));
+                    }
+                }
                 Err(error) => self.outcomes.push(Outcome::Failed(view::stated(
                     &error,
                     tr!(

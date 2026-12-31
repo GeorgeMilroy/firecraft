@@ -124,6 +124,8 @@ struct GoogleState {
     ends_grants: bool,
     /// Renewals are answered only once the gate is released.
     holds_renewals: bool,
+    /// The exchange of a sign-in's code is answered only once the gate is released.
+    holds_exchange: bool,
     /// What the services of a project answer waits for the gate too.
     holds_services: bool,
     /// Renewals with this client secret are answered `invalid_client`: the client was deleted
@@ -223,6 +225,7 @@ impl Google {
                 rotates: false,
                 ends_grants: false,
                 holds_renewals: false,
+                holds_exchange: false,
                 holds_services: false,
                 refused_secret: None,
                 grant_lasts: None,
@@ -247,9 +250,10 @@ impl Google {
         if request.url().host_str() != Some("oauth2.googleapis.com") {
             return state.holds_services;
         }
-        state.holds_renewals
-            && request.url().path() == "/token"
-            && String::from_utf8_lossy(request.body()).contains("grant_type=refresh_token")
+        let body = String::from_utf8_lossy(request.body());
+        request.url().path() == "/token"
+            && (state.holds_renewals && body.contains("grant_type=refresh_token")
+                || state.holds_exchange && body.contains("grant_type=authorization_code"))
     }
 
     fn set(&self, change: impl FnOnce(&mut GoogleState)) {
@@ -1071,6 +1075,76 @@ fn an_accounts_client_is_supplied_again() {
         )
         .unwrap_err();
     assert_eq!(unknown.code(), super::NO_SUCH_CLIENT);
+}
+
+/// The client ID of a client that no test account was signed in with.
+const THIRD_CLIENT_ID: &str = "789-other.apps.googleusercontent.com";
+
+/// Saves the client with `client_id` in the place of `client`.
+fn supply(rig: &Rig, client: &str, client_id: &str) -> Result<Value, Error> {
+    rig.run(
+        "connections.google_client.set",
+        &json!({ "name": "Mine", "client_id": client_id, "secret": "standin-other",
+                 "client": client }),
+    )
+}
+
+/// An account renews only with the client it was signed in with. Another client in that one's place
+/// is not sent its refresh token: the account says that its client must be supplied, and works again
+/// when it was (CON-133).
+#[test]
+fn a_client_in_the_place_of_the_accounts_own_is_not_used() {
+    covers!("CON-133");
+    let rig = rig();
+    let client = rig.set_client();
+    let account = rig.keep_account();
+    let rig = rig.with_sign_in_rewritten(&account, |sign_in| {
+        sign_in.client_id = THIRD_CLIENT_ID.to_owned();
+    });
+    let sent = rig.google.to("/token").len();
+    let listed = rig.run("projects.list", &json!({ "account": account }));
+    assert!(listed.is_err());
+    assert_eq!(rig.google.to("/token").len(), sent, "nothing was renewed");
+    assert_eq!(rig.accounts()[0]["state"]["next"], "supply_client");
+    let again = rig.run("connections.add_google", &json!({ "account": account }));
+    assert_eq!(code(again), super::CLIENT_MISSING.as_str());
+
+    // Neither that client nor a third one can be supplied for it, its own can.
+    let third = supply(&rig, &client, "555-third.apps.googleusercontent.com");
+    assert_eq!(code(third), super::CLIENT_IN_USE.as_str());
+    supply(&rig, &client, THIRD_CLIENT_ID).unwrap();
+    assert_eq!(rig.accounts()[0]["state"]["state"], "ready");
+    rig.run("projects.list", &json!({ "account": account }))
+        .unwrap();
+    let renewal = rig.google.to("/token").last().unwrap().body.clone();
+    assert!(renewal.contains(&format!("client_id={THIRD_CLIENT_ID}")));
+}
+
+/// The client of an account that waits for the user's answer is used by no account yet, so it can be
+/// removed or replaced. The account is not kept then: nothing could renew its access (CON-132,
+/// CON-133).
+#[test]
+fn a_new_account_is_not_kept_without_its_client() {
+    covers!("CON-132", "CON-133");
+    for replaced in [true, false] {
+        let rig = rig();
+        let client = rig.set_client();
+        let signed = rig.run("connections.add_google", &json!({})).unwrap();
+        if replaced {
+            supply(&rig, &client, THIRD_CLIENT_ID).unwrap();
+        } else {
+            let params = json!({ "client": client });
+            rig.run_confirmed("connections.google_client.remove", &params, Some("Mine"))
+                .unwrap();
+        }
+        let answered = rig.run(
+            "connections.answer_sign_in",
+            &json!({ "decision": signed["decision"]["id"], "answer": "keep" }),
+        );
+        assert_eq!(code(answered), super::CLIENT_MISSING.as_str(), "{replaced}");
+        assert!(rig.accounts().is_empty(), "{replaced}");
+        assert_eq!(rig.stored("credentials"), usize::from(replaced));
+    }
 }
 
 /// Each service carries its scopes by name, from the engine's own scope table, wherever the
@@ -2423,6 +2497,129 @@ fn what_began_before_a_sign_out_is_not_kept_during_it() {
     let out = gives_up(&rig, running);
     assert_eq!(out["removed"], json!([]));
     assert_eq!(rig.stored("connections"), 0);
+}
+
+/// An account that is held, and the ID of the question whether a narrower grant replaces its own.
+fn asked_to_replace(rig: &Rig) -> (String, Value) {
+    rig.set_client();
+    rig.google.set(|google| {
+        google.granted = scopes_of(&[SignInService::Projects, SignInService::Firestore]);
+    });
+    let account = rig.keep_account();
+    rig.google
+        .set(|google| google.granted = scopes_of(&[SignInService::Projects]));
+    let narrower = rig.run("connections.add_google", &json!({})).unwrap();
+    assert_eq!(narrower["decision"]["asks"], "replace_or_keep");
+    (account, narrower["decision"]["id"].clone())
+}
+
+fn replace(decision: &Value) -> Value {
+    json!({ "decision": decision, "answer": "replace" })
+}
+
+/// The question whether to replace the grant of an account ends when the account is signed out: its
+/// tokens are gone, and an answer writes nothing back and says why (CON-106, CON-135).
+#[test]
+fn a_question_about_an_account_ends_with_its_sign_out() {
+    covers!("CON-106", "CON-135");
+    let rig = rig();
+    let (account, decision) = asked_to_replace(&rig);
+    let waits = || rig.engine.local().net().google.waits();
+    assert!(waits());
+    rig.run_confirmed(
+        "connections.remove_credential",
+        &json!({ "account": account }),
+        Some(ADDRESS),
+    )
+    .unwrap();
+    assert!(!waits(), "the tokens of the sign-in are erased");
+    let answered = rig.run("connections.answer_sign_in", &replace(&decision));
+    assert_eq!(code(answered), super::SIGNED_OUT.as_str());
+    assert!(rig.accounts().is_empty());
+    assert_eq!(rig.stored("credentials"), 1, "the client alone");
+    // The account can be signed in anew.
+    rig.keep_account();
+}
+
+/// An answer and the end of a sign-out that wait for the store together leave the account signed
+/// out, whichever of them has it first (CON-106, CON-135).
+#[test]
+fn an_answer_beside_the_end_of_a_sign_out_writes_nothing_back() {
+    covers!("CON-106", "CON-135");
+    for answer_first in [true, false] {
+        let rig = rig();
+        let (account, decision) = asked_to_replace(&rig);
+        let mut leaving = signs_out(&rig, &account);
+        let slot = rig.engine.local().net().slot.clone().unwrap();
+        let held = block_on(slot.lock()).unwrap();
+        let answers = || {
+            let params = replace(&decision);
+            let answering = rig.start("connections.answer_sign_in", &params, None);
+            rig.spawner.run_until_stalled();
+            answering
+        };
+        let early = answer_first.then(answers);
+        rig.clock.advance(Duration::from_secs(10));
+        rig.spawner.run_until_stalled();
+        let mut answering = early.unwrap_or_else(answers);
+        assert!(!answering.is_ended() && !leaving.is_ended());
+        drop(held);
+        rig.spawner.run_until_stalled();
+        block_on(leaving.outcome()).unwrap().unwrap();
+        let answered = block_on(answering.outcome()).unwrap();
+        assert_eq!(code(answered), super::SIGNED_OUT.as_str(), "{answer_first}");
+        assert!(rig.accounts().is_empty(), "{answer_first}");
+        assert_eq!(rig.stored("credentials"), 1, "{answer_first}");
+    }
+}
+
+/// A sign-in that found the account held, and writes only after the account was signed out, does not
+/// write it back (CON-106, CON-135).
+#[test]
+fn a_sign_in_that_ends_beside_a_sign_out_writes_nothing_back() {
+    covers!("CON-106", "CON-135");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    rig.google.set(|google| google.holds_exchange = true);
+    let mut signing = rig.start("connections.add_google", &json!({}), None);
+    rig.spawner.run_until_stalled();
+    assert!(!signing.is_ended(), "its exchange waits");
+    let mut leaving = signs_out(&rig, &account);
+    // The sign-in is first at the store, to see which accounts are held, and the end of the
+    // sign-out comes between that and its write.
+    let slot = rig.engine.local().net().slot.clone().unwrap();
+    let held = block_on(slot.lock()).unwrap();
+    rig.google.gate.release();
+    rig.spawner.run_until_stalled();
+    rig.clock.advance(Duration::from_secs(10));
+    rig.spawner.run_until_stalled();
+    assert!(!signing.is_ended() && !leaving.is_ended());
+    drop(held);
+    rig.spawner.run_until_stalled();
+    block_on(leaving.outcome()).unwrap().unwrap();
+    let signed = block_on(signing.outcome()).unwrap();
+    assert_eq!(code(signed), super::SIGNED_OUT.as_str());
+    assert!(rig.accounts().is_empty());
+    assert_eq!(rig.stored("credentials"), 1, "the client alone");
+}
+
+/// A sign-out that was cancelled signed nobody out: the question about the account waits on, and its
+/// answer is taken (CON-106, CON-135).
+#[test]
+fn a_question_about_an_account_outlives_a_cancelled_sign_out() {
+    covers!("CON-106", "CON-135");
+    let rig = rig();
+    let (account, decision) = asked_to_replace(&rig);
+    let running = signs_out(&rig, &account);
+    running.cancel();
+    rig.spawner.run_until_stalled();
+    assert!(running.is_ended());
+    let answered = rig
+        .run("connections.answer_sign_in", &replace(&decision))
+        .unwrap();
+    assert_eq!(answered["outcome"], "replaced");
+    assert_eq!(answered["account"]["id"], account);
 }
 
 /// A sign-out that the store ends after Google was asked says what Google answered, and the account

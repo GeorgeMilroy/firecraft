@@ -16,11 +16,13 @@ use firecraft_engine::commands::connections::{
     Duplicate, DuplicateParams, List as ListConnections, ListParams,
 };
 use firecraft_engine::commands::google::{
-    ListAccounts, ListAccountsParams, ListClients, ListClientsParams,
+    ListAccounts, ListAccountsParams, ListClients, ListClientsParams, SetClient, SetClientParams,
 };
 use firecraft_engine::connections::google::{AccountView, ClientView, GooglePorts};
 use firecraft_engine::connections::view::ConnectionView;
-use firecraft_engine::{About, BuildInfo, Caller, Engine, NetworkPorts, Notify, Ports, commands};
+use firecraft_engine::{
+    About, BuildInfo, Caller, Engine, NetworkPorts, Notify, Ports, SecretText, commands,
+};
 use firecraft_model::{Category, Error, UtcTime, error_code};
 use firecraft_ports::capability::reasons;
 use firecraft_ports::fakes::{FakeClock, FakeFilePicker, FakeLogSink, FakeOpener, FakeSigner};
@@ -621,6 +623,21 @@ impl Signing {
                 .call::<ListClients>(ListClientsParams {}),
         )
         .clients
+    }
+
+    /// Saves another client in the place of `client`, as another window of the user would.
+    pub fn replaces_client(&self, client: String) {
+        self.run(
+            self.engine
+                .by(Caller::Interface)
+                .call::<SetClient>(SetClientParams {
+                    name: String::from("Another"),
+                    file: None,
+                    client_id: Some(String::from("789-other.apps.googleusercontent.com")),
+                    secret: Some(SecretText::new(String::from("made-up"))),
+                    client: Some(client),
+                }),
+        );
     }
 
     /// Every record the store holds, as bytes.

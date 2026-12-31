@@ -19,9 +19,10 @@
 //! - **The waiting decision** ([`Pending`]). A sign-in that ends with an account FireCraft does
 //!   not hold, or with a grant that would take scopes away from one it holds, saves nothing: what
 //!   it brought is held in memory, in this one place, until the user answers
-//!   (`connections.answer_sign_in`), another sign-in begins, the store is closed, or
-//!   [`DECISION_LIFETIME`] passes, whichever is first. Every way but keeping drops the refresh
-//!   token without revoking it (KC-388), and the access token with it.
+//!   (`connections.answer_sign_in`), another sign-in begins, the account it asks about is signed
+//!   out, the store is closed, or [`DECISION_LIFETIME`] passes, whichever is first. Every way but
+//!   keeping drops the refresh token without revoking it (KC-388), and the access token with it.
+//!   What the user keeps is written only if it still fits the credentials ([`still_fits`]).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -61,11 +62,12 @@ pub const NO_SUCH_ACCOUNT: ErrorCode = error_code!("connections.google.no_such_a
 /// A client is used by a signed-in account, which must be signed out first (CON-133). The fact
 /// `accounts` counts them; `connections.google_client.list` names them.
 pub const CLIENT_IN_USE: ErrorCode = error_code!("connections.google_client.in_use");
-/// The credential's client is not kept any more: it must be supplied again (CON-133).
+/// The credential's client is not kept any more, or another client is kept in its place: it must be
+/// supplied again (CON-133).
 pub const CLIENT_MISSING: ErrorCode = error_code!("connections.google.client_missing");
 /// A request needs a scope the account was not granted (CON-105): nothing was sent.
 pub const SCOPE_NOT_GRANTED: ErrorCode = error_code!("connections.google.scope_not_granted");
-/// The account was signed out while a request needed it.
+/// The account was signed out while a request or a sign-in needed it.
 pub const SIGNED_OUT: ErrorCode = error_code!("connections.google.signed_out");
 /// The account is being signed out: Google is asked to end its access, so nothing new can begin to
 /// use it (CON-106).
@@ -226,7 +228,12 @@ impl GoogleSource {
             .await
             .map_err(RenewalFailure::Other)?
         {
-            Some(CredentialRecord::OAuthClient(client)) => client_of(&client),
+            // Only the client the refresh token was issued to may renew it (CON-133).
+            Some(CredentialRecord::OAuthClient(client))
+                if issued_to(sign_in, &client.client_id) =>
+            {
+                client_of(&client)
+            }
             _ => Err(Error::new(Category::Auth, CLIENT_MISSING)),
         }
         .map_err(|error| {
@@ -395,23 +402,69 @@ impl std::fmt::Debug for Pending {
 }
 
 impl Pending {
-    /// Whether the question still fits `credentials`, those kept now: the client is there, and the
-    /// account is held as it was when the sign-in ended, or still not held.
+    /// Whether the question still fits `credentials`, those kept now.
     pub(crate) fn still_asks(&self, credentials: &[CredentialRecord]) -> bool {
-        let held = |sign_in: &GoogleSignInRecord| {
-            sign_in.client == self.client && sign_in.sub == self.account.sub().stored_form()
+        let replaces = match &self.asks {
+            Asks::KeepNew => None,
+            Asks::ReplaceOrKeep { credential, .. } => Some(credential),
         };
-        client_record_of(credentials, &self.client)
-            .is_some_and(|client| client.client_id == self.client_id)
-            && match &self.asks {
-                Asks::KeepNew => !credentials.iter().any(
-                    |kept| matches!(kept, CredentialRecord::GoogleSignIn(sign_in) if held(sign_in)),
-                ),
-                Asks::ReplaceOrKeep { credential, .. } => {
-                    sign_in_of(credentials, credential).is_some_and(held)
-                }
-            }
+        let account = Signed {
+            client: &self.client,
+            client_id: &self.client_id,
+            sub: self.account.sub().stored_form(),
+        };
+        still_fits(credentials, replaces, account).is_ok()
     }
+}
+
+/// Who signed in, and with which client.
+#[derive(Clone, Copy)]
+pub(crate) struct Signed<'a> {
+    /// The client's record.
+    pub(crate) client: &'a RecordId,
+    /// Its client ID.
+    pub(crate) client_id: &'a str,
+    /// The account's `sub`.
+    pub(crate) sub: &'a str,
+}
+
+/// Refuses what a sign-in brought when it no longer fits `credentials`, those kept now: the client
+/// it used must still be there, and the account it replaces the grant of (`replaces`) must still be
+/// held with that client, or a new account still not held (CON-106, CON-132, CON-133, CON-135). A
+/// caller that writes afterwards holds the store from the reading of `credentials` to the write.
+///
+/// # Errors
+///
+/// [`SIGNED_OUT`], [`CLIENT_MISSING`], or [`NO_DECISION`] for a new account that is held by now.
+pub(crate) fn still_fits(
+    credentials: &[CredentialRecord],
+    replaces: Option<&RecordId>,
+    account: Signed<'_>,
+) -> Result<(), Error> {
+    let is_it = |sign_in: &&GoogleSignInRecord| {
+        sign_in.client == *account.client && sign_in.sub == account.sub
+    };
+    let held = match replaces {
+        Some(id) => Some(
+            sign_in_of(credentials, id)
+                .filter(is_it)
+                .ok_or_else(|| Error::new(Category::Auth, SIGNED_OUT))?,
+        ),
+        None => None,
+    };
+    let client_stands = client_record_of(credentials, account.client)
+        .is_some_and(|client| client.client_id == account.client_id)
+        && held.is_none_or(|held| issued_to(held, account.client_id));
+    if !client_stands {
+        return Err(Error::new(Category::Auth, CLIENT_MISSING));
+    }
+    let known = credentials
+        .iter()
+        .any(|kept| matches!(kept, CredentialRecord::GoogleSignIn(sign_in) if is_it(&sign_in)));
+    if replaces.is_none() && known {
+        return Err(Error::new(Category::NotFound, NO_DECISION));
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -422,6 +475,8 @@ struct State {
     pending: Option<Pending>,
     /// The last decision whose time passed, so that a late answer is told why it is gone.
     expired: Option<RecordId>,
+    /// The last decision whose account was signed out, so that an answer is told so.
+    signed_out: Option<RecordId>,
     /// The accounts whose sign-out runs, by credential.
     signing_out: BTreeSet<RecordId>,
 }
@@ -512,6 +567,20 @@ impl Google {
         drop(self.withdraw());
     }
 
+    /// Drops the decision that asks about the account `credential`, which was signed out, if one
+    /// waits: its tokens are erased, and an answer is refused with [`SIGNED_OUT`] (CON-106).
+    pub(crate) fn end_decision_about(&self, credential: &RecordId) {
+        let mut state = self.lock();
+        let gone = state.pending.take_if(|pending| {
+            matches!(&pending.asks, Asks::ReplaceOrKeep { credential: asked, .. } if asked == credential)
+        });
+        if let Some(gone) = &gone {
+            state.signed_out = Some(gone.id.clone());
+        }
+        drop(state);
+        drop(gone);
+    }
+
     /// Takes the decision that waits, if any, without an answer.
     pub(crate) fn withdraw(&self) -> Option<Pending> {
         self.lock().pending.take()
@@ -521,10 +590,13 @@ impl Google {
     ///
     /// # Errors
     ///
-    /// [`NO_DECISION`] when none waits under `id`; [`DECISION_EXPIRED`] when it waited past
-    /// `until`, and it is dropped.
+    /// [`NO_DECISION`] when none waits under `id`; [`SIGNED_OUT`] when the account it asks about
+    /// was signed out; [`DECISION_EXPIRED`] when it waited past `until`, and it is dropped.
     pub(crate) fn take(&self, id: &RecordId, now: MonotonicTime) -> Result<Pending, Error> {
         let mut state = self.lock();
+        if state.signed_out.as_ref() == Some(id) {
+            return Err(Error::new(Category::Auth, SIGNED_OUT));
+        }
         if state.expired.as_ref() == Some(id) {
             return Err(Error::new(Category::InvalidInput, DECISION_EXPIRED));
         }
@@ -548,7 +620,8 @@ impl Google {
     /// Puts back a decision taken with an answer that does not fit it.
     pub(crate) fn put_back(&self, pending: Pending) {
         let mut state = self.lock();
-        if state.pending.is_none() && state.expired.as_ref() != Some(&pending.id) {
+        let ended = |id: &Option<RecordId>| id.as_ref() == Some(&pending.id);
+        if state.pending.is_none() && !ended(&state.expired) && !ended(&state.signed_out) {
             state.pending = Some(pending);
         }
     }
@@ -924,12 +997,7 @@ pub(crate) fn account_view(
     net: &Net,
 ) -> AccountView {
     let granted = granted_of(sign_in);
-    let client = credentials.iter().find_map(|credential| match credential {
-        CredentialRecord::OAuthClient(client) if client.id == sign_in.client => {
-            Some(client.name.clone())
-        }
-        _ => None,
-    });
+    let client = client_of_account(credentials, sign_in).map(|client| client.name.clone());
     let state = match attention_of(net, &sign_in.id, &connections) {
         Some(error) => AccountState::NeedsAttention {
             category: error.category().as_str(),
@@ -992,6 +1060,21 @@ pub(crate) fn client_record_of<'a>(
         CredentialRecord::OAuthClient(client) if client.id == *id => Some(client),
         _ => None,
     })
+}
+
+/// Whether `sign_in` was issued to the client with `client_id`. A record written before the client
+/// ID was kept does not say, and is taken to be.
+fn issued_to(sign_in: &GoogleSignInRecord, client_id: &str) -> bool {
+    sign_in.client_id.is_empty() || sign_in.client_id == client_id
+}
+
+/// The client that `sign_in` was issued to, if it is still kept (CON-133).
+pub(crate) fn client_of_account<'a>(
+    credentials: &'a [CredentialRecord],
+    sign_in: &GoogleSignInRecord,
+) -> Option<&'a OAuthClientRecord> {
+    client_record_of(credentials, &sign_in.client)
+        .filter(|client| issued_to(sign_in, &client.client_id))
 }
 
 #[cfg(test)]

@@ -625,6 +625,25 @@ fn an_expired_decision_says_so_and_offers_to_sign_in_again() {
     assert!(signing.accounts().is_empty());
 }
 
+/// A client that was replaced while the question waited is told of, and the question is over.
+#[test]
+fn an_account_whose_client_went_meanwhile_is_not_kept_and_the_reason_is_said() {
+    covers!(UI: "CON-132", "CON-133");
+    let signing = Signing::new();
+    let mut harness = signing.mount(WIDE, HEIGHT);
+    to_decision(&signing, &mut harness);
+    let client = signing.clients()[0].id.clone();
+    signing.replaces_client(client);
+    press(&signing, &mut harness, "Keep this account");
+    assert!(says(
+        &harness,
+        "another one took its place, so nothing was saved"
+    ));
+    assert!(!has(&harness, Role::Button, "Keep this account"));
+    assert!(enabled(&harness, "Sign in again"));
+    assert!(signing.accounts().is_empty());
+}
+
 // ----- Home ------------------------------------------------------------------------------------
 
 /// The names of the buttons in the tree, in order.

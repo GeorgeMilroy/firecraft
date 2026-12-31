@@ -34,8 +34,9 @@ use crate::commands::connections::open;
 use crate::connections::google::{
     ANSWER_INVALID, ARRIVES_LATER, AccountView, Asks, CLIENT_IN_USE, CLIENT_MISSING, ClientView,
     DECISION_LIFETIME, GooglePorts, MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, NO_SUCH_CLIENT,
-    Pending, ServiceGrant, ServiceName, account_view, address_of, attention_of, client_of,
-    client_record_of, client_view, granted_of, secret_copy, services_of, sign_in_of,
+    Pending, ServiceGrant, ServiceName, Signed, account_view, address_of, attention_of, client_of,
+    client_of_account, client_record_of, client_view, granted_of, secret_copy, services_of,
+    sign_in_of, still_fits,
 };
 use crate::connections::view::{SETTING_INVALID, Shown, parse_id, setting_refused, whole_minutes};
 use crate::connections::{Net, NetworkPorts};
@@ -203,8 +204,8 @@ fn client_from(params: &mut SetClientParams) -> Result<OAuthClient, Error> {
 /// The accounts of the saved client `id` that `client_id` is supplied again for, checked
 /// (CON-133). A client no account uses is replaced by any client. A client accounts use is
 /// supplied again only as the same client, with its secret and name new, whether its record is
-/// kept (Google refused the client) or gone: the account keeps its grant, which only that client
-/// can renew.
+/// kept (Google refused the client), gone, or that of a client none of them was issued to: the
+/// account keeps its grant, which only its own client can renew.
 ///
 /// # Errors
 ///
@@ -221,7 +222,7 @@ fn supplied_again(
     let same = users.iter().all(|user| user.client_id == client_id);
     match client_record_of(credentials, id) {
         None if users.is_empty() || !same => Err(Error::new(Category::NotFound, NO_SUCH_CLIENT)),
-        Some(kept) if !users.is_empty() && kept.client_id != client_id => {
+        Some(kept) if !same && kept.client_id != client_id => {
             Err(in_use(u64::try_from(users.len()).unwrap_or(u64::MAX)))
         }
         _ => Ok(users.iter().map(|user| user.id.clone()).collect()),
@@ -762,7 +763,7 @@ fn plan_for_account<'a>(
 ) -> Result<(&'a GoogleSignInRecord, OAuthClient), Error> {
     let sign_in = sign_in_of(credentials, account)
         .ok_or_else(|| Error::new(Category::NotFound, NO_SUCH_ACCOUNT))?;
-    let client = client_record_of(credentials, &sign_in.client)
+    let client = client_of_account(credentials, sign_in)
         .ok_or_else(|| Error::new(Category::Auth, CLIENT_MISSING))?;
     Ok((sign_in, client_of(client)?))
 }
@@ -860,7 +861,7 @@ async fn run_sign_in(context: &Context, plan: Plan) -> Result<SignInOutput, Erro
                 &refresh,
             );
             drop(refresh);
-            keep_and_release(context, record, access).await?;
+            keep_and_release(context, record, Writes::Replaces, access).await?;
             reattach(context, &held).await?;
             return Ok(SignInOutput::Replaced {
                 account: view_of_account(context, &held).await?,
@@ -933,8 +934,8 @@ fn sign_in_record(
     account: &firecraft_auth::google::AccountIdentity,
     granted: &GrantedScopes,
     refresh: &firecraft_auth::google::RefreshToken,
-) -> CredentialRecord {
-    CredentialRecord::GoogleSignIn(GoogleSignInRecord {
+) -> GoogleSignInRecord {
+    GoogleSignInRecord {
         id,
         client,
         client_id,
@@ -945,23 +946,44 @@ fn sign_in_record(
             .unwrap_or_default(),
         scopes: granted.scopes().map(str::to_owned).collect(),
         refresh_token: Secret::new(secret_copy(refresh.expose())),
-    })
+    }
+}
+
+/// What the credential of a sign-in is written as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writes {
+    /// That of an account not held before (CON-132).
+    New,
+    /// The new grant of the account held under the same ID (CON-135).
+    Replaces,
 }
 
 /// Keeps `record` in the vault, and only with the proof of that write releases the access token
 /// of the sign-in (CON-132, CON-135). The token is not used further: the account's requests
 /// renew their own.
+///
+/// The store is held from the look at what is kept to the write, so that an account signed out
+/// since the sign-in began, or a client removed or replaced since, is not written back or used
+/// (CON-106, CON-133).
 async fn keep_and_release(
     context: &Context,
-    record: CredentialRecord,
+    record: GoogleSignInRecord,
+    writes: Writes,
     access: firecraft_auth::google::PendingToken,
 ) -> Result<(), Error> {
     let mut slot = context.hold(StoreNeed::Open).await?;
-    if let CredentialRecord::GoogleSignIn(sign_in) = &record {
-        context.local().net().google.may_use(Some(&sign_in.id))?;
-    }
+    context.local().net().google.may_use(Some(&record.id))?;
     let (store, keeper) = slot.keeper()?;
-    let written = keeper.keep_credential(store, record).await?;
+    let account = Signed {
+        client: &record.client,
+        client_id: &record.client_id,
+        sub: &record.sub,
+    };
+    let replaces = (writes == Writes::Replaces).then_some(&record.id);
+    still_fits(&keeper.credentials(store).await?, replaces, account)?;
+    let written = keeper
+        .keep_credential(store, CredentialRecord::GoogleSignIn(record))
+        .await?;
     drop(slot);
     drop(access.stored(written));
     Ok(())
@@ -1265,7 +1287,7 @@ impl Command for AnswerSignIn {
                         &refresh,
                     );
                     drop(refresh);
-                    keep_and_release(&context, record, access).await?;
+                    keep_and_release(&context, record, Writes::New, access).await?;
                     net.attach_account(&credential);
                     announce_account(&context, &credential);
                     Ok(AnswerOutput::Kept {
@@ -1291,7 +1313,7 @@ impl Command for AnswerSignIn {
                         &refresh,
                     );
                     drop(refresh);
-                    keep_and_release(&context, record, access).await?;
+                    keep_and_release(&context, record, Writes::Replaces, access).await?;
                     reattach(&context, &credential).await?;
                     Ok(AnswerOutput::Replaced {
                         account: view_of_account(&context, &credential).await?,

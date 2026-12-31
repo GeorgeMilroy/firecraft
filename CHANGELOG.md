@@ -1291,6 +1291,12 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Security
 
+- A Google account that you sign out stays signed out. A sign-in that was ending at the same moment,
+  or the question whether to replace the account's access that was still open, could save it again.
+  Nothing is saved now, the question ends with the account, and FireCraft says why.
+- A new Google account is not kept when its OAuth client was removed or replaced while FireCraft asked
+  whether to keep it, and an account is renewed only with the client it was signed in with. FireCraft
+  says that the client must be supplied again.
 - The sign-in with a Google account stops listening for the browser's answer after five minutes in any
   case. A program on the same computer that kept connecting could hold it open longer, and an answer
   that came late, as after the computer slept, was still taken.

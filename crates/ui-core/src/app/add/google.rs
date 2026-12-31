@@ -183,6 +183,22 @@ pub fn ending_of(error: &Error) -> Ending {
             Status::Danger,
             tr!("Google refused to complete the sign-in, so nothing was saved."),
         )
+    } else if code == wire!("connections.google.signed_out") {
+        said(
+            Status::Warning,
+            tr!(
+                "The account was signed out here meanwhile, so nothing was saved. Sign in again \
+                 to use it."
+            ),
+        )
+    } else if code == wire!("connections.google.client_missing") {
+        said(
+            Status::Warning,
+            tr!(
+                "The OAuth client is no longer on this device, or another one took its place, so \
+                 nothing was saved. Supply the client again, then sign in again."
+            ),
+        )
     } else if code == wire!("connections.google.arrives_later") {
         said(
             Status::Info,
@@ -197,6 +213,14 @@ pub fn ending_of(error: &Error) -> Ending {
             ),
         )
     }
+}
+
+/// Whether an answer to a sign-in's question was refused because the account was signed out, or its
+/// client went, while the question waited. The question is over then, and [`ending_of`] says why.
+pub fn ended_meanwhile(error: &Error) -> bool {
+    let code = error.code().as_str();
+    code == wire!("connections.google.signed_out")
+        || code == wire!("connections.google.client_missing")
 }
 
 /// What a refusal of a command says, when it has no words of its own.
@@ -296,5 +320,41 @@ pub fn client_sentence(error: &Error, clients: &[ClientView], opening: &str) -> 
     match place {
         Some(place) => tr!("{sentence} {place}", sentence = sentence, place = place),
         None => sentence,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_engine::connections::google::{CLIENT_MISSING, NO_DECISION, SIGNED_OUT};
+    use firecraft_model::Category;
+    use firecraft_testkit::covers;
+
+    use super::*;
+
+    /// What ended a question while it waited is said in words of its own, not as a code (CON-132,
+    /// CON-133).
+    #[test]
+    fn an_account_or_a_client_that_went_meanwhile_is_named() {
+        covers!("CON-132", "CON-133");
+        for (code, words) in [
+            (SIGNED_OUT, "The account was signed out here meanwhile"),
+            (
+                CLIENT_MISSING,
+                "The OAuth client is no longer on this device",
+            ),
+        ] {
+            let error = Error::new(Category::Auth, code);
+            assert!(ended_meanwhile(&error));
+            let Ending::Said { status, text } = ending_of(&error) else {
+                panic!("{code:?} is said");
+            };
+            assert_eq!(status, Status::Warning);
+            assert!(text.starts_with(words), "{text}");
+            assert!(text.contains("nothing was saved"), "{text}");
+        }
+        assert!(!ended_meanwhile(&Error::new(
+            Category::NotFound,
+            NO_DECISION
+        )));
     }
 }

@@ -3,8 +3,11 @@
 
 use std::time::Duration;
 
+use firecraft_engine::SecretText;
 use firecraft_engine::commands::connections::{AddProject, AddProjectParams};
-use firecraft_engine::commands::google::{ListClients, ListClientsParams};
+use firecraft_engine::commands::google::{
+    ListClients, ListClientsParams, SetClient, SetClientParams,
+};
 use firecraft_engine::connections::view::Tag;
 use firecraft_gui::app::AppView;
 use firecraft_ports::fakes::FakeFileSource;
@@ -471,4 +474,30 @@ fn a_service_that_was_not_granted_is_granted_from_the_result_of_the_test() {
     assert!(asked.iter().any(|it| it == FIRESTORE_SCOPE), "{asked:?}");
     assert!(!asked.iter().any(|it| it == FIREBASE_SCOPE), "{asked:?}");
     assert!(asks(&mut stage));
+}
+
+/// A client that was replaced while the question waited is told of, and the question is over.
+#[test]
+fn an_account_whose_client_went_meanwhile_is_not_kept_and_the_reason_is_said() {
+    covers!(UI: "CON-132", "CON-133");
+    let rig = Rig::open();
+    let mut stage = to_decision(&rig, tall());
+    let saved = rig.call::<ListClients>(ListClientsParams {}).unwrap();
+    let client = saved.clients[0].id.clone();
+    rig.call::<SetClient>(SetClientParams {
+        name: String::from("Another"),
+        file: None,
+        client_id: Some(String::from("789-other.apps.googleusercontent.com")),
+        secret: Some(SecretText::new(String::from("made-up"))),
+        client: Some(client),
+    })
+    .unwrap();
+    press(&rig, &mut stage, "Keep this account");
+    assert_says(
+        &mut stage,
+        "another one took its place, so nothing was saved",
+    );
+    assert!(!has(&mut stage, "Button", "Keep this account"));
+    assert!(enabled(&mut stage, "Sign in again"));
+    assert!(rig.accounts().is_empty());
 }

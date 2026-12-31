@@ -16,6 +16,7 @@
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use firecraft_model::MonotonicTime;
 use firecraft_testkit::covers;
 use firecraft_testkit::property::proptest::prelude::*;
 use firecraft_testkit::property::{config, draw, host_spelling, hostile_text, url_text};
@@ -24,7 +25,7 @@ use url::{Host, Url};
 use crate::egress::{Destination, EgressPolicy};
 use crate::fakes::block_on;
 use crate::http::{CREDENTIAL_HEADERS, CROSS_ORIGIN_HEADERS, MAX_REDIRECTS};
-use crate::{BodyStream, BoxFuture, Header, HttpRequest, HttpResponse, Method};
+use crate::{BodyStream, BoxFuture, Header, HttpRequest, HttpResponse, Method, RetryCutoff};
 
 /// The fixed hosts of the egress allow list, as spec 003 lists them.
 const SPEC_FIXED_HOSTS: [&str; 7] = [
@@ -429,7 +430,8 @@ type Chain = (
 /// - To the same origin, method, body and headers stay as the status requires (RFC 9110,
 ///   section 15.4): a 303 turns any method but HEAD into a GET, and a 301 or 302 turns a POST
 ///   into a GET; 307 and 308 change nothing. A request turned into a GET carries no body, and so
-///   none of the `content-*` headers that describe one.
+///   none of the `content-*` headers that describe one. A request that changes remote data
+///   (`changes`) is not turned into a GET but refused (`http.redirect_drops_change`).
 ///
 /// - A target whose query names a credential parameter is never sent (SEC-024,
 ///   `http.credential_in_url`).
@@ -441,6 +443,7 @@ fn spec_follow(
     followed: u32,
     status: u16,
     target: &Url,
+    changes: bool,
 ) -> Result<Next, Vec<&'static str>> {
     let mut refusals = Vec::new();
     if followed >= 5 {
@@ -474,6 +477,9 @@ fn spec_follow(
             301 | 302 => request.method() == Method::Post,
             _ => false,
         };
+        if to_get && changes {
+            refusals.push("http.redirect_drops_change");
+        }
         if to_get {
             let kept = headers().filter(|(name, _)| !name.starts_with("content-"));
             (Method::Get, kept.collect(), Vec::new())
@@ -606,10 +612,14 @@ proptest! {
     #[test]
     fn a_chain_of_redirects_goes_exactly_as_sec_023_says(
         (method, from, headers, body, hops) in chain(),
+        changes in any::<bool>(),
     ) {
         covers!(P: "ARC-004", "SEC-023");
         let policy = EgressPolicy::fixed();
         let mut request = first_request(method, from, headers, body);
+        if changes {
+            request = request.with_retry_cutoff(RetryCutoff::At(MonotonicTime::ORIGIN));
+        }
         let origin = request.url().origin();
         let mut followed = 0_u32;
         let mut left_origin = false;
@@ -617,7 +627,7 @@ proptest! {
             let Ok(redirect) = policy.redirect(request.url(), status, &location) else {
                 continue;
             };
-            let expected = spec_follow(&request, followed, status, redirect.target());
+            let expected = spec_follow(&request, followed, status, redirect.target(), changes);
             match (request.duplicate().follow(&redirect), expected) {
                 (Ok(next), Ok((method, headers, body))) => {
                     followed += 1;

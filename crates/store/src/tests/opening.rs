@@ -900,6 +900,31 @@ fn a_device_key_that_another_tab_made_meanwhile_is_used() {
 }
 
 #[test]
+fn a_keychain_that_stops_answering_after_the_key_was_made_is_named() {
+    covers!("LOC-016", "LOC-062");
+    // The key made here, and one that another instance made first.
+    for made_elsewhere in [false, true] {
+        let rig = Rig::new();
+        if made_elsewhere {
+            rig.keys.made_before_next_create(7);
+        }
+        rig.keys
+            .unavailable_after_next_create(KeyUnavailable::TimedOut);
+        let error = rig.open().unwrap_err();
+        assert_eq!(error.code(), KEY_UNAVAILABLE);
+        assert_eq!(
+            error.fact("cause").and_then(|value| value.as_text()),
+            Some("timed_out")
+        );
+        assert!(rig.entries().is_empty());
+        // Once it answers, the key that is there is used.
+        rig.keys.set_unavailable(None);
+        rig.open().unwrap();
+        assert_eq!(rig.keys.created(), usize::from(!made_elsewhere));
+    }
+}
+
+#[test]
 fn a_device_key_said_to_exist_that_is_not_there_ends_the_opening() {
     covers!("LOC-062");
     let rig = Rig::new();

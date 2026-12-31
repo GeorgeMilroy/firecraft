@@ -586,9 +586,16 @@ impl Store {
                     Err(error) if error.code() == KEY_ALREADY_EXISTS => Some(error),
                     created => created.map(|()| None)?,
                 };
-                if ports.keys.state().await? != DeviceKeyState::Ready {
-                    return Err(existed
-                        .unwrap_or_else(|| errors::error(Category::Internal, KEY_NOT_CREATED)));
+                match ports.keys.state().await? {
+                    DeviceKeyState::Ready => {}
+                    DeviceKeyState::Unavailable(cause) => {
+                        return Err(errors::key_unavailable(cause));
+                    }
+                    DeviceKeyState::Absent => {
+                        return Err(existed.unwrap_or_else(|| {
+                            errors::error(Category::Internal, KEY_NOT_CREATED)
+                        }));
+                    }
                 }
                 Self::create(ports, families, fencing, carried, phases).await?;
             }

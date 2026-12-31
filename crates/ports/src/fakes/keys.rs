@@ -54,6 +54,8 @@ struct State {
     lose_next_created: bool,
     /// The device key another instance makes just before the next `create`.
     made_meanwhile: Option<u64>,
+    /// Why the keys cannot be used from the next `create` on.
+    unavailable_after_create: Option<KeyUnavailable>,
     /// Whether `seal` returns one byte less than its contract says.
     short_seals: bool,
     /// The device key the next `create` makes.
@@ -96,6 +98,7 @@ impl Default for FakeKeyProtector {
                 next_instance: 1,
                 lose_next_created: false,
                 made_meanwhile: None,
+                unavailable_after_create: None,
                 short_seals: false,
                 next_device: 1,
                 created: 0,
@@ -184,6 +187,12 @@ impl FakeKeyProtector {
     /// two tabs that both find none do (LOC-062).
     pub fn made_before_next_create(&self, device_key: u64) {
         lock(&self.state).made_meanwhile = Some(device_key);
+    }
+
+    /// Makes the keys unusable for `cause` as soon as the next `create` has ended, whatever it
+    /// gave, as a keychain that answers it and not the reading after it does.
+    pub fn unavailable_after_next_create(&self, cause: KeyUnavailable) {
+        lock(&self.state).unavailable_after_create = Some(cause);
     }
 
     /// Makes every later `seal` return one byte less than the port allows, or the right length
@@ -337,6 +346,7 @@ impl KeyProtector for FakeKeyProtector {
     }
 
     fn create(&self) -> BoxFuture<'_, Result<(), Error>> {
+        let after = lock(&self.state).unavailable_after_create.take();
         let result = match self.faults.take(Self::CREATE) {
             Some(error) => Err(error),
             None => {
@@ -358,6 +368,9 @@ impl KeyProtector for FakeKeyProtector {
                 }
             }
         };
+        if after.is_some() {
+            lock(&self.state).unavailable = after;
+        }
         ready(result)
     }
 

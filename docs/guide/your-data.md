@@ -8,21 +8,42 @@ another device.
 
 ## What FireCraft keeps
 
-FireCraft keeps three kinds of data:
+FireCraft keeps these kinds of data. The names are those that **Settings → Data** shows, and the
+periods and sizes are the defaults: see [How much is kept](#how-much-is-kept).
 
 | Kind | What it holds | Kept |
 | --- | --- | --- |
-| **Settings** | Your choices in **Settings**: theme, density, interface scale, motion, time zone, clock, finding emulators at start and the emulator ports, and how the switcher groups connections | Until you change them |
-| **Connections** | Each connection's name, project ID, hosts, environment tag, read-only mark, colour, group, notes and principal (an e-mail address), and a reference to its credential | Until you remove them |
+| **Settings** | What you choose in **Settings** | Until you change them |
+| **Connections** | Each connection's name, project ID, hosts, environment tag, read-only marks, colour, group, notes and principal (an e-mail address), when it was added and last used, what else you set for it, and a reference to its credential | Until you remove them |
 | **Credentials** | Service account keys. For Google sign-in: the OAuth clients you supplied (name, client ID and secret) and, for each signed-in account, its refresh token, its client, its Google identifier and address, and the scopes granted. For the Google Cloud CLI: the location of the program you confirmed, with its owner, mode, size and modification time | Keys until no connection uses them; Google sign-ins until you sign out; clients until you remove them; a Google Cloud CLI location until its last connection is removed |
+| **Open tabs and panes** | The connection, database and path that each tab shows, and how it shows them | Until you change or close them |
+| **Saved queries** | The queries you save, with their names and the values in them | Until you delete them |
+| **Query history** | The queries you ran, with the values you gave them, on which database and when. Never what they returned | 30 days, and the latest 100 of each database |
+| **Known names** | The databases and the paths of collections FireCraft has seen, and when it last saw them. A path can hold document IDs | Until not seen for 30 days |
+| **Activity log** | Each change made to a project: when, on which project and database and as whom, which documents, how it ended, and the values written | 30 days, and up to 500 MiB together with the undo snapshots |
+| **Undo snapshots** | **Whole documents**, each as it was before FireCraft changed or deleted it, so that the change can be undone | As long as their entry in the activity log. Near the size limit of everything saved, those of the oldest changes are deleted first |
+| **Usage history** | For each day, connection, database and path, how many documents were read, written and deleted, and how many bytes | 30 days |
+| **Saved views and filters** | How you set a collection to be shown, and your filters with the values in them | Until you delete them |
+| **Copy kept before an update** | All of the above, credentials included, as it was before a new version changed its form | Until the update has finished |
 
-The web app keeps settings and connections, but no credential: see
+So data from your projects is among it: the documents you change, and the values in your queries,
+your filters and the activity log. To keep less:
+
+- Clear a kind at any time: see [Clearing one kind](#clearing-one-kind).
+- Shorten how long it is kept, or lower its size.
+- Turn off the setting **Keep what a change replaces, for Undo** (`undo.capture`). FireCraft then
+  keeps no document before a change and no values in the log, and no new change can be undone. The
+  log still says which documents were changed. What was kept before stays until its entries
+  expire, unless you clear it.
+
+The web app keeps the same kinds, but no credential: see
 [In the web app](#in-the-web-app).
 
 ### What FireCraft never keeps
 
-- Data read from your projects. This version reads none beyond the connection test, whose answers
-  are neither shown nor kept.
+- Documents that you only read, and what a query returned. A document is kept only when FireCraft
+  changes or deletes it, as an undo snapshot.
+- The answers of the connection test.
 - Access tokens, including a token you pasted. They are held in memory only.
 - Anything that the Google Cloud CLI keeps.
 
@@ -41,10 +62,10 @@ Credential Manager, or in the macOS login keychain, under the name
 `io.github.georgemilroy.firecraft` and the account `device-key/v1`. It stays on this device: it is
 not synchronised with other devices.
 
-On Linux this version keeps no credentials, connections or settings, because it has no key store
-there yet. It can add no connection. It writes logs to `~/.local/state/firecraft/logs` (or under
-`$XDG_STATE_HOME`), and makes a store folder that holds nothing of yours,
-`~/.local/share/firecraft/store` (or under `$XDG_DATA_HOME`).
+On Linux this version keeps none of this data, because it has no key store there yet. It can add no
+connection. It writes logs to `~/.local/state/firecraft/logs` (or under `$XDG_STATE_HOME`), and
+makes a store folder that holds nothing of yours, `~/.local/share/firecraft/store` (or under
+`$XDG_DATA_HOME`).
 
 ## How it is protected
 
@@ -62,28 +83,48 @@ there yet. It can add no connection. It writes logs to `~/.local/state/firecraft
 ## Settings → Data
 
 Open **Settings** and choose **Data**. For each kind of data it shows how many items are saved,
-their size, and how long they are kept. It also lists any saved item that cannot be read; such an
-item is left untouched until you clear it.
+their size, and how long they are kept. It also says how many saved items cannot be read. They are
+left untouched until you clear that kind, where it can be cleared on its own.
 
 ### How much is kept
 
-**Settings → Data** also sets how long the activity log is kept and how large it may grow, how many
-items and how much data one change keeps for **Undo**, and the size limit of everything saved. When
-a lower number would delete saved entries at once, FireCraft first says which kinds are deleted, and
-changes nothing until you confirm. A copy of your data kept before an update is then deleted too,
-and FireCraft says so. The same holds when you reset settings to shorter periods or lower limits.
+How long the query history, the known names, the activity log and the usage history are kept, how
+large the log may grow, how many items and how much data one change keeps for **Undo**, and the size
+limit of everything saved (1,024 MiB) are settings. Where **Settings → Data** shows no control for
+them, the [command line](command-line.md) changes them. `firecraft-cli run settings.get` lists them,
+and this turns off that documents are kept for undo:
+
+```text
+firecraft-cli run settings.set --params '{"key":"undo.capture","value":false}' --confirm undo.capture
+```
+
+When a lower number would delete saved entries at once, FireCraft first says which kinds are
+deleted, and changes nothing until you confirm. A copy of your data kept before an update is then
+deleted too, and FireCraft says so. The same holds when you reset settings to shorter periods or
+lower limits.
+
+A clean-up at each start, and once a day, deletes what is past these periods and sizes. It leaves
+out a kind that this version cannot read as it is stored, and **Settings → Data** says so.
 
 ### Clearing one kind
 
 Each kind has its own button, and asks first:
 
 - **Clear settings**: every setting goes back to its default. Your connections and credentials
-  stay as they are.
+  stay as they are. Data past the default periods is then deleted, and the question says how much.
 - **Clear connections**: every saved connection is removed from this device. Your settings and
   credentials stay as they are.
 - **Clear credentials**: every saved key, Google sign-in and OAuth client is removed from this
   device; connections that used one will ask for it again. Your settings and connections stay as
   they are.
+- **Clear activity log**: every entry is removed, with the undo snapshots, so nothing already done
+  can be undone.
+- **Clear undo snapshots**: every document kept for undo is removed, so nothing already done can be
+  undone. The entries of the activity log stay, and say so.
+- **Clear tabs and panes**, **Clear saved queries**, **Clear query history**, **Clear known names**,
+  **Clear usage history** and **Clear saved views** each remove that kind alone.
+- **Delete the copy**, while one is kept: an update that has not finished can then no longer go back
+  to it.
 
 Clearing credentials deletes Google sign-ins from this device without asking Google to end them.
 The confirmation names the page of your Google Account where you remove FireCraft's access,
@@ -92,7 +133,8 @@ The confirmation names the page of your Google Account where you remove FireCraf
 A kind that this version of FireCraft does not read as it is stored cannot be cleared on its own:
 a newer version may read it, and only **Erase all data** removes it, together with everything else
 that FireCraft saved. The activity log and its undo snapshots change together: while FireCraft does
-not read one of them, it does not clear the other either.
+not read one of them, it does not clear the other either. The page also says so when there is
+saved data of a kind that this version does not know at all.
 
 None of this can be undone.
 
@@ -104,7 +146,7 @@ a reset of all settings or of one section.
 **Erase all data** removes everything FireCraft saved on this device and the key that protects
 it, as if FireCraft had never run here:
 
-- your settings, connections and credentials;
+- every kind of data in the table above;
 - the key that protects them;
 - the copy of the saved data kept while it is updated to a new version;
 - the log files, with the notes of earlier crashes.
@@ -197,7 +239,7 @@ the rest of the file is imported as you chose. The desktop app can import it.
 
 ## In the web app
 
-The web app keeps your settings and connections in the browser, for its site only. It differs
+The web app keeps what it saves in the browser, for its site only. It differs
 from the desktop app in four ways.
 
 ### Credentials last for the session
@@ -207,14 +249,9 @@ reload the tab, it is gone, and the connection asks for it again. When that is t
 connection, **Home** says "Every connection needs its credential again": give each its credential
 with **Replace credential**, from its menu. Their settings are kept.
 
-To keep a service account key in the browser, set a passphrase first, under **Settings → Data**.
-Then tick **Save on this device** when you add the key, or choose **Save on this device…** on the
-connection's overview. FireCraft does not hold the text of a key once it was read, so it asks for the
-key again, with your passphrase. The key is encrypted under the passphrase, and is ready again each
-time you unlock FireCraft. A pasted token is never saved.
-
-The state of the passphrase is always shown in the status bar: whether there is none, or whether
-what is saved is locked or unlocked. It leads to **Settings → Data**.
+The web app cannot save a credential in this version: **Save on this device** is shown when you add a
+service account key, but it is disabled, because it needs a passphrase that a later version adds.
+A pasted token is never saved.
 
 ### Persistent storage
 

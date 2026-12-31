@@ -1262,6 +1262,9 @@ All notable changes to FireCraft are recorded here. The format follows
   cleared.
 - **Settings → Data** says when there is saved data of a kind that this version does not know, and what
   removes it.
+- The guide page *Your data* lists every kind of data that FireCraft keeps, with what each holds, how
+  long, and how to keep less. It named three kinds and said that no data of a project is kept, while
+  undo snapshots, the activity log, the query history and saved filters can hold it.
 
 ### Security
 

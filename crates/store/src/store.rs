@@ -1332,12 +1332,20 @@ impl Store {
 
     /// The family's state, if it can be used as data now.
     fn usable(&self, spec: FamilySpec) -> Result<FamilyState, Error> {
-        match self.status(spec.id()) {
-            FamilyStatus::Refused(refusal) => Err(refusal.error()),
+        self.unusable(spec.id())
+            .map_or_else(|| Ok(self.state(spec.id())), Err)
+    }
+
+    /// Why the records of the family `id` can be neither read nor written now, if they cannot: it
+    /// is refused (LOC-023), or waits for its migration (LOC-021).
+    #[must_use]
+    pub fn unusable(&self, id: &str) -> Option<Error> {
+        match self.status(id) {
+            FamilyStatus::Refused(refusal) => Some(refusal.error()),
             FamilyStatus::NeedsMigration { .. } => {
-                Err(errors::error(Category::Conflict, FAMILY_NEEDS_MIGRATION))
+                Some(errors::error(Category::Conflict, FAMILY_NEEDS_MIGRATION))
             }
-            FamilyStatus::Empty | FamilyStatus::Ready { .. } => Ok(self.state(spec.id())),
+            FamilyStatus::Empty | FamilyStatus::Ready { .. } => None,
         }
     }
 
@@ -1354,11 +1362,7 @@ impl Store {
     /// store's, neither refused (LOC-023) nor waiting for its migration (LOC-021).
     #[must_use]
     pub fn is_usable(&self, id: &str) -> bool {
-        self.knows(id)
-            && matches!(
-                self.status(id),
-                FamilyStatus::Empty | FamilyStatus::Ready { .. }
-            )
+        self.knows(id) && self.unusable(id).is_none()
     }
 
     /// How many kinds of saved data that this build does not know hold a record (LOC-023). They

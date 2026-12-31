@@ -44,6 +44,7 @@ use super::versions::{Both, Decision, Pick, Said, Version, said_in};
 use super::way::Way;
 use super::words;
 use crate::app::connections::{self, Connections, Lock};
+use crate::app::settings::Setting;
 use crate::app::view::{ErrorReport, report, said};
 use crate::app::workspace::model::{TabId, Workspace};
 use crate::data_views::diff::{Counts, RecordDiff, diff_fields};
@@ -4226,10 +4227,7 @@ fn why(change: &Change, error: &Error, fields: &[String]) -> ErrorReport {
     } else if code == undo::UNDO_SNAPSHOT_MISMATCH.as_str() {
         tr!("The version that was kept is not the one of this change.")
     } else if code == wire!("activity.log_unavailable") {
-        tr!(
-            "FireCraft notes every change before it is sent, and could not. Settings, Data says \
-             what the saved data needs."
-        )
+        not_noted(error)
     } else if code == wire!("connections.changed_meanwhile") {
         tr!("The connection was changed meanwhile. Look at it, then try again.")
     } else if code == wire!("command.too_many_items") {
@@ -4248,6 +4246,24 @@ fn why(change: &Change, error: &Error, fields: &[String]) -> ErrorReport {
     };
     report.next_step = next;
     report
+}
+
+/// What to do where a change could not be noted before it was sent. Where only what it replaces
+/// cannot be kept, it can be made without that (JOB-136).
+pub(super) fn not_noted(error: &Error) -> String {
+    let family = error.fact(wire!("family"));
+    if family.and_then(|family| family.as_text()) == Some(wire!("undo_snapshots")) {
+        return tr!(
+            "FireCraft keeps what a change replaces before it is sent, and could not: this version \
+             does not use the undo snapshots as they are stored. To make changes that cannot be \
+             undone, turn off “{setting}” in Settings, Data.",
+            setting = Setting::Capture.label()
+        );
+    }
+    tr!(
+        "FireCraft notes every change before it is sent, and could not. Settings, Data says what \
+         the saved data needs."
+    )
 }
 
 /// How many values `diff` adds, changes and removes, in words.

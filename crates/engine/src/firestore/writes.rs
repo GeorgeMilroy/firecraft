@@ -47,6 +47,7 @@ use firecraft_model::{
 use firecraft_store::activity::{self, ActivityEntry, Intended, Outcome, UndoSnapshot};
 use firecraft_store::errors::STORE_LOST;
 use firecraft_store::records::{ConnectionRecord, Environment, ResourceKind};
+use firecraft_store::{ACTIVITY, UNDO_SNAPSHOTS};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -573,9 +574,10 @@ pub(super) fn judge_place(
 
 // ----- before the change -----------------------------------------------------------------------
 
-/// Reaches `connection` and `database` for a change. Where the store cannot take an activity entry
-/// the change is refused here, before anything is read or sent (SEC-125, ARC-045), and so is one that
-/// was prepared for another place than the connection leads to by now.
+/// Reaches `connection` and `database` for a change. Where the store cannot take an activity entry,
+/// because it takes no change or this version does not use the log as it is stored, the change is
+/// refused here, before anything is read or sent (SEC-055, SEC-125, ARC-045), and so is one that was
+/// prepared for another place than the connection leads to by now.
 pub(crate) async fn reach_to_write(
     context: &Context,
     connection: &str,
@@ -586,7 +588,11 @@ pub(crate) async fn reach_to_write(
             .hold(StoreNeed::Open)
             .await
             .map_err(|error| safety::log_unavailable(&error))?;
-        if let Some(error) = slot.store()?.write_refusal() {
+        let store = slot.store()?;
+        let refused = store
+            .write_refusal()
+            .or_else(|| store.unusable(ACTIVITY.id()));
+        if let Some(error) = refused {
             return Err(safety::log_unavailable(&error));
         }
     }
@@ -906,14 +912,18 @@ impl LargeRead {
 /// too, as far as it is known without the documents, so that one answer is enough unless they show
 /// more: that it cannot be undone, or that fewer documents change.
 ///
+/// A change that has to keep what it replaces, and cannot, is refused before that (SEC-055), whatever
+/// was given: not where it is known already that nothing is kept. That it would be too large to be
+/// kept is not known before it is read; it is refused too.
+///
 /// Only whether a number will do is judged here. Which of the texts is the one for the read shows
 /// with the change, whose count may first be known from the documents, and whose question holds this
 /// one, with what the user was shown ([`confirmed`]).
 ///
 /// # Errors
 ///
-/// `command.confirmation_required`.
-pub(crate) fn may_read(
+/// `command.confirmation_required`; [`crate::safety::LOG_UNAVAILABLE`].
+pub(crate) async fn may_read(
     context: &Context,
     reach: &Reach,
     reading: &Reading<'_>,
@@ -922,6 +932,14 @@ pub(crate) fn may_read(
     let reads = reading.reads;
     if reads <= settings.large_read_threshold() {
         return Ok(None);
+    }
+    let not_undoable = capture_refused(context, settings);
+    let (most, _) = settings.data.capture_limits();
+    if not_undoable.is_none() && count(reading.paths.len()) <= u64::from(most) {
+        let mut slot = open(context)
+            .await
+            .map_err(|error| safety::log_unavailable(&error))?;
+        can_keep(slot.store()?)?;
     }
     let read = LargeRead { items: reads };
     if read.answered(context.given()).next().is_some() {
@@ -936,7 +954,7 @@ pub(crate) fn may_read(
         production: record.environment == Environment::Production,
         project: &record.project_id,
         threshold: settings.production_confirm_threshold(),
-        not_undoable: capture_refused(context, settings),
+        not_undoable,
         other_principal: reading.other_principal,
         large_read: Some(reads),
     };
@@ -1207,6 +1225,15 @@ fn confirmed(
 
 // ----- the change ------------------------------------------------------------------------------
 
+/// Refuses a change that has to keep a snapshot while this version does not use them as they are
+/// stored. It says which family it is: without the capture the change can be made (JOB-136).
+fn can_keep(store: &firecraft_store::Store) -> Result<(), Error> {
+    store.unusable(UNDO_SNAPSHOTS.id()).map_or(Ok(()), |error| {
+        let error = safety::log_unavailable(&error);
+        Err(error.with_fact(text!("family"), text!("undo_snapshots")))
+    })
+}
+
 /// Why no before-image is kept, whatever the change is.
 fn capture_refused(context: &Context, settings: &Settings) -> Option<NotUndoable> {
     if context.local().below_root() {
@@ -1348,6 +1375,10 @@ pub(crate) async fn send(
     let (settings, _) = crate::commands::settings::load_or_unread(store).await?;
     let read = items.iter().all(|item| item.unread.is_none());
     let not_undoable = capture(context, &settings, store, &before, read, undo_fits).await?;
+    // Said before anything is asked.
+    if not_undoable.is_none() {
+        can_keep(store)?;
+    }
     let judged = Judged {
         effect,
         items: count(items.len()),

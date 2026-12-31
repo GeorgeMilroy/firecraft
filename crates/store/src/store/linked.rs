@@ -34,6 +34,9 @@ impl Store {
     /// family (LOC-072). `link` is called with those numbers before anything is sealed, so that
     /// each record can name the others (JOB-120, JOB-139). Returns the numbers.
     ///
+    /// With `second` empty nothing of `G` is read or written, so it need not be usable: an entry
+    /// that keeps no snapshot needs the activity log alone (SEC-055, LOC-023).
+    ///
     /// # Errors
     ///
     /// [`errors::SAME_FAMILY`] when `F` and `G` are one family; [`errors::WRONG_RECORD_KEY`]
@@ -55,8 +58,10 @@ impl Store {
         }
         self.writable()?;
         self.usable(first_spec)?;
-        self.usable(second_spec)?;
         let second_puts = u64::try_from(second.len()).map_err(|_| errors::exhausted())?;
+        if second_puts > 0 {
+            self.usable(second_spec)?;
+        }
         // Every rewrite and meta replacement happens before a number is read and anything is
         // sealed, so that nothing staged is sealed under a generation that is then replaced; a
         // rewrite keeps every number (LOC-021, LOC-072).
@@ -107,7 +112,9 @@ impl Store {
         };
         self.commit(batch, own).await?;
         self.apply_staged(first_spec, first_staged);
-        self.apply_staged(second_spec, second_staged);
+        if second_puts > 0 {
+            self.apply_staged(second_spec, second_staged);
+        }
         Ok((number, numbers))
     }
 

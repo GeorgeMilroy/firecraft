@@ -2,6 +2,7 @@
 //! Firestore in memory that applies commits as the emulator was seen to
 //! (`firecraft_testkit::documents`).
 
+use firecraft_store::layout::RECORDS;
 use firecraft_store::records::ConnectionRecord;
 
 use super::queries::Streamed;
@@ -1676,6 +1677,121 @@ fn a_change_that_cannot_be_logged_is_not_made() {
         assert_eq!(project.fields("users/alice"), Some(alice()), "{id}");
         project.source.kv.restore();
         assert!(project.log().is_empty(), "{id}");
+    }
+}
+
+/// A project whose store holds `family` in a form that this version refuses, with the capture `on`
+/// or off, and that family's entries.
+fn refusing(family: &str, on: bool) -> Project {
+    let source = new_source();
+    put_settings(&source, &[("undo.capture", json!(on))]);
+    let pointer = format!("_meta/g1/current/{family}").into_bytes();
+    source.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+    project_on(source)
+}
+
+fn stored(project: &Project, family: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let entries = project.source.kv.entries(RECORDS).into_iter();
+    let of = |key: &[u8]| String::from_utf8_lossy(key).contains(family);
+    entries.filter(|(key, _)| of(key)).collect()
+}
+
+/// While the undo snapshots are refused a change that keeps none is made and logged, and one that
+/// has to keep some is not made.
+#[test]
+fn a_change_that_keeps_no_snapshot_needs_the_log_alone() {
+    covers!("SEC-055", "LOC-023");
+    for index in 0..6 {
+        let project = refusing("undo_snapshots", false);
+        let before = stored(&project, "undo_snapshots");
+        let (id, params, confirm) = each(&project).swap_remove(index);
+        // Where something is asked, that it cannot be undone is asked with it.
+        let texts: Vec<&str> = confirm.into_iter().chain(["not_undoable"]).collect();
+        let texts = if confirm.is_some() { &texts[..] } else { &[] };
+        let done = project.confirming(id, &params, texts);
+        let output = done.ok();
+        let change = output.get("change").unwrap_or(output);
+        assert_eq!(change["not_undoable"], "capture_off", "{id}");
+        assert_eq!(change["outcome_logged"], true, "{id}");
+        assert_eq!(project.commits().len(), 1, "{id}");
+        let entry = &project.log()[0];
+        assert_eq!(entry["not_undoable"], "not_captured", "{id}");
+        assert_eq!(entry["outcome"], "succeeded", "{id}");
+        assert_eq!(stored(&project, "undo_snapshots"), before, "{id}");
+
+        let project = refusing("undo_snapshots", true);
+        let (id, params, confirm) = each(&project).swap_remove(index);
+        for confirm in [None, confirm] {
+            let done = project.change(id, &params, confirm);
+            is(&done, "activity.log_unavailable");
+            let family = done.error().fact("family").and_then(|name| name.as_text());
+            assert_eq!(family, Some("undo_snapshots"), "{id}");
+        }
+        assert!(project.commits().is_empty(), "{id}");
+        assert!(project.log().is_empty(), "{id}");
+        assert_eq!(stored(&project, "undo_snapshots"), before, "{id}");
+    }
+}
+
+/// Nor is a large read asked for, or made once it was confirmed, for a change that has to keep a
+/// snapshot then. Where it is known that none is kept, the read is asked for as always.
+#[test]
+fn a_large_read_is_not_asked_for_a_change_that_cannot_keep_what_it_replaces() {
+    covers!("SEC-055", "PRD-015");
+    let ready = |capture: bool, most: u32| {
+        let source = new_source();
+        let settings = [
+            ("safety.large_read_items", json!(1)),
+            ("undo.capture", json!(capture)),
+            ("undo.capture_items", json!(most)),
+        ];
+        put_settings(&source, &settings);
+        let pointer = b"_meta/g1/current/undo_snapshots".to_vec();
+        source.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+        project_on(source)
+    };
+    // Those of `each` that read two items or more: a copy, a deletion, two deletions, two edits.
+    for index in 2..6 {
+        let project = ready(true, 10);
+        let (id, params, _) = each(&project).swap_remove(index);
+        project.rig.firestore.forget_sent();
+        for given in [&[][..], &["2"], &["2", "2"]] {
+            let done = project.confirming(id, &params, given);
+            is(&done, "activity.log_unavailable");
+            let family = done.error().fact("family").and_then(|name| name.as_text());
+            assert_eq!(family, Some("undo_snapshots"), "{id}");
+        }
+        assert_eq!(project.requests(), 0, "{id}");
+
+        let project = ready(false, 10);
+        let (id, params, _) = each(&project).swap_remove(index);
+        asks(&project.change(id, &params, None));
+    }
+    // More documents than are ever kept.
+    let project = ready(true, 1);
+    let (id, params, _) = each(&project).swap_remove(5);
+    asks(&project.change(id, &params, None));
+    let given = ["2", "not_undoable", "2"];
+    let done = project.confirming(id, &params, &given);
+    assert_eq!(done.ok()["not_undoable"], "capture_items");
+}
+
+/// While the log is refused nothing is changed, whatever is kept, and nothing is read for it.
+#[test]
+fn a_log_that_is_refused_stops_a_change_before_anything_is_read() {
+    covers!("SEC-055", "LOC-023");
+    for on in [true, false] {
+        for index in 0..6 {
+            let project = refusing("activity", on);
+            let before = stored(&project, "activity");
+            let (id, params, confirm) = each(&project).swap_remove(index);
+            let done = project.change(id, &params, confirm);
+            is(&done, "activity.log_unavailable");
+            let cause = done.error().fact("cause").and_then(|cause| cause.as_text());
+            assert_eq!(cause, Some("store.family.refused"), "{id}");
+            assert_eq!(project.requests(), 0, "{id}");
+            assert_eq!(stored(&project, "activity"), before, "{id}");
+        }
     }
 }
 

@@ -739,7 +739,8 @@ pub(crate) async fn run(
             other_principal,
             statement: &[],
         },
-    )?;
+    )
+    .await?;
     let restoring = Restoring {
         entry: number,
         rule,

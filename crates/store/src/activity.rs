@@ -248,7 +248,8 @@ impl Family for UndoSnapshots {
 /// Writes `entry` to `activity` and `snapshots` to `undo_snapshots` in one batch (SEC-055,
 /// JOB-130), the numbers of both chosen inside the call (LOC-072): the entry is given the
 /// numbers of its snapshots in `snapshots`, and each snapshot the entry's number in `entry`,
-/// whatever the caller put there. Returns the entry's number and its snapshots' numbers.
+/// whatever the caller put there. Returns the entry's number and its snapshots' numbers. Without
+/// `snapshots` it is written also while `undo_snapshots` cannot be used (LOC-023).
 ///
 /// # Errors
 ///

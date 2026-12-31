@@ -542,7 +542,8 @@ impl Command for DuplicateDocument {
                     other_principal: false,
                     statement: &[],
                 },
-            )?;
+            )
+            .await?;
             let found = read(&reach, &database, std::slice::from_ref(&source)).await?;
             let Some(document) = found.documents.into_iter().flatten().next() else {
                 return Err(Error::new(Category::NotFound, DOCUMENT_NOT_FOUND));
@@ -664,7 +665,8 @@ impl Command for DeleteDocument {
                     other_principal: false,
                     statement: &[(text!("subcollections_stay"), text!("not_checked").into())],
                 },
-            )?;
+            )
+            .await?;
             // The confirmation says whether subcollections stay, so they are looked for first.
             let stay = has_subcollections(&reach, &database, &path).await?;
             let mut statement: Vec<(StaticText, FactValue)> =
@@ -810,7 +812,8 @@ impl Command for DeleteSelected {
                     other_principal: false,
                     statement: &statement,
                 },
-            )?;
+            )
+            .await?;
             let names: Vec<String> = wanted.iter().map(|one| one.path.format()).collect();
             let items = load_to_delete(&context, &reach, &database, wanted, &mut statement).await?;
             let plan = Plan {
@@ -1128,7 +1131,8 @@ impl Command for UpdateMany {
                     other_principal: false,
                     statement: &[],
                 },
-            )?;
+            )
+            .await?;
             let loaded = load(&context, &reach, &database, wanted).await?;
             let mut items = Vec::new();
             let mut skipped = 0_u64;

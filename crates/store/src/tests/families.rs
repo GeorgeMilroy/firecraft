@@ -16,7 +16,7 @@ use crate::activity::{
     self, Activity, ActivityEntry, Counts, Effect, Intended, Outcome, SnapshotsRemoved,
     UndoSnapshot, UndoSnapshots,
 };
-use crate::errors::{SAME_FAMILY, WRONG_RECORD_KEY};
+use crate::errors::{FAMILY_REFUSED, SAME_FAMILY, WRONG_RECORD_KEY};
 use crate::family::{FAMILIES, Family};
 use crate::layout::{RECORDS, natural_key};
 use crate::queries::{
@@ -576,6 +576,54 @@ fn an_entry_and_its_snapshots_are_written_in_one_batch_naming_each_other() {
     ))
     .unwrap_err();
     assert_eq!(refused.code(), WRONG_RECORD_KEY);
+}
+
+/// An entry that keeps no snapshot is written while the snapshots are refused, and leaves them as
+/// they are stored; one that keeps some is not written then, and none is while the log is refused
+/// (SEC-055, LOC-023).
+#[test]
+fn an_entry_without_snapshots_needs_the_log_alone() {
+    covers!("LOC-023", "SEC-055");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    run(activity::begin(&mut store, entry(), vec![snapshot("a")])).unwrap();
+    drop(store);
+    let pointer = "_meta/g1/current/undo_snapshots";
+    let readable = rig.value(pointer).unwrap();
+    rig.kv
+        .tamper(RECORDS, pointer.as_bytes().to_vec(), vec![1, 2, 3]);
+    let kept = || {
+        let mut entries = rig.entries();
+        entries.retain(|(key, _)| String::from_utf8_lossy(key).contains("undo_snapshots"));
+        entries
+    };
+    let before = kept();
+    assert!(before.len() > 1);
+
+    let mut store = open(&rig);
+    let (number, numbers) = run(activity::begin(&mut store, entry(), Vec::new())).unwrap();
+    assert_eq!((number, numbers), (2, Vec::new()));
+    let refused = run(activity::begin(&mut store, entry(), vec![snapshot("b")])).unwrap_err();
+    assert_eq!(refused.code(), FAMILY_REFUSED);
+    let entries = || run(activity::entries(&store)).unwrap().len();
+    assert_eq!(entries(), 2);
+    assert_eq!(kept(), before);
+    drop(store);
+
+    // A version that reads them again finds the snapshot, and both entries.
+    rig.kv
+        .tamper(RECORDS, pointer.as_bytes().to_vec(), readable);
+    let store = open(&rig);
+    assert_eq!(run(activity::entries(&store)).unwrap().len(), 2);
+    let found = run(store.get::<UndoSnapshots>(&RecordKey::Sequence(1))).unwrap();
+    assert_eq!(present(found).entry, 1);
+    drop(store);
+
+    let log = b"_meta/g1/current/activity".to_vec();
+    rig.kv.tamper(RECORDS, log, vec![1, 2, 3]);
+    let mut store = open(&rig);
+    let refused = run(activity::begin(&mut store, entry(), Vec::new())).unwrap_err();
+    assert_eq!(refused.code(), FAMILY_REFUSED);
 }
 
 /// A failed batch gives no number away: the next call is given the same ones (LOC-072).

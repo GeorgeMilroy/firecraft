@@ -8,6 +8,7 @@ mod a_change {
 
     use firecraft_engine::commands::connections::{Update, UpdateParams};
     use firecraft_model::firestore::{FieldPath, Kind, Value};
+    use firecraft_model::{Category, Error, error_code, text};
     use firecraft_ports::fakes::block_on;
     use firecraft_testkit::covers;
     use serde_json::json;
@@ -21,6 +22,7 @@ mod a_change {
     use crate::app::front::firestore::way::Way;
     use crate::app::front::firestore::writing::{
         Answer, Asks, Did, Done, Making, News, Next, Passing, Question, Sheet, What, WriteDeed,
+        not_noted,
     };
     use crate::app::front::leaving::Leave;
     use crate::app::workspace::model::TabId;
@@ -31,6 +33,22 @@ mod a_change {
     use crate::status::Status;
 
     const ALICE: &str = "users/alice";
+
+    /// Where only the undo snapshots cannot be used, the way to make the change is named.
+    #[test]
+    fn a_change_that_could_not_be_noted_names_the_way_out_where_there_is_one() {
+        covers!("SEC-055");
+        let error = Error::new(
+            Category::Unsupported,
+            error_code!("activity.log_unavailable"),
+        );
+        let way_out = "turn off “Keep what a change replaces, for Undo”";
+        let plain = not_noted(&error);
+        assert!(plain.starts_with("FireCraft notes every change"), "{plain}");
+        assert!(!plain.contains(way_out), "{plain}");
+        let kept = error.with_fact(text!("family"), text!("undo_snapshots"));
+        assert!(not_noted(&kept).contains(way_out), "{}", not_noted(&kept));
+    }
 
     fn text(text: &str) -> Draft {
         Draft::String(text.to_owned())

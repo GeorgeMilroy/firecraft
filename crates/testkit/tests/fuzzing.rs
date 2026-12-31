@@ -819,7 +819,12 @@ fn the_fuzz_crate_has_one_target_per_harness_each_calling_its_harness() {
 #[test]
 fn the_ordinary_tests_run_the_harness_of_every_fuzz_target() {
     covers!("QA-045");
-    let source: String = include_str!("fuzzing.rs").split_whitespace().collect();
+    // The code alone: a test that is commented out runs nothing.
+    let source: String = include_str!("fuzzing.rs")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace)
+        .collect();
     for target in TARGETS {
         // The key file's harness is given the desktop signer by the function of its name here.
         let harness = match *target {
@@ -844,7 +849,7 @@ fn the_ordinary_tests_run_the_harness_of_every_fuzz_target() {
                 .unwrap_or_else(|| panic!("no test of {target} begins with {head}"));
             assert!(
                 test.contains(&call),
-                "the test of {target} does not end with {call}: {test}"
+                "the test of {target} does not hold {call}: {test}"
             );
         }
     }

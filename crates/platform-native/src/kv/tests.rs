@@ -116,6 +116,10 @@ fn errors_carry_a_code_by_kind_and_nothing_the_system_said() {
     }
     let link = location_error(&super::paths::link_error());
     assert_eq!(link.code(), STORE_LOCATION_LINK);
+    // The system's own error of an invalid argument has the same kind and tells of no link.
+    let system = io::Error::from_raw_os_error(if cfg!(windows) { 87 } else { 22 });
+    assert_eq!(system.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(location_error(&system).code(), STORE_IO_FAILED);
     assert_eq!(
         cause_text(&io_error(&io::ErrorKind::StorageFull.into())).as_str(),
         "disk_full"

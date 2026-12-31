@@ -150,7 +150,10 @@ fn io_error(error: &io::Error) -> Error {
 /// mode that could not be narrowed, or another I/O failure.
 pub(crate) fn location_error(error: &io::Error) -> Error {
     match error.kind() {
-        io::ErrorKind::InvalidInput => self::error(Category::InvalidInput, STORE_LOCATION_LINK),
+        // Only the refusals of [`crate::paths`]: the system uses this kind for errors of its own.
+        io::ErrorKind::InvalidInput if error.raw_os_error().is_none() => {
+            self::error(Category::InvalidInput, STORE_LOCATION_LINK)
+        }
         // `set_permissions` on a file of another user.
         io::ErrorKind::PermissionDenied if cfg!(unix) => {
             self::error(Category::Permission, STORE_NOT_PRIVATE)

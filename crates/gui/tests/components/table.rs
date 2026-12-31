@@ -2,12 +2,13 @@ use std::cell::Cell as Count;
 use std::rc::Rc;
 
 use firecraft_gui::components::button::Button;
+use firecraft_gui::components::drawn;
 use firecraft_gui::components::table::{Cell, Column, Event, Manner, Order, Place, Rows, Table};
 use firecraft_gui::keys;
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use gpui::prelude::*;
-use gpui::{Context, Entity, Modifiers, MouseButton, Subscription, Window, div};
+use gpui::{Context, Entity, Modifiers, MouseButton, Subscription, Window, div, px};
 
 pub struct Numbers {
     count: usize,
@@ -690,5 +691,63 @@ fn the_ring_is_around_the_table_where_it_has_no_room_for_a_cell() {
         };
         let is_table = right - left > 500.0 && (bottom - top - height).abs() < 5.0;
         assert_eq!(is_table, of_table, "{key}, {height}: {rings:?}");
+        // Nor is there one that is cut off.
+        stage.change(|_, window, _| window.refresh());
+        let drawn = stage.change(|_, _, cx| drawn::take(cx));
+        let first = drawn.first().unwrap().ring;
+        let is_one = drawn.iter().all(|it| it.ring == first);
+        assert!(is_one, "{key}, {height}: {drawn:?}");
+    }
+}
+
+/// A table of two rows whose cells have a tooltip, `height` points high in a higher window.
+struct Tight {
+    table: Entity<Table>,
+    height: f32,
+}
+
+struct Tipped;
+
+impl Rows for Tipped {
+    fn count(&self) -> usize {
+        2
+    }
+
+    fn cell(&self, row: usize, _: &str) -> Cell {
+        Cell::new(format!("cell {row}")).tip("Told below it")
+    }
+}
+
+impl Render for Tight {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let table = div().w_full().h(px(self.height)).child(self.table.clone());
+        keys::root(div().size_full().child(table))
+    }
+}
+
+/// The active cell tells what it has no room for also where the table has the ring in its place.
+#[test]
+fn the_active_cell_has_its_tooltip_while_the_ring_is_around_the_table() {
+    covers!(UI: "UX-042", "UX-083");
+    for height in [200.0, 50.0] {
+        let mut stage = Setup::new(400.0, 300.0).mount(move |_, cx| {
+            let names = ["Rows".into(), "Columns".into()];
+            let table = cx.new(|cx| Table::new("Told", names, columns(1), Rc::new(Tipped), cx));
+            Tight { table, height }
+        });
+        let below = |stage: &mut Stage<Tight>| {
+            let [_, top, _, bottom] = stage.node("GridCell", "cell 0").bounds.unwrap();
+            let words = "Told below it";
+            let is_told = stage.drawn_text().iter().any(|line| line.contains(words));
+            assert!(top >= 0.0 && bottom > top);
+            is_told
+        };
+        assert!(!below(&mut stage), "{height}");
+        stage.press("tab");
+        let [[_, top, _, _]] = stage.rings()[..] else {
+            panic!("{height}: {:?}", stage.rings());
+        };
+        assert_eq!(top < 10.0, height < 100.0, "{height}: {top}");
+        assert!(below(&mut stage), "{height}");
     }
 }

@@ -479,6 +479,28 @@ fn a_store_that_failed_to_open_names_the_error_and_its_code_and_can_be_tried_aga
     assert!(!has(&harness, Role::Button, "Try again"));
 }
 
+#[test]
+fn a_store_behind_a_link_says_what_is_wrong_and_what_to_do() {
+    covers!(UI: "LOC-016", "UX-160");
+    let saved = Saved::new();
+    *saved.open_fails.lock().unwrap() = Some(Error::new(
+        Category::InvalidInput,
+        error_code!("store.location_is_link"),
+    ));
+    let rig = Rig::with_saved(&saved);
+    let mut harness = mount(&rig, 1280.0);
+    assert!(has(
+        &harness,
+        Role::Status,
+        "Your saved data was not opened: FireCraft's own folder, or a folder or file in it, is a \
+         link to another place, which FireCraft does not follow. Nothing was changed. Put the \
+         folder or file itself where the link is, then try again."
+    ));
+    click(&mut harness, "Try again");
+    settle(&rig, &mut harness);
+    assert!(matches!(state(&harness), StoreState::Ready { .. }));
+}
+
 /// Where **Add project** is: while it cannot be used, a stand-in with its name keeps it in the
 /// keyboard order, in the same place.
 fn add_place(harness: &Shell) -> egui::Rect {

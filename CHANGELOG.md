@@ -1292,6 +1292,11 @@ All notable changes to FireCraft are recorded here. The format follows
   `127.0.0.1`, no longer asks the host for `canonical-origin.txt`. It keeps nothing there and says
   so, now also where the browser was told to trust the address and at names such as `app.localhost`,
   and it does not send you to the site's main address any more.
+- The desktop app and the CLI no longer follow a link at FireCraft's own folder, the one that holds
+  the saved data and the logs, as they already did not at the folders in it. If you moved that
+  folder and left a link in its place, your saved data is not opened until the folder itself is
+  there again; nothing in it is changed, and the app says what to do. Links further up, as where a
+  whole profile was moved, are followed as before.
 - The name of a connection from a settings file is kept with a mark for every line break and hidden
   character and cut at 200 characters, and so are its group and its label. Before, a name could put
   a line of its own into a question of FireCraft, or be so long that the end of the question was cut

@@ -25,6 +25,7 @@ use firecraft_platform_native::instance::{HELD_ELSEWHERE, LOCK_FILE, held_elsewh
 use firecraft_platform_native::kv::{
     BACKUP_DIR, BACKUP_PARTIAL, STORE_DAMAGED, STORE_FILE, STORE_IN_USE, STORE_LOCATION_LINK,
 };
+use firecraft_platform_native::paths::APP_FOLDERS;
 use firecraft_platform_native::{FileInstanceLock, RedbStore};
 use firecraft_ports::fakes::{FakeClock, FakeLogSink};
 use firecraft_ports::{
@@ -114,6 +115,14 @@ fn link_directory(target: &Path, link: &Path) {
             .unwrap();
         assert!(made.status.success(), "{made:?}");
     }
+}
+
+/// Removes a link that [`link_directory`] made, and not what it leads to.
+fn remove_directory_link(link: &Path) {
+    #[cfg(unix)]
+    fs::remove_file(link).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(link).unwrap();
 }
 
 /// Makes `link` a symbolic link to the file `target`, if this user may: always on Unix, on
@@ -531,6 +540,43 @@ fn a_link_where_the_store_keeps_its_files_is_refused_not_followed() {
         assert_eq!(opened.unwrap_err().code(), STORE_LOCATION_LINK);
     }
     assert_eq!(fs::read(&victim).unwrap(), b"keep");
+}
+
+/// FireCraft's own folder may not be a link, also where it leads to saved data that was moved: that
+/// is left as it is, and opens again once the folder itself is in the link's place. A link further
+/// up is the user's own and is followed.
+#[test]
+fn a_link_at_the_apps_own_folder_is_refused_and_one_above_it_is_followed() {
+    covers!("LOC-005", "LOC-007");
+    for name in APP_FOLDERS {
+        let temp = temp("app-folder");
+        let moved = temp.path().join("moved");
+        let store = open(&moved.join("store")).unwrap();
+        put(&store, "k", b"v");
+        drop(store);
+        let user = temp.path().join("user");
+        fs::create_dir_all(&user).unwrap();
+        let own = user.join(name);
+        link_directory(&moved, &own);
+        for dir in [own.join("store"), own.join("not-there-yet")] {
+            assert_eq!(open(&dir).unwrap_err().code(), STORE_LOCATION_LINK);
+            let lock = FileInstanceLock::new(dir, logger().0);
+            assert_eq!(
+                block_on(lock.try_acquire()).err().unwrap().code(),
+                STORE_LOCATION_LINK
+            );
+        }
+        assert!(!moved.join("not-there-yet").exists(), "made nothing there");
+        assert!(!moved.join("store").join(LOCK_FILE).exists());
+
+        // A link above the folder. Then the moved folder in the place of the link to it.
+        let above = temp.path().join("above");
+        link_directory(&user, &above);
+        remove_directory_link(&own);
+        fs::rename(&moved, &own).unwrap();
+        let store = open(&above.join(name).join("store")).unwrap();
+        assert_eq!(entries(&store), [(b"k".to_vec(), b"v".to_vec())]);
+    }
 }
 
 /// Windows: see the next test.

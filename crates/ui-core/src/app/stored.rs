@@ -89,6 +89,19 @@ pub fn notice(state: &StoreState) -> Option<Notice> {
             ),
             retry: true,
         },
+        StoreState::Failed { error }
+            if error.code().as_str() == wire!("store.location_is_link") =>
+        {
+            Notice {
+                status: Status::Danger,
+                message: tr!(
+                    "Your saved data was not opened: FireCraft's own folder, or a folder or file \
+                     in it, is a link to another place, which FireCraft does not follow. Nothing \
+                     was changed. Put the folder or file itself where the link is, then try again."
+                ),
+                retry: true,
+            }
+        }
         StoreState::Failed { error } => Notice {
             status: Status::Danger,
             message: tr!(

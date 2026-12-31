@@ -16,6 +16,9 @@
 //! point) is refused, so that a link planted there cannot send FireCraft's files elsewhere:
 //!
 //! - a directory is checked with `symlink_metadata` just after it was created or found;
+//! - FireCraft's own folder above it ([`APP_FOLDERS`]) is checked in the same way, and before
+//!   anything is created in it. The folders above that one are the user's and may be links, as
+//!   where a profile was moved to another drive;
 //! - a file is opened without following a link where the system allows it: on Windows with
 //!   `FILE_FLAG_OPEN_REPARSE_POINT`, so that the handle is the link itself and is refused by its
 //!   attributes; on Unix, where safe Rust cannot ask for `O_NOFOLLOW` without the `libc` crate,
@@ -63,6 +66,19 @@ impl Os {
 /// The macOS bundle identifier, which names the application support folder (spec 004 section 3).
 pub const BUNDLE_ID: &str = "io.github.georgemilroy.firecraft";
 
+/// The names of the folder of FireCraft's own that holds the store's or the log's directory, on
+/// Windows, macOS and Linux.
+pub const APP_FOLDERS: [&str; 3] = ["FireCraft", BUNDLE_ID, "firecraft"];
+
+/// FireCraft's own folder right above `dir`, if there is one.
+fn app_folder_above(dir: &Path) -> Option<&Path> {
+    dir.parent().filter(|above| {
+        above
+            .file_name()
+            .is_some_and(|name| APP_FOLDERS.iter().any(|own| name == *own))
+    })
+}
+
 /// The value of the environment variable `name`, read through `env`, when it is an absolute path.
 /// A variable that is unset, empty or relative counts as unset, as the XDG specification asks.
 pub(crate) fn absolute(env: &impl Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
@@ -102,13 +118,17 @@ pub struct Narrowed(pub bool);
 ///
 /// # Errors
 ///
-/// When the directory cannot be created, is a symbolic link, or its mode cannot be narrowed.
+/// When the directory cannot be created, it or FireCraft's own folder above it is a symbolic link,
+/// or its mode cannot be narrowed.
 pub fn create_private_dir(dir: &Path) -> io::Result<Narrowed> {
+    // Before the directory is created, which would make it where the link leads.
+    app_folder_above(dir).map_or(Ok(()), refuse_link)?;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)?;
+    app_folder_above(dir).map_or(Ok(()), refuse_link)?;
     refuse_link(dir)?;
     #[cfg(unix)]
     {
@@ -271,7 +291,9 @@ mod tests {
     use std::ffi::OsString;
     use std::path::Path;
 
-    use super::{Access, Os, create_private_dir, open_private_file, store_directory_for};
+    use super::{
+        Access, Os, app_folder_above, create_private_dir, open_private_file, store_directory_for,
+    };
     use firecraft_testkit::{TempDir, covers};
 
     fn env(
@@ -352,6 +374,28 @@ mod tests {
             store_directory_for(Os::Linux, env(&[("HOME", "relative")])),
             None
         );
+    }
+
+    /// Whether the folder that holds the store and the logs is known as FireCraft's own, on every
+    /// system. On macOS the log's directory is that folder itself.
+    #[test]
+    fn the_folder_above_the_store_and_the_logs_is_known_as_the_apps_own() {
+        covers!("LOC-005");
+        let root = if cfg!(windows) { r"C:\data" } else { "/data" };
+        let env = |_: &str| Some(OsString::from(root));
+        for os in [Os::Windows, Os::MacOs, Os::Linux] {
+            let store = store_directory_for(os, env).unwrap();
+            assert_eq!(app_folder_above(&store), store.parent(), "{os:?}");
+            let logs = crate::log::log_directory_for(os, env).unwrap();
+            let own = app_folder_above(&logs);
+            if os == Os::MacOs {
+                assert_eq!(own, None);
+                assert!(logs.ends_with("FireCraft"));
+            } else {
+                assert_eq!(own, logs.parent(), "{os:?}");
+            }
+        }
+        assert_eq!(app_folder_above(Path::new("other/store")), None);
     }
 
     #[test]

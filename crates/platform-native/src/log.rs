@@ -36,7 +36,8 @@
 //! secret and no remote data by construction (SEC-040).
 //!
 //! A log directory or current file that is a symbolic link (or, on Windows, a junction) is
-//! refused, so that a link planted there cannot send the log into another file. The check comes
+//! refused, so that a link planted there cannot send the log into another file, and so is a link
+//! at FireCraft's own folder above the directory ([`crate::paths`]). The check comes
 //! just before the directory or file is opened; a link created in the instant between the check
 //! and the open is still followed. That race needs someone able to write into the user's own
 //! log directory, who could change the log anyway.
@@ -1149,6 +1150,12 @@ mod tests {
             !target.join(super::CURRENT_FILE).exists(),
             "nothing written there"
         );
+
+        // FireCraft's own folder above it, before anything is made where the link leads.
+        let own = temp.path().join("FireCraft");
+        link_directory(&target, &own);
+        assert!(RotatingFiles::open(&own.join("logs"), RotationPolicy::default()).is_err());
+        assert!(!target.join("logs").exists(), "nothing made there");
 
         // The current file as a symbolic link, where this user may make one.
         let real = temp.path().join("real");

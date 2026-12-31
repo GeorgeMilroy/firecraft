@@ -911,6 +911,15 @@ fn a_refused_family_is_left_untouched_and_the_others_are_cleaned() {
             .tamper(crate::layout::RECORDS, pointer, vec![1, 2, 3]);
         leaves_out(&rig, open(&rig), skipped, left);
     }
+    // Both of the pair at once, as a newer version may leave them.
+    let rig = Rig::new();
+    aged(&rig);
+    for refused in PAIR {
+        let pointer = format!("_meta/g1/current/{refused}").into_bytes();
+        rig.kv
+            .tamper(crate::layout::RECORDS, pointer, vec![1, 2, 3]);
+    }
+    leaves_out(&rig, open(&rig), PAIR, PAIR);
     // What can be used is all cleaned, and nothing is said to be left out.
     let rig = Rig::new();
     aged(&rig);

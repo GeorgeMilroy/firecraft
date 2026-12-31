@@ -297,7 +297,7 @@ pub(crate) fn page_answer(desk: &SignInDesk, body: &[u8]) -> Answer {
         .and_then(|query| Url::parse(&format!("{AUTHORIZATION_ENDPOINT}?{query}")).ok());
     let Some(address) = address else {
         desk.lock().pages.push(Err(PageRefusal::NotThePage));
-        return Answer::json(400, "{}", "KC-367");
+        return recorded::page_error();
     };
     let outcome = desk.authorize(&address);
     let answer = match &outcome {
@@ -316,12 +316,12 @@ pub(crate) fn page_answer(desk: &SignInDesk, body: &[u8]) -> Answer {
                         .append_pair("state", &authorization.state)
                         .append_pair("code", code)
                         .append_pair("scope", &scopes);
-                    Answer::json(302, "{}", "KC-360").with_header("location", redirect.as_str())
+                    recorded::page_redirect(redirect.as_str())
                 }
-                Err(_) => Answer::json(400, "{}", "KC-367"),
+                Err(_) => recorded::page_error(),
             }
         }
-        Err(_) => Answer::json(400, "{}", "KC-367"),
+        Err(_) => recorded::page_error(),
     };
     desk.lock()
         .pages
@@ -411,6 +411,18 @@ fn is_loopback_redirect(text: &str) -> bool {
 pub mod recorded {
     use super::super::server::Answer;
 
+    /// Google's page after the user consented: a redirect to `address` (KC-360).
+    #[must_use]
+    pub fn page_redirect(address: &str) -> Answer {
+        Answer::json(302, "{}", "KC-360").with_header("location", address)
+    }
+
+    /// Google's own error page, from which nothing comes back to the program (KC-367).
+    #[must_use]
+    pub fn page_error() -> Answer {
+        Answer::json(400, "{}", "KC-367")
+    }
+
     /// The answer to a code exchange or a refresh (KC-366): only the members given.
     #[must_use]
     pub fn tokens(members: &[(&str, String)]) -> Answer {
@@ -488,6 +500,8 @@ pub mod recorded {
     #[must_use]
     pub fn all() -> Vec<Answer> {
         vec![
+            page_redirect("http://127.0.0.1:41001/"),
+            page_error(),
             tokens(&[]),
             invalid_grant(),
             invalid_rapt(),

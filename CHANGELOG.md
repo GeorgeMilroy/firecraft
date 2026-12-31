@@ -946,9 +946,9 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
-- When the browser closes the saved data while the web app is open, as when you clear the site's
-  data, the app says so and asks you to reload the tab. Every change failed until then, without a
-  word on what to do.
+- When the saved data is closed while the web app is open, as when you clear the site's data or
+  another tab erases it, the app says so and asks you to reload the tab. Every change failed until
+  then, without a word on what to do.
 - When the browser has no space left for the site, the web app says so and what to do as it cannot
   open the saved data.
 - The web app opened for the first time in two tabs at the same moment no longer fails in one of them

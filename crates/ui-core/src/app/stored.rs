@@ -95,9 +95,9 @@ pub fn notice(state: &StoreState, platform: PlatformKind) -> Option<Notice> {
         StoreState::Failed { error } if error.code() == STORE_CLOSED => Notice {
             status: Status::Danger,
             message: tr!(
-                "The browser closed your saved data, as it does when the data of this site is \
-                 cleared. Nothing can be saved in this tab any more. Reload this tab to open what \
-                 is still there."
+                "Your saved data was closed in this tab, as happens when the data of this site is \
+                 cleared or another tab erases it. Nothing can be saved in this tab any more. \
+                 Reload this tab to open what is still there."
             ),
             retry: false,
         },
@@ -243,7 +243,7 @@ pub fn session_sentence(state: &StoreState, platform: PlatformKind) -> Option<St
         StoreState::HeldElsewhere => tr!("another FireCraft is using your saved data"),
         StoreState::ReadOnly { .. } => tr!("your saved data can only be read"),
         StoreState::Failed { error } if error.code() == STORE_CLOSED => {
-            tr!("the browser closed your saved data")
+            tr!("your saved data was closed in this tab")
         }
         StoreState::Failed { .. } => tr!("your saved data could not be opened"),
     };
@@ -307,7 +307,7 @@ mod tests {
     use crate::app::settings::{Section, Setting};
 
     #[test]
-    fn a_store_the_browser_closed_asks_for_a_reload_and_offers_no_retry() {
+    fn a_store_closed_behind_the_tab_asks_for_a_reload_and_offers_no_retry() {
         covers!("LOC-069");
         let state = StoreState::Failed {
             error: store_closed(),
@@ -317,7 +317,7 @@ mod tests {
         assert!(!said.message.contains("Nothing was changed"));
         assert!(!said.retry);
         let session = session_sentence(&state, Web).unwrap();
-        assert!(session.contains("the browser closed your saved data"));
+        assert!(session.contains("your saved data was closed in this tab"));
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //! | [`callers`] | ARC-039 | `Caller::Interface` named only by the interface, the apps' wiring and tests |
 //! | [`cli_output`] | ARC-035 | what the CLI writes to standard error: only what the functions listed for it make of a value of their own types |
 //! | [`web_storage`] | LOC-008 | no `localStorage`, `sessionStorage`, `document.cookie` or `eframe` persistence in the web build |
-//! | [`web_keys`] | SEC-003 | `generateKey` and `importKey` of the web adapters called for keys that script cannot read |
+//! | [`web_keys`] | SEC-003 | `generateKey` and `importKey` of the web adapters and the web app called for keys that script cannot read |
 //!
 //! Each rule is a pure function over file contents, tested with fixtures, and has one test that
 //! runs it on the repository: that test is the proof `cargo xtask trace` reads. `cargo xtask ci`

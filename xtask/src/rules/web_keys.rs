@@ -1,7 +1,7 @@
 //! SEC-003: the web app's keys are made and imported as keys that script cannot read. The browser
 //! tests prove it in a browser; this check holds the same line on a machine without one.
 //!
-//! In every `.rs` file of `crates/platform-web/src/`, read as Rust tokens, a string literal
+//! In every `.rs` file of [`SOURCES`], read as Rust tokens, a string literal
 //! `"generateKey"` or `"importKey"` must be followed by the list of the call's arguments,
 //! `, &[…]`, whose `extractable` argument is `JsValue::FALSE`. The calls that need a key script can
 //! read for a moment are named in [`READABLE`], each by its file, function and method: there
@@ -21,8 +21,8 @@ use crate::repo;
 
 const ID: &str = "SEC-003";
 
-/// Where the web's adapters are.
-const SOURCES: &str = "crates/platform-web/src/";
+/// Where the web's adapters and the web app that is built from them are.
+const SOURCES: &[&str] = &["crates/platform-web/src/", "apps/firecraft-web/src/"];
 
 /// The WebCrypto methods that make a key, and the place of `extractable` among the arguments.
 const METHODS: &[(&str, usize)] = &[("\"generateKey\"", 1), ("\"importKey\"", 3)];
@@ -161,8 +161,14 @@ fn scan_source(path: &str, text: &str) -> Vec<Finding> {
 pub fn run() -> Result<Vec<Finding>, String> {
     let files: Vec<String> = repo::files()?
         .into_iter()
-        .filter(|path| path.starts_with(SOURCES) && path.ends_with(".rs"))
+        .filter(|path| path.ends_with(".rs"))
+        .filter(|path| SOURCES.iter().any(|root| path.starts_with(root)))
         .collect();
+    for root in SOURCES {
+        if !files.iter().any(|path| path.starts_with(root)) {
+            return Err(format!("{root} holds no source to check for its keys"));
+        }
+    }
     for (listed, ..) in READABLE {
         if !files.iter().any(|path| path == listed) {
             return Err(format!("{listed}, listed for its keys, does not exist"));

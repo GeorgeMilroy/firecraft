@@ -366,16 +366,31 @@ fn log_sink() -> (
                 Some(file),
             )
         }
-        Err(_) => (Arc::new(RingBufferSink::default()), None),
+        Err(error) => (kept_in_memory(&error), None),
     }
+}
+
+/// The log in memory, which begins with why there is no file.
+fn kept_in_memory(error: &Error) -> Arc<RingBufferSink> {
+    let sink = Arc::new(RingBufferSink::default());
+    Logger::new(sink.clone(), Arc::new(SystemClock::new())).log(
+        Record::new(
+            Level::Warn,
+            text!("the log is kept in memory only: no log file could be opened"),
+        )
+        .with_error(error),
+    );
+    sink
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Among, Ending, Failure, place_among_starts, store_ports, task_runtime};
+    use super::{
+        Among, Ending, Failure, kept_in_memory, place_among_starts, store_ports, task_runtime,
+    };
     use crate::command_line::{Mode, exit};
     use crate::self_test::{Decision, Seen, Verdict};
-    use firecraft_model::text;
+    use firecraft_model::{Category, Error, error_code, text};
     use firecraft_platform_native::SystemClock;
     use firecraft_ports::{Clock as _, Logger, RingBufferSink};
     use firecraft_testkit::covers;
@@ -394,6 +409,20 @@ mod tests {
         );
         assert!(store_ports(Mode::SelfTest, &logger).is_none());
         assert!(store_ports(Mode::Window, &logger).is_some());
+    }
+
+    #[test]
+    fn a_log_that_has_no_file_begins_with_why() {
+        covers!("ARC-080");
+        let error = Error::new(Category::Internal, error_code!("log.open_failed"));
+        let entries = kept_in_memory(&error).entries();
+        assert_eq!(entries.len(), 1);
+        let line = entries[0].to_string();
+        assert!(
+            line.contains("WARN the log is kept in memory only"),
+            "{line}"
+        );
+        assert!(line.contains("code=log.open_failed"), "{line}");
     }
 
     /// Whoever starts the app while it runs gets the window there is and no second one; the

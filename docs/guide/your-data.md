@@ -318,15 +318,34 @@ If FireCraft cannot open what it saved, it says why, changes nothing, and offers
 - the key on this device does not open it, as happens when it was copied from another computer;
 - it was written by a newer version of FireCraft: use that version, or update this one;
 - it is damaged in a way this version cannot read;
-- FireCraft's own folder, or a folder or file in it, is a link to another place, as when you moved
-  the folder to another drive and left a link. FireCraft does not follow that link. Close FireCraft,
-  remove the link and not what it leads to, move the folder itself back to
-  [where it is kept](#where-it-is-kept), and start FireCraft again. A link
-  further up is followed, as where your whole profile was moved.
+- FireCraft's own folder, or a folder or file in it, is a link to another place or has a second name
+  elsewhere: see [below](#when-firecrafts-folder-is-a-link).
 
 **Erase all data** starts again with nothing saved, but it is a separate action that you choose
 yourself: FireCraft never offers it as the answer to the failure, because nothing saved can be
 recovered without the key.
+
+### When FireCraft's folder is a link
+
+FireCraft does not follow a link in the place of its own folder, or of a folder or file in it, as
+when you moved the folder to another drive and left a link. A link further up is followed, as where
+your whole profile was moved. To open your saved data again:
+
+1. Close FireCraft.
+2. Remove the link, and not what it leads to. On Windows, in the Command Prompt,
+   `rmdir "%LOCALAPPDATA%\FireCraft"` without `/S` removes only the link. On macOS and Linux, use
+   `rm` with the link's name, without `-r` and without a `/` at the end.
+3. Move the folder itself back to [where it is kept](#where-it-is-kept).
+4. Start FireCraft again.
+
+On Windows a drive that is mounted at that folder counts as a link too. Copy what is on it to
+another folder, take the drive's path away in Disk Management, and put the copy in its place.
+
+Do not start FireCraft before the folder is back: it would begin with nothing saved. If that
+happened, close it, move the new folder aside, and put your own in its place. Do not choose **Erase
+all data**: it removes the key that the data you moved needs.
+
+A log folder that is a link is not used either: the log is then kept in memory only.
 
 Requirements: LOC-001, LOC-002, LOC-007, LOC-010, LOC-016, LOC-017, LOC-040, LOC-042, LOC-045,
 LOC-051, SEC-007, SEC-076, SEC-077, SEC-092, SEC-125.

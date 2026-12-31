@@ -493,8 +493,9 @@ fn a_store_behind_a_link_says_what_is_wrong_and_what_to_do() {
         &harness,
         Role::Status,
         "Your saved data was not opened: FireCraft's own folder, or a folder or file in it, is a \
-         link to another place, which FireCraft does not follow. Nothing was changed. Put the \
-         folder or file itself where the link is, then try again."
+         link to another place or has a second name elsewhere, which FireCraft does not accept. \
+         Nothing was changed. Close FireCraft, put the folder or file itself where the link is, \
+         then start it again."
     ));
     click(&mut harness, "Try again");
     settle(&rig, &mut harness);

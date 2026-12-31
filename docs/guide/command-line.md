@@ -218,6 +218,8 @@ change connections, credentials and settings. It refuses a run when:
 - the desktop app has your saved data open: only one copy of FireCraft changes it at a time. The
   error is `store.unavailable`, with the state `held_elsewhere`. Close the app, or wait, then run
   it again;
+- your saved data lies behind a link: `store.unavailable` with the cause `store.location_is_link`;
+  see [When saved data cannot be opened](your-data.md#when-saved-data-cannot-be-opened);
 - the connection, or the database, is read-only and the command would change its data
   (`safety.read_only`).
 

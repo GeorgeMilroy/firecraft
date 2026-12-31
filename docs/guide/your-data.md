@@ -16,14 +16,14 @@ periods and sizes are the defaults: see [How much is kept](#how-much-is-kept).
 | **Settings** | What you choose in **Settings** | Until you change them |
 | **Connections** | Each connection's name, project ID, hosts, environment tag, read-only marks, colour, group, notes and principal (an e-mail address), when it was added and last used, what else you set for it, and a reference to its credential | Until you remove them |
 | **Credentials** | Service account keys. For Google sign-in: the OAuth clients you supplied (name, client ID and secret) and, for each signed-in account, its refresh token, its client, its Google identifier and address, and the scopes granted. For the Google Cloud CLI: the location of the program you confirmed, with its owner, mode, size and modification time | Keys until no connection uses them; Google sign-ins until you sign out; clients until you remove them; a Google Cloud CLI location until its last connection is removed |
-| **Open tabs and panes** | The connection, database and path that each tab shows, and how it shows them | Until you change or close them |
+| **Open tabs and panes** | The connection, database and path that each tab shows, and how it shows them; in panels, also the path you chose: document IDs, and names of collections and fields | Until you change or close them |
 | **Saved queries** | The queries you save, with their names and the values in them | Until you delete them |
 | **Query history** | The queries you ran, with the values you gave them, on which database and when. Never what they returned | 30 days, and the latest 100 of each database |
 | **Known names** | The databases and the paths of collections FireCraft has seen, and when it last saw them. A path can hold document IDs | Until not seen for 30 days |
 | **Activity log** | Each change made to a project: when, on which project and database and as whom, which documents, how it ended, and the values written | 30 days, and up to 500 MiB together with the undo snapshots |
 | **Undo snapshots** | **Whole documents**, each as it was before FireCraft changed or deleted it, so that the change can be undone | As long as their entry in the activity log. Near the size limit of everything saved, those of the oldest changes are deleted first |
 | **Usage history** | For each day, connection, database and path, how many documents were read, written and deleted, and how many bytes | 30 days |
-| **Saved views and filters** | How you set a collection to be shown, and your filters with the values in them | Until you delete them |
+| **Saved views and filters** | How you set a collection to be shown, in panels with the path you chose (document IDs, and names of collections and fields), and your filters with the values in them | Until you delete them |
 | **Copy kept before an update** | All of the above, credentials included, as it was before a new version changed its form | Until the update has finished and every kind can be used again. Earlier when saved data is deleted, also by a clean-up |
 
 So data from your projects is among it: the documents you change, and the values in your queries,

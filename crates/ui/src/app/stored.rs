@@ -8,6 +8,7 @@
 use egui::Ui;
 use firecraft_engine::StoreState;
 use firecraft_i18n::tr;
+use firecraft_ports::PlatformKind;
 
 use super::view;
 use crate::components::Button;
@@ -25,8 +26,13 @@ pub struct Asked {
 
 /// Draws the notice of `state` as a banner, with **Try again** where a retry can mend it and,
 /// when `point_to_data`, a way to Settings → Data. Draws nothing for a state without a notice.
-pub fn banner(ui: &mut Ui, state: &StoreState, point_to_data: bool) -> Asked {
-    let Some(notice) = notice(state) else {
+pub fn banner(
+    ui: &mut Ui,
+    state: &StoreState,
+    platform: PlatformKind,
+    point_to_data: bool,
+) -> Asked {
+    let Some(notice) = notice(state, platform) else {
         return Asked::default();
     };
     // A store that failed to open is an error shown: the diagnostics count it (ARC-050).

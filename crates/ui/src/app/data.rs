@@ -323,7 +323,7 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
     }
 
     // The same facts as the banner above the workspace; its Try again stays there, once.
-    if let Some(notice) = stored::notice(&state) {
+    if let Some(notice) = stored::notice(&state, screens.platform) {
         detail(ui, notice.message);
     }
     if state == StoreState::Opening {

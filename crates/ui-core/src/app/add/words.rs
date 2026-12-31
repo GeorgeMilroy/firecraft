@@ -336,7 +336,7 @@ pub fn store_reason(state: &StoreState, platform: PlatformKind) -> Option<String
         StoreState::Closed | StoreState::Opening => Some(tr!(
             "Your saved data is being opened; a connection can be added once it is open."
         )),
-        other => Some(match stored::notice(other) {
+        other => Some(match stored::notice(other, platform) {
             Some(notice) => tr!(
                 "{notice} A connection can be added once your saved data can be changed.",
                 notice = notice.message

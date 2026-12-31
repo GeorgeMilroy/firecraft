@@ -946,6 +946,8 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- When the browser has no space left for the site, the web app says so and what to do as it cannot
+  open the saved data.
 - The web app opened for the first time in two tabs at the same moment no longer fails in one of them
   because the other one made the key first.
 - Replacing a connection by one of a file says which resources the file adds and takes away. A

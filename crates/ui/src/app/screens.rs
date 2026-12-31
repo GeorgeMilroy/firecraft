@@ -270,7 +270,8 @@ impl Screens {
             self.data.revoke = None;
         }
         let state = self.store.state().clone();
-        let asked = stored::banner(ui, &state, !on_settings && stored::notice(&state).is_some());
+        let points = !on_settings && stored::notice(&state, self.platform).is_some();
+        let asked = stored::banner(ui, &state, self.platform, points);
         if asked.retry {
             self.try_store_again();
         }

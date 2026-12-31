@@ -322,6 +322,7 @@ If FireCraft cannot open what it saved, it says why, changes nothing, and offers
 - the key on this device does not open it, as happens when it was copied from another computer;
 - it was written by a newer version of FireCraft: use that version, or update this one;
 - it is damaged in a way this version cannot read;
+- in the web app, the browser has no space left for this site: free some space first;
 - FireCraft's own folder, or a folder or file in it, is a link to another place or has a second name
   elsewhere: see [below](#when-firecrafts-folder-is-a-link).
 

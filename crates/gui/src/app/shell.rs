@@ -554,7 +554,7 @@ impl AppView {
         let notice = if takes_over {
             Some(stored::take_over_notice())
         } else {
-            stored::notice(self.front.store_state())
+            stored::notice(self.front.store_state(), self.front.platform)
         };
         notice.map(|notice| {
             let take_over = takes_over.then(|| {

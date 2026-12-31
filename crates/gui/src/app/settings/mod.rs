@@ -571,7 +571,7 @@ impl AppView {
                 |el| el.child(quiet(&motion_unread())),
             )
             .children(front.settings.refusal(setting).map(|error| {
-                let reason = stored::refusal_reason(error, front.store_state());
+                let reason = stored::refusal_reason(error, front.store_state(), front.platform);
                 let text = tr!("This was not saved: {reason}", reason = reason);
                 say(&text, Type::Small, c.danger, theme)
             }));

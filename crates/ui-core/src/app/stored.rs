@@ -27,7 +27,7 @@ pub struct Notice {
 
 /// The notice of `state`, or `None` for a state that needs none: no store at all, a store not
 /// opened yet, being opened, or open for writing.
-pub fn notice(state: &StoreState) -> Option<Notice> {
+pub fn notice(state: &StoreState, platform: PlatformKind) -> Option<Notice> {
     let notice = match state {
         StoreState::Absent
         | StoreState::Closed
@@ -99,6 +99,22 @@ pub fn notice(state: &StoreState) -> Option<Notice> {
                      in it, is a link to another place or has a second name elsewhere, which \
                      FireCraft does not accept. Nothing was changed. Close FireCraft, put the \
                      folder or file itself where the link is, then start it again."
+                ),
+                retry: true,
+            }
+        }
+        StoreState::Failed { error }
+            if platform == PlatformKind::Web
+                && error.code().as_str() == wire!("store.disk_full") =>
+        {
+            Notice {
+                status: Status::Danger,
+                message: tr!(
+                    "Your saved data could not be opened: {problem}, code {code}. Nothing was \
+                     changed. The browser has no space left for this site. Free some space, then \
+                     try again.",
+                    problem = view::category_name(error.category()).to_lowercase(),
+                    code = error.code().as_str()
                 ),
                 retry: true,
             }
@@ -248,9 +264,9 @@ pub fn why_not_reset(settings: &[Setting], state: &StoreState) -> Option<String>
 }
 
 /// Why the engine refused a change, for the row of the setting.
-pub fn refusal_reason(error: &Error, state: &StoreState) -> String {
+pub fn refusal_reason(error: &Error, state: &StoreState, platform: PlatformKind) -> String {
     if error.code() == STORE_UNAVAILABLE {
-        notice(state).map_or_else(
+        notice(state, platform).map_or_else(
             || tr!("your saved data is not open."),
             |notice| notice.message,
         )
@@ -269,8 +285,34 @@ mod tests {
     use firecraft_model::{Category, Error, error_code};
     use firecraft_testkit::covers;
 
-    use super::{why_fixed, why_not_reset};
+    use firecraft_ports::PlatformKind::{Desktop, Web};
+
+    use super::{notice, why_fixed, why_not_reset};
     use crate::app::settings::{Section, Setting};
+
+    #[test]
+    fn a_browser_without_space_says_what_to_do_and_a_desktop_does_not_name_one() {
+        covers!("LOC-016");
+        let full = |code| StoreState::Failed {
+            error: Error::new(Category::Quota, code),
+        };
+        let advice =
+            "The browser has no space left for this site. Free some space, then try again.";
+        let of_disk = full(error_code!("store.disk_full"));
+        let web = notice(&of_disk, Web).unwrap();
+        assert!(web.message.ends_with(advice), "{}", web.message);
+        assert!(
+            web.message
+                .contains("code store.disk_full. Nothing was changed.")
+        );
+        assert!(web.retry);
+        for other in [
+            notice(&of_disk, Desktop),
+            notice(&full(error_code!("fake.full")), Web),
+        ] {
+            assert!(!other.unwrap().message.contains("browser"));
+        }
+    }
 
     #[test]
     fn what_the_engine_reads_from_the_saved_data_is_fixed_while_that_cannot_change() {

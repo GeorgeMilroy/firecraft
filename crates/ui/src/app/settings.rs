@@ -464,7 +464,7 @@ fn row_contents(
             Status::Warning,
             &tr!(
                 "Your change was not saved: {reason} The saved value is shown again.",
-                reason = stored::refusal_reason(error, screens.store.state())
+                reason = stored::refusal_reason(error, screens.store.state(), screens.platform)
             ),
             None,
         );

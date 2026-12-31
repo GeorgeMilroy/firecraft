@@ -415,6 +415,36 @@ fn a_change_answered_with_a_server_error_has_an_unknown_outcome_until_a_retry_su
     assert_eq!(fact(&failure.error(), "outcome"), None);
 }
 
+/// A redirect that was not followed answers a change that arrived, and does not say that it did
+/// nothing (SEC-023): the outcome is unknown, and the change is not sent again. A read that ends the
+/// same way changed nothing.
+#[test]
+fn a_change_answered_with_a_redirect_has_an_unknown_outcome() {
+    covers!("ARC-053", "ARC-052");
+    for status in [301, 302, 303, 307, 308] {
+        let elsewhere = || {
+            let to = String::from("https://firestore.googleapis.com/v1/elsewhere");
+            Step::Answer(status, vec![("location", to)], String::new())
+        };
+        let clock = FakeClock::default();
+        let (result, http) = write(&clock, vec![elsewhere(), ok()], Idempotence::Idempotent);
+        let failure = result.unwrap_err();
+        assert_eq!(http.sent().len(), 1, "{status}");
+        assert!(failure.outcome_unknown(), "{status}");
+        assert_eq!(
+            fact(&failure.error(), "outcome").as_deref(),
+            Some("unknown"),
+            "{status}"
+        );
+        let clock = FakeClock::default();
+        let (result, http) = read(&clock, vec![elsewhere(), ok()], 5);
+        let failure = result.unwrap_err();
+        assert_eq!(http.sent().len(), 1, "{status}");
+        assert!(!failure.outcome_unknown(), "{status}");
+        assert_eq!(fact(&failure.error(), "outcome"), None, "{status}");
+    }
+}
+
 #[test]
 fn a_change_whose_answer_breaks_off_after_it_left_has_an_unknown_outcome() {
     covers!("ARC-052");

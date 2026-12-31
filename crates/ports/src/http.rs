@@ -458,7 +458,9 @@ impl HttpRequest {
     /// - **Same origin** (scheme, host and port): the request goes on with its headers. A 303
     ///   becomes a `GET` without a body (a `HEAD` stays a `HEAD`), as does a `POST` under 301 or
     ///   302; 307 and 308 keep the method and the body. A request that loses its body loses its
-    ///   `content-*` headers too.
+    ///   `content-*` headers too. A request that changes remote data (one with a
+    ///   [`HttpRequest::retry_cutoff`]) is not followed where it would lose its method or its body:
+    ///   the answer to what is left of it says nothing of the change.
     /// - **Another origin**: only a `GET` or `HEAD` without a body is followed, whatever the
     ///   status, and it takes only the headers of [`CROSS_ORIGIN_HEADERS`]. A body can hold a
     ///   refresh token or a client secret, and a header nobody listed can hold a credential, so
@@ -474,8 +476,9 @@ impl HttpRequest {
     /// `InvalidInput`, and the redirect is not followed: `http.credential_in_url` when the target
     /// names a credential parameter (SEC-024), `http.redirect_not_for_request` when
     /// `redirect` was decided for another URL, `egress.redirect_downgrade` from HTTPS to HTTP,
-    /// `http.redirect_limit` past [`MAX_REDIRECTS`], and `http.redirect_unsafe_cross_origin` for
-    /// a request to another origin that is not a `GET` or `HEAD` without a body.
+    /// `http.redirect_limit` past [`MAX_REDIRECTS`], `http.redirect_unsafe_cross_origin` for
+    /// a request to another origin that is not a `GET` or `HEAD` without a body, and
+    /// `http.redirect_drops_change` for a change that the redirect would make a `GET`.
     pub fn follow(self, redirect: &Redirect) -> Result<Self, Error> {
         let target = redirect.target();
         refuse_credential_parameters(target)?;
@@ -520,6 +523,9 @@ impl HttpRequest {
             301 | 302 => self.method == Method::Post,
             _ => false,
         };
+        if becomes_get && self.retry_cutoff.is_some() {
+            return Err(refuse_redirect(error_code!("http.redirect_drops_change")));
+        }
         let mut next = self;
         next.url = target.clone();
         next.redirects = redirects;
@@ -1250,6 +1256,37 @@ mod tests {
         // The default port written out is the same origin.
         let next = follow(&original, 307, "https://FIRESTORE.googleapis.com:443/b").unwrap();
         assert!(names(&next).contains(&"authorization"));
+    }
+
+    /// A request that changes remote data is not followed where the redirect would take its method
+    /// or its body: the answer to the `GET` that is left would be read as that of the change.
+    #[test]
+    fn a_change_is_not_followed_where_it_would_become_a_get() {
+        covers!("SEC-023");
+        use super::RetryCutoff;
+        use std::time::Duration;
+        let cutoff = RetryCutoff::AfterFirstSend(Duration::from_secs(60));
+        let post = || request().with_retry_cutoff(cutoff);
+        for status in [301, 302, 303] {
+            let error = follow(&post(), status, "/v1/other").unwrap_err();
+            assert_eq!(error.category(), Category::InvalidInput);
+            assert_eq!(
+                error.code().as_str(),
+                "http.redirect_drops_change",
+                "{status}"
+            );
+        }
+        for status in [307, 308] {
+            let next = follow(&post(), status, "/v1/other").unwrap();
+            assert_eq!(next.method(), Method::Post, "{status}");
+            assert!(!next.body().is_empty(), "{status}");
+            assert_eq!(next.retry_cutoff(), Some(cutoff), "{status}");
+        }
+        // `DELETE` keeps its method under 301 and 302, and loses it under 303.
+        let delete = to(Method::Delete, request().url().clone()).with_retry_cutoff(cutoff);
+        assert_eq!(follow(&delete, 302, "/b").unwrap().method(), Method::Delete);
+        let error = follow(&delete, 303, "/b").unwrap_err();
+        assert_eq!(error.code().as_str(), "http.redirect_drops_change");
     }
 
     /// The reviewer's finding L2: a redirect decided for another URL, or a stale one.

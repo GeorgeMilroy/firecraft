@@ -941,7 +941,7 @@ impl BodyStream for Kept {
 /// (SEC-023): within the allow list and the request's class, never from HTTPS to HTTP, at most
 /// five, and to another origin only a `GET` or `HEAD` without a body, which keeps only the
 /// headers SEC-023 lists, so neither a token nor a quota project goes with it. Any other
-/// redirect is returned unfollowed.
+/// redirect is returned unfollowed, one that would make a change of remote data a `GET` included.
 ///
 /// # Errors
 ///

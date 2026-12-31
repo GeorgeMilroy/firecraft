@@ -973,6 +973,9 @@ All notable changes to FireCraft are recorded here. The format follows
   wherever it is shown, also when an ordinary request finds it out, and is shown as well again as
   soon as a test or a listing of its projects succeeds. Listing the projects or testing while
   Google cannot be reached changes neither that nor the connections that still work.
+- A change that Google answers with a redirect is no longer reported as not made. FireCraft does not
+  follow a redirect that would turn the change into a mere reading, says that the outcome is not
+  known, and reads what is there to find out, as it does when no answer comes.
 - **Erase all data** whose keychain does not answer in time no longer lets you go on saving under a
   key that may still be removed, which made everything saved unreadable at the next start. The saved
   data stays closed until the keychain has answered, and FireCraft says what to do then.

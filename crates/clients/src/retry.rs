@@ -93,12 +93,13 @@
 //! - An attempt that left and ended without a complete answer (abandoned, a transport error, a
 //!   success whose body broke off), or that was answered with a status from 500 to 599, may have
 //!   been applied: Google's statuses let a deadline or an internal error answer a change that
-//!   was applied (KC-622). The failure then says the outcome is unknown
-//!   ([`Failure::outcome_unknown`]), whatever error a later attempt ended with, a retry refused
-//!   because its precondition no longer holds included, and the caller settles it by reading
-//!   (JOB-260, ARC-053). Such an answer is still retried only as ARC-053 allows. A later attempt
-//!   that cannot start in time ends the retries with the error of the attempt before it, never
-//!   with [`START_DEADLINE`], which says that nothing was written.
+//!   was applied (KC-622). So may one that was answered with a redirect that was not followed, or
+//!   with another status below 400 that is no success: it does not say that nothing was done. The
+//!   failure then says the outcome is unknown ([`Failure::outcome_unknown`]), whatever error a
+//!   later attempt ended with, a retry refused because its precondition no longer holds included,
+//!   and the caller settles it by reading (JOB-260, ARC-053). Such an answer is still retried only
+//!   as ARC-053 allows. A later attempt that cannot start in time ends the retries with the error
+//!   of the attempt before it, never with [`START_DEADLINE`], which says that nothing was written.
 
 mod asked;
 mod backoff;
@@ -957,7 +958,8 @@ impl Retrier<'_> {
         if status < 400 {
             return Ended::Failed {
                 error: status_unexpected(request, status, redirect),
-                unknown: false,
+                // A redirect answers a request that arrived, and does not say that it did nothing.
+                unknown: is_change,
                 asked: None,
                 handed: false,
             };

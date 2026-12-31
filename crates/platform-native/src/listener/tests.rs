@@ -11,7 +11,7 @@ use firecraft_ports::{LocalListener, LoopbackListener};
 use firecraft_testkit::covers;
 use socket2::{Domain, Protocol, Socket, Type};
 
-use super::{MAX_CONNECTIONS, MAX_READ, NativeLocalListener};
+use super::{CONNECTION_TIME_LIMIT, MAX_CONNECTIONS, MAX_READ, NativeLocalListener};
 
 async fn bound() -> Box<dyn LoopbackListener> {
     NativeLocalListener::new().bind().await.unwrap()
@@ -122,6 +122,16 @@ async fn no_more_than_eight_kibibytes_are_read_from_a_connection() {
     };
     assert_eq!(total, MAX_READ);
     assert_eq!(refusal.code().as_str(), "listener.read_limit");
+}
+
+/// The limits as SEC-127 gives them, written out: the other tests take them from the constants.
+#[test]
+fn the_limits_are_those_of_the_specification() {
+    covers!("SEC-127");
+    assert_eq!(MAX_CONNECTIONS, 16);
+    assert_eq!(MAX_READ, 8192);
+    assert_eq!(CONNECTION_TIME_LIMIT, Duration::from_secs(10));
+    assert_eq!(NativeLocalListener::new().time_limit, CONNECTION_TIME_LIMIT);
 }
 
 #[tokio::test]

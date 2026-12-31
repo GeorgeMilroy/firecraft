@@ -773,7 +773,21 @@ pub fn is_nothing_saved(summary: &SummaryOutput) -> bool {
     let is_empty = |family: &FamilySummary| {
         family.records == 0 && family.bytes == 0 && family_problems(family, summary).is_empty()
     };
-    summary.copy.is_none() && summary.families.iter().all(is_empty)
+    summary.copy.is_none() && summary.unknown == 0 && summary.families.iter().all(is_empty)
+}
+
+/// That saved data of a kind that this version does not know is here too, and the way out (LOC-023,
+/// LOC-042); `None` where there is none.
+#[must_use]
+pub fn unknown_kinds(saved: &SummaryOutput) -> Option<String> {
+    (saved.unknown > 0).then(|| {
+        tr!(
+            "Saved data of a kind that this version does not know is also here, and is left \
+             untouched. A newer version may read it; {erase} removes it only together with \
+             everything else that FireCraft saved.",
+            erase = tr!("Erase all data")
+        )
+    })
 }
 
 /// Whether `family`, which holds something that is read, cannot be cleared because the kind of data
@@ -1320,6 +1334,7 @@ pub fn import_skips() -> String {
 mod tests {
     use super::{
         Statement, exported, family_problems, is_nothing_saved, not_cleared, retention_sentence,
+        unknown_kinds,
     };
     use firecraft_engine::commands::data::{
         CopySummary, DataFamily, FamilySummary, MigrationStopped, SummaryOutput,
@@ -1383,6 +1398,7 @@ mod tests {
             families,
             copy: None,
             retention: None,
+            unknown: 0,
             below_root: false,
         }
     }
@@ -1430,6 +1446,14 @@ mod tests {
             ..empty()
         };
         assert!(!is_nothing_saved(&copied), "only a copy");
+        assert_eq!(unknown_kinds(&empty()), None);
+        let unknown = SummaryOutput {
+            unknown: 1,
+            ..empty()
+        };
+        assert!(!is_nothing_saved(&unknown), "only what is not known");
+        let said = unknown_kinds(&unknown).unwrap();
+        assert!(said.contains("Erase all data removes it only together"));
     }
 
     /// The refusal comes before the size: neither is nothing saved there, nor does a clearing help.

@@ -1988,6 +1988,36 @@ fn a_kind_of_data_whose_partner_is_refused_is_not_offered_for_clearing() {
     }
 }
 
+/// Saved data of a kind that only a newer version knows has no row of its own.
+#[test]
+fn saved_data_of_an_unknown_kind_is_said_to_be_here_with_the_way_out() {
+    covers!(UI: "LOC-023", "LOC-042");
+    let saved = Saved::new();
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved));
+    rig.set("appearance.theme", "dark");
+    let said = "Saved data of a kind that this version does not know is also here";
+    let mut stage = open(&rig, tall(), "Data");
+    assert!(!says(&mut stage, said));
+    let (key, value) = (b"later/g1/00".to_vec(), vec![1; 40]);
+    saved.kv.tamper(RECORDS, key.clone(), value.clone());
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved.after_restart()));
+    let mut stage = open(&rig, tall(), "Data");
+    assert_says(&mut stage, said);
+    assert_says(
+        &mut stage,
+        "Erase all data removes it only together with everything else",
+    );
+    let small = window(360.0, 4_000.0);
+    rig.adapt(&mut stage, small);
+    is_sound("an unknown kind of data", small, &mut stage);
+    let entries = saved.kv.entries(RECORDS);
+    assert!(entries.contains(&(key, value)));
+    let erase = EraseParams {};
+    rig.call_confirming::<EraseAll>(erase, "erase").unwrap();
+    let left = saved.kv.entries(RECORDS);
+    assert!(!left.iter().any(|(key, _)| key.starts_with(b"later/")));
+}
+
 /// What a clean-up removed is said also when nothing is left.
 #[test]
 fn a_clean_up_is_said_beside_that_nothing_is_saved() {

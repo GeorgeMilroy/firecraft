@@ -1361,6 +1361,25 @@ impl Store {
             )
     }
 
+    /// How many kinds of saved data that this build does not know hold a record (LOC-023). They
+    /// are told by the store keys alone: nothing of them is read.
+    ///
+    /// # Errors
+    ///
+    /// An error of the `KvStore` port.
+    pub async fn unknown_families(&self) -> Result<u64, Error> {
+        let mut found = 0_u64;
+        let known = |id: &str| crate::FAMILIES.iter().any(|spec| spec.id() == id);
+        let ids = self.families.keys();
+        for id in ids.filter(|id| !self.knows(id) && !known(id)) {
+            let range = KeyRange::prefix(format!("{id}/").as_bytes());
+            if !self.ports.kv.scan(RECORDS, range, 1).await?.is_empty() {
+                found = found.saturating_add(1);
+            }
+        }
+        Ok(found)
+    }
+
     /// The family's state, if it is not refused.
     fn not_refused(&self, spec: FamilySpec) -> Result<FamilyState, Error> {
         match self.status(spec.id()) {

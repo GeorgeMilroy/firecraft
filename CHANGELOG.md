@@ -1260,6 +1260,8 @@ All notable changes to FireCraft are recorded here. The format follows
   with the reason and what removes it. It asked first, then said that the platform could not do it.
 - **Settings → Data** no longer says that clearing removes unreadable items where that kind cannot be
   cleared.
+- **Settings → Data** says when there is saved data of a kind that this version does not know, and what
+  removes it.
 
 ### Security
 

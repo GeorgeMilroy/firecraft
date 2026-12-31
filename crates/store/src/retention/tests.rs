@@ -914,3 +914,19 @@ fn a_refused_family_is_left_untouched_and_the_others_are_cleaned() {
     let made = pass(&mut open(&rig), Policy::default(), Place::Root);
     assert_eq!((made.removed.len(), made.skipped.len()), (5, 0));
 }
+
+/// A kind of data that this build does not know is counted by its records, and not by a pointer
+/// that a newer build left when it cleared it.
+#[test]
+fn unknown_kinds_of_data_are_counted_while_they_hold_a_record() {
+    covers!("LOC-023", "LOC-042");
+    let rig = Rig::new();
+    aged(&rig);
+    assert_eq!(run(open(&rig).unknown_families()).unwrap(), 0);
+    let records = crate::layout::RECORDS;
+    rig.kv
+        .tamper(records, b"_meta/g1/current/later".to_vec(), vec![1; 40]);
+    assert_eq!(run(open(&rig).unknown_families()).unwrap(), 0);
+    rig.kv.tamper(records, b"later/g1/00".to_vec(), vec![1; 40]);
+    assert_eq!(run(open(&rig).unknown_families()).unwrap(), 1);
+}

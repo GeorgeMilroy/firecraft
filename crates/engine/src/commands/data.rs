@@ -281,6 +281,9 @@ pub struct SummaryOutput {
     /// What the last retention pass that removed something removed and why, and how the last
     /// pass ended, once one has run (LOC-033).
     pub retention: Option<RetentionReport>,
+    /// How many kinds of saved data that this build does not know hold a record: they are left
+    /// untouched, and only erasing all data removes them (LOC-023, LOC-042).
+    pub unknown: u64,
     /// On the web below the root of the origin: the families that hold remote data are kept for
     /// the app at the root, and their clean-up by age waits for it (SEC-079).
     pub below_root: bool,
@@ -449,12 +452,14 @@ impl Command for Summary {
                 });
             }
             let copy = copy_summary(store).await?;
+            let unknown = store.unknown_families().await?;
             drop(slot);
             let runner = &context.local().runner;
             Ok(SummaryOutput {
                 store: if read_only { "read_only" } else { "ready" },
                 families,
                 copy,
+                unknown,
                 retention: runner.retention.last(),
                 below_root: runner.retention.place()
                     == firecraft_store::retention::Place::BelowRoot,

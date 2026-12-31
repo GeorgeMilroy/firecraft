@@ -9,7 +9,7 @@ use firecraft_ports::{PlatformKind, PortKind};
 use firecraft_ui_core::app::data::{
     below_root, clear_action, copy_kept, erase_says, family_name, family_problems, file_holds,
     file_holds_some, is_nothing_saved, not_cleared, nothing_kept, retention, retention_sentence,
-    revoke_says,
+    revoke_says, unknown_kinds,
 };
 use firecraft_ui_core::app::front::Action;
 use firecraft_ui_core::app::front::vault::Deed;
@@ -117,6 +117,7 @@ impl AppView {
             notes.push(below_root());
         }
         notes.extend(summary.retention.as_ref().and_then(retention_sentence));
+        notes.extend(unknown_kinds(summary));
         let note = (!notes.is_empty()).then(|| notes.join(" "));
         // A passphrase is saved too, though it is no kind of data.
         let is_protected = matches!(self.front.vault.status(), Some(Load::Ready(status))

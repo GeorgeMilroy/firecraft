@@ -468,6 +468,10 @@ fn kept_apart(
         ui.add_space(space::S);
         detail(ui, sentence);
     }
+    if let Some(sentence) = unknown_kinds(summary) {
+        ui.add_space(space::S);
+        detail(ui, sentence);
+    }
     let Some(copy) = &summary.copy else {
         return;
     };

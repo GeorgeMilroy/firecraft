@@ -107,7 +107,10 @@ lower limits.
 
 A clean-up at each start, and once a day, deletes what is past these periods and sizes. It leaves
 out a kind that this version cannot use as it is stored, and **Settings → Data** says so. When that
-is the activity log or the undo snapshots, it leaves out both. What is left out is kept longer.
+is the activity log, it leaves out the undo snapshots too. When it is the undo snapshots alone, it
+still deletes the entries of the log that have none, by the period and the size of the log but not by
+the size limit of everything saved; an entry that has some stays with them. What is left out is kept
+longer, also when everything saved is then above its limit.
 
 ### Clearing one kind
 
@@ -133,13 +136,26 @@ Clearing credentials deletes Google sign-ins from this device without asking Goo
 The confirmation names the page of your Google Account where you remove FireCraft's access,
 <https://myaccount.google.com/permissions>.
 
+None of this can be undone.
+
 A kind that this version of FireCraft does not read as it is stored cannot be cleared on its own:
 a newer version may read it, and only **Erase all data** removes it, together with everything else
 that FireCraft saved. The activity log and its undo snapshots change together: while FireCraft does
 not read one of them, it does not clear the other either. The page also says so when there is
 saved data of a kind that this version does not know at all.
 
-None of this can be undone.
+Such a kind also stops some of what you do:
+
+- While FireCraft does not read the activity log, it changes no document: every change is written to
+  the log before it is sent.
+- While it does not read the undo snapshots alone, it changes no document of which it would have to
+  keep one, and creates none: a new document gets one too, which says that there was nothing before.
+  Turn off **Keep what a change replaces, for Undo** to make changes that cannot be undone.
+- While it does not read a kind that can hold something of a connection, it removes no connection
+  (see [Removing a connection or a credential](connections.md#removing-a-connection-or-a-credential)).
+- While it does not read the known names, an import cannot replace a connection by one to another
+  project, nor by an emulator in place of the real project or the other way round. You can still add
+  that one as a copy.
 
 To put only your settings back to their defaults, without clearing them, **Settings** also offers
 a reset of all settings or of one section.

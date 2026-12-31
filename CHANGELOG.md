@@ -1255,9 +1255,25 @@ All notable changes to FireCraft are recorded here. The format follows
 - One kind of saved data that this version does not read as it is stored, such as the undo snapshots,
   no longer keeps **Clear settings** and the settings of saved data from working. **Keep what a change
   replaces, for Undo** can be turned off again. A clean-up leaves such a kind untouched, cleans the
-  others, and FireCraft says which kinds it leaves out.
+  others, and FireCraft says which kinds it leaves out. While that is the undo snapshots alone, the
+  activity log is still cleaned of the entries that have none, by its period and its own size; the size
+  limit of everything saved then deletes no entry.
 - Clearing a kind of saved data that this version does not read is refused before anything is asked,
   with the reason and what removes it. It asked first, then said that the platform could not do it.
+- With **Keep what a change replaces, for Undo** off, documents can be changed also while this version
+  does not read the undo snapshots as they are stored: such a change needs the activity log alone.
+  While it does not read the log, a change is refused before anything is read, and the question about
+  that setting says so instead of saying that every change is still logged. With the setting on, a
+  change that cannot be made because of the undo snapshots says that turning it off lets it be made.
+- A connection is not asked about, and Google is not asked to end a sign-in, while a kind of saved data
+  that can hold something of the connection is not read as it is stored. The removal asked first and
+  then failed. It now says which kind it is. An account that no connection uses can still be signed
+  out.
+- An import does not offer to replace a connection by one to another project, or by an emulator in
+  place of the real project or the other way round, while the known names, which have to go then, are
+  not read as they are stored, and says why. It failed after it was confirmed.
+- An import that turns off what undo needs no longer says that **Settings → Data** clears the undo
+  snapshots where this version cannot clear them.
 - **Settings → Data** no longer says that clearing removes unreadable items where that kind cannot be
   cleared.
 - **Settings → Data** says when there is saved data of a kind that this version does not know, and what

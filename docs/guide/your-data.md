@@ -335,15 +335,25 @@ your whole profile was moved. To open your saved data again:
 2. Remove the link, and not what it leads to. On Windows, in the Command Prompt,
    `rmdir "%LOCALAPPDATA%\FireCraft"` without `/S` removes only the link. On macOS and Linux, use
    `rm` with the link's name, without `-r` and without a `/` at the end.
-3. Move the folder itself back to [where it is kept](#where-it-is-kept).
-4. Start FireCraft again.
+3. Copy the folder itself back, in Explorer, Finder or your file manager, under its old name, so
+   that `store` is again exactly [where it is kept](#where-it-is-kept).
+4. Start FireCraft again. Delete the folder you copied from only when your saved data is there.
 
-On Windows a drive that is mounted at that folder counts as a link too. Copy what is on it to
-another folder, take the drive's path away in Disk Management, and put the copy in its place.
+Do not start FireCraft, or run `firecraft-cli` on your saved data, before the folder is back: it
+would begin with nothing saved. If that happened, close it, move the new folder aside, and put your
+own in its place. Do not choose **Erase all data**: it removes the key that the data you moved needs.
 
-Do not start FireCraft before the folder is back: it would begin with nothing saved. If that
-happened, close it, move the new folder aside, and put your own in its place. Do not choose **Erase
-all data**: it removes the key that the data you moved needs.
+Rarer cases:
+
+- **The link is a folder in FireCraft's own.** Give that folder's path in step 2 instead.
+- **The link is a file.** On Windows, use `del` with the file's path. Never use `del` on a link to a
+  folder: it deletes the files the link leads to.
+- **A drive is mounted at the folder**, on Windows. That counts as a link too. With FireCraft closed,
+  copy the `store` folder on it to another place, take the drive's path away in Disk Management, and
+  put `store` into the empty folder that is left.
+- **A file in the folder has a second name elsewhere** (a hard link), on macOS and Linux. Close
+  FireCraft, copy the file within its folder, and give the copy the file's name in place of the old
+  one.
 
 A log folder that is a link is not used either: the log is then kept in memory only.
 

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, SecretBytes, StaticText, text};
-use firecraft_ports::keys::{AUTHENTICATION_FAILED, NONCE_LEN, TAG_LEN};
+use firecraft_ports::keys::{AUTHENTICATION_FAILED, KEY_ALREADY_EXISTS, NONCE_LEN, TAG_LEN};
 use firecraft_ports::kv::PRECONDITION_FAILED;
 use firecraft_ports::{
     Clock, CopyChange, DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Logger,
@@ -580,9 +580,15 @@ impl Store {
             DeviceKeyState::Absent if !empty => return Err(errors::key_not_found()),
             DeviceKeyState::Absent => {
                 phases.begin(text!("store opening: creating the device key"));
-                ports.keys.create().await?;
+                // Another tab may have made the key since its state was read: that one is used
+                // (LOC-062). The state is read once more, never in a loop.
+                let existed = match ports.keys.create().await {
+                    Err(error) if error.code() == KEY_ALREADY_EXISTS => Some(error),
+                    created => created.map(|()| None)?,
+                };
                 if ports.keys.state().await? != DeviceKeyState::Ready {
-                    return Err(errors::error(Category::Internal, KEY_NOT_CREATED));
+                    return Err(existed
+                        .unwrap_or_else(|| errors::error(Category::Internal, KEY_NOT_CREATED)));
                 }
                 Self::create(ports, families, fencing, carried, phases).await?;
             }

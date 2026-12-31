@@ -946,6 +946,8 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- The web app opened for the first time in two tabs at the same moment no longer fails in one of them
+  because the other one made the key first.
 - Replacing a connection by one of a file says which resources the file adds and takes away. A
   changed resource set was shown as "none to none". Each name stands with its kind, the read-only
   marks that a file takes away stand first, and every name can be listed before you confirm.

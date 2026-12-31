@@ -144,9 +144,9 @@ pub fn usable_key(
 pub const INSECURE_CONTEXT: ErrorCode = error_code!("keys.insecure_context");
 /// The page has no WebCrypto (`crypto.subtle`) (SEC-125).
 pub const WEBCRYPTO_UNAVAILABLE: ErrorCode = error_code!("keys.webcrypto_unavailable");
-/// The index key already exists: `create` writes nothing (LOC-062). The same code as the
-/// desktop's.
-pub const KEY_ALREADY_EXISTS: ErrorCode = error_code!("keys.already_exists");
+/// The index key already exists: `create` writes nothing (LOC-062). The port defines the code, so
+/// that the store can name it.
+pub use firecraft_ports::keys::{KEY_ALREADY_EXISTS, key_already_exists as already_exists};
 /// A value kept under a key's name is not a WebCrypto key of the algorithm that name needs, or is
 /// one that script could read ([`usable_key`]). It is never used and never replaced (LOC-062).
 pub const KEY_DAMAGED: ErrorCode = error_code!("keys.damaged");
@@ -170,12 +170,6 @@ pub fn missing_basis(secure_context: bool, indexeddb: bool, webcrypto: bool) -> 
     } else {
         None
     }
-}
-
-/// The error of `create` when the index key exists.
-#[must_use]
-pub const fn already_exists() -> Error {
-    Error::new(Category::Conflict, KEY_ALREADY_EXISTS)
 }
 
 /// The error of a value that is not the key its name needs.

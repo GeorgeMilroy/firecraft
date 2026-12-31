@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use firecraft_model::{Error, SecretBytes};
-use firecraft_ports::keys::{NONCE_LEN, no_such_key};
+use firecraft_ports::keys::{NONCE_LEN, key_already_exists, no_such_key};
 use firecraft_ports::{
     BoxFuture, DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, Precondition, Random,
 };
@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 use super::crypto::{DEVICE_KEY_LEN, DeviceKey};
 use super::keychain::{Fault, Keychain, SystemKeychain};
 use super::offthread::{self, Answer, KEYCHAIN_TIME_LIMIT};
-use super::{already_exists, keychain_timed_out, keychain_unavailable};
+use super::{keychain_timed_out, keychain_unavailable};
 
 /// What one read of the keychain item gave.
 enum Reading {
@@ -182,7 +182,7 @@ impl<K: Keychain> DesktopKeyProtector<K> {
             let turn = keychain.turn().take();
             match Reading::of(keychain.read()) {
                 Reading::Absent => {}
-                Reading::Key(_) | Reading::WrongLength => return Err(already_exists()),
+                Reading::Key(_) | Reading::WrongLength => return Err(key_already_exists()),
                 Reading::Unavailable(cause) => return Err(keychain_unavailable(cause)),
             }
             // A call abandoned after the time limit writes nothing.

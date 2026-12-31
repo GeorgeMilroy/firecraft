@@ -8,8 +8,8 @@ use firecraft_model::{Category, Error, SecretBytes, error_code};
 use super::{FakeKvStore, Faults, fnv1a, lock};
 use crate::keys::{
     DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, NONCE_LEN, SealedSigningKey,
-    Signer, TAG_LEN, authentication_failed, key_not_held, keychain_unavailable, keyed_hash_input,
-    no_such_key,
+    Signer, TAG_LEN, authentication_failed, key_already_exists, key_not_held, keychain_unavailable,
+    keyed_hash_input, no_such_key,
 };
 use crate::kv::{Precondition, precondition_failed};
 use crate::maybe_send::{BoxFuture, MaybeSend};
@@ -32,10 +32,6 @@ fn missing_key() -> Error {
     no_such_key()
 }
 
-fn already_exists() -> Error {
-    Error::new(Category::Conflict, error_code!("fake.keys.already_exists"))
-}
-
 #[derive(Debug)]
 struct State {
     /// The device key, a number standing for its bytes; `None` while absent.
@@ -56,6 +52,8 @@ struct State {
     next_instance: u64,
     /// Whether the next `create` reports success but keeps nothing.
     lose_next_created: bool,
+    /// The device key another instance makes just before the next `create`.
+    made_meanwhile: Option<u64>,
     /// Whether `seal` returns one byte less than its contract says.
     short_seals: bool,
     /// The device key the next `create` makes.
@@ -97,6 +95,7 @@ impl Default for FakeKeyProtector {
                 instances: BTreeMap::new(),
                 next_instance: 1,
                 lose_next_created: false,
+                made_meanwhile: None,
                 short_seals: false,
                 next_device: 1,
                 created: 0,
@@ -179,6 +178,12 @@ impl FakeKeyProtector {
     /// an item and does not store it would (LOC-062).
     pub fn lose_next_created(&self) {
         lock(&self.state).lose_next_created = true;
+    }
+
+    /// Lets another instance make the device key `device_key` just before the next `create`, as
+    /// two tabs that both find none do (LOC-062).
+    pub fn made_before_next_create(&self, device_key: u64) {
+        lock(&self.state).made_meanwhile = Some(device_key);
     }
 
     /// Makes every later `seal` return one byte less than the port allows, or the right length
@@ -336,10 +341,13 @@ impl KeyProtector for FakeKeyProtector {
             Some(error) => Err(error),
             None => {
                 let mut state = lock(&self.state);
+                if let Some(theirs) = state.made_meanwhile.take() {
+                    state.device.get_or_insert(theirs);
+                }
                 if let Some(cause) = state.unavailable {
                     Err(unavailable(cause))
                 } else if state.device.is_some() {
-                    Err(already_exists())
+                    Err(key_already_exists())
                 } else if std::mem::take(&mut state.lose_next_created) {
                     Ok(())
                 } else {

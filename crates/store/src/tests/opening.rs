@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
-use firecraft_model::FactValue;
-use firecraft_ports::fakes::{FakeKvStore, FakeRandom};
+use firecraft_model::{Category, Error, FactValue, error_code};
+use firecraft_ports::fakes::{FakeKeyProtector, FakeKvStore, FakeRandom};
+use firecraft_ports::keys::{KEY_ALREADY_EXISTS, key_already_exists};
 use firecraft_ports::{KeyId, KeyProtector, KeyUnavailable};
 use firecraft_testkit::covers;
 
@@ -880,6 +881,42 @@ fn a_device_key_that_is_not_kept_is_reported_and_nothing_is_written() {
     // Trying again makes the key and the store.
     rig.open().unwrap();
     assert_eq!(rig.keys.created(), 1);
+}
+
+#[test]
+fn a_device_key_that_another_tab_made_meanwhile_is_used() {
+    covers!("LOC-062");
+    let rig = Rig::new();
+    rig.keys.made_before_next_create(7);
+    let mut store = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    drop(store);
+    assert_eq!(rig.keys.created(), 0, "no second key was made");
+    let store = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    assert!(matches!(
+        run(store.get::<Notes>(&note_key(1))).unwrap(),
+        Found::Present(found) if found == note(1)
+    ));
+}
+
+#[test]
+fn a_device_key_said_to_exist_that_is_not_there_ends_the_opening() {
+    covers!("LOC-062");
+    let rig = Rig::new();
+    rig.keys
+        .faults()
+        .fail_next(FakeKeyProtector::CREATE, key_already_exists());
+    let error = rig.open().unwrap_err();
+    assert_eq!(error.code(), KEY_ALREADY_EXISTS);
+    assert!(rig.entries().is_empty());
+    // Any other failure of the making ends it too.
+    let rig = Rig::new();
+    rig.keys.faults().fail_next(
+        FakeKeyProtector::CREATE,
+        Error::new(Category::Internal, error_code!("test.create")),
+    );
+    assert_eq!(rig.open().unwrap_err().code().as_str(), "test.create");
+    assert!(rig.entries().is_empty());
 }
 
 #[test]

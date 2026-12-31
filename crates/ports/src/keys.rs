@@ -45,6 +45,17 @@ pub const fn no_such_key() -> Error {
     Error::new(Category::NotFound, NO_SUCH_KEY)
 }
 
+/// The code of the error of [`KeyProtector::create`] when the key already exists: nothing is
+/// written (LOC-062). An adapter **must** use this code for that case and no other, so that the
+/// store can use a key that another instance made at the same moment.
+pub const KEY_ALREADY_EXISTS: ErrorCode = error_code!("keys.already_exists");
+
+/// The error of [`KEY_ALREADY_EXISTS`].
+#[must_use]
+pub const fn key_already_exists() -> Error {
+    Error::new(Category::Conflict, KEY_ALREADY_EXISTS)
+}
+
 /// The code of the error [`Signer::sign`] returns for a sealed form whose key the adapter no
 /// longer holds: on the web the page was loaded again since the key was imported, or the key was
 /// released ([`Signer::release`]), so the credential must be supplied again (SEC-076, CON-127).

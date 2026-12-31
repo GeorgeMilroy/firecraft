@@ -10,13 +10,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use firecraft_model::{Category, Error, SecretBytes, error_code};
+use firecraft_model::{Error, SecretBytes};
 
 use super::keys::ready;
 use super::{FakeKeyProtector, FakeKvStore, FakeSigner, Faults, block_on, fnv1a, lock};
 use crate::keys::{
     DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, NONCE_LEN, SealedSigningKey,
-    Signer, TAG_LEN, authentication_failed, keyed_hash_input, no_such_key,
+    Signer, TAG_LEN, authentication_failed, key_already_exists, keyed_hash_input, no_such_key,
 };
 use crate::kv::{CopyChange, KeyChange, Precondition, precondition_failed};
 use crate::maybe_send::BoxFuture;
@@ -638,10 +638,6 @@ impl PendingVault for Pending {
     }
 }
 
-fn already_exists() -> Error {
-    Error::new(Category::Conflict, error_code!("fake.keys.already_exists"))
-}
-
 impl KeyProtector for FakeVault {
     fn state(&self) -> BoxFuture<'_, Result<DeviceKeyState, Error>> {
         let unlocked = lock(&self.state).session.is_some();
@@ -657,7 +653,7 @@ impl KeyProtector for FakeVault {
         ready(if self.value(PASSPHRASE_RECORD).is_some() {
             Err(vault::keys_changed())
         } else if self.value(INDEX).is_some() {
-            Err(already_exists())
+            Err(key_already_exists())
         } else {
             self.put(INDEX, object(new_number()));
             Ok(())

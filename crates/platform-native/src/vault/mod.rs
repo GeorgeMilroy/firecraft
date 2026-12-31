@@ -18,7 +18,7 @@ mod signer;
 #[cfg(test)]
 mod tests;
 
-use firecraft_model::{Category, Error, ErrorCode, error_code};
+use firecraft_model::Error;
 use firecraft_ports::KeyUnavailable;
 use firecraft_ports::keys::keychain_unavailable;
 
@@ -40,14 +40,10 @@ pub use zeroize::Zeroizing;
 pub use firecraft_ports::keys::KEYCHAIN_UNAVAILABLE;
 
 /// The code of the error of `create` when the keychain item already exists: it is never written
-/// again (LOC-062).
-pub const KEY_ALREADY_EXISTS: ErrorCode = error_code!("keys.already_exists");
+/// again (LOC-062). The port defines it, so that the store can name it.
+pub use firecraft_ports::keys::KEY_ALREADY_EXISTS;
 
 /// The `keys.keychain_unavailable` error of a keychain call that did not answer in time.
 fn keychain_timed_out() -> Error {
     keychain_unavailable(KeyUnavailable::TimedOut)
-}
-
-fn already_exists() -> Error {
-    Error::new(Category::Conflict, KEY_ALREADY_EXISTS)
 }

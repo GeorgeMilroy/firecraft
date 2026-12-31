@@ -293,6 +293,9 @@ In Safari, whether or not it agreed, the browser deletes a site's saved data aft
 use in which you did not open the site. Open FireCraft at least once a week, or export your
 settings.
 
+In a private window the browser deletes everything FireCraft saved when you close the window,
+whatever it answered here. Use an ordinary window, or export your settings first.
+
 ### When the web app saves nothing
 
 In these cases the web app keeps nothing, and what you change lasts until the tab closes. **Home**

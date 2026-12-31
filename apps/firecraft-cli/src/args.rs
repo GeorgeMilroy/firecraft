@@ -327,14 +327,21 @@ fn command() -> Command {
                              firestore.history.delete; the connection's name, or query_history \
                              without one, for firestore.history.clear; the \
                              connection's name for connections.update when it changes the \
-                             environment tag or read-only; the setting's key for settings.set \
+                             environment tag or read-only, or turns on automatic counts on a \
+                             Production connection; the bucket's name or the instance's host \
+                             for connections.resources.add; the resource's name for \
+                             connections.resources.remove and \
+                             connections.read_only_marks.set when a read-only mark goes; the \
+                             setting's key for settings.set \
                              and settings.reset, for each change that weakens a protection; \
                              a number of items not less than safety.large_read_items for a \
                              large read, which then reads no more than that many, and for a \
                              change that reads that many first, the number it reads; activity \
                              for activity.clear; the document's path for a change that deletes, \
                              replaces or removes something in one document, the number of \
-                             documents for one of several, and the project's ID for such a \
+                             documents for one of several or for more than \
+                             safety.production_confirm_items on a Production connection, and \
+                             the project's ID for such a \
                              change of several on a Production connection, and beside it \
                              not_undoable for a change that cannot be undone. \
                              Give it once for each text, twice for a number that is asked \
@@ -358,10 +365,12 @@ fn command() -> Command {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::ffi::OsString;
     use std::path::PathBuf;
 
     use super::{NotARequest, ParamsSource, Request, command, parse};
+    use firecraft_engine::commands::data::DataFamily;
     use firecraft_testkit::covers;
 
     fn args(line: &[&str]) -> Vec<OsString> {
@@ -495,18 +504,22 @@ mod tests {
         }
     }
 
+    fn registry() -> firecraft_engine::Registry {
+        firecraft_engine::commands::registry(firecraft_engine::About {
+            build: firecraft_engine::BuildInfo::this_build(),
+            platform: firecraft_platform_native::PLATFORM,
+            capabilities: firecraft_platform_native::capabilities(),
+        })
+        .unwrap()
+    }
+
     /// The help of `--confirm` names every command of the registry that requires a
     /// confirmation, so that a new one fails here until the help says what text it expects, and
     /// says that a refusal names it (SEC-124). The list is the registry's own.
     #[test]
     fn the_help_of_confirm_names_every_command_that_requires_a_confirmation() {
         covers!("SEC-124");
-        let registry = firecraft_engine::commands::registry(firecraft_engine::About {
-            build: firecraft_engine::BuildInfo::this_build(),
-            platform: firecraft_platform_native::PLATFORM,
-            capabilities: firecraft_platform_native::capabilities(),
-        })
-        .unwrap();
+        let registry = registry();
         let help = match parse(args(&["run", "--help"])) {
             Err(NotARequest::Help(text)) => text,
             other => panic!("{other:?}"),
@@ -533,6 +546,56 @@ mod tests {
             flat.contains("A refusal says which text it expects"),
             "{help}"
         );
+    }
+
+    /// The guide's table of confirmations names every command that requires one and the same commands
+    /// as the help of `--confirm`, no command that does not exist, and every kind of data that
+    /// `data.clear` takes. What a command asks only sometimes is not in the registry, so the help
+    /// and the guide hold each other to it.
+    #[test]
+    fn the_guide_and_the_help_name_the_same_commands_that_ask_for_a_confirmation() {
+        covers!("SEC-124");
+        let registry = registry();
+        let guide = include_str!("../../../docs/guide/command-line.md");
+        let rows: Vec<&str> = guide
+            .lines()
+            .skip_while(|line| *line != "| Command | Text for `--confirm` |")
+            .skip(2)
+            .take_while(|line| line.starts_with('|'))
+            .collect();
+        // What stands in backquotes in one cell of a row.
+        let quoted = |row: &'static str, cell: usize| -> BTreeSet<&'static str> {
+            let cell = row.split('|').nth(cell).unwrap_or_default();
+            cell.split('`').skip(1).step_by(2).collect()
+        };
+        let named: BTreeSet<&str> = rows.iter().flat_map(|row| quoted(row, 1)).collect();
+        let known: BTreeSet<&str> = registry.specs().map(|spec| spec.id().as_str()).collect();
+        let unknown: Vec<_> = named.difference(&known).collect();
+        assert!(unknown.is_empty(), "no such command: {unknown:?}");
+        for spec in registry.specs() {
+            let id = spec.id().as_str();
+            let required = spec.meta().confirm == firecraft_model::Confirm::Required;
+            assert!(!required || named.contains(id), "the guide leaves out {id}");
+        }
+
+        let command = command();
+        let run = command.find_subcommand("run").unwrap();
+        let confirm = run.get_arguments().find(|arg| arg.get_id() == "confirm");
+        let help = confirm.unwrap().get_help().unwrap().to_string();
+        let words = help.split_whitespace();
+        let in_help: BTreeSet<&str> = words
+            .map(|word| word.trim_end_matches([',', ';', '.']))
+            .filter(|word| known.contains(word))
+            .collect();
+        assert_eq!(named, in_help, "the guide, then the help");
+
+        let clears = rows.iter().find(|row| row.contains("`data.clear`"));
+        let kinds: BTreeSet<&str> = DataFamily::ALL
+            .into_iter()
+            .chain([DataFamily::PremigrationCopy])
+            .map(|family| family.id().as_str())
+            .collect();
+        assert_eq!(quoted(clears.unwrap(), 2), kinds);
     }
 
     #[test]

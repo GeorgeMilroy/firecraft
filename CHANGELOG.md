@@ -1265,6 +1265,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - The guide page *Your data* lists every kind of data that FireCraft keeps, with what each holds, how
   long, and how to keep less. It named three kinds and said that no data of a project is kept, while
   undo snapshots, the activity log, the query history and saved filters can hold it.
+- The guide page *Command line* lists what every command expects for `--confirm`, the kinds of data that
+  `data.clear` takes, and the commands that change a project. The help of `--confirm` names the
+  resources of a connection and automatic counts too. The README no longer says that the web app can
+  save credentials under a passphrase, which this version does not offer.
 
 ### Security
 

@@ -18,7 +18,7 @@ The web app has no command line.
 
 ```text
 firecraft-cli commands list [--json]
-firecraft-cli run <COMMAND_ID> [--params <JSON> | --params-file <PATH>] [--confirm <TEXT>] [--answer <ANSWER>]
+firecraft-cli run <COMMAND_ID> [--params <JSON> | --params-file <PATH>] [--confirm <TEXT>]... [--answer <ANSWER>]
 firecraft-cli --version
 firecraft-cli --help
 ```
@@ -33,7 +33,7 @@ firecraft-cli --help
 | Column | What it says |
 | --- | --- |
 | Command | The command's ID, such as `connections.list` |
-| Effect | `local` (changes only what is on this device), `read` (reads from a project or an emulator) |
+| Effect | The most a command can do to a project: `local` (changes nothing in a project; it works on what is on this device), `read` (reads from a project or an emulator), `write` (adds or changes data there), `destructive` (can also delete, replace or remove data there) |
 | Runs as | How it runs: `call` for every command of this version |
 | Title | What it does, in a few words |
 
@@ -103,20 +103,61 @@ holds the key.
 
 ### Confirmations: `--confirm`
 
-A command that deletes saved data, or that would run the Google Cloud CLI from a location for the
-first time, runs only with `--confirm` and the exact text it expects. Without it, or with another
-text, the command is refused (`command.confirmation_required`) and nothing changes. The refusal
-says which text is expected.
+Some commands run only with `--confirm` and the exact text they expect: those that delete saved
+data, weaken a protection, put another account in a connection, delete or remove data in a project,
+read very many documents, or would run the Google Cloud CLI from a location for the first time.
+Without it, or with another text, the command is refused (`command.confirmation_required`) and
+nothing changes. The refusal gives the expected word or number in `confirm`. For a name, a path or
+an ID it says in `confirm_with` which one is meant, such as `connection_name`. When a command
+expects several texts, give `--confirm` once for each.
 
 | Command | Text for `--confirm` |
 | --- | --- |
-| `data.clear` | The kind of data: `settings`, `connections` or `credentials` |
+| `data.clear` | The kind of data: `settings`, `connections`, `credentials`, `workspace_session`, `saved_queries`, `query_history`, `known_names`, `activity`, `undo_snapshots`, `usage_history`, `saved_views` or `premigration_copy` |
 | `data.erase_all` | `erase` |
+| `activity.clear` | `activity` |
+| `usage.history.clear` | `usage_history` |
+| `firestore.history.clear` | The connection's name; without a connection, `query_history` |
+| `firestore.history.delete` | The entry's number |
+| `firestore.queries.delete` | The saved query's name |
+| `firestore.query_folders.delete` | The folder |
+| `data_views.delete` | The view's name |
+| `settings.set` and `settings.reset`, when a protection gets weaker or a period for keeping data changes | The setting's key, once for each such setting |
+| `connections.update`, when it changes the environment tag or read-only, or turns on automatic counts on a Production connection | The connection's name before the change |
 | `connections.remove` | The connection's name |
-| `connections.remove_credential` | The name of the connection given; for a Google account that no connection uses, its address as FireCraft shows it |
+| `connections.remove_credential` | The name of the connection given; for a Google account, its address as FireCraft shows it, or the credential's ID when Google gave no address |
 | `connections.set_credential`, when the new credential's principal differs from the old one or is not known | The connection's name |
+| `connections.resources.add`, for a bucket or a Realtime Database instance | The bucket's name, or the instance's host |
+| `connections.resources.remove` and `connections.read_only_marks.set`, when a read-only mark goes | The resource's name |
 | `connections.confirm_gcloud_location` | The program's full path, as FireCraft shows it |
 | `connections.google_client.remove` | The client's name |
+| `vault.passphrase.remove` | `remove` |
+
+A kind of saved data that this version does not read as it is stored cannot be cleared: the command
+is refused with `store.family.refused`, whatever `--confirm` says (see
+[Clearing one kind](your-data.md#clearing-one-kind)).
+
+`settings.import` takes its confirmations in its parameter `confirmed`, not in `--confirm`.
+
+Commands that change documents, and `activity.undo`, ask by what they do:
+
+| The change | Text for `--confirm` |
+| --- | --- |
+| Deletes one document, removes a field from it, or replaces it whole | The document's path, such as `users/abc` |
+| Does so to several documents | Their number; on a **Production** connection, the project's ID |
+| Writes more than 25 documents on a **Production** connection (`safety.production_confirm_items`) | Their number |
+| Undoes a change that was made with another account | The document's path, or the number of documents |
+| Cannot be undone because it is over a limit, the saved data is nearly full, or the settings or the earlier version cannot be read | The number of documents, or the project's ID where that is asked; and `not_undoable` as a second text |
+| Cannot be undone because `undo.capture` is off | `not_undoable` as a second text, only where another text is asked. Otherwise nothing is asked, and the result says it |
+
+A value that was pasted or came from a file (`values_from`) counts as a removal when it may replace
+another. An undo asks like a removal, unless all it does is put back what the change deleted or
+removed.
+
+A command that would read more documents than `safety.large_read_items` allows (1,000 by default)
+expects a number not less than the one in the refusal, and then reads no more than that. For a
+change, that number is a text of its own, even when it equals the number of documents: give it
+twice.
 
 For example:
 
@@ -164,14 +205,14 @@ The command line acts for you, as the window does: it runs every command, includ
 change connections, credentials and settings. It refuses a run when:
 
 - a secret is given in `--params`: other programs could read it on the command line;
-- a command that deletes saved data, or would run the Google Cloud CLI from a new location, has no
-  `--confirm`, or the wrong text: nothing is deleted or run by accident;
+- a command that needs a confirmation has no `--confirm`, or the wrong text: nothing is deleted,
+  changed or run by accident;
 - `--answer` is given to a command that leaves no sign-in decision;
 - the desktop app has your saved data open: only one copy of FireCraft changes it at a time. The
   error is `store.unavailable`, with the state `held_elsewhere`. Close the app, or wait, then run
   it again;
-- a connection is read-only and the command would change its data. This version has no such
-  command yet.
+- the connection, or the database, is read-only and the command would change its data
+  (`safety.read_only`).
 
 The command line writes no log file: a command run from a script leaves nothing in your profile.
 It opens your saved data only for a command that needs it; `commands list`, `--version` and
@@ -214,4 +255,5 @@ An error is printed to standard error as one JSON object:
 `code` is stable: a script can rely on it. `facts` add what the error names, such as the
 confirmation a command expects. An error never holds a secret, a token or data from a project.
 
-Requirements: ARC-035, ARC-039, ARC-095, CON-132, SEC-124.
+Requirements: ARC-035, ARC-039, ARC-095, CON-132, PRD-015, SEC-052, SEC-059, SEC-110,
+SEC-124, SEC-131.

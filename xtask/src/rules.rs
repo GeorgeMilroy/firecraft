@@ -16,6 +16,7 @@
 //! | [`callers`] | ARC-039 | `Caller::Interface` named only by the interface, the apps' wiring and tests |
 //! | [`cli_output`] | ARC-035 | what the CLI writes to standard error: only what the functions listed for it make of a value of their own types |
 //! | [`web_storage`] | LOC-008 | no `localStorage`, `sessionStorage`, `document.cookie` or `eframe` persistence in the web build |
+//! | [`web_keys`] | SEC-003 | `generateKey` and `importKey` of the web adapters called for keys that script cannot read |
 //!
 //! Each rule is a pure function over file contents, tested with fixtures, and has one test that
 //! runs it on the repository: that test is the proof `cargo xtask trace` reads. `cargo xtask ci`
@@ -33,6 +34,7 @@ mod telemetry;
 mod test_data;
 mod test_runner;
 pub mod toolchain;
+mod web_keys;
 mod web_storage;
 
 use std::fmt;
@@ -181,10 +183,11 @@ pub fn run() -> Result<(), String> {
     findings.extend(property_config::run()?);
     findings.extend(callers::run()?);
     findings.extend(web_storage::run()?);
+    findings.extend(web_keys::run()?);
     if findings.is_empty() {
         println!(
             "rules: the repository follows ARC-001, ARC-003, ARC-005, ARC-035, ARC-039, ARC-081, \
-             CON-135, LOC-008, PRD-005, QA-011, QA-030, QA-042, QA-070, QA-071 and QA-074"
+             CON-135, LOC-008, PRD-005, QA-011, QA-030, QA-042, QA-070, QA-071, QA-074 and SEC-003"
         );
         return Ok(());
     }

@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use firecraft_model::secret::erase;
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, SecretBytes, StaticText, text};
 use firecraft_ports::keys::{AUTHENTICATION_FAILED, NONCE_LEN, TAG_LEN};
 use firecraft_ports::kv::PRECONDITION_FAILED;
@@ -1451,6 +1450,30 @@ impl Store {
         Ok(envelope(&nonce, &sealed))
     }
 
+    /// Encodes `record` of the family `F` and seals it under `key` for `store_key`
+    /// ([`Store::seal`]): the one way a record of a family becomes stored bytes, for a write and
+    /// for a move to a new generation alike. A record of the credentials family holds secrets in
+    /// its plaintext, so the buffer erases itself however this ends: sealed, refused, or dropped
+    /// while it waits (SEC-005).
+    async fn seal_record<F: Family>(
+        &mut self,
+        key: KeyId,
+        store_key: &str,
+        schema_version: u32,
+        record: F::Record,
+    ) -> Result<Vec<u8>, Error> {
+        let plaintext = SecretBytes::new(F::encode(&record)?);
+        drop(record);
+        self.seal(
+            key,
+            F::SPEC.id(),
+            store_key,
+            schema_version,
+            plaintext.expose(),
+        )
+        .await
+    }
+
     /// `error`, or [`errors::STORE_LOST`] when this instance no longer holds the store: the tab
     /// that took it over may have dropped the keys of generations this one still names
     /// (LOC-067), and the reason to give is that the store was lost (ARC-045).
@@ -1937,15 +1960,10 @@ impl Store {
         for (store_key, record) in addressed {
             match record {
                 Some(record) => {
-                    let mut plaintext = F::encode(&record)?;
-                    drop(record);
                     let sealed = self
-                        .seal(key, spec.id(), &store_key, schema_version, &plaintext)
-                        .await;
-                    // A record of the credentials family holds secrets in its plaintext: the
-                    // buffer is erased as soon as it is sealed (SEC-005).
-                    erase(&mut plaintext);
-                    staged = staged.put(RECORDS, store_key.into_bytes(), sealed?);
+                        .seal_record::<F>(key, &store_key, schema_version, record)
+                        .await?;
+                    staged = staged.put(RECORDS, store_key.into_bytes(), sealed);
                 }
                 None => staged = staged.delete(RECORDS, store_key.into_bytes()),
             }
@@ -2406,9 +2424,8 @@ impl Store {
                     None => record,
                 };
                 let new_key = format!("{new_prefix}{suffix}");
-                let plaintext = F::encode(&record)?;
                 let sealed = self
-                    .seal(target_key, id, &new_key, schema_version, &plaintext)
+                    .seal_record::<F>(target_key, &new_key, schema_version, record)
                     .await?;
                 batch = batch.put(RECORDS, new_key.into_bytes(), sealed);
             }

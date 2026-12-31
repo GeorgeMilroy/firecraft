@@ -1300,6 +1300,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - The sign-in with a Google account stops listening for the browser's answer after five minutes in any
   case. A program on the same computer that kept connecting could hold it open longer, and an answer
   that arrived after the five minutes could still be taken.
+- What is saved is erased from memory once it is encrypted also when it is written again under a new
+  key, as an update of the saved data does. Before, a copy of the credentials saved on this device
+  stayed in memory that FireCraft had let go of.
 - The web app opened over plain HTTP, other than at `localhost` or a loopback address such as
   `127.0.0.1`, no longer asks the host for `canonical-origin.txt`. It keeps nothing there and says
   so, now also where the browser was told to trust the address and at names such as `app.localhost`,

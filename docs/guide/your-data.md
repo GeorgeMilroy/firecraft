@@ -317,7 +317,12 @@ If FireCraft cannot open what it saved, it says why, changes nothing, and offers
   and start it again;
 - the key on this device does not open it, as happens when it was copied from another computer;
 - it was written by a newer version of FireCraft: use that version, or update this one;
-- it is damaged in a way this version cannot read.
+- it is damaged in a way this version cannot read;
+- FireCraft's own folder, or a folder or file in it, is a link to another place, as when you moved
+  the folder to another drive and left a link. FireCraft does not follow that link. Close FireCraft,
+  remove the link and not what it leads to, move the folder itself back to
+  [where it is kept](#where-it-is-kept), and start FireCraft again. A link
+  further up is followed, as where your whole profile was moved.
 
 **Erase all data** starts again with nothing saved, but it is a separate action that you choose
 yourself: FireCraft never offers it as the answer to the failure, because nothing saved can be

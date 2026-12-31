@@ -16,7 +16,9 @@
 //!
 //! Tests are the files under a `tests/` folder, the files that a `#[cfg(test)] mod name;`
 //! declaration brings in (and the modules those declare in turn), and the items marked
-//! `#[cfg(test)]` or `#[test]` (also `#[tokio::test]`) in any file.
+//! `#[cfg(test)]` or `#[test]` (also `#[tokio::test]`) in any file. A file that is declared without
+//! the mark as well ships, so it is none. Declarations inside a module body in braces and files
+//! named by `#[path]` are not followed.
 //!
 //! What a token scan does not see: code that a build script or a procedural macro writes, and a
 //! caller chosen at run time from data, such as `match name { "interface" => … }` in a file that
@@ -95,14 +97,48 @@ fn is_test_attribute(group: &proc_macro2::Group) -> bool {
             .all(|token| !matches!(token, TokenTree::Group(_)))
 }
 
-/// The index just past the item that starts at `start`: its `;` or its first brace group.
+/// The words an item or a `let` begins with, after its visibility. A comma does not end one: it
+/// may stand between type parameters.
+const BEGINS_ITEM: &[&str] = &[
+    "async", "const", "enum", "extern", "fn", "impl", "let", "mod", "static", "struct", "trait",
+    "type", "unsafe", "use",
+];
+
+/// Whether an item or a `let` starts at `start`, and not a match arm, a field, a variant, an
+/// argument or an expression.
+fn begins_item(tokens: &[TokenTree], start: usize) -> bool {
+    let mut index = start;
+    if ident_is(tokens.get(index), "pub") {
+        index = index.saturating_add(1);
+        if matches!(tokens.get(index), Some(TokenTree::Group(group))
+            if group.delimiter() == Delimiter::Parenthesis)
+        {
+            index = index.saturating_add(1);
+        }
+    }
+    BEGINS_ITEM
+        .iter()
+        .any(|word| ident_is(tokens.get(index), word))
+}
+
+/// The index just past what an attribute before `start` belongs to: its `;` or its first brace
+/// group, and for what is no item also its comma. The braces of a match arm's pattern do not end
+/// the arm. Where this ends too early, more is read than has to be.
 fn item_end(tokens: &[TokenTree], start: usize) -> usize {
+    let item = begins_item(tokens, start);
     let mut index = start;
     while let Some(token) = tokens.get(index) {
         index = index.saturating_add(1);
         match token {
             TokenTree::Punct(punct) if punct.as_char() == ';' => return index,
-            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => return index,
+            TokenTree::Punct(punct) if punct.as_char() == ',' && !item => return index,
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
+                let pattern = punct_is(tokens.get(index), '=')
+                    && punct_is(tokens.get(index.saturating_add(1)), '>');
+                if item || !pattern {
+                    return index;
+                }
+            }
             _ => {}
         }
     }
@@ -270,28 +306,37 @@ fn module_files(path: &str, name: &str) -> [String; 2] {
 }
 
 /// The files that are test code because a `#[cfg(test)] mod name;` brings them in, or a module
-/// of such a file declares them.
+/// of such a file declares them. A file that is declared elsewhere without the mark is not one.
 pub fn test_files(sources: &[(String, String)]) -> BTreeSet<String> {
     let known: BTreeSet<&str> = sources.iter().map(|(path, _)| path.as_str()).collect();
-    let mut tests = BTreeSet::new();
-    loop {
-        let before = tests.len();
-        for (path, text) in sources {
-            let whole_file = tests.contains(path);
-            for (name, marked) in declared_modules(text) {
-                if !(marked || whole_file) {
-                    continue;
-                }
-                for file in module_files(path, &name) {
-                    if known.contains(file.as_str()) {
-                        tests.insert(file);
-                    }
+    let mut declared: Vec<(&str, String, bool)> = Vec::new();
+    for (path, text) in sources {
+        for (name, marked) in declared_modules(text) {
+            for file in module_files(path, &name) {
+                if known.contains(file.as_str()) {
+                    declared.push((path.as_str(), file, marked));
                 }
             }
         }
-        if tests.len() == before {
+    }
+    let mut tests: BTreeSet<String> = BTreeSet::new();
+    loop {
+        // What ships as far as is known: a declaration without the mark, in a file that is not
+        // known to be test code.
+        let ships: BTreeSet<&str> = declared
+            .iter()
+            .filter(|(by, _, marked)| !marked && !tests.contains(*by))
+            .map(|(_, file, _)| file.as_str())
+            .collect();
+        let found: BTreeSet<String> = declared
+            .iter()
+            .filter(|(_, file, _)| !ships.contains(file.as_str()))
+            .map(|(_, file, _)| file.clone())
+            .collect();
+        if found == tests {
             return tests;
         }
+        tests = found;
     }
 }
 
@@ -399,6 +444,53 @@ async fn c() { let _ = Caller::Interface; }
 fn d() { let _ = Caller::Interface; }
 ";
         assert_eq!(lines("crates/engine/src/x.rs", marked), [9]);
+    }
+
+    #[test]
+    fn a_test_mark_on_an_arm_or_a_field_covers_nothing_after_it() {
+        covers!("ARC-039");
+        let text = "\
+fn a(x: X) {
+    match x {
+        #[cfg(test)]
+        X::A => Caller::Interface,
+        X::B => Caller::Interface,
+        #[cfg(test)]
+        X::C { y } => run(y, Caller::Interface),
+        X::D => Caller::Interface,
+    }
+}
+fn b() -> S {
+    S {
+        #[cfg(test)]
+        c: Caller::Interface,
+        d: Caller::Interface,
+    }
+}
+#[cfg(test)]
+pub(crate) fn e<A, B>() { let _ = Caller::Interface; }
+";
+        assert_eq!(lines("crates/engine/src/x.rs", text), [5, 8, 15]);
+    }
+
+    #[test]
+    fn a_file_that_is_also_declared_without_the_mark_is_no_test_file() {
+        covers!("ARC-039");
+        let root =
+            "#[cfg(test)]\nmod rig;\n#[cfg(not(test))]\nmod rig;\n#[cfg(test)]\nmod tests;\n";
+        let sources: Vec<(String, String)> = [
+            ("crates/engine/src/lib.rs", root),
+            ("crates/engine/src/rig.rs", "mod part;\n"),
+            ("crates/engine/src/rig/part.rs", ""),
+            ("crates/engine/src/tests.rs", ""),
+        ]
+        .into_iter()
+        .map(|(path, text)| (path.to_owned(), text.to_owned()))
+        .collect();
+        assert_eq!(
+            test_files(&sources).into_iter().collect::<Vec<_>>(),
+            ["crates/engine/src/tests.rs"]
+        );
     }
 
     #[test]

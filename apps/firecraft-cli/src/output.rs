@@ -36,8 +36,11 @@
 //! Only what these functions make of a value of a type of its own: an error's typed facts
 //! ([`err_error`]), the note of a crash ([`err_crash`]), a count ([`err_unread`]), a fixed text
 //! ([`err_goes_on`]), and what to tell of an invalid command line ([`err_usage`]). The function
-//! that writes any text is private, and `cargo xtask rules` holds this list to what it is, so
-//! that no other text, such as one from a server or a document, can be written there.
+//! that writes any text is private, so the compiler keeps the other files of the CLI from it.
+//! `cargo xtask rules` holds that it and what else leads to the stream stay private, which
+//! functions here use them, and the parameters and bodies of the functions above. It does not
+//! read what the functions that make the JSON put into it, nor how `args.rs` makes a [`Usage`]:
+//! that no text of a server or a document gets there rests on their types and on review.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};

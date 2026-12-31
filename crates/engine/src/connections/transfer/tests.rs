@@ -381,6 +381,14 @@ fn a_blank_default_database_of_a_file_is_the_one_that_every_project_has() {
         let record = file.record(1).unwrap();
         assert_eq!(record.default_database, "(default)", "{blank:?}");
     }
+    // What is no space names something, though nobody can see it: a mark stands for it.
+    for hidden in ["\t", "\n", "\u{200b}", "\u{202e}"] {
+        let mut connection = good.clone();
+        connection["defaultDatabase"] = json!(hidden);
+        let file: FileConnection = serde_json::from_value(connection).unwrap();
+        let record = file.record(1).unwrap();
+        assert_eq!(record.default_database, "□", "{hidden:?}");
+    }
 }
 
 /// The section holds at most 1,000 connections (SEC-061): one more is refused before any is read.

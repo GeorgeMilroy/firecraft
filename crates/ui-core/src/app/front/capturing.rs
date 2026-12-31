@@ -168,9 +168,18 @@ impl Capturing {
     }
 }
 
-/// What turning it off means from then on.
+/// What turning it off means from then on. Without a log that can be written nothing is changed
+/// either way (SEC-055).
 #[must_use]
-pub fn follows() -> String {
+pub fn follows(data: &Data) -> String {
+    if data.is_not_used(DataFamily::Activity) {
+        return tr!(
+            "From then on FireCraft keeps nothing of what a change replaces, on any connection, so \
+             no new change can be undone. No document can be changed for now, whether this is on or \
+             off: every change is written to the activity log before it is sent, and this version \
+             does not use the log as it is stored."
+        );
+    }
     tr!(
         "From then on FireCraft keeps nothing of what a change replaces, on any connection, so no \
          new change can be undone. Every change is still written to the activity log, which says \
@@ -194,7 +203,15 @@ pub fn kept_now(data: &Data) -> Option<String> {
 
 /// What importing the setting turned off leaves as it is: an import has no such choice.
 #[must_use]
-pub fn import_leaves() -> String {
+pub fn import_leaves(data: &Data) -> String {
+    if data.not_read(SNAPSHOTS).is_some() {
+        // Settings, Data clears them no more than this does (LOC-023).
+        return tr!(
+            "The undo snapshots kept already stay as they are: this version does not read both \
+             them and the activity log as they are stored, so it cannot clear them. A newer \
+             version may."
+        );
+    }
     tr!(
         "The undo snapshots kept already stay until their entries in the activity log expire. \
          Settings, Data clears them."

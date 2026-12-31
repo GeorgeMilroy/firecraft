@@ -30,6 +30,7 @@ use crate::app::exporting_log::{Exported, write_log};
 use crate::app::following::{all_ended, ended};
 use crate::app::importing::Picks;
 use crate::app::view::{self, ErrorReport, Load};
+use crate::wire;
 
 /// What clearing or erasing would remove, asked before it is confirmed.
 pub struct Asking<T> {
@@ -314,6 +315,17 @@ impl Data {
         let summary = self.summary.as_ref()?.ready()?;
         let mut families = summary.families.iter();
         not_read(families.find(|one| one.family == family)?, summary)
+    }
+
+    /// Whether this version does not use `family` itself as it is stored: it does not read it
+    /// (LOC-023), or has not brought it up to itself yet (LOC-021).
+    #[must_use]
+    pub fn is_not_used(&self, family: DataFamily) -> bool {
+        let summary = self.summary.as_ref().and_then(Load::ready);
+        let mut families = summary.into_iter().flat_map(|summary| &summary.families);
+        families
+            .find(|one| one.family == family)
+            .is_some_and(|one| one.refusal.is_some() || one.status == wire!("needs_migration"))
     }
 
     /// What is saved is read again.
@@ -760,5 +772,55 @@ impl Data {
             let running = engine.call_confirming::<Import>(params, given);
             self.importing.push((review.file.name, running));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_engine::commands::data::{DataFamily, FamilySummary, SummaryOutput};
+    use firecraft_testkit::covers;
+
+    use super::Data;
+    use crate::app::front::capturing::follows;
+    use crate::app::view::Load;
+
+    /// A kind that waits for its migration is as little used as one that is refused, and what
+    /// follows from a log that is not used is said of both.
+    #[test]
+    fn a_kind_that_is_refused_or_waits_for_its_migration_is_not_used() {
+        covers!("LOC-021", "LOC-023");
+        let holding = |status: &'static str, refusal: Option<&'static str>| Data {
+            summary: Some(Load::Ready(SummaryOutput {
+                store: "ready",
+                families: vec![FamilySummary {
+                    family: DataFamily::Activity,
+                    records: 0,
+                    bytes: 40,
+                    unreadable: 0,
+                    status,
+                    refusal,
+                    stopped: None,
+                    retention: "until_changed",
+                }],
+                copy: None,
+                retention: None,
+                unknown: 0,
+                below_root: false,
+            })),
+            ..Data::default()
+        };
+        for (status, refusal, not_used) in [
+            ("ready", None, false),
+            ("empty", None, false),
+            ("refused", Some("unreadable_pointer"), true),
+            ("needs_migration", None, true),
+        ] {
+            let data = holding(status, refusal);
+            assert_eq!(data.is_not_used(DataFamily::Activity), not_used, "{status}");
+            assert!(!data.is_not_used(DataFamily::UndoSnapshots), "{status}");
+            let said = follows(&data).contains("No document can be changed for now");
+            assert_eq!(said, not_used, "{status}");
+        }
+        assert!(!Data::default().is_not_used(DataFamily::Activity));
     }
 }

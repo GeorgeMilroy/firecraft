@@ -233,7 +233,7 @@ impl AppView {
         let (capturing, data) = (&self.front.capturing, &self.front.data);
         let text = |text: &str| say(text, Type::Small, theme.colors.text, theme);
         let body = body
-            .child(text(&follows()))
+            .child(text(&follows(data)))
             .children(kept_now(data).map(|kept| text(&kept)));
         if !Capturing::chooses(data) {
             return body;
@@ -603,7 +603,8 @@ impl AppView {
                 )
                 .children(
                     turns_off_capture(change)
-                        .then(|| say(&import_leaves(), Type::Small, c.text_secondary, theme)),
+                        .then(|| import_leaves(&self.front.data))
+                        .map(|leaves| say(&leaves, Type::Small, c.text_secondary, theme)),
                 )
                 .children(change.weakens.then(|| {
                     let apply = Toggle::checkbox(

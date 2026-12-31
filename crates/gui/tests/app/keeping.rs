@@ -27,6 +27,8 @@ const KEEP: &str = "Keep them until their entries expire";
 const DELETE: &str = "Delete them at once";
 const CHOOSE: &str = "Choose what becomes of what is kept already.";
 const TWO: &str = "Of the changes made so far, 2 undo snapshots are kept on this device.";
+const LOGGED: &str = "Every change is still written to the activity log";
+const UNLOGGED: &str = "No document can be changed for now, whether this is on or off";
 
 fn tall() -> Setup {
     window(1_280.0, 4_000.0)
@@ -46,6 +48,14 @@ fn changed() -> Rig {
     creates(&rig, "hugo", json!({}));
     assert_eq!(snapshots(&rig), 2);
     rig
+}
+
+/// The same after a restart that finds `family` in a form this version refuses.
+fn refusing(family: &str) -> Rig {
+    let rig = changed();
+    let pointer = format!("_meta/g1/current/{family}").into_bytes();
+    rig.saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+    Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()))
 }
 
 fn snapshots(rig: &Rig) -> u64 {
@@ -171,22 +181,44 @@ fn what_was_chosen_to_go_is_gone_and_its_entries_stay() {
     assert_eq!(rig.setting("undo.capture"), false);
 }
 
+/// Exports the settings, turns the capture off in the file, and chooses it for an import.
+fn imports_it_off(rig: &Rig, stage: &mut Stage<AppView>) {
+    let (sink, contents) = FakeFileSink::new();
+    rig.picker.choose_save(Some(sink));
+    rig.click(stage, "Button", "Export settings");
+    rig.click(stage, "Button", "Choose the file…");
+    let file = String::from_utf8(contents.get().unwrap()).unwrap();
+    let file = file.replace("\"undo.capture\": true", "\"undo.capture\": false");
+    let source = FakeFileSource::new("laptop.json", file.into_bytes());
+    rig.picker.choose_files(vec![source]);
+    rig.click(stage, "Button", "Import settings");
+    assert_says(stage, &format!("{CAPTURE}: On to Off"));
+}
+
 #[test]
 fn an_import_that_turns_it_off_says_that_what_is_kept_stays() {
     covers!(UI: "JOB-136");
     let rig = changed();
     let mut stage = opens(&rig, "Data");
-    let (sink, contents) = FakeFileSink::new();
-    rig.picker.choose_save(Some(sink));
-    rig.click(&mut stage, "Button", "Export settings");
-    rig.click(&mut stage, "Button", "Choose the file…");
-    let file = String::from_utf8(contents.get().unwrap()).unwrap();
-    let file = file.replace("\"undo.capture\": true", "\"undo.capture\": false");
-    let source = FakeFileSource::new("laptop.json", file.into_bytes());
-    rig.picker.choose_files(vec![source]);
-    rig.click(&mut stage, "Button", "Import settings");
-    assert_says(&mut stage, &format!("{CAPTURE}: On to Off"));
+    imports_it_off(&rig, &mut stage);
     assert_says(&mut stage, "The undo snapshots kept already stay until");
+}
+
+/// Where they or the log are refused, it does not send the user to clear them where nothing can.
+#[test]
+fn an_import_that_turns_it_off_says_when_what_is_kept_cannot_be_cleared() {
+    covers!(UI: "JOB-136", "LOC-023");
+    for refused in ["activity", "undo_snapshots"] {
+        let rig = refusing(refused);
+        let mut stage = opens(&rig, "Data");
+        imports_it_off(&rig, &mut stage);
+        assert_says(
+            &mut stage,
+            "The undo snapshots kept already stay as they are",
+        );
+        assert_says(&mut stage, "it cannot clear them");
+        assert!(!says(&mut stage, "Settings, Data clears them"), "{refused}");
+    }
 }
 
 #[test]
@@ -251,10 +283,7 @@ fn the_question_is_answered_with_the_keyboard_and_goes_when_it_is_answered_elsew
 fn it_is_turned_off_also_while_what_is_kept_is_not_read() {
     covers!(UI: "JOB-136", "LOC-023");
     for refused in ["activity", "undo_snapshots"] {
-        let rig = changed();
-        let pointer = format!("_meta/g1/current/{refused}").into_bytes();
-        rig.saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
-        let rig = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+        let rig = refusing(refused);
         let kept = || {
             let mut entries = rig.saved.kv.entries(RECORDS);
             entries.retain(|(key, _)| {
@@ -267,6 +296,14 @@ fn it_is_turned_off_also_while_what_is_kept_is_not_read() {
         assert!(before.len() > 4, "{refused}");
         let mut stage = opens(&rig, "Data");
         turns(&rig, &mut stage);
+        // Without its log nothing is changed; without the snapshots alone, everything is (SEC-055).
+        let (said, unsaid) = if refused == "activity" {
+            (UNLOGGED, LOGGED)
+        } else {
+            (LOGGED, UNLOGGED)
+        };
+        assert_says(&mut stage, said);
+        assert!(!says(&mut stage, unsaid), "{refused}");
         rig.click(&mut stage, "RadioButton", DELETE);
         assert_says(
             &mut stage,

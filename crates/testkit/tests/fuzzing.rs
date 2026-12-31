@@ -811,3 +811,41 @@ fn the_fuzz_crate_has_one_target_per_harness_each_calling_its_harness() {
     let folders: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
     assert_eq!(folders, listed, "fuzz/corpus/ and the targets differ");
 }
+
+/// Every fuzz target has its two ordinary tests in this file: its harness over the saved inputs,
+/// and over generated ones. So a target that is added without them, which only a fuzzer run by
+/// hand would then try, fails here (QA-045). That the fuzzers run every night is not shown: nothing
+/// runs them (ADR-0020).
+#[test]
+fn the_ordinary_tests_run_the_harness_of_every_fuzz_target() {
+    covers!("QA-045");
+    let source: String = include_str!("fuzzing.rs").split_whitespace().collect();
+    for target in TARGETS {
+        // The key file's harness is given the desktop signer by the function of its name here.
+        let harness = match *target {
+            "key_file" => String::from("key_file"),
+            target => format!("fuzzing::{target}"),
+        };
+        let over_seeds = format!("#[test]fnthe_{target}_harness_holds_over_its_seeds(){{");
+        let over_generated = format!(
+            "#[test]fnthe_{target}_harness_holds_for_generated_input(dataininput(\"{target}\")"
+        );
+        for (head, call) in [
+            (
+                over_seeds,
+                format!(";holds_over_seeds(\"{target}\",{harness});}}"),
+            ),
+            (over_generated, format!(";{harness}(&data);}}")),
+        ] {
+            let test = source
+                .split(&head)
+                .nth(1)
+                .and_then(|rest| rest.split("#[test]").next())
+                .unwrap_or_else(|| panic!("no test of {target} begins with {head}"));
+            assert!(
+                test.contains(&call),
+                "the test of {target} does not end with {call}: {test}"
+            );
+        }
+    }
+}

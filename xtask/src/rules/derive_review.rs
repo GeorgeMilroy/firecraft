@@ -1,15 +1,16 @@
-//! ARC-081 and SEC-082: the review of what the derive macros generate stays the review of the
+//! ARC-081 and SEC-082: the review of what procedural macros generate stays the review of the
 //! code that is built.
 //!
 //! The log facility's guarantee rests in part on code that `serde_derive` and `schemars_derive`
 //! generate for the product's types, which no token scan reads: it was reviewed instead, for the
-//! versions in the lock file and the attribute keys the product used then. Two checks hold the
-//! build to that review:
+//! versions in the lock file and the attribute keys the product used then. The code that the
+//! `#[wasm_bindgen]` attribute generates was reviewed the same way. Three checks hold the build
+//! to that review:
 //!
 //! - **The reviewed versions.** The root manifest names the version of each crate of
 //!   [`REVIEWED_CRATES`] whose generated code was reviewed, in a comment line that starts with
-//!   [`REVIEWED_MARK`] above the dependency it comes with (`serde`, `schemars`). `Cargo.lock`
-//!   may hold no other version of those crates: a new one is reviewed again before the line
+//!   [`REVIEWED_MARK`] above the dependency it comes with (`serde`, `schemars`, `wasm-bindgen`).
+//!   `Cargo.lock` may hold no other version of those crates: a new one is reviewed again before the line
 //!   changes. The manifest is the one place the versions are written; this check reads them
 //!   there.
 //! - **The reviewed attribute keys.** Every key of a `#[serde(…)]` or `#[schemars(…)]`
@@ -18,10 +19,16 @@
 //!   inside `#[cfg_attr(…)]`, is one of [`SERDE_KEYS`] or [`SCHEMARS_KEYS`]: a key changes what
 //!   is generated, such as `flatten`, whose unknown-field error carries the field's name in its
 //!   message, so a new one is reviewed before it is added to the list.
+//! - **No browser binding of our own.** No item of those same files carries `#[wasm_bindgen]`,
+//!   with or without arguments and under any path: the product reaches the browser through
+//!   `js-sys` and `web-sys`, and only the browser test program (an example of the web app) uses
+//!   the attribute. What it generates depends on the item, so the first use in the product is
+//!   reviewed before this check lets it in.
 //!
 //! What it cannot see: an attribute that a macro of the product writes from pieces. The log text
 //! rule refuses a macro variable among a `serde(…)` attribute's arguments, and an attribute
-//! named by one.
+//! named by one. An attribute imported under another name (`use … wasm_bindgen as other`) is not
+//! recognized either.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -36,8 +43,15 @@ use crate::repo;
 const ID: &str = "ARC-081";
 
 /// The crates whose generated code was reviewed: the two derives that run on the product's
-/// types, and the crate through which `schemars_derive` reads serde's attributes.
-pub const REVIEWED_CRATES: &[&str] = &["serde_derive", "serde_derive_internals", "schemars_derive"];
+/// types, the crate through which `schemars_derive` reads serde's attributes, and the attribute
+/// macro of `wasm-bindgen` with the crate that writes its code (the first only calls the second).
+pub const REVIEWED_CRATES: &[&str] = &[
+    "serde_derive",
+    "serde_derive_internals",
+    "schemars_derive",
+    "wasm-bindgen-macro",
+    "wasm-bindgen-macro-support",
+];
 
 /// The start of a comment line of the root manifest that names a reviewed version, followed by
 /// the crate's name and its version.
@@ -58,6 +72,9 @@ pub const SERDE_KEYS: &[&str] = &[
 
 /// The keys of `#[schemars(…)]` whose generated code was reviewed.
 pub const SCHEMARS_KEYS: &[&str] = &["with"];
+
+/// The attribute that no item of the product carries.
+const BINDING: &str = "wasm_bindgen";
 
 /// The directories whose files the key check reads, and those inside them it leaves out: the
 /// test kit, which no release build holds (ARC-091).
@@ -167,17 +184,18 @@ fn in_scope(path: &str) -> bool {
         && !LEFT_OUT_FOLDERS.iter().any(|folder| path.contains(folder))
 }
 
-/// One key of a `serde` or `schemars` attribute.
+/// One key of a `serde` or `schemars` attribute, or one `wasm_bindgen` attribute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {
-    /// `serde` or `schemars`.
+    /// `serde`, `schemars` or `wasm_bindgen`.
     pub attribute: String,
-    /// The key, or `None` when the argument does not start with a name.
+    /// The key, or `None` when the argument does not start with a name, and for `wasm_bindgen`.
     pub key: Option<String>,
     pub line: usize,
 }
 
-/// Every key of a `serde` or `schemars` attribute in `text`, outside items under `#[cfg(test)]`.
+/// Every key of a `serde` or `schemars` attribute and every `wasm_bindgen` attribute in `text`,
+/// outside items under `#[cfg(test)]`.
 pub fn keys(text: &str) -> Result<Vec<Key>, String> {
     let stream = TokenStream::from_str(text).map_err(|error| error.to_string())?;
     let mut found = Vec::new();
@@ -264,9 +282,35 @@ fn arguments(tokens: Vec<TokenTree>) -> Vec<Vec<TokenTree>> {
     split
 }
 
-/// The keys of one attribute's content: `serde(…)`, `schemars(…)`, or each attribute inside
-/// `cfg_attr(…)` after its condition.
+/// The line of an attribute whose path ends in `wasm_bindgen`, with or without arguments.
+fn binding(content: &[TokenTree]) -> Option<usize> {
+    let path = match content {
+        [path @ .., TokenTree::Group(_)] => path,
+        path => path,
+    };
+    let [before @ .., TokenTree::Ident(name)] = path else {
+        return None;
+    };
+    // The attribute's own path only, not the value of `#[name = value]`.
+    let is_path = before.iter().all(|token| match token {
+        TokenTree::Ident(_) => true,
+        TokenTree::Punct(punct) => punct.as_char() == ':',
+        _ => false,
+    });
+    (is_path && unraw(name) == BINDING).then(|| name.span().start().line)
+}
+
+/// What one attribute's content holds: the keys of `serde(…)` and `schemars(…)`, a
+/// `wasm_bindgen`, or each attribute inside `cfg_attr(…)` after its condition.
 fn attribute(content: &[TokenTree], found: &mut Vec<Key>) {
+    if let Some(line) = binding(content) {
+        found.push(Key {
+            attribute: BINDING.to_owned(),
+            key: None,
+            line,
+        });
+        return;
+    }
     let [TokenTree::Ident(name), TokenTree::Group(group)] = content else {
         return;
     };
@@ -325,6 +369,20 @@ pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
                  key,
                  line,
              }| {
+                if attribute == BINDING {
+                    return Some(finding(
+                        path,
+                        line,
+                        ID,
+                        String::from(
+                            "`#[wasm_bindgen]` on an item of the product: what it generates for \
+                             the product was not reviewed against ARC-081 (SEC-082), since \
+                             nothing in the product used it; use `js-sys` or `web-sys`, or \
+                             review what it generates for this item and change the check in \
+                             xtask/src/rules/derive_review.rs",
+                        ),
+                    ));
+                }
                 let reviewed = if attribute == "serde" {
                     SERDE_KEYS
                 } else {
@@ -358,7 +416,7 @@ pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
         .collect()
 }
 
-/// Runs both checks on the repository.
+/// Runs the checks on the repository.
 pub fn run() -> Result<Vec<Finding>, String> {
     let mut out = check_versions(&repo::read(ROOT_MANIFEST)?, &repo::read(LOCK)?);
     for path in repo::files()? {
@@ -380,13 +438,22 @@ mod tests {
 serde = \"1\"
 # Generated code reviewed (ARC-081, SEC-082): schemars_derive 1.2.3
 schemars = \"1\"
+# Generated code reviewed (ARC-081, SEC-082): wasm-bindgen-macro 0.2.130
+# Generated code reviewed (ARC-081, SEC-082): wasm-bindgen-macro-support 0.2.130
+wasm-bindgen = \"0.2\"
 ";
 
     fn lock(serde_derive: &str) -> String {
+        lock_with(serde_derive, "0.2.130")
+    }
+
+    fn lock_with(serde_derive: &str, macro_support: &str) -> String {
         format!(
             "version = 4\n\n[[package]]\nname = \"serde_derive\"\nversion = \"{serde_derive}\"\n\n\
              [[package]]\nname = \"serde_derive_internals\"\nversion = \"0.30.0\"\n\n\
-             [[package]]\nname = \"schemars_derive\"\nversion = \"1.2.3\"\n"
+             [[package]]\nname = \"schemars_derive\"\nversion = \"1.2.3\"\n\n\
+             [[package]]\nname = \"wasm-bindgen-macro\"\nversion = \"0.2.130\"\n\n\
+             [[package]]\nname = \"wasm-bindgen-macro-support\"\nversion = \"{macro_support}\"\n"
         )
     }
 
@@ -413,6 +480,19 @@ schemars = \"1\"
                 && refused[0]
                     .message
                     .contains("reviewed again against ARC-081 (SEC-082)"),
+            "{}",
+            refused[0].message
+        );
+        // The attribute macro's code comes from its support crate, which has its own line.
+        let refused = check_versions(MANIFEST, &lock_with("1.0.230", "0.2.131"));
+        assert_eq!(refused.len(), 1, "{refused:#?}");
+        assert!(
+            refused[0]
+                .message
+                .contains("`wasm-bindgen-macro-support` 0.2.131")
+                && refused[0]
+                    .message
+                    .contains("(0.2.130, named in Cargo.toml line 7)"),
             "{}",
             refused[0].message
         );
@@ -511,6 +591,55 @@ struct AlsoTest;
             found(
                 "crates/x/src/lib.rs",
                 "#![cfg(test)]\n#[serde(flatten)] struct T;"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_browser_binding_in_the_product_is_refused_in_every_spelling() {
+        covers!("ARC-081");
+        let text = r#"
+#[wasm_bindgen]
+pub fn bare() {}
+#[wasm_bindgen(js_name = other)]
+pub fn with_arguments() {}
+#[::wasm_bindgen::prelude::wasm_bindgen]
+pub fn with_a_path() {}
+#[cfg_attr(target_arch = "wasm32", r#wasm_bindgen(start))]
+pub fn under_a_condition() {}
+mod inner {
+    #[wasm_bindgen]
+    extern "C" {}
+}
+#[cfg(test)]
+mod tests {
+    #[wasm_bindgen]
+    pub fn test() {}
+}
+"#;
+        let lines: Vec<usize> = found("crates/x/src/lib.rs", text)
+            .into_iter()
+            .map(|(line, message)| {
+                assert!(message.starts_with("`#[wasm_bindgen]`"), "{message}");
+                line
+            })
+            .collect();
+        assert_eq!(lines, [2, 4, 6, 8, 11]);
+        // The crate's name elsewhere is no attribute, and an example is no product code.
+        assert!(
+            found(
+                "crates/x/src/lib.rs",
+                "use wasm_bindgen::JsValue;\n#[doc = wasm_bindgen]\n\
+                 #[wasm_bindgen::other]\n#[cfg(feature = \"wasm_bindgen\")]\n\
+                 fn f(v: wasm_bindgen::JsValue) {}"
+            )
+            .is_empty()
+        );
+        assert!(
+            found(
+                "apps/x/examples/probe.rs",
+                "#[wasm_bindgen]\npub fn probe() {}"
             )
             .is_empty()
         );

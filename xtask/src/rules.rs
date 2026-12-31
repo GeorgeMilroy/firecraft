@@ -10,7 +10,7 @@
 //! | [`gate`] | QA-042 | what `cargo xtask ci` runs before every push, with a fresh advisory database |
 //! | [`test_runner`] | QA-070, QA-030 | the nextest configuration: no retry, the filters of the ordinary tests, no setup script |
 //! | [`test_data`] | QA-071 | real e-mail addresses, project IDs and API keys in tracked files |
-//! | [`derive_review`] | ARC-081 | the versions of the derive macros and the serde and schemars attribute keys whose generated code was reviewed (SEC-082) |
+//! | [`derive_review`] | ARC-081 | the versions of the derive macros and of the `wasm_bindgen` attribute macro, and the serde and schemars attribute keys, whose generated code was reviewed (SEC-082); no `#[wasm_bindgen]` item in the product |
 //! | [`log_text`] | ARC-081, CON-135 | `Literal` and serde's traits implemented by hand where log text forbids it, and `Kept` outside the store's keeping module, auth's test support and the test kit |
 //! | [`property_config`] | QA-074 | property tests configured by the test kit alone, no failure files |
 //! | [`callers`] | ARC-039 | `Caller::Interface` named only by the interface, the apps' wiring and tests |

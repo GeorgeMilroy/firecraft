@@ -162,7 +162,8 @@ pub fn refuse_link(path: &Path) -> io::Result<()> {
 }
 
 /// Whether `metadata`, read without following links, is that of a link: a symbolic link, or on
-/// Windows any reparse point (a junction is one, and `is_symlink` does not report it).
+/// Windows any reparse point (a junction is one; other reparse points, which `is_symlink` does not
+/// report, are refused too).
 pub(crate) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {

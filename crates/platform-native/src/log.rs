@@ -40,7 +40,8 @@
 //! at FireCraft's own folder above the directory ([`crate::paths`]). The check comes
 //! just before the directory or file is opened; a link created in the instant between the check
 //! and the open is still followed. That race needs someone able to write into the user's own
-//! log directory, who could change the log anyway.
+//! log directory, who could change the log anyway. The folders are checked when the log is opened;
+//! a link put in their place after that is followed.
 //!
 //! A current file with more than one name (a hard link to another file) is refused too, on Unix,
 //! where the link count is read from the opened file before anything is written to it. Safe Rust
@@ -1129,7 +1130,7 @@ mod tests {
 
     #[test]
     fn a_log_directory_or_file_that_is_a_link_is_refused() {
-        covers!("ARC-080", "SEC-040");
+        covers!("ARC-080", "SEC-040", "LOC-005");
         let temp = temp_dir("link");
         let target = temp.path().join("elsewhere");
         fs::create_dir_all(&target).unwrap();

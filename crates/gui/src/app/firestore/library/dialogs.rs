@@ -2,6 +2,7 @@
 //! something is deleted, and the values that a query asks for before it runs (FS-057, FS-208).
 
 use firecraft_i18n::tr;
+use firecraft_ui_core::app::data::unconfirmed;
 use firecraft_ui_core::app::front::firestore::Reading;
 use firecraft_ui_core::app::front::firestore::asking::{Answer, Asking, Asks, Then};
 use firecraft_ui_core::app::front::firestore::library::{
@@ -562,8 +563,7 @@ impl AppView {
                         theme,
                     )),
                 };
-                let wait = tr!("Wait until it says what is removed.");
-                return (body, confirm.disabled(wait));
+                return (body, confirm.disabled(unconfirmed(Some(other))));
             }
         };
         let said = match &removing.what {

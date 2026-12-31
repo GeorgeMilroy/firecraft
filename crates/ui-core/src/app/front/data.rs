@@ -23,7 +23,8 @@ use super::firestore::filing::bringing::QueryPicks;
 use super::home::Outcome;
 use crate::app::data::{
     Chosen, Mailbox, Statement, cleared, erase_failure, exported, failure, file_refusal,
-    import_blocked, import_changes, imported, read_import, statement, suggested_name, write_export,
+    import_blocked, import_changes, imported, not_read, read_import, statement, suggested_name,
+    write_export,
 };
 use crate::app::exporting_log::{Exported, write_log};
 use crate::app::following::{all_ended, ended};
@@ -304,6 +305,15 @@ impl Data {
                     }),
             ),
         }
+    }
+
+    /// Why this version cannot clear `family`, where that is because it does not read it or what
+    /// changes with it (LOC-023).
+    #[must_use]
+    pub fn not_read(&self, family: DataFamily) -> Option<String> {
+        let summary = self.summary.as_ref()?.ready()?;
+        let mut families = summary.families.iter();
+        not_read(families.find(|one| one.family == family)?, summary)
     }
 
     /// What is saved is read again.

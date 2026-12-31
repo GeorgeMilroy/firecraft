@@ -793,7 +793,7 @@ fn clear_dialog(ctx: &Context, screens: &mut Screens) {
             let ready = matches!(statement, Some(Load::Ready(_)));
             let confirm = Button::danger(clear_action(family))
                 .icon(Icon::Trash)
-                .disabled_if((!ready).then(|| tr!("Wait until it says what is removed.")))
+                .disabled_if((!ready).then(|| unconfirmed(statement.as_ref())))
                 .show(ui);
             (confirm.clicked(), cancel.clicked())
         },

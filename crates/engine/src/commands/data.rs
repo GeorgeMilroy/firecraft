@@ -482,12 +482,34 @@ pub struct ClearOutput {
     pub removed: u64,
 }
 
+/// Why the store clears nothing of `family`, if it does not: it, or the family that changes with it
+/// (JOB-123, JOB-139), is refused (LOC-023). Said before the user is asked to confirm.
+pub(crate) fn clearing_refused(store: &Store, family: DataFamily) -> Result<(), Error> {
+    let changes: &[DataFamily] = match family {
+        DataFamily::PremigrationCopy => &[],
+        DataFamily::Activity => &[DataFamily::Activity, DataFamily::UndoSnapshots],
+        DataFamily::UndoSnapshots => &[DataFamily::UndoSnapshots, DataFamily::Activity],
+        _ => &[family],
+    };
+    changes
+        .iter()
+        .find_map(|family| store.refusal(family.spec().id()))
+        .map_or(Ok(()), Err)
+}
+
 /// What clearing `family` asks, with everything it removes; `store` is `None` while it is not open.
+///
+/// # Errors
+///
+/// What [`clearing_refused`] says; the store's error.
 async fn clear_question(
     family: DataFamily,
     store: Option<&Store>,
     context: &Context,
 ) -> Result<Confirmation, Error> {
+    if let Some(store) = store {
+        clearing_refused(store, family)?;
+    }
     let mut facts = if family == DataFamily::Credentials {
         sign_in_facts(google_sign_ins(store).await)
     } else {
@@ -515,6 +537,7 @@ async fn clear_question(
                 let clock = &*context.ports().clock;
                 let report = retention::preview(store, &defaults, place, clock).await?;
                 facts.extend(report.facts());
+                facts.extend(report.left_facts());
             }
         }
         DataFamily::Activity => facts.push((text!("clears_too"), text!("undo_snapshots").into())),

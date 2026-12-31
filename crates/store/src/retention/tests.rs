@@ -838,3 +838,79 @@ fn clearing_a_family_that_is_empty_now_still_deletes_the_copy() {
     run(activity::delete_every_snapshot(&mut store)).unwrap();
     assert!(!run(rig.kv.has_backup()).unwrap());
 }
+
+/// A store with something past its period in every family that a pass cleans.
+fn aged(rig: &Rig) {
+    let mut store = open(rig);
+    let old = NOW - 40 * DAY;
+    run(queries::record_run(&mut store, history(1, "a", old))).unwrap();
+    run(store.put::<KnownNames>(name("a", old).record_key().unwrap(), name("a", old))).unwrap();
+    let usage = day("2026-10-01");
+    run(store.put::<UsageHistory>(usage.record_key().unwrap(), usage)).unwrap();
+    begin(&mut store, old, 1, 10);
+}
+
+/// Every stored entry of `families`, their pointers included.
+fn stored(rig: &Rig, families: &[&str]) -> Vec<(String, Vec<u8>)> {
+    let of = |key: &String| {
+        families
+            .iter()
+            .any(|id| key.starts_with(&format!("{id}/")) || key.ends_with(&format!("/{id}")))
+    };
+    let keys = rig.keys_text().into_iter().filter(of);
+    keys.map(|key| (key.clone(), rig.value(&key).unwrap()))
+        .collect()
+}
+
+/// A family that is refused is left as it is, and does not keep the others from being cleaned.
+#[test]
+fn a_refused_family_is_left_untouched_and_the_others_are_cleaned() {
+    covers!("LOC-023", "LOC-032", "LOC-033", "LOC-044");
+    let pair: &[&str] = &["activity", "undo_snapshots"];
+    let every = [
+        "query_history",
+        "known_names",
+        "usage_history",
+        pair[0],
+        pair[1],
+    ];
+    for (refused, left) in [
+        ("query_history", &["query_history"][..]),
+        ("known_names", &["known_names"]),
+        ("usage_history", &["usage_history"]),
+        ("activity", pair),
+        ("undo_snapshots", pair),
+    ] {
+        let rig = Rig::new();
+        aged(&rig);
+        let pointer = format!("_meta/g1/current/{refused}").into_bytes();
+        rig.kv
+            .tamper(crate::layout::RECORDS, pointer, vec![1, 2, 3]);
+        let mut store = open(&rig);
+        let before = stored(&rig, left);
+        assert!(before.len() > left.len(), "{refused}: {before:?}");
+        // The size limit, which is far exceeded, reaches nothing of it either.
+        let policy = Policy {
+            size_limit_mib: 0,
+            ..Policy::default()
+        };
+        let said = run(preview(&store, now(), &policy, Place::Root)).unwrap();
+        let made = pass(&mut store, policy, Place::Root);
+        assert_eq!(made, said, "{refused}");
+        assert_eq!(made.skipped, left);
+        let gone: Vec<&str> = made.removed.iter().map(|removal| removal.family).collect();
+        for family in every {
+            assert_eq!(
+                gone.contains(&family),
+                !left.contains(&family),
+                "{refused}: {family}"
+            );
+        }
+        assert_eq!(stored(&rig, left), before, "{refused}");
+    }
+    // What can be used is all cleaned, and nothing is said to be left out.
+    let rig = Rig::new();
+    aged(&rig);
+    let made = pass(&mut open(&rig), Policy::default(), Place::Root);
+    assert_eq!((made.removed.len(), made.skipped.len()), (5, 0));
+}

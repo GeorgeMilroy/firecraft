@@ -199,10 +199,12 @@ fn data_differs(before: &Settings, after: &Settings) -> bool {
 }
 
 /// The facts of a confirmation that say what `report`, of the pass that follows, deletes: the
-/// records of each family, and the copy kept before a migration (LOC-044, LOC-073).
+/// records of each family, and the copy kept before a migration (LOC-044, LOC-073); and the
+/// families of which it deletes nothing because they cannot be used (LOC-023).
 fn deletion_facts(report: &RetentionReport) -> Vec<(StaticText, FactValue)> {
     let mut facts = report.facts();
     facts.extend(copy_facts(report.copy_removed));
+    facts.extend(report.left_facts());
     facts
 }
 

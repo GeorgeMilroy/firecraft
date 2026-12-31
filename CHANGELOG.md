@@ -1252,6 +1252,14 @@ All notable changes to FireCraft are recorded here. The format follows
   in a form that this version does not read, nor the other way round. The two change together, so
   clearing one asked first and then failed. The button now says why it is disabled, and the page says
   what removes both.
+- One kind of saved data that this version does not read as it is stored, such as the undo snapshots,
+  no longer keeps **Clear settings** and the settings of saved data from working. **Keep what a change
+  replaces, for Undo** can be turned off again. A clean-up leaves such a kind untouched, cleans the
+  others, and FireCraft says which kinds it leaves out.
+- Clearing a kind of saved data that this version does not read is refused before anything is asked,
+  with the reason and what removes it. It asked first, then said that the platform could not do it.
+- **Settings → Data** no longer says that clearing removes unreadable items where that kind cannot be
+  cleared.
 
 ### Security
 

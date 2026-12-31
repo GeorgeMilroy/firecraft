@@ -60,7 +60,7 @@ pub struct RetentionReport {
     /// for a preview, when it was made. While no pass has removed any, when the last one ended.
     pub at: i64,
     /// When the last pass ended. A pass that removes nothing leaves what an earlier one removed
-    /// in the report, and gives only this, `waits_for_root`, `still_full` and `failed`.
+    /// in the report, and gives only this, `waits_for_root`, `still_full`, `skipped` and `failed`.
     pub last_pass: i64,
     /// The records removed, by family and reason.
     pub removed: Vec<RemovedRecords>,
@@ -75,6 +75,10 @@ pub struct RetentionReport {
     /// Whether the store was still at or above 80% of `store.size_limit_mib` at the end,
     /// because nothing more could be removed (LOC-033).
     pub still_full: bool,
+    /// The families of which the last pass deleted nothing, whatever their age and size, because
+    /// they, or the family that is cleaned with them, are refused or wait for their migration
+    /// (LOC-021, LOC-023).
+    pub skipped: Vec<&'static str>,
     /// The code of the error that stopped the last pass, such as `store.premigration.not_removed`:
     /// what it would have deleted in that batch is still there, and the next pass tries again.
     /// `retention.settings_unreadable` while the settings of saved data are not known.
@@ -108,6 +112,7 @@ impl RetentionReport {
             copy_removed: report.copy_removed,
             waits_for_root: report.waits_for_root,
             still_full: report.still_full,
+            skipped: report.skipped.clone(),
             failed: failed.map(|error| error.code().as_str()),
         }
     }
@@ -131,6 +136,21 @@ impl RetentionReport {
             },
             _ => self,
         }
+    }
+
+    /// The families it leaves out, as facts of a confirmation: `leaves_<family>`.
+    pub(crate) fn left_facts(&self) -> impl Iterator<Item = (StaticText, FactValue)> + '_ {
+        self.skipped.iter().map(|family| {
+            let name = match *family {
+                "query_history" => text!("leaves_query_history"),
+                "known_names" => text!("leaves_known_names"),
+                "activity" => text!("leaves_activity"),
+                "undo_snapshots" => text!("leaves_undo_snapshots"),
+                "usage_history" => text!("leaves_usage_history"),
+                _ => text!("leaves_other"),
+            };
+            (name, true.into())
+        })
     }
 
     /// What it removes, as facts of a confirmation (LOC-044): `deletes_<family>` with how many

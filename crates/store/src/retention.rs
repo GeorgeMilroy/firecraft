@@ -32,6 +32,11 @@
 //! an activity entry is deleted only when it keeps no undo snapshot and is counted alone for
 //! `retention.activity_mib`, and the size limit deletes no snapshot and no entry that keeps one.
 //!
+//! A family that is refused (LOC-023), or that waits for its migration (LOC-021), is left out: a
+//! pass and its preview read nothing of it, delete nothing of it and name it in
+//! [`Report::skipped`], and the other families are cleaned as usual. The activity log and its undo
+//! snapshots are cleaned together or not at all.
+//!
 //! A record that cannot be read is never deleted here (LOC-015), and a record is deleted only
 //! when the rule above names it: an age is "older" only once it is strictly more than the
 //! number of days, and a day of the usage history only once it lies wholly before that, read in
@@ -153,6 +158,9 @@ pub struct Report {
     /// Whether the store was still at or above 80% of `store.size_limit_mib` when the pass
     /// ended, because nothing more could be removed (LOC-033).
     pub still_full: bool,
+    /// The families that were left out, because they, or the family that is cleaned with them,
+    /// cannot be used as they are stored (LOC-021, LOC-023): nothing of them was deleted.
+    pub skipped: Vec<&'static str>,
 }
 
 impl Report {
@@ -254,6 +262,8 @@ pub struct Reading {
     pub store_bytes: u64,
     /// Whether a copy kept before a migration exists.
     pub copy: bool,
+    /// The families of which nothing was read, as [`Report::skipped`] says.
+    pub skipped: Vec<&'static str>,
 }
 
 /// One batch of a pass.
@@ -564,6 +574,19 @@ fn mark_bytes(entry: &ActivityEntry) -> Result<u64, Error> {
     Ok(count(grown))
 }
 
+/// Whether a pass cleans `families`, which it does together: the store has them, and every one can
+/// be used. Those it has and does not clean are added to `skipped`.
+fn cleans(store: &Store, families: &[&'static str], skipped: &mut Vec<&'static str>) -> bool {
+    if !families.iter().all(|id| store.knows(id)) {
+        return false;
+    }
+    let usable = families.iter().all(|id| store.is_usable(id));
+    if !usable {
+        skipped.extend(families);
+    }
+    usable
+}
+
 /// Reads what a step plans from.
 ///
 /// # Errors
@@ -571,7 +594,8 @@ fn mark_bytes(entry: &ActivityEntry) -> Result<u64, Error> {
 /// The store's error.
 pub async fn read(store: &Store) -> Result<Reading, Error> {
     let mut reading = Reading::default();
-    if store.knows(QueryHistory::ID) {
+    let mut skipped = Vec::new();
+    if cleans(store, &[QueryHistory::ID], &mut skipped) {
         reading.history = store
             .list::<QueryHistory>()
             .await?
@@ -596,7 +620,7 @@ pub async fn read(store: &Store) -> Result<Reading, Error> {
             .map(|size| (size.sequence, size.bytes))
             .collect();
     }
-    if store.knows(KnownNames::ID) {
+    if cleans(store, &[KnownNames::ID], &mut skipped) {
         for listed in store.list::<KnownNames>().await?.records {
             let seen = listed.record.last_seen;
             reading
@@ -604,13 +628,13 @@ pub async fn read(store: &Store) -> Result<Reading, Error> {
                 .push((listed.record.record_key()?, seen, listed.bytes));
         }
     }
-    if store.knows(UsageHistory::ID) {
+    if cleans(store, &[UsageHistory::ID], &mut skipped) {
         for listed in store.list::<UsageHistory>().await?.records {
             let key = listed.record.record_key()?;
             reading.usage.push((key, listed.record.day, listed.bytes));
         }
     }
-    if store.knows(Activity::ID) && store.knows(UndoSnapshots::ID) {
+    if cleans(store, &[Activity::ID, UndoSnapshots::ID], &mut skipped) {
         reading.snapshot_bytes = store
             .sizes::<UndoSnapshots>()
             .await?
@@ -643,6 +667,7 @@ pub async fn read(store: &Store) -> Result<Reading, Error> {
     }
     reading.store_bytes = store.stored_bytes().await?;
     reading.copy = store.has_copy().await?;
+    reading.skipped = skipped;
     Ok(reading)
 }
 
@@ -742,6 +767,7 @@ impl Pass {
             self.started = true;
             self.copy_before = reading.copy;
         }
+        self.report.skipped.clone_from(&reading.skipped);
         if self.place == Place::BelowRoot && reading.copy {
             self.report.waits_for_root = true;
             return Ok(false);
@@ -790,7 +816,10 @@ pub async fn preview(
     place: Place,
 ) -> Result<Report, Error> {
     let reading = read(store).await?;
-    let mut report = Report::default();
+    let mut report = Report {
+        skipped: reading.skipped.clone(),
+        ..Report::default()
+    };
     if place == Place::BelowRoot && reading.copy {
         report.waits_for_root = true;
         return Ok(report);

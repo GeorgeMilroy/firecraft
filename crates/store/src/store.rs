@@ -1341,6 +1341,26 @@ impl Store {
         }
     }
 
+    /// Why the family `id` can be neither read nor cleared, if it is refused (LOC-023).
+    #[must_use]
+    pub fn refusal(&self, id: &str) -> Option<Error> {
+        match self.status(id) {
+            FamilyStatus::Refused(refusal) => Some(refusal.error()),
+            _ => None,
+        }
+    }
+
+    /// Whether the records of the family `id` can be read and written now: it is one of this
+    /// store's, neither refused (LOC-023) nor waiting for its migration (LOC-021).
+    #[must_use]
+    pub fn is_usable(&self, id: &str) -> bool {
+        self.knows(id)
+            && matches!(
+                self.status(id),
+                FamilyStatus::Empty | FamilyStatus::Ready { .. }
+            )
+    }
+
     /// The family's state, if it is not refused.
     fn not_refused(&self, spec: FamilySpec) -> Result<FamilyState, Error> {
         match self.status(spec.id()) {

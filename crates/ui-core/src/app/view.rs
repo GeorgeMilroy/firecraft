@@ -93,6 +93,15 @@ pub fn report(error: &Error, what: &str) -> ErrorReport {
              there."
         );
         (category_name(error.category()), look)
+    } else if error.code().as_str() == wire!("store.family.refused") {
+        // Neither this platform nor starting again has to do with it (LOC-023).
+        let instead = tr!(
+            "This version does not read a part of your saved data as it is stored, and leaves it \
+             untouched. A newer version may read it; {erase}, in Settings under Data, removes it \
+             together with everything else that FireCraft saved.",
+            erase = tr!("Erase all data")
+        );
+        (category_name(error.category()), instead)
     } else {
         (category_name(error.category()), next_step(error.category()))
     };

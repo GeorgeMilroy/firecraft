@@ -1,11 +1,14 @@
 //! Settings of what a change does: above how many documents a change on Production asks, and
 //! whether what a change replaces is kept, with what becomes of what is kept already.
 
+use std::time::Duration;
+
 use firecraft_engine::commands::activity::{List, ListParams};
 use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily, Summary, SummaryParams};
 use firecraft_gui::app::AppView;
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKvStore};
+use firecraft_ports::{PlatformKind, Table};
 use firecraft_testkit::covers;
 use firecraft_testkit::gui::{Setup, Stage};
 use serde_json::json;
@@ -17,6 +20,7 @@ use crate::pictures::pictures;
 use crate::rig::{Rig, window};
 use crate::say::{assert_says, fill, has, says};
 
+const RECORDS: Table = Table::new("records");
 const CAPTURE: &str = "Keep what a change replaces, for Undo";
 const ASKS: &str = "Documents a change on Production may write before it asks";
 const KEEP: &str = "Keep them until their entries expire";
@@ -239,4 +243,103 @@ fn the_question_is_answered_with_the_keyboard_and_goes_when_it_is_answered_elsew
     rig.press(&mut stage, "enter");
     assert_eq!(rig.setting("undo.capture"), false);
     assert!(!says(&mut stage, "saved entries removed."));
+}
+
+/// While the log or its snapshots are refused, FireCraft can still be told to keep nothing more.
+/// What is kept cannot be deleted then, and is not touched.
+#[test]
+fn it_is_turned_off_also_while_what_is_kept_is_not_read() {
+    covers!(UI: "JOB-136", "LOC-023");
+    for refused in ["activity", "undo_snapshots"] {
+        let rig = changed();
+        let pointer = format!("_meta/g1/current/{refused}").into_bytes();
+        rig.saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+        let rig = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+        let kept = || {
+            let mut entries = rig.saved.kv.entries(RECORDS);
+            entries.retain(|(key, _)| {
+                let key = String::from_utf8_lossy(key);
+                key.contains("activity") || key.contains("undo_snapshots")
+            });
+            entries
+        };
+        let before = kept();
+        assert!(before.len() > 4, "{refused}");
+        let mut stage = opens(&rig, "Data");
+        turns(&rig, &mut stage);
+        rig.click(&mut stage, "RadioButton", DELETE);
+        assert_says(
+            &mut stage,
+            "it can neither delete the snapshots nor undo a change",
+        );
+        let confirm = stage.node("Button", "Change and delete");
+        assert!(confirm.disabled, "{confirm}");
+        assert!(
+            confirm.description.contains("cannot delete them"),
+            "{confirm}"
+        );
+        rig.click(&mut stage, "RadioButton", KEEP);
+        assert!(!says(&mut stage, "can still be undone"));
+        rig.click(&mut stage, "Button", "Change setting");
+        assert!(no_dialog(&mut stage));
+        assert_eq!(rig.setting("undo.capture"), false, "{refused}");
+        assert_eq!(kept(), before, "{refused}");
+        // A clean-up says what it leaves out, and the settings can be cleared.
+        assert_says(&mut stage, "as it is stored: Activity log, Undo snapshots.");
+        rig.click(&mut stage, "Button", "Clear settings");
+        rig.confirm(&mut stage);
+        assert_eq!(rig.setting("undo.capture"), true, "{refused}");
+        assert_eq!(kept(), before, "{refused}");
+    }
+}
+
+/// Where a log is cleared beside its list, a refusal is said before anything is asked.
+#[test]
+fn a_log_that_is_not_read_says_why_it_is_not_cleared() {
+    covers!(UI: "LOC-023", "LOC-042");
+    for (refused, place) in [
+        ("activity", "Activity"),
+        ("undo_snapshots", "Activity"),
+        ("usage_history", "Usage history"),
+    ] {
+        let rig = changed();
+        rig.clock.advance(Duration::from_secs(120));
+        let mut stage = rig.mount(tall());
+        rig.settle(&mut stage);
+        drop(stage);
+        let pointer = format!("_meta/g1/current/{refused}").into_bytes();
+        rig.saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+        let rig = Rig::over(PlatformKind::Desktop, Some(&rig.saved.after_restart()));
+        let before = rig.saved.kv.entries(RECORDS);
+        let mut stage = rig.mount(tall());
+        if place == "Activity" {
+            rig.click(&mut stage, "Button", place);
+        } else {
+            rig.click(&mut stage, "Button", "Menu");
+            rig.click(&mut stage, "MenuItem", place);
+        }
+        rig.click(&mut stage, "Button", "Clear…");
+        assert_says(
+            &mut stage,
+            "This version does not read a part of your saved data",
+        );
+        assert!(!says(&mut stage, "This platform cannot do this"));
+        let clear = format!(
+            "Clear {}",
+            if place == "Activity" {
+                "activity log"
+            } else {
+                "usage history"
+            }
+        );
+        let confirm = stage.node("Button", &clear);
+        assert!(confirm.disabled, "{confirm}");
+        assert!(
+            confirm
+                .description
+                .starts_with("Nothing can be removed now"),
+            "{confirm}"
+        );
+        assert_eq!(rig.saved.kv.entries(RECORDS), before, "{refused}");
+    }
 }

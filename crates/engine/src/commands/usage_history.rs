@@ -13,6 +13,7 @@ use firecraft_store::usage::{Source as StoredSource, UsageCount, UsageDay, Usage
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::data::{DataFamily, clearing_refused};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::view::parse_id;
 use crate::local::StoreState;
@@ -524,6 +525,7 @@ impl Command for Clear {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let store = slot.store()?;
+            clearing_refused(store, DataFamily::UsageHistory)?;
             Ok(Some(Confirmation {
                 text: ConfirmText::Fixed(text!("usage_history")),
                 facts: copy_facts(store.has_copy().await?),

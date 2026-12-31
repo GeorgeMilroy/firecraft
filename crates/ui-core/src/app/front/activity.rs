@@ -265,10 +265,10 @@ impl Listed {
             return None;
         }
         let said = tr!(
-            one: "{count} entry of the log cannot be read, and is not listed. It is kept as it is \
-                  until the log is cleared.",
+            one: "{count} entry of the log cannot be read, and is not listed. It is kept as it \
+                  is; Settings, Data says how it can be removed.",
             other: "{count} entries of the log cannot be read, and are not listed. They are kept \
-                    as they are until the log is cleared.",
+                    as they are; Settings, Data says how they can be removed.",
             count = self.unreadable
         );
         Some(if self.read_to_end {

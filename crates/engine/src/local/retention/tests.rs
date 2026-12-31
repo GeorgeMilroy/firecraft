@@ -20,7 +20,7 @@ use firecraft_ports::{KvStore, Logger};
 use firecraft_store::activity::{
     self, Activity, ActivityEntry, Effect, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
 };
-use firecraft_store::errors::PREMIGRATION_NOT_REMOVED;
+use firecraft_store::errors::{FAMILY_REFUSED, PREMIGRATION_NOT_REMOVED};
 use firecraft_store::layout::RECORDS;
 use firecraft_store::queries::{HistoryEntry, KnownName, QueryHistory, SavedQueries, SavedQuery};
 use firecraft_store::records::{Environment, RecordId};
@@ -1026,4 +1026,99 @@ fn a_confirmation_of_a_smaller_deletion_deletes_nothing() {
     rig.confirming("data.clear", &clear, answer(&again))
         .unwrap();
     assert_eq!(rig.records("query_history"), 0, "as the question said");
+}
+
+/// What is stored of `families`, their pointers included.
+fn stored(source: &Source, families: &[&str]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut entries = source.kv.entries(RECORDS);
+    entries.retain(|(key, _)| {
+        let key = String::from_utf8_lossy(key);
+        families
+            .iter()
+            .any(|id| key.starts_with(&format!("{id}/")) || key.ends_with(&format!("/{id}")))
+    });
+    entries
+}
+
+/// While a kind of saved data is refused, every setting of saved data can be changed and the
+/// settings can be cleared: the question names what is left out, and nothing of it changes.
+/// Clearing it, or what changes with it, is refused before anything is asked.
+#[test]
+fn a_refused_family_blocks_no_setting_and_is_refused_before_a_question() {
+    covers!("LOC-023", "LOC-032", "LOC-042", "LOC-044");
+    let pair: &[&str] = &["activity", "undo_snapshots"];
+    for (refused, left, clears) in [
+        (
+            "query_history",
+            &["query_history"][..],
+            "firestore.history.clear",
+        ),
+        ("usage_history", &["usage_history"], "usage.history.clear"),
+        ("activity", pair, "activity.clear"),
+        ("undo_snapshots", pair, "activity.clear"),
+    ] {
+        let source = new_source();
+        begin(&source, 10, 2);
+        seed_history(&source, &[10]);
+        {
+            let mut store = store_on(&source);
+            let day = UsageDay {
+                connection_id: id(1),
+                service: Service::Firestore,
+                resource: String::new(),
+                day: String::from("2026-12-11"),
+                counts: Vec::new(),
+            };
+            let key = day.record_key().unwrap();
+            wait(store.put::<firecraft_store::usage::UsageHistory>(key, day)).unwrap();
+        }
+        let pointer = format!("_meta/g1/current/{refused}").into_bytes();
+        source.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+        let rig = rig_on(&source, Fencing::Exclusive);
+        rig.summary();
+        let before = stored(&source, left);
+        assert!(before.len() > left.len(), "{refused}");
+        let fact = format!("leaves_{refused}");
+        for (key, value) in [
+            ("undo.capture", json!(false)),
+            ("undo.capture_items", json!(10)),
+            ("retention.activity_days", json!(5)),
+            ("retention.query_history_days", json!(5)),
+            ("retention.usage_history_days", json!(5)),
+        ] {
+            let set = json!({"key": key, "value": value});
+            let asked = rig.run("settings.set", &set, None).unwrap_err();
+            assert_eq!(asked.code(), CONFIRMATION_REQUIRED, "{refused}: {key}");
+            assert_eq!(asked.fact(&fact), Some(true.into()), "{refused}: {key}");
+            rig.run("settings.set", &set, Some(key)).unwrap();
+            assert_eq!(stored(&source, left), before, "{refused}: {key}");
+        }
+        // What is read was cleaned meanwhile.
+        for family in ["query_history", "usage_history", "activity"] {
+            assert_eq!(
+                stored(&source, &[family])
+                    .iter()
+                    .any(|(key, _)| { key.starts_with(format!("{family}/").as_bytes()) }),
+                left.contains(&family),
+                "{refused}: {family}"
+            );
+        }
+        let report = rig.engine.last_retention().unwrap();
+        assert_eq!((report.skipped, report.failed), (left.to_vec(), None));
+
+        for family in left {
+            let params = json!({ "family": family });
+            let error = rig.run("data.clear", &params, None).unwrap_err();
+            assert_eq!(error.code(), FAMILY_REFUSED, "{refused}: {family}");
+        }
+        let error = rig.run(clears, &json!({}), None).unwrap_err();
+        assert_eq!(error.code(), FAMILY_REFUSED, "{clears}");
+
+        let settings = json!({"family": "settings"});
+        let asked = rig.run("data.clear", &settings, None).unwrap_err();
+        assert_eq!(asked.code(), CONFIRMATION_REQUIRED, "{refused}");
+        assert_eq!(asked.fact(&fact), Some(true.into()), "{refused}");
+        rig.run("data.clear", &settings, Some("settings")).unwrap();
+        assert_eq!(stored(&source, left), before, "{refused}");
+    }
 }

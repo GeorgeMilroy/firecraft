@@ -40,7 +40,17 @@ impl Already {
 
     /// What follows from choosing it.
     #[must_use]
-    pub fn says(self) -> String {
+    pub fn says(self, data: &Data) -> String {
+        if data.not_read(SNAPSHOTS).is_some() {
+            // Whichever is chosen, they stay (LOC-023).
+            return tr!(
+                "What is kept stays as it is: this version does not read both the undo snapshots \
+                 and the activity log as they are stored, so it can neither delete the snapshots \
+                 nor undo a change with them. A newer version may; {erase} removes both, together \
+                 with everything else that FireCraft saved.",
+                erase = tr!("Erase all data")
+            );
+        }
         match self {
             Self::Stays => tr!(
                 "The changes made so far can still be undone, until their entries in the activity \
@@ -124,6 +134,9 @@ impl Capturing {
         match self.chosen {
             None => Some(tr!("Choose what becomes of what is kept already.")),
             Some(Already::Stays) => None,
+            Some(Already::Goes) if data.not_read(SNAPSHOTS).is_some() => Some(tr!(
+                "This version cannot delete them; what is said above gives the reason."
+            )),
             Some(Already::Goes) => match self.deletes() {
                 Some(Load::Ready(_)) => None,
                 Some(Load::Failed(_)) => Some(tr!("It could not be read what this would remove.")),

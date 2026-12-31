@@ -73,6 +73,9 @@ pub struct Statement {
     pub deletes_copy: bool,
     /// The records that the clean-up which follows deletes, by family (LOC-044).
     pub deletes: Vec<(&'static str, u64)>,
+    /// The families of which that clean-up deletes nothing, because this version cannot use them
+    /// as they are stored (LOC-023).
+    pub leaves: Vec<&'static str>,
     /// It is asked again, because what would be removed changed while the user was asked.
     pub again: bool,
     /// All of it, as the engine compares it with what it is about to remove (SEC-131).
@@ -87,6 +90,9 @@ pub struct Goes {
     records: Vec<(&'static str, u64)>,
     /// The copy kept before a migration too.
     copy: bool,
+    /// The families of which nothing goes, because this version cannot use them as they are
+    /// stored (LOC-023).
+    leaves: Vec<&'static str>,
 }
 
 impl Goes {
@@ -104,7 +110,21 @@ impl Goes {
         Self {
             records: records.collect(),
             copy: error.fact(wire!("deletes_premigration_copy")).is_some(),
+            leaves: error
+                .facts()
+                .iter()
+                .filter_map(|fact| {
+                    let name = fact.name.as_str().strip_prefix(wire!("leaves"))?;
+                    name.strip_prefix('_')
+                })
+                .collect(),
         }
+    }
+
+    /// The families of which nothing goes.
+    #[must_use]
+    pub fn leaves(&self) -> &[&'static str] {
+        &self.leaves
     }
 
     /// A sentence for the records and one for the copy, for what goes.
@@ -140,13 +160,18 @@ impl Statement {
             .fact(wire!("revoke_at"))
             .and_then(|value| value.as_text())
             .map(str::to_owned);
-        let Goes { records, copy } = Goes::of(error);
+        let Goes {
+            records,
+            copy,
+            leaves,
+        } = Goes::of(error);
         Some(Self {
             confirm,
             sign_ins,
             revoke_at,
             deletes_copy: copy,
             deletes: records,
+            leaves,
             again: error.fact(wire!("outdated")).is_some(),
             stated: StatedChange::cleared(error),
         })
@@ -169,10 +194,18 @@ impl Statement {
         })
     }
 
-    /// What the clean-up that follows deletes, by family, if anything (LOC-044).
+    /// What the clean-up that follows deletes, by family, if anything (LOC-044), and what it
+    /// leaves out.
     #[must_use]
     pub fn deletes_sentence(&self) -> Option<String> {
-        deleted_at_once(self.deletes.iter().copied())
+        let goes = deleted_at_once(self.deletes.iter().copied())?;
+        let left = left_out(&self.leaves);
+        Some(
+            std::iter::once(goes)
+                .chain(left)
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
     }
 
     /// What the statement says about Google sign-ins, if there may be one.
@@ -222,6 +255,25 @@ fn deleted_at_once(removed: impl Iterator<Item = (&'static str, u64)>) -> Option
     ))
 }
 
+/// That nothing of `families` is deleted by a clean-up, because this version cannot use them as they
+/// are stored, or not the one that is cleaned with them (LOC-021, LOC-023); `None` for none.
+#[must_use]
+pub fn left_out(families: &[&'static str]) -> Option<String> {
+    let mut named: Vec<String> = Vec::new();
+    for family in DataFamily::ALL {
+        if families.contains(&family.id().as_str()) {
+            named.push(family_name(family));
+        }
+    }
+    (!named.is_empty()).then(|| {
+        tr!(
+            "Nothing of this is deleted by a clean-up, because this version cannot use all of it \
+             as it is stored: {kinds}.",
+            kinds = named.join(", ")
+        )
+    })
+}
+
 /// How many records of `family`, in words that name it.
 fn records_of(family: &str, count: u64) -> String {
     if family == wire!("query_history") {
@@ -262,7 +314,11 @@ pub fn import_deletes(review: &ImportOutput) -> Vec<String> {
         .iter()
         .map(|removed| (removed.family, removed.records));
     let copy = report.copy_removed.then(copy_goes_too);
-    deleted_at_once(removed).into_iter().chain(copy).collect()
+    let mut said: Vec<String> = deleted_at_once(removed).into_iter().chain(copy).collect();
+    if !said.is_empty() {
+        said.extend(left_out(&report.skipped));
+    }
+    said
 }
 
 /// A file of settings or of a query that the user chose, read.
@@ -285,6 +341,16 @@ impl std::fmt::Debug for Chosen {
 /// The statement of an invocation sent without its confirmation, or why there is none.
 pub fn statement<T>(result: Result<T, Error>) -> Load<Statement> {
     statement_by(result, Statement::of)
+}
+
+/// Why a removal cannot be confirmed while its statement is not there: it is still read, or could
+/// not be, which the dialog says.
+#[must_use]
+pub fn unconfirmed<T>(statement: Option<&Load<T>>) -> String {
+    match statement {
+        Some(Load::Failed(_)) => tr!("Nothing can be removed now; the reason is given above."),
+        _ => tr!("Wait until it says what is removed."),
+    }
 }
 
 /// The same with the statement that `read` makes of the refusal.
@@ -696,6 +762,7 @@ pub fn retention_sentence(report: &RetentionReport) -> Option<String> {
             count = snapshots,
         ));
     }
+    says.extend(left_out(&report.skipped));
     (!says.is_empty()).then(|| says.join(" "))
 }
 
@@ -730,11 +797,18 @@ fn is_held(family: &FamilySummary, saved: &SummaryOutput) -> bool {
 /// with that; and what is empty needs no clearing.
 #[must_use]
 pub fn not_cleared(family: &FamilySummary, saved: &SummaryOutput) -> Option<String> {
+    if family.refusal.is_none() && family.bytes == 0 {
+        return Some(tr!("Nothing of this kind is saved."));
+    }
+    not_read(family, saved)
+}
+
+/// The same where the reason is that this version does not read `family`, or the kind of data that
+/// changes with it.
+#[must_use]
+pub fn not_read(family: &FamilySummary, saved: &SummaryOutput) -> Option<String> {
     if family.refusal.is_some() {
         return Some(tr!("This version cannot clear what it does not read."));
-    }
-    if family.bytes == 0 {
-        return Some(tr!("Nothing of this kind is saved."));
     }
     is_held(family, saved).then(|| {
         if family.family == DataFamily::Activity {
@@ -1137,10 +1211,18 @@ pub fn family_problems(summary: &FamilySummary, saved: &SummaryOutput) -> Vec<St
     let mut said = Vec::new();
     if summary.unreadable > 0 {
         said.push(tr!(
-            one: "{count} record cannot be read and is set aside. Clearing removes it.",
-            other: "{count} records cannot be read and are set aside. Clearing removes them.",
+            one: "{count} record cannot be read and is set aside.",
+            other: "{count} records cannot be read and are set aside.",
             count = summary.unreadable,
         ));
+        // Only where it is offered.
+        if not_cleared(summary, saved).is_none() {
+            said.push(tr!(
+                one: "Clearing removes it.",
+                other: "Clearing removes them.",
+                count = summary.unreadable,
+            ));
+        }
     }
     if let Some(refusal) = summary.refusal {
         said.push(tr!(
@@ -1236,12 +1318,15 @@ pub fn import_skips() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{exported, family_problems, is_nothing_saved, not_cleared, retention_sentence};
+    use super::{
+        Statement, exported, family_problems, is_nothing_saved, not_cleared, retention_sentence,
+    };
     use firecraft_engine::commands::data::{
         CopySummary, DataFamily, FamilySummary, MigrationStopped, SummaryOutput,
     };
     use firecraft_engine::commands::settings::ExportOutput;
-    use firecraft_engine::{RemovedRecords, RetentionReport};
+    use firecraft_engine::{CONFIRMATION_REQUIRED, RemovedRecords, RetentionReport};
+    use firecraft_model::{Category, Error, FactItem, text};
     use firecraft_testkit::covers;
 
     /// An export says how many read-only marks the file does not hold, and nothing when it holds
@@ -1403,6 +1488,20 @@ mod tests {
                 assert_eq!(names_both, held, "{family:?}: {said:?}");
             }
         }
+        // That clearing removes what cannot be read is said only where it can be cleared.
+        let removes = "Clearing removes it.";
+        for (refused, is_said) in [(DataFamily::Settings, true), (snapshots, false)] {
+            let families = [log, refused].map(|family| FamilySummary {
+                bytes: 9,
+                unreadable: 1,
+                refusal: (family == refused).then_some("newer_schema"),
+                ..holding_nothing(family)
+            });
+            let saved = holding(families.to_vec());
+            let said = family_problems(&saved.families[0], &saved);
+            assert!(said[0].starts_with("1 record cannot be read"), "{said:?}");
+            assert_eq!(said.contains(&removes.to_owned()), is_said, "{said:?}");
+        }
         // What is empty needs no clearing, whatever the other is.
         let refused = FamilySummary {
             refusal: Some("newer_schema"),
@@ -1503,5 +1602,30 @@ mod tests {
             assert_eq!(says(&[(family, reason, 1)]).as_deref(), Some(only));
         }
         assert_eq!(says(&[]), None);
+    }
+
+    /// What a clean-up leaves out is said after a pass, and beside what else goes at once.
+    #[test]
+    fn a_clean_up_says_what_it_leaves_out() {
+        covers!("LOC-023", "LOC-032", "LOC-044");
+        let left = "Nothing of this is deleted by a clean-up, because this version cannot use all \
+                    of it as it is stored: Activity log, Undo snapshots.";
+        let report = RetentionReport {
+            skipped: vec!["undo_snapshots", "activity"],
+            ..RetentionReport::default()
+        };
+        assert_eq!(retention_sentence(&report).as_deref(), Some(left));
+        let asked = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED)
+            .with_fact(text!("confirm"), vec![FactItem::from(text!("settings"))])
+            .with_fact(text!("leaves_activity"), true)
+            .with_fact(text!("leaves_undo_snapshots"), true);
+        let says = |error: &Error| Statement::of(error).unwrap().deletes_sentence();
+        // Nothing goes, so nothing is said to stay.
+        assert_eq!(says(&asked), None);
+        let said = says(&asked.with_fact(text!("deletes_known_names"), 2_u64)).unwrap();
+        assert!(
+            said.contains("2 known names") && said.ends_with(left),
+            "{said}"
+        );
     }
 }

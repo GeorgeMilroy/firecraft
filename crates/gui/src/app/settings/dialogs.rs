@@ -11,7 +11,7 @@ use firecraft_ui_core::app::confirming::{Statement as Changes, change_words};
 use firecraft_ui_core::app::connections::some_of;
 use firecraft_ui_core::app::data::{
     Statement, clear_action, copy_goes_too, erase_removes, family_clears, import_deletes,
-    import_leaves_out, import_skips,
+    import_leaves_out, import_skips, unconfirmed,
 };
 use firecraft_ui_core::app::front::capturing::{
     Already, Capturing, follows, import_leaves, kept_now,
@@ -254,12 +254,13 @@ impl AppView {
             }));
         let body = body
             .child(choice)
-            .children(chosen.map(|chosen| text(&chosen.says())));
+            .children(chosen.map(|chosen| text(&chosen.says(data))));
         match capturing.deletes().filter(|_| capturing.removes(data)) {
             Some(Load::Ready(statement)) if statement.deletes_copy => {
                 body.child(text(&copy_goes_too()))
             }
-            Some(Load::Failed(report)) => {
+            // What it says already gives the reason where they are not read.
+            Some(Load::Failed(report)) if data.not_read(DataFamily::UndoSnapshots).is_none() => {
                 body.child(failure("statement", report, Vec::new(), theme))
             }
             _ => body,
@@ -335,10 +336,10 @@ impl AppView {
         let confirm = danger(clear_action(family)).icon(Icon::Trash);
         let asking = self.front.data.clear.as_ref().map(|(_, asking)| asking);
         match Self::removal(asking, body, theme) {
-            Err(body) => (
-                body,
-                confirm.disabled(tr!("Wait until it says what is removed.")),
-            ),
+            Err(body) => {
+                let why = unconfirmed(asking.map(|asking| &asking.statement));
+                (body, confirm.disabled(why))
+            }
             Ok(statement) => {
                 let copy = statement.deletes_copy && family != DataFamily::PremigrationCopy;
                 (

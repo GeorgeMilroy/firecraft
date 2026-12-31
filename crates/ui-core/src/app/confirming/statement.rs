@@ -21,7 +21,7 @@ use firecraft_model::Error;
 
 use super::deletes;
 use crate::app::asked::asked;
-use crate::app::data::Goes;
+use crate::app::data::{Goes, left_out};
 use crate::app::importing::environment_of;
 use crate::app::kept::setting_of;
 use crate::app::preferences::Preferences;
@@ -118,8 +118,9 @@ impl Statement {
     }
 
     /// What confirming deletes at once: a sentence for each limit it lowers, then everything the
-    /// engine said goes, the copy kept before a migration included (LOC-044, LOC-073); `None`
-    /// when it deletes nothing.
+    /// engine said goes, the copy kept before a migration included (LOC-044, LOC-073), and what
+    /// stays all the same because this version cannot use it (LOC-023); `None` when it deletes
+    /// nothing.
     pub fn deletes(&self) -> Option<String> {
         let mut said: Vec<String> = self.changes.iter().filter_map(Weakened::deletes).collect();
         let goes: Vec<String> = self.goes.iter().flat_map(Goes::sentences).collect();
@@ -130,6 +131,8 @@ impl Statement {
             said.push(tr!("That cannot be undone."));
         }
         said.extend(goes);
+        let left: Vec<&'static str> = self.goes.iter().flat_map(Goes::leaves).copied().collect();
+        said.extend(left_out(&left));
         Some(said.join(" "))
     }
 
@@ -566,6 +569,29 @@ mod tests {
                 "{key}: {said}"
             );
         }
+    }
+
+    /// A sentence about what a lowered limit deletes is followed by what stays all the same.
+    #[test]
+    fn what_a_lowered_limit_leaves_out_is_said_after_what_it_deletes() {
+        covers!("LOC-044", "LOC-023");
+        let after = Settings::default();
+        let days = "retention.activity_days";
+        let facts = [
+            (text!("confirm"), text!("retention.activity_days")),
+            (text!("confirm_with"), text!("")),
+        ];
+        let asked = refusal(&facts).with_fact(text!("leaves_activity"), true);
+        let deletes = |before: u32| {
+            let before = with(after.clone(), days, before);
+            Statement::of_refused_settings(&asked, &before, &after)
+                .unwrap()
+                .deletes()
+        };
+        let said = deletes(60).unwrap();
+        assert!(said.ends_with("as it is stored: Activity log."), "{said}");
+        // A longer period deletes nothing, so nothing is said to stay.
+        assert_eq!(deletes(7), None);
     }
 
     /// Only names are written here; which settings weaken a protection is the engine's table.

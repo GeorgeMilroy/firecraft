@@ -142,6 +142,10 @@ The app asks its own address for this file when it starts, before it opens anyth
 - opened at the address the file names, it works as usual;
 - opened at any other address, it keeps nothing there and sends you to the named one.
 
+Opened over plain `http://`, the app does not ask for the file, keeps nothing and sends you
+nowhere. An address of this computer, such as `http://localhost:8080`, is the exception: there it
+works as over `https://`. So have your host send visitors from `http://` to `https://` itself.
+
 Write the address exactly as above: `https://`, a host name (not an IP address), lower case, a
 `:port` only if it is not 443, nothing after it. Write the file when you first deploy, again
 whenever you choose another address, and keep it when you deploy a new release (it is not part of
@@ -191,6 +195,7 @@ address is the same.
 ## What your host sees
 
 Like any web host, yours receives the address of every visitor's computer and the files it asks
-for. The app sends nothing to the host beyond asking for its own files and `canonical-origin.txt`;
-your connections and credentials stay in your browser, and the app talks to Google's services and
-your emulators directly. See [PRIVACY.md](../../PRIVACY.md) for everything FireCraft sends.
+for. The app sends nothing to the host beyond asking for its own files and, except over plain
+`http://`, for `canonical-origin.txt`; your connections and credentials stay in your browser, and
+the app talks to Google's services and your emulators directly. See [PRIVACY.md](../../PRIVACY.md) for
+everything FireCraft sends.

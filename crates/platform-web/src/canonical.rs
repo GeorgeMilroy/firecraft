@@ -12,8 +12,16 @@
 //! serves the same files, so a page in the file's place means the deployment has none. The file
 //! names the origin, not the build, so one build serves every deployment.
 //!
-//! The decision is plain data ([`decide`]), tested on every target; reading the file is
-//! WebAssembly only ([`check`]).
+//! The file is not asked for on a page that is no secure context, a loopback address excepted
+//! ([`asks`]): such a page came over plain HTTP, the request would go the same way (SEC-021), and
+//! nothing is saved there whatever the file says (SEC-125).
+//!
+//! The request is the only one of the web app that does not go through the `HttpClient` port
+//! (ARC-021). The port admits the hosts of the egress list and no other (SEC-020). The page's own
+//! host may be any host, so naming it there would admit it for every request of the app.
+//!
+//! The decisions are plain data ([`asks`], [`decide`]), tested on every target; reading the file
+//! is WebAssembly only ([`check`]).
 
 use firecraft_ports::Url;
 
@@ -36,6 +44,9 @@ pub enum Canonical {
     /// store is opened, since this may be an origin that is not canonical, and the user is sent
     /// nowhere, since where is not known.
     Unreadable,
+    /// The file was not asked for ([`asks`]): the page is no secure context, so no store is
+    /// opened, and the reason to tell is that one (SEC-125).
+    NotAsked,
 }
 
 /// What the server answered for [`FILE`].
@@ -73,6 +84,14 @@ pub fn origin_of(text: &str) -> Option<String> {
         && url.fragment().is_none()
         && !text.ends_with("//");
     (scheme_accepted && bare).then(|| url.origin().ascii_serialization())
+}
+
+/// Whether the page asks for [`FILE`]: in a secure context, as the browser says, and at a loopback
+/// address, also where the browser does not count it as one (KC-300). Any other page came over
+/// plain HTTP or stands in one that did, and saves nothing (SEC-125), so there is nothing to ask.
+#[must_use]
+pub fn asks(secure_context: bool, own_origin: &str) -> bool {
+    secure_context || origin_of(own_origin).is_some_and(|origin| origin.starts_with("http://"))
 }
 
 /// Whether an answer of this media type is the host's page served in the file's place, which a
@@ -116,9 +135,9 @@ pub fn at_root(path: &str) -> bool {
     matches!(path, "/" | "/index.html")
 }
 
-/// Reads [`FILE`] from the page's own origin and decides. The request goes to the page's own
-/// origin, which the page's policy admits (`connect-src 'self'`), without cookies or the HTTP
-/// cache, and follows no redirect: a redirected answer is no answer.
+/// Reads [`FILE`] from the page's own origin and decides, where the page [`asks`] for it. The
+/// request goes to the page's own origin, which the page's policy admits (`connect-src 'self'`),
+/// without cookies or the HTTP cache, and follows no redirect: a redirected answer is no answer.
 #[cfg(target_arch = "wasm32")]
 pub async fn check() -> (Canonical, String) {
     use js_sys::futures::JsFuture;
@@ -133,6 +152,9 @@ pub async fn check() -> (Canonical, String) {
     let Ok(own) = location.origin() else {
         return (Canonical::Unreadable, path);
     };
+    if !asks(window.is_secure_context(), &own) {
+        return (Canonical::NotAsked, path);
+    }
     let init = RequestInit::new();
     init.set_method("GET");
     init.set_cache(RequestCache::NoStore);
@@ -172,7 +194,7 @@ pub async fn check() -> (Canonical, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Canonical, at_root, decide, is_page, origin_of, target};
+    use super::{Answer, Canonical, asks, at_root, decide, is_page, origin_of, target};
     use firecraft_testkit::covers;
 
     #[test]
@@ -187,6 +209,33 @@ mod tests {
             decide("http://127.0.0.1:8080", Answer::Missing),
             Canonical::Here
         );
+    }
+
+    #[test]
+    fn a_page_that_is_no_secure_context_asks_for_no_file_but_at_a_loopback_address() {
+        // The request would go over plain HTTP to a host that is not this computer.
+        covers!("SEC-021", "REL-034");
+        for own in [
+            "http://firecraft.example",
+            "http://192.0.2.7:8080",
+            "http://localhost.example",
+            "http://[2001:db8::1]",
+            // A page that stands in one that came over plain HTTP is no secure context either.
+            "https://demo-project.web.app",
+            "null",
+            "",
+        ] {
+            assert!(!asks(false, own), "{own:?}");
+        }
+        for own in [
+            "http://127.0.0.1:41001",
+            "http://localhost:8080",
+            "http://[::1]:8080",
+        ] {
+            assert!(asks(false, own), "{own}");
+            assert!(asks(true, own), "{own}");
+        }
+        assert!(asks(true, "https://demo-project.web.app"));
     }
 
     #[test]

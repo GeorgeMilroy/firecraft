@@ -170,6 +170,9 @@ it, as if FireCraft had never run here:
 - the copy of the saved data kept while it is updated to a new version;
 - the log files, with the notes of earlier crashes.
 
+If you started FireCraft with another data folder (for example another `XDG_DATA_HOME`), the saved
+data there uses the same key: erasing here makes it unreadable too.
+
 To confirm, type `erase`. FireCraft then starts as it did the first time. This cannot be undone, and
 an erasure that has begun cannot be cancelled either: it goes on to its end and says what it did, on
 the command line also after Ctrl+C. One that was cut short, as when the computer lost its power,
@@ -300,6 +303,7 @@ says which applies, and no connection can be added.
 | FireCraft saves nothing in this browser | The page was not opened over a secure connection, or the browser does not offer the page a database, protected keys, or a way to tell whether another tab uses your saved data |
 | This address is not the site's main address, and FireCraft is taking you there | The site that serves the app names another address as its main one. See [Hosting the web app yourself](self-hosting.md#5-one-address-or-several-canonical-origintxt) |
 | It could not read which address is the site's main one | Data saved at another address would not be found at the main one. Reloading the page tries again |
+| This page was opened over http, which is not encrypted | The address starts with `http://` and is not this computer as `localhost` or `127.0.0.1`. Open the app over `https://`, or as `http://localhost`. See [Hosting the web app yourself](self-hosting.md#5-one-address-or-several-canonical-origintxt) |
 
 ### Another tab
 

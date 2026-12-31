@@ -145,8 +145,12 @@ The app asks its own address for this file when it starts, before it opens anyth
 Opened over plain `http://`, the app does not ask for the file, keeps nothing and sends you
 nowhere, even if you told your browser to trust the address. This computer, as `http://localhost`
 or `http://127.0.0.1` with any port, is the exception: there the app asks, and keeps data if your
-browser treats the address as secure. A name such as `http://app.localhost` is not. So have your
-host send visitors from `http://` to `https://` itself.
+browser treats the address as secure. A name such as `http://app.localhost` does not count as this
+computer. So have your host send visitors from `http://` to `https://` itself.
+
+What an earlier version saved at such an address stays in your browser and is not opened any more.
+Open the app at `http://localhost` with the same port, or over `https://`, and add your connections
+again there. Remove the old data in the browser's settings for that site.
 
 Write the address exactly as above: `https://`, a host name (not an IP address), lower case, a
 `:port` only if it is not 443, nothing after it. Write the file when you first deploy, again
@@ -198,7 +202,7 @@ address is the same.
 
 Like any web host, yours receives the address of every visitor's computer and the files it asks
 for. The app sends nothing to the host beyond asking for its own files and for
-`canonical-origin.txt`, except where it was opened over plain `http://` from another computer: there
-it does not ask for that file. Your connections and credentials stay in your browser, and the app
-talks to Google's services and your emulators directly. See [PRIVACY.md](../../PRIVACY.md) for
-everything FireCraft sends.
+`canonical-origin.txt`, except where it was opened over plain `http://` at any address but
+`localhost` or a loopback address: there it does not ask for that file. Your connections and
+credentials stay in your browser, and the app talks to Google's services and your emulators
+directly. See [PRIVACY.md](../../PRIVACY.md) for everything FireCraft sends.

@@ -1291,7 +1291,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - The web app opened over plain HTTP, other than at `localhost` or a loopback address such as
   `127.0.0.1`, no longer asks the host for `canonical-origin.txt`. It keeps nothing there and says
   so, now also where the browser was told to trust the address and at names such as `app.localhost`,
-  and it does not send you to the site's main address any more.
+  and it does not send you to the site's main address any more. What an earlier version saved at
+  such an address stays in your browser and is not opened any more. Open the app at
+  `http://localhost` with the same port, or over `https://`, and add your connections again there.
+  Remove the old data in the browser's settings for that site.
 - The desktop app and the CLI no longer follow a link at FireCraft's own folder, the one that holds
   the saved data, as they already did not at the folder in it. If you moved that folder and left a
   link in its place, your saved data is not opened until the folder itself is there again; nothing

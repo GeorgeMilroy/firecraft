@@ -34,8 +34,12 @@
 //!
 //! A family that is refused (LOC-023), or that waits for its migration (LOC-021), is left out: a
 //! pass and its preview read nothing of it, delete nothing of it and name it in
-//! [`Report::skipped`], and the other families are cleaned as usual. The activity log and its undo
-//! snapshots are cleaned together or not at all.
+//! [`Report::skipped`], and the other families are cleaned as usual. While the activity log is, its
+//! undo snapshots are left out with it. While the snapshots alone are, the log is still cleaned of
+//! the entries that name none, each counted alone for `retention.activity_mib`: an entry that names
+//! some stays as it is, because they could neither be deleted with it nor marked removed (JOB-139).
+//! The size limit of the store deletes no entry then: the snapshots, which have to stay, may be what
+//! fills it, and the whole log could go without the store getting below it.
 //!
 //! A record that cannot be read is never deleted here (LOC-015), and a record is deleted only
 //! when the rule above names it: an age is "older" only once it is strictly more than the
@@ -159,7 +163,9 @@ pub struct Report {
     /// ended, because nothing more could be removed (LOC-033).
     pub still_full: bool,
     /// The families that were left out, because they, or the family that is cleaned with them,
-    /// cannot be used as they are stored (LOC-021, LOC-023): nothing of them was deleted.
+    /// cannot be used as they are stored (LOC-021, LOC-023): nothing of them was deleted. Where the
+    /// undo snapshots are among them and the activity log is not, no entry that names a snapshot was
+    /// deleted either.
     pub skipped: Vec<&'static str>,
 }
 
@@ -422,8 +428,12 @@ pub fn plan(
     }
     batches.extend(chunks(&days).map(Batch::Usage));
 
-    // 4. The activity log: by age, then by its size with its snapshots.
-    let deletable = |entry: &EntryRead| !below || !entry.keeps_snapshots;
+    // 4. The activity log: by age, then by its size with its snapshots. What an entry names stays
+    // with it where it is not deleted here (SEC-079), or cannot be (LOC-021, LOC-023).
+    let unread = reading.skipped.contains(&UndoSnapshots::ID);
+    let deletable = |entry: &EntryRead| {
+        !(below && entry.keeps_snapshots) && !(unread && !entry.entry.snapshots.is_empty())
+    };
     let snapshot_size = |entry: &EntryRead| -> u64 {
         entry
             .snapshots
@@ -524,9 +534,15 @@ pub fn plan(
             }
         }
         // Then the oldest entries: below the root only those that keep no snapshot; at the root
-        // every snapshot is gone by now, or the store is below 80% already.
+        // every snapshot is gone by now, or the store is below 80% already. None while the snapshots
+        // cannot be deleted: they may be what fills the store, and the log would go for nothing.
+        let oldest = if unread {
+            &[][..]
+        } else {
+            &reading.entries[..]
+        };
         let mut entries = Vec::new();
-        for entry in &reading.entries {
+        for entry in oldest {
             if size < low {
                 break;
             }
@@ -634,13 +650,22 @@ pub async fn read(store: &Store) -> Result<Reading, Error> {
             reading.usage.push((key, listed.record.day, listed.bytes));
         }
     }
-    if cleans(store, &[Activity::ID, UndoSnapshots::ID], &mut skipped) {
-        reading.snapshot_bytes = store
-            .sizes::<UndoSnapshots>()
-            .await?
-            .into_iter()
-            .map(|size| (size.sequence, size.bytes))
-            .collect();
+    // While the snapshots alone cannot be used, the log is read without them ([`plan`]).
+    let log_alone = store.is_usable(Activity::ID)
+        && store.knows(UndoSnapshots::ID)
+        && !store.is_usable(UndoSnapshots::ID);
+    if log_alone {
+        skipped.push(UndoSnapshots::ID);
+    }
+    if log_alone || cleans(store, &[Activity::ID, UndoSnapshots::ID], &mut skipped) {
+        if !log_alone {
+            reading.snapshot_bytes = store
+                .sizes::<UndoSnapshots>()
+                .await?
+                .into_iter()
+                .map(|size| (size.sequence, size.bytes))
+                .collect();
+        }
         let sizes: BTreeMap<u64, u64> = store
             .sizes::<Activity>()
             .await?
@@ -693,6 +718,14 @@ async fn commit(store: &mut Store, batch: &Batch) -> Result<(), Error> {
         Batch::Usage(keys) => {
             store
                 .write_deletion::<UsageHistory>(deletes(keys.clone()))
+                .await
+        }
+        // The snapshots need not be usable where none goes.
+        Batch::Entries {
+            entries, snapshots, ..
+        } if snapshots.is_empty() => {
+            store
+                .write_deletion::<Activity>(deletes(numbered(entries)))
                 .await
         }
         Batch::Entries {

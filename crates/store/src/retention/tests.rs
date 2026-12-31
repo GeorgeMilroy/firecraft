@@ -17,10 +17,10 @@ use crate::activity::{
     self, Activity, ActivityEntry, Effect, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
 };
 use crate::errors::PREMIGRATION_NOT_REMOVED;
-use crate::family::FAMILIES;
+use crate::family::{FAMILIES, FamilySpec};
 use crate::queries::{self, HistoryEntry, KnownName, KnownNames, QueryHistory, SavedQueries};
 use crate::records::{Environment, RecordId};
-use crate::store::{Fencing, Found, RecordKey, Store};
+use crate::store::{FamilyStatus, Fencing, Found, RecordKey, Store};
 use crate::tests::{Rig, run};
 use crate::usage::{self, UsageDay, UsageHistory};
 use crate::workspace::Service;
@@ -862,57 +862,226 @@ fn stored(rig: &Rig, families: &[&str]) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
+const PAIR: &[&str] = &["activity", "undo_snapshots"];
+
+/// Each family that a pass cleans, those it leaves out where that one cannot be used, and those of
+/// which nothing goes then: the one entry of [`aged`] names a snapshot, so it stays with it.
+const LEFT_OUT: [(&str, &[&str], &[&str]); 5] = [
+    ("query_history", &["query_history"], &["query_history"]),
+    ("known_names", &["known_names"], &["known_names"]),
+    ("usage_history", &["usage_history"], &["usage_history"]),
+    ("activity", PAIR, PAIR),
+    ("undo_snapshots", &["undo_snapshots"], PAIR),
+];
+
+/// A pass over `store`, and what says beforehand what it would delete, names `skipped`, leaves `left`
+/// as it is stored and cleans the others.
+fn leaves_out(rig: &Rig, mut store: Store, skipped: &[&'static str], left: &[&'static str]) {
+    let before = stored(rig, left);
+    assert!(before.len() > left.len(), "{left:?}: {before:?}");
+    // The size limit, which is far exceeded, reaches nothing of it either.
+    let policy = Policy {
+        size_limit_mib: 0,
+        ..Policy::default()
+    };
+    let said = run(preview(&store, now(), &policy, Place::Root)).unwrap();
+    let made = pass(&mut store, policy, Place::Root);
+    assert_eq!(made, said, "{left:?}");
+    assert_eq!(made.skipped, skipped);
+    let gone: Vec<&str> = made.removed.iter().map(|removal| removal.family).collect();
+    for (family, ..) in LEFT_OUT {
+        assert_eq!(
+            gone.contains(&family),
+            !left.contains(&family),
+            "{left:?}: {family}"
+        );
+    }
+    assert_eq!(stored(rig, left), before);
+}
+
 /// A family that is refused is left as it is, and does not keep the others from being cleaned.
 #[test]
 fn a_refused_family_is_left_untouched_and_the_others_are_cleaned() {
     covers!("LOC-023", "LOC-032", "LOC-033", "LOC-044");
-    let pair: &[&str] = &["activity", "undo_snapshots"];
-    let every = [
-        "query_history",
-        "known_names",
-        "usage_history",
-        pair[0],
-        pair[1],
-    ];
-    for (refused, left) in [
-        ("query_history", &["query_history"][..]),
-        ("known_names", &["known_names"]),
-        ("usage_history", &["usage_history"]),
-        ("activity", pair),
-        ("undo_snapshots", pair),
-    ] {
+    for (refused, skipped, left) in LEFT_OUT {
         let rig = Rig::new();
         aged(&rig);
         let pointer = format!("_meta/g1/current/{refused}").into_bytes();
         rig.kv
             .tamper(crate::layout::RECORDS, pointer, vec![1, 2, 3]);
-        let mut store = open(&rig);
-        let before = stored(&rig, left);
-        assert!(before.len() > left.len(), "{refused}: {before:?}");
-        // The size limit, which is far exceeded, reaches nothing of it either.
-        let policy = Policy {
-            size_limit_mib: 0,
-            ..Policy::default()
-        };
-        let said = run(preview(&store, now(), &policy, Place::Root)).unwrap();
-        let made = pass(&mut store, policy, Place::Root);
-        assert_eq!(made, said, "{refused}");
-        assert_eq!(made.skipped, left);
-        let gone: Vec<&str> = made.removed.iter().map(|removal| removal.family).collect();
-        for family in every {
-            assert_eq!(
-                gone.contains(&family),
-                !left.contains(&family),
-                "{refused}: {family}"
-            );
-        }
-        assert_eq!(stored(&rig, left), before, "{refused}");
+        leaves_out(&rig, open(&rig), skipped, left);
     }
     // What can be used is all cleaned, and nothing is said to be left out.
     let rig = Rig::new();
     aged(&rig);
     let made = pass(&mut open(&rig), Policy::default(), Place::Root);
     assert_eq!((made.removed.len(), made.skipped.len()), (5, 0));
+}
+
+/// So is one that waits for its migration, here to a later version of its own. No family has one
+/// yet, so the store is opened as a build that knows it would open it.
+#[test]
+fn a_family_that_waits_for_its_migration_is_left_untouched_and_the_others_are_cleaned() {
+    covers!("LOC-021", "LOC-032", "LOC-033", "LOC-044");
+    for (waits, skipped, left) in LEFT_OUT {
+        let rig = Rig::new();
+        aged(&rig);
+        let later = FAMILIES.map(|spec| {
+            if spec.id() == waits {
+                FamilySpec::new(spec.id(), spec.schema_version() + 1, spec.lookup())
+            } else {
+                spec
+            }
+        });
+        let store = rig.open_with(&later, Fencing::Exclusive).unwrap();
+        let status = store.status(waits);
+        assert!(
+            matches!(status, FamilyStatus::NeedsMigration { .. }),
+            "{waits}: {status:?}"
+        );
+        leaves_out(&rig, store, skipped, left);
+    }
+}
+
+/// The pointer of the undo snapshots, replaced by `value`; what it was.
+fn point(rig: &Rig, value: Vec<u8>) -> Vec<u8> {
+    let key = "_meta/g1/current/undo_snapshots";
+    let was = rig.value(key).unwrap();
+    rig.kv
+        .tamper(crate::layout::RECORDS, key.as_bytes().to_vec(), value);
+    was
+}
+
+/// While the undo snapshots alone are refused, the log is still kept within its period and its size,
+/// and not within the store's: the entries that name no snapshot go, one that names some stays with
+/// them, and no number is given twice. Once they are read again, both are cleaned as usual.
+#[test]
+fn while_the_snapshots_alone_are_refused_the_log_is_cleaned_of_the_entries_that_name_none() {
+    covers!("LOC-023", "LOC-032", "LOC-033", "LOC-072");
+    let whole = Policy::default();
+    let small_log = Policy {
+        activity_mib: 1,
+        ..whole
+    };
+    let small_store = Policy {
+        size_limit_mib: 1,
+        ..whole
+    };
+    // The entries' age in days, the policy, why they go, and how many.
+    for (age, policy, reason, goes) in [
+        (60, whole, Reason::Age, 12..=12),
+        (1, small_log, Reason::ActivitySize, 1..=11),
+        (1, small_store, Reason::SizeLimit, 0..=0),
+        (1, whole, Reason::Age, 0..=0),
+    ] {
+        let rig = Rig::new();
+        let mut store = open(&rig);
+        let old = NOW - age * DAY;
+        let (first, kept) = begin(&mut store, old, 2, 10);
+        // One whose snapshots went earlier still names them.
+        let (marked, gone) = begin(&mut store, old, 1, 10);
+        let held = run(activity::entries(&store)).unwrap();
+        let of = held.into_iter().filter(|(number, _)| *number == marked);
+        let of: Vec<_> = of.collect();
+        let (marks, deletes) = activity::removal(&of, &gone, SnapshotsRemoved::Expired);
+        run(store.write_pair_deletion::<Activity, UndoSnapshots>(marks, deletes)).unwrap();
+        for _ in 0..12 {
+            let large = ActivityEntry {
+                parameters: "x".repeat(100_000),
+                ..entry(old)
+            };
+            run(activity::begin(&mut store, large, Vec::new())).unwrap();
+        }
+        let all = numbers::<Activity>(&store);
+        drop(store);
+        let pointer = point(&rig, vec![1, 2, 3]);
+        let mut store = open(&rig);
+        let before = stored(&rig, &["undo_snapshots"]);
+
+        let said = run(preview(&store, now(), &policy, Place::Root)).unwrap();
+        let made = pass(&mut store, policy, Place::Root);
+        assert_eq!(made, said, "{reason:?}");
+        assert_eq!(made.skipped, ["undo_snapshots"]);
+        assert_eq!(made.still_full, policy == small_store, "{reason:?}");
+        let count = removed(&made, "activity", reason);
+        assert!(goes.contains(&count), "{reason:?}: {count}");
+        assert_eq!(made.removed.len(), usize::from(count > 0), "{reason:?}");
+        // The oldest of those that name none.
+        let mut stay = vec![first, marked];
+        stay.extend(all.iter().skip(2 + usize::try_from(count).unwrap()));
+        assert_eq!(numbers::<Activity>(&store), stay, "{reason:?}");
+        assert_eq!(stored(&rig, &["undo_snapshots"]), before, "{reason:?}");
+        let (next, _) = begin(&mut store, NOW, 0, 0);
+        assert_eq!(next, all.last().unwrap() + 1, "{reason:?}");
+        drop(store);
+
+        point(&rig, pointer);
+        let mut store = open(&rig);
+        assert_eq!(numbers::<UndoSnapshots>(&store), kept, "{reason:?}");
+        let short = Policy {
+            activity_days: 0,
+            ..whole
+        };
+        let made = pass(&mut store, short, Place::Root);
+        assert!(made.skipped.is_empty());
+        assert_eq!(removed(&made, "undo_snapshots", Reason::Age), 2);
+        assert_eq!(numbers::<Activity>(&store), [next], "{reason:?}");
+        assert!(numbers::<UndoSnapshots>(&store).is_empty());
+    }
+}
+
+/// Refused snapshots that fill the store take no entry of the log with them: only its own period and
+/// size do, the oldest first. The other kinds are cleaned as usual, and the store is said to be full.
+#[test]
+fn refused_snapshots_that_fill_the_store_do_not_cost_the_log_its_entries() {
+    covers!("LOC-023", "LOC-032", "LOC-033");
+    let full = Policy {
+        size_limit_mib: 1,
+        ..Policy::default()
+    };
+    let small_log = Policy {
+        activity_mib: 1,
+        ..full
+    };
+    for (policy, by_size) in [(full, false), (small_log, true)] {
+        let rig = Rig::new();
+        let mut store = open(&rig);
+        let old = NOW - 60 * DAY;
+        run(store.put::<KnownNames>(name("a", old).record_key().unwrap(), name("a", old))).unwrap();
+        let (first, _) = begin(&mut store, old, 1, 1_100_000);
+        for _ in 0..3 {
+            begin(&mut store, old, 0, 0);
+        }
+        let mut recent = Vec::new();
+        for _ in 0..12 {
+            let large = ActivityEntry {
+                parameters: "x".repeat(100_000),
+                ..entry(NOW - DAY)
+            };
+            recent.push(
+                run(activity::begin(&mut store, large, Vec::new()))
+                    .unwrap()
+                    .0,
+            );
+        }
+        drop(store);
+        point(&rig, vec![1, 2, 3]);
+        let mut store = open(&rig);
+        let before = stored(&rig, &["undo_snapshots"]);
+        let said = run(preview(&store, now(), &policy, Place::Root)).unwrap();
+        let made = pass(&mut store, policy, Place::Root);
+        assert_eq!(made, said);
+        assert!(made.still_full);
+        assert_eq!(removed(&made, "known_names", Reason::Age), 1);
+        assert_eq!(removed(&made, "activity", Reason::Age), 3);
+        assert_eq!(removed(&made, "activity", Reason::SizeLimit), 0);
+        let oldest = removed(&made, "activity", Reason::ActivitySize);
+        assert_eq!((1..=11).contains(&oldest), by_size, "{oldest}");
+        let mut stay = vec![first];
+        stay.extend(recent.iter().skip(usize::try_from(oldest).unwrap()));
+        assert_eq!(numbers::<Activity>(&store), stay);
+        assert_eq!(stored(&rig, &["undo_snapshots"]), before);
+    }
 }
 
 /// A kind of data that this build does not know is counted by its records, and not by a pointer

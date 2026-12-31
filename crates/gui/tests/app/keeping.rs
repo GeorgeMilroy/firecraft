@@ -322,7 +322,12 @@ fn it_is_turned_off_also_while_what_is_kept_is_not_read() {
         assert_eq!(rig.setting("undo.capture"), false, "{refused}");
         assert_eq!(kept(), before, "{refused}");
         // A clean-up says what it leaves out, and the settings can be cleared.
-        assert_says(&mut stage, "as it is stored: Activity log, Undo snapshots.");
+        let left = if refused == "activity" {
+            "as it is stored: Activity log, Undo snapshots."
+        } else {
+            "as it is stored: Undo snapshots. The entries of the activity log that belong to"
+        };
+        assert_says(&mut stage, left);
         rig.click(&mut stage, "Button", "Clear settings");
         rig.confirm(&mut stage);
         assert_eq!(rig.setting("undo.capture"), true, "{refused}");

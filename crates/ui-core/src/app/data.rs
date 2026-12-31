@@ -256,7 +256,8 @@ fn deleted_at_once(removed: impl Iterator<Item = (&'static str, u64)>) -> Option
 }
 
 /// That nothing of `families` is deleted by a clean-up, because this version cannot use them as they
-/// are stored, or not the one that is cleaned with them (LOC-021, LOC-023); `None` for none.
+/// are stored, or not the one that is cleaned with them (LOC-021, LOC-023); `None` for none. Where
+/// those are the undo snapshots without the log, the entries that name some stay too (LOC-032).
 #[must_use]
 pub fn left_out(families: &[&'static str]) -> Option<String> {
     let mut named: Vec<String> = Vec::new();
@@ -265,13 +266,23 @@ pub fn left_out(families: &[&'static str]) -> Option<String> {
             named.push(family_name(family));
         }
     }
-    (!named.is_empty()).then(|| {
-        tr!(
-            "Nothing of this is deleted by a clean-up, because this version cannot use all of it \
-             as it is stored: {kinds}.",
-            kinds = named.join(", ")
-        )
-    })
+    if named.is_empty() {
+        return None;
+    }
+    let said = tr!(
+        "Nothing of this is deleted by a clean-up, because this version cannot use all of it as it \
+         is stored: {kinds}.",
+        kinds = named.join(", ")
+    );
+    let left = |family: DataFamily| families.contains(&family.id().as_str());
+    if left(DataFamily::Activity) || !left(DataFamily::UndoSnapshots) {
+        return Some(said);
+    }
+    let entries = tr!(
+        "The entries of the activity log that belong to undo snapshots stay with them; the others \
+         are deleted only past the period or the size of the log itself."
+    );
+    Some(format!("{said} {entries}"))
 }
 
 /// How many records of `family`, in words that name it.
@@ -1639,6 +1650,15 @@ mod tests {
             ..RetentionReport::default()
         };
         assert_eq!(retention_sentence(&report).as_deref(), Some(left));
+        let alone = RetentionReport {
+            skipped: vec!["undo_snapshots"],
+            ..RetentionReport::default()
+        };
+        let stay = "Nothing of this is deleted by a clean-up, because this version cannot use all \
+                    of it as it is stored: Undo snapshots. The entries of the activity log that \
+                    belong to undo snapshots stay with them; the others are deleted only past the \
+                    period or the size of the log itself.";
+        assert_eq!(retention_sentence(&alone).as_deref(), Some(stay));
         let asked = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED)
             .with_fact(text!("confirm"), vec![FactItem::from(text!("settings"))])
             .with_fact(text!("leaves_activity"), true)

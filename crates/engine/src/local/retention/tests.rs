@@ -1047,15 +1047,27 @@ fn stored(source: &Source, families: &[&str]) -> Vec<(Vec<u8>, Vec<u8>)> {
 fn a_refused_family_blocks_no_setting_and_is_refused_before_a_question() {
     covers!("LOC-023", "LOC-032", "LOC-042", "LOC-044");
     let pair: &[&str] = &["activity", "undo_snapshots"];
-    for (refused, left, clears) in [
+    // The entry of the log names snapshots, so it stays with them also where they alone are refused.
+    for (refused, skipped, left, clears) in [
         (
             "query_history",
             &["query_history"][..],
+            &["query_history"][..],
             "firestore.history.clear",
         ),
-        ("usage_history", &["usage_history"], "usage.history.clear"),
-        ("activity", pair, "activity.clear"),
-        ("undo_snapshots", pair, "activity.clear"),
+        (
+            "usage_history",
+            &["usage_history"],
+            &["usage_history"],
+            "usage.history.clear",
+        ),
+        ("activity", pair, pair, "activity.clear"),
+        (
+            "undo_snapshots",
+            &["undo_snapshots"],
+            pair,
+            "activity.clear",
+        ),
     ] {
         let source = new_source();
         begin(&source, 10, 2);
@@ -1104,7 +1116,7 @@ fn a_refused_family_blocks_no_setting_and_is_refused_before_a_question() {
             );
         }
         let report = rig.engine.last_retention().unwrap();
-        assert_eq!((report.skipped, report.failed), (left.to_vec(), None));
+        assert_eq!((report.skipped, report.failed), (skipped.to_vec(), None));
 
         for family in left {
             let params = json!({ "family": family });

@@ -108,8 +108,8 @@ lower limits.
 A clean-up at each start, and once a day, deletes what is past these periods and sizes. It leaves
 out a kind that this version cannot use as it is stored, and **Settings → Data** says so. When that
 is the activity log, it leaves out the undo snapshots too. When it is the undo snapshots alone, it
-still deletes the entries of the log that have none, by the period and the size of the log but not by
-the size limit of everything saved; an entry that has some stays with them. What is left out is kept
+still deletes the entries of the log that never had any, by the period and the size of the log but not
+by the size limit of everything saved; an entry that has or had some stays. What is left out is kept
 longer, also when everything saved is then above its limit.
 
 ### Clearing one kind

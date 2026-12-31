@@ -1256,8 +1256,8 @@ All notable changes to FireCraft are recorded here. The format follows
   no longer keeps **Clear settings** and the settings of saved data from working. **Keep what a change
   replaces, for Undo** can be turned off again. A clean-up leaves such a kind untouched, cleans the
   others, and FireCraft says which kinds it leaves out. While that is the undo snapshots alone, the
-  activity log is still cleaned of the entries that have none, by its period and its own size; the size
-  limit of everything saved then deletes no entry.
+  activity log is still cleaned of the entries that never had any, by its period and its own size; the
+  size limit of everything saved then deletes no entry.
 - Clearing a kind of saved data that this version does not read is refused before anything is asked,
   with the reason and what removes it. It asked first, then said that the platform could not do it.
 - With **Keep what a change replaces, for Undo** off, documents can be changed also while this version

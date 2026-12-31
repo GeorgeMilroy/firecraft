@@ -207,6 +207,9 @@ impl Local {
         if self.ports().is_none() {
             return Err(StoreState::Absent.unavailable());
         }
+        if self.follow_shut(&mut slot) {
+            return Err(slot.state.unavailable());
+        }
         // What becomes of a lock that was let go is settled before the passphrase is tried, so that
         // a wrong one leaves no change under way without an answer to it (ARC-045). The opening
         // asks for the lock, or ends without asking where another tab has set a passphrase

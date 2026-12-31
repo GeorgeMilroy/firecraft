@@ -326,6 +326,9 @@ If FireCraft cannot open what it saved, it says why, changes nothing, and offers
 - FireCraft's own folder, or a folder or file in it, is a link to another place or has a second name
   elsewhere: see [below](#when-firecrafts-folder-is-a-link).
 
+When you clear the site's data in the browser while the web app is open, the app says that the
+browser closed your saved data. It then saves nothing more in that tab: reload it.
+
 **Erase all data** starts again with nothing saved, but it is a separate action that you choose
 yourself: FireCraft never offers it as the answer to the failure, because nothing saved can be
 recovered without the key.
@@ -363,4 +366,4 @@ Rarer cases:
 A log folder that is a link is not used either: the log is then kept in memory only.
 
 Requirements: LOC-001, LOC-002, LOC-007, LOC-010, LOC-016, LOC-017, LOC-040, LOC-042, LOC-045,
-LOC-051, SEC-007, SEC-076, SEC-077, SEC-092, SEC-125.
+LOC-051, LOC-069, SEC-007, SEC-076, SEC-077, SEC-092, SEC-125.

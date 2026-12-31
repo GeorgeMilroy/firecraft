@@ -1174,6 +1174,8 @@ pub(crate) struct Tab {
     slow: Arc<AtomicBool>,
     /// Who waits for an answer.
     waiting: Arc<Mutex<Vec<std::task::Waker>>>,
+    /// Whether the browser closed the database behind this tab.
+    shut: Arc<AtomicBool>,
     /// The guard of the tab that took it.
     other: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
 }
@@ -1194,6 +1196,7 @@ impl Tab {
             meanwhile: Arc::new(Mutex::new(None)),
             slow: Arc::new(AtomicBool::new(false)),
             waiting: Arc::default(),
+            shut: Arc::default(),
             other: Arc::new(Mutex::new(None)),
         }
     }
@@ -1243,6 +1246,26 @@ impl Tab {
         *self.other.lock().unwrap() = Some(self.source.lock.take_over());
     }
 
+    /// The browser closes the database behind this tab and deletes it with its keys, as when the
+    /// user clears the site's data. A database opened anew would be a new, empty one.
+    fn is_cleared(&self) {
+        self.shut.store(true, Ordering::SeqCst);
+        block_on(self.source.kv.destroy()).unwrap().unwrap();
+        block_on(self.source.keys.erase()).unwrap().unwrap();
+    }
+
+    /// `answer`, or the error of a database that the browser closed.
+    fn unless_shut<'a, T: Send + 'a>(
+        &self,
+        answer: impl FnOnce() -> BoxFuture<'a, Result<T, Error>>,
+    ) -> BoxFuture<'a, Result<T, Error>> {
+        if self.is_closed() {
+            Box::pin(async { Err(firecraft_ports::kv::store_closed()) })
+        } else {
+            answer()
+        }
+    }
+
     /// The other tab is closed.
     pub(crate) fn is_free(&self) {
         *self.other.lock().unwrap() = None;
@@ -1262,6 +1285,8 @@ impl StoreSource for Tab {
     }
 
     fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+        self.source.kv_opened.fetch_add(1, Ordering::SeqCst);
+        self.shut.store(false, Ordering::SeqCst);
         let kv: Arc<dyn KvStore> = Arc::new(self.clone());
         self.paced(Box::pin(async move { Ok(kv) }))
     }
@@ -1273,7 +1298,7 @@ impl StoreSource for Tab {
 
 impl KvStore for Tab {
     fn get(&self, table: Table, key: &[u8]) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
-        self.paced(self.source.kv.get(table, key))
+        self.unless_shut(|| self.paced(self.source.kv.get(table, key)))
     }
 
     fn scan(
@@ -1282,6 +1307,9 @@ impl KvStore for Tab {
         range: KeyRange,
         limit: usize,
     ) -> BoxFuture<'_, Result<Vec<KvEntry>, Error>> {
+        if self.is_closed() {
+            return self.unless_shut(|| self.source.kv.scan(table, range, limit));
+        }
         let whole = range == KeyRange::all();
         let connections = matches!(
             &range.start,
@@ -1305,7 +1333,11 @@ impl KvStore for Tab {
     }
 
     fn write(&self, batch: WriteBatch) -> BoxFuture<'_, Result<(), Error>> {
-        self.paced(self.source.kv.write(batch))
+        self.unless_shut(|| self.paced(self.source.kv.write(batch)))
+    }
+
+    fn is_closed(&self) -> bool {
+        self.shut.load(Ordering::SeqCst)
     }
 
     fn make_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
@@ -1360,6 +1392,52 @@ fn a_tab_that_lost_the_store_says_so_and_asks_for_the_lock_again() {
     tab.is_taken();
     rig.spawner.run_until_stalled();
     assert_eq!(rig.engine.store_state(), StoreState::HeldElsewhere);
+}
+
+/// A tab whose database the browser closed, as when the site's data is cleared, says so at the next
+/// use of the store and opens no other in its place, whatever is asked of it: nothing it still
+/// holds reaches a new, empty store. A tab loaded again opens a new one (LOC-069).
+#[test]
+fn a_store_the_browser_closed_stays_closed_until_the_page_is_loaded_again() {
+    covers!("LOC-069");
+    let source = new_source();
+    seed(&source, 1, &[other_credential()]);
+    let tab = Tab::new(&source);
+    let rig = tab.rig();
+    let dark = json!({"key": "appearance.theme", "value": "dark"});
+    rig.run("settings.set", &dark).unwrap();
+    let opened = source.kv_opened.load(Ordering::SeqCst);
+    rig.spawner.run_until_stalled();
+    let _ = rig.engine.take_changes();
+
+    tab.is_cleared();
+    let shut = |state: &StoreState| {
+        matches!(state, StoreState::Failed { error }
+            if error.code() == firecraft_ports::kv::STORE_CLOSED)
+    };
+    for (id, params, confirm) in [
+        ("settings.set", dark.clone(), None),
+        ("settings.get", json!({}), None),
+        ("data.erase_all", json!({}), Some("erase")),
+    ] {
+        let error = rig.run_as(Caller::Cli, id, &params, confirm).unwrap_err();
+        assert_eq!(error.code(), STORE_UNAVAILABLE, "{id}");
+        assert_eq!(text_fact(&error, "cause"), Some("store.closed"), "{id}");
+        assert!(shut(&rig.engine.store_state()), "{id}");
+        assert!(shut(&block_on(rig.engine.open_store()).unwrap()), "{id}");
+    }
+    let changes = rig.engine.take_changes();
+    assert!(changes.store && changes.connections.reloaded, "it is told");
+    rig.spawner.run_until_stalled();
+    assert_eq!(source.kv_opened.load(Ordering::SeqCst), opened);
+    assert_eq!(rig.entries(), 0, "nothing was written");
+    assert!(source.lock.is_held());
+
+    drop(rig);
+    let loaded = Tab::new(&source).rig();
+    let state = block_on(loaded.engine.open_store());
+    assert_eq!(state, Some(StoreState::Ready { created: true }));
+    assert_ne!(loaded.setting("appearance.theme"), json!("dark"));
 }
 
 /// Opening looks at the lock itself: it does not need the task that waits for its loss to have

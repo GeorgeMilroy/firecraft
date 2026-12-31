@@ -9,6 +9,7 @@
 use firecraft_engine::{STORE_UNAVAILABLE, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::Error;
+use firecraft_ports::kv::STORE_CLOSED;
 use firecraft_ports::{PlatformKind, vault};
 
 use super::settings::Setting;
@@ -88,6 +89,17 @@ pub fn notice(state: &StoreState, platform: PlatformKind) -> Option<Notice> {
                  of it. Reload this tab or try again to open it as it is now."
             ),
             retry: true,
+        },
+        // Trying again on this page finds it closed too: only loading the page again opens it
+        // (LOC-069).
+        StoreState::Failed { error } if error.code() == STORE_CLOSED => Notice {
+            status: Status::Danger,
+            message: tr!(
+                "The browser closed your saved data, as it does when the data of this site is \
+                 cleared. Nothing can be saved in this tab any more. Reload this tab to open what \
+                 is still there."
+            ),
+            retry: false,
         },
         StoreState::Failed { error }
             if error.code().as_str() == wire!("store.location_is_link") =>
@@ -230,6 +242,9 @@ pub fn session_sentence(state: &StoreState, platform: PlatformKind) -> Option<St
         StoreState::Refused { .. } => tr!("your saved data was left untouched"),
         StoreState::HeldElsewhere => tr!("another FireCraft is using your saved data"),
         StoreState::ReadOnly { .. } => tr!("your saved data can only be read"),
+        StoreState::Failed { error } if error.code() == STORE_CLOSED => {
+            tr!("the browser closed your saved data")
+        }
         StoreState::Failed { .. } => tr!("your saved data could not be opened"),
     };
     Some(tr!(
@@ -286,9 +301,24 @@ mod tests {
     use firecraft_testkit::covers;
 
     use firecraft_ports::PlatformKind::{Desktop, Web};
+    use firecraft_ports::kv::store_closed;
 
-    use super::{notice, why_fixed, why_not_reset};
+    use super::{notice, session_sentence, why_fixed, why_not_reset};
     use crate::app::settings::{Section, Setting};
+
+    #[test]
+    fn a_store_the_browser_closed_asks_for_a_reload_and_offers_no_retry() {
+        covers!("LOC-069");
+        let state = StoreState::Failed {
+            error: store_closed(),
+        };
+        let said = notice(&state, Web).unwrap();
+        assert!(said.message.contains("Reload this tab"), "{}", said.message);
+        assert!(!said.message.contains("Nothing was changed"));
+        assert!(!said.retry);
+        let session = session_sentence(&state, Web).unwrap();
+        assert!(session.contains("the browser closed your saved data"));
+    }
 
     #[test]
     fn a_browser_without_space_says_what_to_do_and_a_desktop_does_not_name_one() {

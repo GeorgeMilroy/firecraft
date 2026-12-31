@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
+use firecraft_ports::kv::{STORE_CLOSED, store_closed};
 use firecraft_ports::{
     BoxFuture, Clock, InstanceGuard, KeyProtector, KeyRange, KvStore, MaybeSend, MaybeSync, Random,
     VaultState, shared,
@@ -271,6 +272,11 @@ impl Slot {
     /// The key protector, once the ports are held.
     pub(crate) fn keys(&self) -> Result<Arc<dyn KeyProtector>, Error> {
         self.keys.clone().ok_or_else(|| self.state.unavailable())
+    }
+
+    /// Whether the platform closed the store behind this instance ([`KvStore::is_closed`]).
+    fn is_shut(&self) -> bool {
+        self.kv.as_ref().is_some_and(|kv| kv.is_closed())
     }
 
     /// Lets go of the key-value store and the key protector once the store is removed from the
@@ -538,7 +544,7 @@ impl Local {
         let mut slot = self.slot.lock().await;
         self.follow_lock(&mut slot);
         self.follow_fence(&mut slot).await;
-        if slot.state.is_open() || slot.state == StoreState::Absent {
+        if self.follow_shut(&mut slot) || slot.state.is_open() || slot.state == StoreState::Absent {
             return slot.state.clone();
         }
         self.open_kept(slot).await.1
@@ -558,6 +564,9 @@ impl Local {
         self.follow_lock(&mut slot);
         if need != StoreNeed::None {
             self.follow_fence(&mut slot).await;
+            if self.follow_shut(&mut slot) {
+                return Err(slot.state.unavailable());
+            }
         }
         match need {
             StoreNeed::None => {}
@@ -761,6 +770,30 @@ impl Local {
             slot.carried = carried;
             Self::let_go_of_lock(slot);
         }
+    }
+
+    /// Lets go of the opened store for good once the platform closed it behind this instance, as a
+    /// browser does when the site's data is cleared or evicted (LOC-069), and says whether it did.
+    ///
+    /// It is not opened anew here. The database may be gone, and what this page still holds in
+    /// memory (keys it unlocked, open tabs, names and uses not yet written) belongs to the store
+    /// that was in it: written to a new, empty store it would be mixed into that one. Loading the
+    /// page again lets go of all of it. So the closed store stays in the slot, no other is opened
+    /// in its place, and the state says that it was closed. The lock stays held, and changes of
+    /// remote data under way go on.
+    pub(crate) fn follow_shut(&self, slot: &mut Slot) -> bool {
+        if slot.state == StoreState::Absent || !slot.is_shut() {
+            return false;
+        }
+        let known = slot.state.error().map(Error::code) == Some(STORE_CLOSED);
+        if !known {
+            self.forget_connections(slot);
+            slot.store = None;
+            slot.keeper = None;
+            let error = store_closed();
+            self.set_state(slot, StoreState::Failed { error });
+        }
+        true
     }
 
     fn let_go_of_lock(slot: &mut Slot) {

@@ -222,9 +222,10 @@ pub fn request_ended(state: Option<&str>) -> bool {
 
 /// The browser's IndexedDB is missing: the page is in a browser or a mode that offers none.
 pub const UNAVAILABLE: ErrorCode = error_code!("store.unavailable");
-/// The connection was closed because another tab deletes or upgrades the database; the store
-/// must be opened again.
-pub const CLOSED: ErrorCode = error_code!("store.closed");
+/// The connection was closed: for another tab that deletes or upgrades the database, by the
+/// browser itself, or as the page was left. The port defines the code, so that the engine can name
+/// it.
+pub use firecraft_ports::kv::{STORE_CLOSED as CLOSED, store_closed as closed};
 /// The device is out of the space the browser grants the origin.
 pub const DISK_FULL: ErrorCode = error_code!("store.disk_full");
 /// The database was written by a newer build, with a schema this one does not know.
@@ -258,12 +259,6 @@ pub fn error_for(name: Option<&str>, writing: bool) -> Error {
 #[must_use]
 pub const fn unavailable() -> Error {
     Error::new(Category::Unsupported, UNAVAILABLE)
-}
-
-/// The error of a connection closed for another tab.
-#[must_use]
-pub const fn closed() -> Error {
-    Error::new(Category::Internal, CLOSED)
 }
 
 /// The error of a value that is not the bytes this adapter writes.

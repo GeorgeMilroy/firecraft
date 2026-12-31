@@ -50,6 +50,11 @@
 //! connection to close (`versionchange`); it closes, and every later call fails with
 //! `store.closed`.
 //!
+//! **The browser itself.** When the browser closes the database, as when the user clears the
+//! site's data or it evicts them, the connection gets a `close` event, which closing it here never
+//! causes. From then on every call fails with `store.closed` too, and [`KvStore::is_closed`] says
+//! so for both, so that the engine asks the user to load the page again (LOC-069).
+//!
 //! **The page left (LOC-069).** Every connection opened here, and every transaction started here
 //! (by [`read_transaction`] and [`write_transaction`], and the upgrade of an opening), is
 //! recorded by [`crate::leaving`] until it is closed or has ended, and every connection is closed
@@ -601,6 +606,22 @@ async fn marked_whole(database: &IdbDatabase, store: &str) -> Result<bool, Error
     Ok(!finished(&request, false).await?.is_undefined())
 }
 
+/// Sets `closed` once the browser itself closes `database` (`close`), and forgets the connection.
+/// The handler returned must be kept as long as the connection, and cleared before it goes.
+pub(crate) fn watch_close(
+    database: &IdbDatabase,
+    closed: &Rc<Cell<bool>>,
+) -> Closure<dyn FnMut(JsValue)> {
+    let closing = Rc::clone(closed);
+    let connection = database.clone();
+    let on_close = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+        closing.set(true);
+        leaving::close(&connection);
+    });
+    database.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+    on_close
+}
+
 /// The connection and what tells it apart from a closed one.
 struct Connection {
     database: IdbDatabase,
@@ -608,11 +629,14 @@ struct Connection {
     closed: Rc<Cell<bool>>,
     /// Keeps the `versionchange` handler alive while the connection is.
     _on_version_change: Closure<dyn FnMut(JsValue)>,
+    /// Keeps the `close` handler alive while the connection is.
+    _on_close: Closure<dyn FnMut(JsValue)>,
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
         self.database.set_onversionchange(None);
+        self.database.set_onclose(None);
         leaving::close(&self.database);
     }
 }
@@ -758,12 +782,14 @@ impl IndexedDbStore {
             leaving::close(&connection);
         });
         database.set_onversionchange(Some(on_version_change.as_ref().unchecked_ref()));
+        let on_close = watch_close(&database, &closed);
         Ok(Self {
             connection: Connection {
                 database,
                 name: name.to_owned(),
                 closed,
                 _on_version_change: on_version_change,
+                _on_close: on_close,
             },
             held: HeldKeys::default(),
         })
@@ -1172,6 +1198,10 @@ impl KvStore for IndexedDbStore {
 
     fn whole(&self) -> Option<&dyn WholeStoreWrite> {
         Some(self)
+    }
+
+    fn is_closed(&self) -> bool {
+        self.connection.closed.get()
     }
 
     fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {

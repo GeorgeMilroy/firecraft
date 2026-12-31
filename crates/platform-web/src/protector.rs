@@ -30,7 +30,10 @@
 //!
 //! **The connection.** The protector opens its own connection to the database when it first
 //! needs one, and closes it when another tab or the engine's erasure deletes or upgrades the
-//! database; the next call opens it again. The connection and every transaction are recorded by
+//! database; the next call opens it again. When the browser itself closes the database (`close`),
+//! as when the site's data is cleared, it is not opened again: every call that needs it fails with
+//! `store.closed` until the page is loaded again, so that no key of this page reaches a new, empty
+//! database (LOC-069). The connection and every transaction are recorded by
 //! [`crate::leaving`], which ends them when the page is left (LOC-069); from then on every call
 //! fails with `store.closed`.
 //!
@@ -64,10 +67,10 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{IdbDatabase, IdbTransaction};
 
-use crate::indexeddb::{COPY_KEYS, DATABASE, KEYS, RECORDS, engine_failed};
+use crate::indexeddb::{COPY_KEYS, DATABASE, KEYS, RECORDS, closed, engine_failed};
 use crate::kv::{
     Condition, HeldKeys, exception_name, factory, finished, open_database, read_transaction,
-    settled, thrown, when_holds, write_transaction, write_when,
+    settled, thrown, watch_close, when_holds, write_transaction, write_when,
 };
 use crate::subtle::{
     aes_key, basis, call, clear, gcm, hmac_key, is_key_of, run, settle, strings, take_bytes,
@@ -89,11 +92,14 @@ pub(crate) struct Link {
     closed: Rc<Cell<bool>>,
     /// Keeps the `versionchange` handler alive while the connection is.
     _on_version_change: Closure<dyn FnMut(JsValue)>,
+    /// Keeps the `close` handler alive while the connection is.
+    _on_close: Closure<dyn FnMut(JsValue)>,
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
         self.database.set_onversionchange(None);
+        self.database.set_onclose(None);
         crate::leaving::web::close(&self.database);
     }
 }
@@ -102,6 +108,8 @@ impl Drop for Link {
 pub struct WebKeyProtector {
     name: String,
     link: RefCell<Option<Rc<Link>>>,
+    /// Whether the browser itself closed the database: this protector opens no other then.
+    shut: Rc<Cell<bool>>,
     /// What this tab holds under a passphrase; `None` when none is set, or it is locked.
     pub(crate) session: SharedSession,
     pub(crate) held: HeldKeys,
@@ -144,6 +152,7 @@ impl WebKeyProtector {
         Self {
             name: name.to_owned(),
             link: RefCell::new(None),
+            shut: Rc::default(),
             session: SharedSession::default(),
             held: HeldKeys::default(),
             signer: firecraft_ports::shared(WebSigner::new()),
@@ -165,9 +174,13 @@ impl WebKeyProtector {
         self.held.clone()
     }
 
-    /// The open connection, opened now when there is none or the last one was closed.
+    /// The open connection, opened now when there is none or the last one was closed for another
+    /// connection; `store.closed` once the browser itself closed it.
     pub(crate) async fn database(&self) -> Result<Rc<Link>, Error> {
         crate::leaving::web::check()?;
+        if self.shut.get() {
+            return Err(closed());
+        }
         if let Some(link) = self.held() {
             return Ok(link);
         }
@@ -183,10 +196,12 @@ impl WebKeyProtector {
             crate::leaving::web::close(&connection);
         });
         database.set_onversionchange(Some(on_version_change.as_ref().unchecked_ref()));
+        let on_close = watch_close(&database, &self.shut);
         let opened = Rc::new(Link {
             database,
             closed,
             _on_version_change: on_version_change,
+            _on_close: on_close,
         });
         // Another call may have opened one while this one waited: the first is kept, and this
         // one is closed as it is dropped.

@@ -118,6 +118,16 @@ pub const fn precondition_failed() -> Error {
     Error::new(Category::Conflict, PRECONDITION_FAILED)
 }
 
+/// The code of the error of every call once the store is closed: by FireCraft, or by the platform
+/// ([`KvStore::is_closed`]). Nothing was read or written.
+pub const STORE_CLOSED: ErrorCode = error_code!("store.closed");
+
+/// The error of [`STORE_CLOSED`].
+#[must_use]
+pub const fn store_closed() -> Error {
+    Error::new(Category::Internal, STORE_CLOSED)
+}
+
 /// The code of the error [`KvStore::make_backup`] and [`KvStore::remove_backup`] return, writing
 /// nothing, when they are called without a condition on an adapter where an instance can lose the
 /// store without knowing it (the web, ARC-045): there no copy is made or removed unfenced.
@@ -355,6 +365,14 @@ pub trait KvStore: MaybeSend + MaybeSync {
     /// three in one database ([`WholeStoreWrite`], ARC-024): the web's. `None` on desktop.
     fn whole(&self) -> Option<&dyn WholeStoreWrite> {
         None
+    }
+
+    /// Whether the platform closed the store behind the caller's back, so that every later call
+    /// fails with [`STORE_CLOSED`]: a browser does so when the user clears the site's data, when
+    /// it evicts them, or when another tab upgrades the database (LOC-069). `false` on desktop,
+    /// where nothing closes the store but FireCraft.
+    fn is_closed(&self) -> bool {
+        false
     }
 
     /// Closes the store and removes it from the device, for the erasure of SEC-092: the database

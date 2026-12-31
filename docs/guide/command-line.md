@@ -126,7 +126,7 @@ expects several texts, give `--confirm` once for each.
 | `firestore.queries.delete` | The saved query's name |
 | `firestore.query_folders.delete` | The folder |
 | `data_views.delete` | The view's name |
-| `settings.set` and `settings.reset`, when a protection gets weaker or a `retention.*` setting changes | The setting's key, once for each such setting |
+| `settings.set` and `settings.reset`, when a protection gets weaker or a retention setting changes | The setting's key, once for each such setting. The key of a retention setting begins with `retention.` |
 | `connections.update`, when it changes the environment tag or read-only, or turns on automatic counts on a Production connection | The connection's name before the change |
 | `connections.remove` | The connection's name |
 | `connections.remove_credential` | The name of the connection given; for a Google account, its address as FireCraft shows it, or the credential's ID when Google gave no address |

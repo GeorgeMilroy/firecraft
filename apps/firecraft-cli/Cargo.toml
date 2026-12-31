@@ -161,5 +161,16 @@ required-features = ["testkit"]
 name = "local_data"
 required-features = ["testkit"]
 
+# An opening of the store that is cancelled, and an erasure whose keychain answers late (LOC-062,
+# SEC-092).
+[[test]]
+name = "opening"
+required-features = ["testkit"]
+
+# Resources added by hand and read-only marks, end to end (CON-042, SEC-110).
+[[test]]
+name = "resources"
+required-features = ["testkit"]
+
 [lints]
 workspace = true

@@ -32,7 +32,15 @@ deep review was carried out: 65 of the 71 records up to 2026-12-31.
   keychain, a real browser, macOS or Linux.
 - The records that name credentials, a sign-in, the vault, the passphrase or the saved data as what
   the deep review was for are, of 2026-12-22, numbers 2 to 6, 8 to 10, 12, 14 and 18, and
-  2026-12-28-2, 2026-12-31-2 and 2026-12-31-4.
+  2026-12-28-2, 2026-12-31-2 and 2026-12-31-4. These say only that they are a deep review, and their
+  commits change the same things: 2026-12-25-2 to 2026-12-25-6, 2026-12-26 and 2026-12-27-2.
+- QA-041 asks for the tests added as well. Most records do not name them.
+- Five records speak of a change of the threat model in
+  [spec 003](../specs/003-security-privacy.md). 2026-12-23, 2026-12-23-2 and 2026-12-23-3 did so for
+  T6, which names the activity log, undo and **Restore anyway** now, and 2026-12-23-10 for T4, which
+  names documents that cannot be read. 2026-12-23-11 wants it extended before the second desktop
+  program, the one on the new interface, is released. That is still open on 2026-12-31: the threat
+  model does not name that program.
 
 ## The list
 

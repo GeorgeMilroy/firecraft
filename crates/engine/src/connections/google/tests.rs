@@ -1120,6 +1120,52 @@ fn a_client_in_the_place_of_the_accounts_own_is_not_used() {
     assert!(renewal.contains(&format!("client_id={THIRD_CLIENT_ID}")));
 }
 
+/// An account saved before the ID of its client was kept with it renews with the client it names
+/// (CON-133).
+#[test]
+fn an_account_that_does_not_say_its_client_id_renews_with_the_client_it_names() {
+    covers!("CON-133");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    let rig = rig.with_sign_in_rewritten(&account, |sign_in| sign_in.client_id.clear());
+    let sent = rig.google.to("/token").len();
+    rig.run("projects.list", &json!({ "account": account }))
+        .unwrap();
+    assert!(rig.google.to("/token").len() > sent, "it renewed");
+    assert_eq!(rig.accounts()[0]["state"]["state"], "ready");
+}
+
+/// Two accounts name one client but were signed in with different ones. Only the client that is kept
+/// can be supplied again, so that the account that works goes on working (CON-133).
+#[test]
+fn a_client_that_one_of_its_accounts_works_with_is_not_replaced_for_another() {
+    covers!("CON-133");
+    let rig = rig();
+    let client = rig.set_client();
+    let stranded = rig.keep_account();
+    rig.google.set(|google| {
+        google.sub = OTHER_SUB.to_owned();
+        google.email = OTHER_ADDRESS.to_owned();
+    });
+    let works = rig.keep_account();
+    let rig = rig.with_sign_in_rewritten(&stranded, |sign_in| {
+        sign_in.client_id = THIRD_CLIENT_ID.to_owned();
+    });
+    let refused = supply(&rig, &client, THIRD_CLIENT_ID);
+    assert_eq!(code(refused), super::CLIENT_IN_USE.as_str());
+    supply(&rig, &client, CLIENT_ID).unwrap();
+    rig.run("projects.list", &json!({ "account": works }))
+        .unwrap();
+    for account in rig.accounts() {
+        if account["id"] == works.as_str() {
+            assert_eq!(account["state"]["state"], "ready");
+        } else {
+            assert_eq!(account["state"]["next"], "supply_client");
+        }
+    }
+}
+
 /// The client of an account that waits for the user's answer is used by no account yet, so it can be
 /// removed or replaced. The account is not kept then: nothing could renew its access (CON-132,
 /// CON-133).
@@ -2539,6 +2585,30 @@ fn a_question_about_an_account_ends_with_its_sign_out() {
     assert_eq!(rig.stored("credentials"), 1, "the client alone");
     // The account can be signed in anew.
     rig.keep_account();
+}
+
+/// A question that is made, or put back, a moment after the sign-out of its account does not wait:
+/// its tokens are not kept (CON-106, CON-135).
+#[test]
+fn a_question_does_not_begin_to_wait_after_the_sign_out_of_its_account() {
+    covers!("CON-106", "CON-135");
+    for put_back in [false, true] {
+        let rig = rig();
+        let (account, decision) = asked_to_replace(&rig);
+        let google = &rig.engine.local().net().google;
+        // On its way, as in a sign-in that ends or in an answer that does not fit.
+        let pending = google.withdraw().unwrap();
+        google.end_decision_about(&firecraft_store::records::RecordId::parse(&account).unwrap());
+        if put_back {
+            google.put_back(pending);
+        } else {
+            let refused = google.hold(pending).unwrap_err();
+            assert_eq!(refused.code(), super::SIGNED_OUT);
+        }
+        assert!(!google.waits(), "{put_back}");
+        let answered = rig.run("connections.answer_sign_in", &replace(&decision));
+        assert_eq!(code(answered), super::SIGNED_OUT.as_str(), "{put_back}");
+    }
 }
 
 /// An answer and the end of a sign-out that wait for the store together leave the account signed

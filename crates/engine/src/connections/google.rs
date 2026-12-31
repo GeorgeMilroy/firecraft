@@ -477,8 +477,23 @@ struct State {
     expired: Option<RecordId>,
     /// The last decision whose account was signed out, so that an answer is told so.
     signed_out: Option<RecordId>,
+    /// Every account that was signed out since the program started, by credential, whose ID is never
+    /// used again: a question about one, made just before its sign-out, does not begin to wait.
+    gone: BTreeSet<RecordId>,
     /// The accounts whose sign-out runs, by credential.
     signing_out: BTreeSet<RecordId>,
+}
+
+impl State {
+    /// Whether `pending` asks about an account that was signed out. It is then remembered as ended
+    /// by that.
+    fn is_over(&mut self, pending: &Pending) -> bool {
+        let over = matches!(&pending.asks, Asks::ReplaceOrKeep { credential, .. } if self.gone.contains(credential));
+        if over {
+            self.signed_out = Some(pending.id.clone());
+        }
+        over
+    }
 }
 
 /// While it is held, the account's sign-out runs, and nothing new can begin to use its credential.
@@ -509,9 +524,20 @@ impl Google {
 
     /// Holds `pending` until it is answered; a decision that waited before is dropped
     /// (declined, without revoking).
-    pub(crate) fn hold(&self, pending: Pending) {
-        let earlier = self.lock().pending.replace(pending);
+    ///
+    /// # Errors
+    ///
+    /// [`SIGNED_OUT`], and `pending` is dropped, when it asks about an account that was signed out
+    /// since the sign-in read which accounts are held (CON-106).
+    pub(crate) fn hold(&self, pending: Pending) -> Result<(), Error> {
+        let mut state = self.lock();
+        if state.is_over(&pending) {
+            return Err(Error::new(Category::Auth, SIGNED_OUT));
+        }
+        let earlier = state.pending.replace(pending);
+        drop(state);
         drop(earlier);
+        Ok(())
     }
 
     /// Drops the decision `id`, whose time has passed, if it still waits. One that is being
@@ -568,9 +594,11 @@ impl Google {
     }
 
     /// Drops the decision that asks about the account `credential`, which was signed out, if one
-    /// waits: its tokens are erased, and an answer is refused with [`SIGNED_OUT`] (CON-106).
+    /// waits: its tokens are erased, and an answer is refused with [`SIGNED_OUT`] (CON-106). One that
+    /// would begin to wait, or go on, after this is dropped as well.
     pub(crate) fn end_decision_about(&self, credential: &RecordId) {
         let mut state = self.lock();
+        state.gone.insert(credential.clone());
         let gone = state.pending.take_if(|pending| {
             matches!(&pending.asks, Asks::ReplaceOrKeep { credential: asked, .. } if asked == credential)
         });
@@ -620,6 +648,9 @@ impl Google {
     /// Puts back a decision taken with an answer that does not fit it.
     pub(crate) fn put_back(&self, pending: Pending) {
         let mut state = self.lock();
+        if state.is_over(&pending) {
+            return;
+        }
         let ended = |id: &Option<RecordId>| id.as_ref() == Some(&pending.id);
         if state.pending.is_none() && !ended(&state.expired) && !ended(&state.signed_out) {
             state.pending = Some(pending);
@@ -659,15 +690,20 @@ pub(crate) struct AccountSources {
 impl Net {
     /// Holds `pending` until it is answered, and no longer than [`DECISION_LIFETIME`]: then its
     /// tokens are erased, answered or not (CON-132).
-    pub(crate) fn hold_google(&self, pending: Pending) {
+    ///
+    /// # Errors
+    ///
+    /// That of [`Google::hold`].
+    pub(crate) fn hold_google(&self, pending: Pending) -> Result<(), Error> {
         let id = pending.id.clone();
-        self.google.hold(pending);
+        self.google.hold(pending)?;
         let google = Arc::downgrade(&self.google);
         self.after_decision_time(move || {
             if let Some(google) = google.upgrade() {
                 google.expire(&id);
             }
         });
+        Ok(())
     }
 
     /// Runs `end` once a decision that begins to wait now has waited its time. `end` must not keep

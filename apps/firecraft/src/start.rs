@@ -376,7 +376,7 @@ fn kept_in_memory(error: &Error) -> Arc<RingBufferSink> {
     Logger::new(sink.clone(), Arc::new(SystemClock::new())).log(
         Record::new(
             Level::Warn,
-            text!("the log is kept in memory only: no log file could be opened"),
+            text!("the log is kept in memory only: no log file is written"),
         )
         .with_error(error),
     );

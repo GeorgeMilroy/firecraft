@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use firecraft_engine::Caller;
-use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily, Summary, SummaryParams};
+use firecraft_engine::commands::data::{
+    Clear, ClearParams, DataFamily, EraseAll, EraseParams, Summary, SummaryParams,
+};
 use firecraft_engine::commands::known_names::{List as KnownNames, ListParams as KnownParams};
 use firecraft_engine::commands::settings::{Set, SetParams};
 use firecraft_engine::connections::view::Tag;
@@ -1915,6 +1917,21 @@ fn a_kind_of_data_that_is_refused_is_listed_though_it_holds_nothing_that_is_read
     // What is empty and read says that.
     let clear = stage.node("Button", "Clear connections");
     assert_eq!(clear.description, "Nothing of this kind is saved.");
+    // The way out is named as its button is, and it is one.
+    let instead = "Erase all data removes it only together with everything else that FireCraft";
+    assert_says(&mut stage, instead);
+    assert!(!stage.node("Button", "Erase all data").disabled);
+    for height in [4_000.0, 320.0] {
+        let small = window(360.0, height);
+        rig.adapt(&mut stage, small);
+        is_sound("a refused kind of data", small, &mut stage);
+        assert_says(&mut stage, instead);
+        let _ = is_walked("a refused kind of data", 360.0, &mut stage);
+    }
+    rig.call_confirming::<EraseAll>(EraseParams {}, "erase")
+        .unwrap();
+    let left = saved.kv.entries(RECORDS).into_iter();
+    assert_eq!(left.filter(|(_, value)| *value == [1, 2, 3]).count(), 0);
 }
 
 /// What a clean-up removed is said also when nothing is left.

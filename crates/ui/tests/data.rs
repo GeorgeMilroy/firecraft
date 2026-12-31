@@ -815,8 +815,13 @@ fn a_kind_of_data_that_is_refused_cannot_be_cleared_and_says_why() {
     assert!(has(&harness, Role::Button, "Clear settings"));
     assert!(!enabled(&harness, "Clear settings"));
     let text = everything(&harness);
-    let why = "This version cannot clear what it does not read.";
-    assert!(text.contains(why), "{text}");
+    for said in [
+        "This version cannot clear what it does not read.",
+        "Erase all data removes it only together with everything else that FireCraft saved.",
+    ] {
+        assert!(text.contains(said), "{text}");
+    }
+    assert!(enabled(&harness, "Erase all data"));
 }
 
 #[test]

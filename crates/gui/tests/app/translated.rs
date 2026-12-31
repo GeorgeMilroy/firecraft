@@ -17,7 +17,7 @@ use gpui::{Modifiers, MouseButton};
 use crate::firestore::stocked;
 use crate::home::varied;
 use crate::rig::{Rig, Saved, window};
-use crate::settings::SECTIONS;
+use crate::settings::{RECORDS, SECTIONS};
 
 const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -52,7 +52,7 @@ fn click(rig: &Rig, stage: &mut Stage<AppView>, role: &str, name: &str) {
 
 /// What is the same in every language: the names, addresses and fields that the rig holds, and what
 /// is typed elsewhere as it stands, such as a command. One that holds another comes before it.
-const DATA: [&str; 59] = [
+const DATA: [&str; 61] = [
     "https://console.cloud.google.com/iam-admin/serviceaccounts?project=demo-project",
     "https://console.cloud.google.com/iam-admin/serviceaccounts",
     "fc-test@demo-project.iam.gserviceaccount.com",
@@ -104,6 +104,8 @@ const DATA: [&str; 59] = [
     "true",
     "false",
     "navigation.path_invalid",
+    "retention.settings_unreadable",
+    "unreadable_pointer",
     "DATASTORE_MODE",
     "auth.token.clock_or_key",
     "gcloud auth application-default login",
@@ -508,6 +510,24 @@ fn walk_settings(found: &mut BTreeSet<String>) {
         click(&rig, &mut stage, "Button", section);
         look(&mut stage, &format!("Settings, {section}"), found);
     }
+    // A kind of data that is refused, in the narrowest window: its texts are longer here.
+    let saved = Saved::new();
+    Rig::over(PlatformKind::Desktop, Some(&saved)).set("appearance.theme", "dark");
+    let pointer = b"_meta/g1/current/settings".to_vec();
+    saved.kv.tamper(RECORDS, pointer, vec![1, 2, 3]);
+    let rig = Rig::over(PlatformKind::Desktop, Some(&saved.after_restart()));
+    let narrow = window(360.0, 9_000.0);
+    let mut stage = rig.mount(narrow);
+    rig.press(&mut stage, "secondary-,");
+    click(&rig, &mut stage, "Button", "Data");
+    let tree = stage.tree();
+    let said = |it: &Node| english(&it.name).contains("Erase all data removes it only together");
+    assert!(tree.nodes.iter().any(said));
+    assert_eq!(
+        tree.misplaced(narrow.width, narrow.height),
+        Vec::<String>::new()
+    );
+    look(&mut stage, "Settings, Data, refused", found);
 }
 
 fn walk_the_web(found: &mut BTreeSet<String>) {

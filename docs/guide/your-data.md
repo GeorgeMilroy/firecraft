@@ -89,6 +89,10 @@ Clearing credentials deletes Google sign-ins from this device without asking Goo
 The confirmation names the page of your Google Account where you remove FireCraft's access,
 <https://myaccount.google.com/permissions>.
 
+A kind that this version of FireCraft does not read as it is stored cannot be cleared on its own:
+a newer version may read it, and only **Erase all data** removes it, together with everything else
+that FireCraft saved.
+
 None of this can be undone.
 
 To put only your settings back to their defaults, without clearing them, **Settings** also offers

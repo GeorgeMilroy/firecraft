@@ -1121,6 +1121,12 @@ pub fn family_problems(summary: &FamilySummary) -> Vec<String> {
              it is left as it is.",
             reason = refusal
         ));
+        // Its own button is disabled. That one is no way to remove this kind alone.
+        said.push(tr!(
+            "A newer version may read it; {erase} removes it only together with everything else \
+             that FireCraft saved.",
+            erase = tr!("Erase all data")
+        ));
     }
     said.extend(summary.stopped.as_ref().map(stopped_sentence));
     said
@@ -1195,7 +1201,7 @@ pub fn import_skips() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{exported, is_nothing_saved, not_cleared, retention_sentence};
+    use super::{exported, family_problems, is_nothing_saved, not_cleared, retention_sentence};
     use firecraft_engine::commands::data::{
         CopySummary, DataFamily, FamilySummary, MigrationStopped, SummaryOutput,
     };
@@ -1318,6 +1324,16 @@ mod tests {
         let nothing = Some("Nothing of this kind is saved.".to_owned());
         assert_eq!(says(0, None), nothing);
         assert_eq!(says(9, None), None);
+        // What there is to do instead is said beside it, and only there.
+        let instead = "A newer version may read it; Erase all data removes it only together with \
+                       everything else that FireCraft saved.";
+        let refused = FamilySummary {
+            refusal: Some("newer_schema"),
+            ..family.clone()
+        };
+        let said = family_problems(&refused);
+        assert_eq!(said.last().map(String::as_str), Some(instead), "{said:?}");
+        assert!(family_problems(&family).is_empty());
     }
 
     /// A clean-up says what went and why, apart for each reason, and names the undo that is lost

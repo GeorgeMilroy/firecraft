@@ -3,16 +3,18 @@
 //!
 //! The log facility's guarantee rests in part on code that `serde_derive` and `schemars_derive`
 //! generate for the product's types, which no token scan reads: it was reviewed instead, for the
-//! versions in the lock file and the attribute keys the product used then. The code that the
-//! `#[wasm_bindgen]` attribute generates was reviewed the same way. Three checks hold the build
-//! to that review:
+//! versions in the lock file and the attribute keys the product used then. Of the code that the
+//! `#[wasm_bindgen]` attribute generates, one form was reviewed: the bare attribute on an exported
+//! function, which only the browser test program uses. What it writes for imports, structs and
+//! enums was not read in full, and that for the imports of `js-sys` and `web-sys`, which is in
+//! the web build, is not covered. Three checks hold the build to that review:
 //!
 //! - **The reviewed versions.** The root manifest names the version of each crate of
 //!   [`REVIEWED_CRATES`] whose generated code was reviewed, in a comment line that starts with
 //!   [`REVIEWED_MARK`] above the dependency it comes with (`serde`, `schemars`, `wasm-bindgen`).
-//!   `Cargo.lock` may hold no other version of those crates: a new one is reviewed again before the line
-//!   changes. The manifest is the one place the versions are written; this check reads them
-//!   there.
+//!   `Cargo.lock` may hold no other version of those crates: a new one is reviewed again before
+//!   the line changes. The manifest is the one place the versions are written; this check reads
+//!   them there.
 //! - **The reviewed attribute keys.** Every key of a `#[serde(…)]` or `#[schemars(…)]`
 //!   attribute in the product's crates (every `.rs` file under `crates/` and `apps/` but the
 //!   test kit's, tests, benches and examples, and outside items under `#[cfg(test)]`), also
@@ -44,7 +46,8 @@ const ID: &str = "ARC-081";
 
 /// The crates whose generated code was reviewed: the two derives that run on the product's
 /// types, the crate through which `schemars_derive` reads serde's attributes, and the attribute
-/// macro of `wasm-bindgen` with the crate that writes its code (the first only calls the second).
+/// macro of `wasm-bindgen` with the crate that writes its code (the first only calls the second),
+/// for the one form that the module documentation names.
 pub const REVIEWED_CRATES: &[&str] = &[
     "serde_derive",
     "serde_derive_internals",
@@ -375,11 +378,11 @@ pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
                         line,
                         ID,
                         String::from(
-                            "`#[wasm_bindgen]` on an item of the product: what it generates for \
-                             the product was not reviewed against ARC-081 (SEC-082), since \
-                             nothing in the product used it; use `js-sys` or `web-sys`, or \
-                             review what it generates for this item and change the check in \
-                             xtask/src/rules/derive_review.rs",
+                            "`#[wasm_bindgen]` on an item of the product: what it generates was \
+                             reviewed against ARC-081 (SEC-082) only for the browser test \
+                             program, which has the bare attribute on exported functions; use \
+                             `js-sys` or `web-sys`, or review what it generates for this item and \
+                             change the check in xtask/src/rules/derive_review.rs",
                         ),
                     ));
                 }

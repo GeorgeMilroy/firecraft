@@ -257,7 +257,13 @@ objc2-foundation = { version = "0.3.2", default-features = false }
 # bindings to the page's `eval` and `Function` constructor, which the content security policy
 # forbids and `cargo xtask rust-only` refuses to see called outside the test kit.
 # The product's crates hold no `#[wasm_bindgen]` item of their own (`cargo xtask rules` refuses
-# one); the browser test program does. The attribute's code is written by the support crate.
+# one). The browser test program does, all of one form: the bare attribute on an exported function.
+# What the two crates below write for that form was read on 2026-12-31 (the first only calls the
+# second): a function that converts the arguments and the result, a description of its signature,
+# and a data section with names and doc comments. It holds no `Literal` or `Deserialize`, prints
+# nothing and puts no value met at run time into a text. Not read in full: the parser, and what is
+# written for imports, structs and enums. `js-sys` and `web-sys` use the attribute for imports, and
+# that code is in the web build: it is not covered by this review.
 # Generated code reviewed (ARC-081, SEC-082): wasm-bindgen-macro 0.2.130
 # Generated code reviewed (ARC-081, SEC-082): wasm-bindgen-macro-support 0.2.130
 wasm-bindgen = { version = "0.2.130", default-features = false, features = ["std"] }

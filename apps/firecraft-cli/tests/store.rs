@@ -154,18 +154,20 @@ fn listing(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     found
 }
 
-/// A whole run of the CLI writes only in the folder that spec 004 gives the store: a user's
-/// profile, with the temporary folder and the folder the CLI is started in, is listed before and
-/// after a session of commands that save, read, export, test, look for `gcloud` and emulators,
-/// fail, are refused, erase and crash. No file or folder appears elsewhere, none stays in the
-/// temporary folder, and the user's own files keep their content (LOC-005).
+/// A whole run of the CLI leaves nothing in the user's folders but what it keeps in the folder that
+/// spec 004 gives the store: a user's profile, with the temporary folder and the folder the CLI is
+/// started in, is listed before and after a session of commands that save, read, export, test, look
+/// for `gcloud` and emulators, fail, are refused, erase and crash. No file or folder appears
+/// elsewhere, none stays in the temporary folder, and the user's own files keep their content
+/// (LOC-005).
 ///
 /// A test build does not find the store's folder by itself: the test gives it the documented one
 /// of this system inside the profile. The file beside the store stands in for the keychain's
-/// item. What the system itself writes about a program (KC-357) goes where no variable points,
-/// so this listing does not show it.
+/// item. The listing cannot see a write to a fixed path outside the profile or to a folder that is
+/// asked of the system instead of a variable, a file that is made and deleted between two
+/// listings, nor what the system itself writes about a program (KC-357).
 #[test]
-fn a_whole_run_writes_nothing_outside_the_documented_folder() {
+fn a_whole_run_leaves_nothing_else_in_the_folders_of_the_user() {
     covers!("LOC-005");
     let google = Google::start();
     let mut machine = routed_machine("cli-writes-where", &google);

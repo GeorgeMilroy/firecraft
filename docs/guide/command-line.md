@@ -46,6 +46,10 @@ whether it asks for a confirmation (`"confirm": "required"`), and the JSON Schem
 `firecraft-cli run <COMMAND_ID>` runs one command and prints its result as JSON on standard
 output. Errors go to standard error, as JSON (see [Errors](#errors)).
 
+A Firestore query, a change to documents, `activity.undo` and `firestore.queries.import` print one
+line of JSON for each part as it arrives, such as a document, and the result as the last line. If
+such a command fails, the lines already printed stay.
+
 ```text
 firecraft-cli run app.info
 firecraft-cli run connections.list
@@ -122,7 +126,7 @@ expects several texts, give `--confirm` once for each.
 | `firestore.queries.delete` | The saved query's name |
 | `firestore.query_folders.delete` | The folder |
 | `data_views.delete` | The view's name |
-| `settings.set` and `settings.reset`, when a protection gets weaker or a period for keeping data changes | The setting's key, once for each such setting |
+| `settings.set` and `settings.reset`, when a protection gets weaker or a `retention.*` setting changes | The setting's key, once for each such setting |
 | `connections.update`, when it changes the environment tag or read-only, or turns on automatic counts on a Production connection | The connection's name before the change |
 | `connections.remove` | The connection's name |
 | `connections.remove_credential` | The name of the connection given; for a Google account, its address as FireCraft shows it, or the credential's ID when Google gave no address |
@@ -131,7 +135,7 @@ expects several texts, give `--confirm` once for each.
 | `connections.resources.remove` and `connections.read_only_marks.set`, when a read-only mark goes | The resource's name |
 | `connections.confirm_gcloud_location` | The program's full path, as FireCraft shows it |
 | `connections.google_client.remove` | The client's name |
-| `vault.passphrase.remove` | `remove` |
+| `vault.passphrase.remove` | `remove`. Only the web app can have a passphrase: here the command is refused with `vault.unsupported` |
 
 A kind of saved data that this version does not read as it is stored cannot be cleared: the command
 is refused with `store.family.refused`, whatever `--confirm` says (see
@@ -149,6 +153,9 @@ Commands that change documents, and `activity.undo`, ask by what they do:
 | Undoes a change that was made with another account | The document's path, or the number of documents |
 | Cannot be undone because it is over a limit, the saved data is nearly full, or the settings or the earlier version cannot be read | The number of documents, or the project's ID where that is asked; and `not_undoable` as a second text |
 | Cannot be undone because `undo.capture` is off | `not_undoable` as a second text, only where another text is asked. Otherwise nothing is asked, and the result says it |
+
+When several rows apply, only the strongest text is asked: the project's ID, then the number, then
+the path. `not_undoable` comes beside it.
 
 A value that was pasted or came from a file (`values_from`) counts as a removal when it may replace
 another. An undo asks like a removal, unless all it does is put back what the change deleted or
@@ -252,8 +259,16 @@ An error is printed to standard error as one JSON object:
 {"error": {"category": "…", "code": "…", "facts": [{"name": "…", "value": "…"}]}}
 ```
 
+A command line that is not valid is answered in plain words instead, with exit status 2. The answer
+can quote the option or word that FireCraft does not know.
+
 `code` is stable: a script can rely on it. `facts` add what the error names, such as the
 confirmation a command expects. An error never holds a secret, a token or data from a project.
+
+Standard output can hold data from a project even when the command fails: when a change is refused
+because a document changed meanwhile, both versions of the document are printed there before the
+error, and when a document breaks a rule, the rules it breaks. Think of that before you keep the
+output of a script.
 
 Requirements: ARC-035, ARC-039, ARC-095, CON-132, PRD-015, SEC-052, SEC-059, SEC-110,
 SEC-124, SEC-131.

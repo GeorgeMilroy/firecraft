@@ -86,7 +86,8 @@ Settings lists each kind with how long it is kept, and clears it:
 - **Settings**: what you choose in Settings.
 - **Connections**: the project of each, its name, group, colour and notes, how it signs in and as
   whom, what you set for it, and when it was added and last used.
-- **Open tabs and panes**: the connection, database and path that each one shows, and how.
+- **Open tabs and panes**: the connection, database and path that each one shows, and how; in
+  panels, also the path you chose: document IDs, and names of collections and fields.
 - **Saved queries**: the queries you save, with their names.
 - **Query history**: the queries you ran, with the values you gave them, on which database and
   when, and never what they returned.
@@ -94,7 +95,8 @@ Settings lists each kind with how long it is kept, and clears it:
   it last saw them.
 - **Usage history**: for each day, connection, database and path, how many documents were read,
   written and deleted, and how many bytes.
-- **Saved views and filters**: how you set a collection to be shown, and your filters.
+- **Saved views and filters**: how you set a collection to be shown, in panels with the path you
+  chose, and your filters.
 - **Activity log**: the changes you make to your data: when, on which project and database and as
   whom, which documents, how each ended, and the values you wrote unless you turn undo off.
 - **Undo snapshots**: each document as it was before you changed it, unless you turn undo off.

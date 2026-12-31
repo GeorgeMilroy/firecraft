@@ -316,7 +316,8 @@ pub fn statement() -> Vec<Block> {
              and as whom, what you set for it, and when it was added and last used."
         )),
         Item(tr!(
-            "Open tabs and panes: the connection, database and path that each one shows, and how."
+            "Open tabs and panes: the connection, database and path that each one shows, and how; \
+             in panels, also the path you chose: document IDs, and names of collections and fields."
         )),
         Item(tr!(
             "Saved queries: the queries you save, with their names."
@@ -334,7 +335,8 @@ pub fn statement() -> Vec<Block> {
              read, written and deleted, and how many bytes."
         )),
         Item(tr!(
-            "Saved views and filters: how you set a collection to be shown, and your filters."
+            "Saved views and filters: how you set a collection to be shown, in panels with the \
+             path you chose, and your filters."
         )),
         Item(tr!(
             "Activity log: the changes you make to your data: when, on which project and database \

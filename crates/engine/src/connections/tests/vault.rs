@@ -515,6 +515,44 @@ fn a_locked_tab_erases_nothing_while_another_holds_the_store() {
     assert_eq!(tab.unlock(PASS).unwrap()["state"], "unlocked");
 }
 
+/// A locked tab has only the database of its keys open. When the browser closes that, as when the
+/// site's data is cleared, nothing opens another, empty one in its place, **Erase all data** among
+/// it, also as the first thing asked of the tab (LOC-069).
+#[test]
+fn a_locked_tab_whose_database_the_browser_closed_opens_no_other() {
+    covers!("LOC-069", "SEC-129");
+    let closed = |error: &Error| {
+        let code = firecraft_ports::kv::STORE_CLOSED;
+        error.code() == code
+            || error.fact("cause").and_then(|cause| cause.as_text()) == Some(code.as_str())
+    };
+    for first in ["vault.unlock", "data.erase_all", "open"] {
+        for looked in [true, false] {
+            let (tab, _) = locked();
+            if looked {
+                assert_eq!(tab.status()["state"], "locked");
+            }
+            let before = tab.browser.records();
+            tab.adapters.keys.close();
+            let mut asked = vec!["vault.unlock", "data.erase_all", "open"];
+            asked.sort_by_key(|id| *id != first);
+            for id in asked {
+                let error = match id {
+                    "vault.unlock" => tab.unlock(PASS).unwrap_err(),
+                    "data.erase_all" => tab.confirmed(id, &json!({}), "erase").unwrap_err(),
+                    _ => match block_on(tab.engine.open_store()).unwrap() {
+                        StoreState::Failed { error } => error,
+                        other => panic!("{other:?}"),
+                    },
+                };
+                assert!(closed(&error), "{first}, {looked}, {id}: {error:?}");
+            }
+            assert_eq!(tab.opened(), 0, "{first}, {looked}");
+            assert_eq!(tab.browser.records(), before);
+        }
+    }
+}
+
 // ----- set, change, remove ---------------------------------------------------------------------
 
 #[test]

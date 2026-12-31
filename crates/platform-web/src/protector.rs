@@ -718,6 +718,10 @@ impl KeyProtector for WebKeyProtector {
         Box::pin(self.hash(family, natural_key.to_vec()))
     }
 
+    fn is_closed(&self) -> bool {
+        self.shut.get()
+    }
+
     fn vault(&self) -> Option<&dyn Vault> {
         Some(self)
     }

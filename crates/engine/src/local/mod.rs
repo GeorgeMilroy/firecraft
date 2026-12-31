@@ -274,9 +274,12 @@ impl Slot {
         self.keys.clone().ok_or_else(|| self.state.unavailable())
     }
 
-    /// Whether the platform closed the store behind this instance ([`KvStore::is_closed`]).
+    /// Whether the platform closed the store behind this instance: the records
+    /// ([`KvStore::is_closed`]) or the keys ([`KeyProtector::is_closed`]), which alone are open in
+    /// a tab that a passphrase locks.
     fn is_shut(&self) -> bool {
         self.kv.as_ref().is_some_and(|kv| kv.is_closed())
+            || self.keys.as_ref().is_some_and(|keys| keys.is_closed())
     }
 
     /// Lets go of the key-value store and the key protector once the store is removed from the
@@ -543,8 +546,11 @@ impl Local {
     pub(crate) async fn open(&self) -> StoreState {
         let mut slot = self.slot.lock().await;
         self.follow_lock(&mut slot);
+        if self.follow_shut(&mut slot) {
+            return slot.state.clone();
+        }
         self.follow_fence(&mut slot).await;
-        if self.follow_shut(&mut slot) || slot.state.is_open() || slot.state == StoreState::Absent {
+        if slot.state.is_open() || slot.state == StoreState::Absent {
             return slot.state.clone();
         }
         self.open_kept(slot).await.1
@@ -563,10 +569,10 @@ impl Local {
         let mut slot = self.slot.lock().await;
         self.follow_lock(&mut slot);
         if need != StoreNeed::None {
-            self.follow_fence(&mut slot).await;
             if self.follow_shut(&mut slot) {
                 return Err(slot.state.unavailable());
             }
+            self.follow_fence(&mut slot).await;
         }
         match need {
             StoreNeed::None => {}
@@ -693,6 +699,10 @@ impl Local {
             }
         }
         if slot.kv.is_none() {
+            // Another database opened in its place would be a new, empty one (LOC-069).
+            if ports.source.has_vault() && Self::protector(slot, ports)?.is_closed() {
+                return Err(store_closed());
+            }
             self.phase(text!("engine store: opening the key-value store"));
             slot.kv = Some(ports.source.open_kv().await?);
         }
@@ -780,10 +790,20 @@ impl Local {
     /// that was in it: written to a new, empty store it would be mixed into that one. Loading the
     /// page again lets go of all of it. So the closed store stays in the slot, no other is opened
     /// in its place, and the state says that it was closed. The lock stays held, and changes of
-    /// remote data under way go on.
+    /// remote data under way go on. This is asked before [`Local::follow_fence`], which would let
+    /// the lock go and leave nobody to ask for it again; where it was let go before, the changes
+    /// that wait for it are stopped (ARC-045).
+    ///
+    /// It is seen at the next use of the store: [`Local::hold`], [`Local::open`] and the unlocking
+    /// of the vault ask it. What takes the slot by itself does not, as [`Local::follow_lock`] lists
+    /// it: the writers of `local/background.rs`, retention, the last uses and the renewal of a
+    /// Google sign-in only fail, and log it where they log a failure.
     pub(crate) fn follow_shut(&self, slot: &mut Slot) -> bool {
         if slot.state == StoreState::Absent || !slot.is_shut() {
             return false;
+        }
+        if slot.asks_anew {
+            self.stop_changes(&slot.loss_followed);
         }
         let known = slot.state.error().map(Error::code) == Some(STORE_CLOSED);
         if !known {

@@ -83,10 +83,11 @@ use web_sys::{
 };
 
 use crate::indexeddb::{
-    COMPLETE, COPIED, COPY_KEYS, COPY_OBJECT_STORES, COPY_PAGE, COPY_RECORDS, COPY_STATE, DATABASE,
-    IdbBound, IdbKey, IdbRange, KEYS, LEGACY_COPIED, LEGACY_STATE, RECORDS, SCHEMA_VERSION,
-    STORE_OBJECT_STORES, bytes_of, closed, damaged, engine_failed, error_for, key_of,
-    legacy_copy_name, range_of, request_count, request_ended, stores_to_create, unavailable,
+    CLOSED, COMPLETE, COPIED, COPY_KEYS, COPY_OBJECT_STORES, COPY_PAGE, COPY_RECORDS, COPY_STATE,
+    DATABASE, IdbBound, IdbKey, IdbRange, KEYS, LEGACY_COPIED, LEGACY_STATE, RECORDS,
+    SCHEMA_VERSION, STORE_OBJECT_STORES, bytes_of, closed, damaged, engine_failed, error_for,
+    key_of, legacy_copy_name, range_of, request_count, request_ended, stores_to_create,
+    unavailable,
 };
 use crate::leaving::web as leaving;
 
@@ -831,8 +832,22 @@ impl IndexedDbStore {
         }
     }
 
+    /// What starting a transaction on the open connection gave. A browser refuses one with
+    /// `InvalidStateError` once it closed the database, which may be before the `close` event
+    /// comes: the store counts as closed from then on (LOC-069). On a page that was left the
+    /// refusal is this app's own, and changes nothing.
+    fn started<T>(&self, transaction: Result<T, Error>) -> Result<T, Error> {
+        if let Err(error) = &transaction
+            && error.code() == CLOSED
+            && leaving::check().is_ok()
+        {
+            self.connection.closed.set(true);
+        }
+        transaction
+    }
+
     async fn read(&self, table: Table, key: Vec<u8>) -> Result<Option<Vec<u8>>, Error> {
-        let (_transaction, store) = read_transaction(self.database()?, RECORDS)?;
+        let (_transaction, store) = self.started(read_transaction(self.database()?, RECORDS))?;
         let request = store
             .get(&js_key(&key_of(table, &key)))
             .map_err(|value| thrown(&value, false))?;
@@ -849,7 +864,7 @@ impl IndexedDbStore {
             return Ok(Vec::new());
         };
         let query = js_range(&stored)?;
-        let (_transaction, store) = read_transaction(self.database()?, RECORDS)?;
+        let (_transaction, store) = self.started(read_transaction(self.database()?, RECORDS))?;
         // Both requests are placed before either is awaited, in one transaction.
         let keys = store
             .get_all_keys_with_key_and_limit(&query, count)
@@ -898,7 +913,7 @@ impl IndexedDbStore {
             })
             .collect();
         let condition = batch.precondition().map(Condition::of);
-        let transaction = write_transaction(self.database()?, &[RECORDS])?;
+        let transaction = self.started(write_transaction(self.database()?, &[RECORDS]))?;
         let ended = settled(&transaction);
         match condition {
             None => {

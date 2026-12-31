@@ -1528,6 +1528,65 @@ fn a_change_under_way_ends_only_when_the_lock_does_not_come_back() {
     }
 }
 
+/// The browser closes the database of a tab whose epoch was raised as well. A change that it has
+/// sent goes on under the lock that it keeps and ends when another tab takes that; where the lock
+/// was let go before, nobody asks for it again and the change ends at once (LOC-069, ARC-045).
+#[test]
+fn a_change_under_way_does_not_wait_forever_once_the_browser_closed_the_store() {
+    covers!("LOC-069", "ARC-045");
+    for let_go_before in [false, true] {
+        let source = new_source();
+        let tab = Tab::new(&source);
+        let unaware = std::sync::atomic::Ordering::SeqCst;
+        tab.unaware.store(let_go_before, unaware);
+        let rig = rig_through(Arc::new(tab.clone()), Fencing::Epoch);
+        let project = project_of(rig, source.clone());
+        project.fate([Fate::Silent]);
+        let params = project.params(&project.edit("users/alice", &json!({"age": 41}), &["age"]));
+        let mut change = project.rig.writer().invoke(UPDATE, &params);
+        project.rig.spawner.run_until_stalled();
+        assert_eq!(project.commits().len(), 1);
+        if let_go_before {
+            tab.is_taken();
+        }
+        epoch_raised(&source);
+        let dark = json!({"key": "appearance.theme", "value": "dark"});
+        let refused = project.rig.run("settings.set", &dark).unwrap_err();
+        assert_eq!(refused.code(), firecraft_store::errors::STORE_LOST);
+        if let_go_before {
+            // An opening that ends while it asks for the lock leaves the question open.
+            let mut opening = Box::pin(project.rig.engine.open_store());
+            let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(opening.as_mut().poll(&mut task).is_pending());
+            let refused = firecraft_model::error_code!("test.shutting_down");
+            let refused = Error::new(Category::Internal, refused);
+            let spawner = &project.rig.spawner;
+            spawner.faults().fail_next(FakeSpawner::SPAWN, refused);
+            drop(opening);
+            spawner.run_until_stalled();
+            assert!(!change.is_ended(), "nothing is known of the lock yet");
+        }
+
+        tab.shut.store(true, unaware);
+        let state = block_on(project.rig.engine.open_store()).unwrap();
+        assert_eq!(
+            state.error().map(Error::code),
+            Some(firecraft_ports::kv::STORE_CLOSED)
+        );
+        project.rig.spawner.run_until_stalled();
+        assert_eq!(change.is_ended(), let_go_before);
+        if !let_go_before {
+            assert!(source.lock.is_held());
+            tab.is_taken();
+            project.rig.spawner.run_until_stalled();
+        }
+        assert!(change.is_ended());
+        let error = block_on(change.outcome()).unwrap().unwrap_err();
+        assert_eq!(error.code().as_str(), "firestore.write_outcome_unknown");
+        assert_eq!(project.commits().len(), 1);
+    }
+}
+
 /// A command dropped while it asks for the lock anew decides nothing: the reopening goes on by
 /// itself, or the next use of the store asks again where no task takes it, and the change under way
 /// goes on or ends as that says (ARC-045).

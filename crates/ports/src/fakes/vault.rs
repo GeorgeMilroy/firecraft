@@ -18,7 +18,7 @@ use crate::keys::{
     DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, NONCE_LEN, SealedSigningKey,
     Signer, TAG_LEN, authentication_failed, key_already_exists, keyed_hash_input, no_such_key,
 };
-use crate::kv::{CopyChange, KeyChange, Precondition, precondition_failed};
+use crate::kv::{CopyChange, KeyChange, Precondition, precondition_failed, store_closed};
 use crate::maybe_send::BoxFuture;
 use crate::vault::{
     self, PASSPHRASE_RECORD, PassphraseRecord, PendingVault, SALT_LEN, Unlocking, Vault, VaultState,
@@ -121,6 +121,8 @@ struct State {
     seals: usize,
     /// The handles of the saved signing keys the signer was given.
     signing: Vec<SealedSigningKey>,
+    /// Whether the browser closed the database.
+    closed: bool,
 }
 
 /// A [`KeyProtector`] with a [`Vault`], over the keys kept in a [`FakeKvStore`] (see the module's
@@ -160,6 +162,21 @@ impl FakeVault {
     #[must_use]
     pub const fn faults(&self) -> &Faults {
         &self.faults
+    }
+
+    /// The browser closes the database behind this tab (LOC-069): the vault's state, an unlock and
+    /// an erasure fail from now on.
+    pub fn close(&self) {
+        lock(&self.state).closed = true;
+    }
+
+    /// Fails once the browser closed the database.
+    fn open_still(&self) -> Result<(), Error> {
+        if lock(&self.state).closed {
+            Err(store_closed())
+        } else {
+            Ok(())
+        }
     }
 
     /// How many saved signing keys this tab has given the signer and not taken back.
@@ -661,6 +678,9 @@ impl KeyProtector for FakeVault {
     }
 
     fn erase(&self) -> BoxFuture<'_, Result<(), Error>> {
+        if let Err(error) = self.open_still() {
+            return ready(Err(error));
+        }
         for copy in [false, true] {
             self.kv.with_keys(copy, BTreeMap::clear);
         }
@@ -751,6 +771,10 @@ impl KeyProtector for FakeVault {
         )
     }
 
+    fn is_closed(&self) -> bool {
+        lock(&self.state).closed
+    }
+
     fn vault(&self) -> Option<&dyn Vault> {
         Some(self)
     }
@@ -759,6 +783,9 @@ impl KeyProtector for FakeVault {
 impl Vault for FakeVault {
     fn state(&self) -> BoxFuture<'_, Result<VaultState, Error>> {
         if let Some(error) = self.faults.take(Self::STATE) {
+            return ready(Err(error));
+        }
+        if let Err(error) = self.open_still() {
             return ready(Err(error));
         }
         let kept = self.kept(false);
@@ -785,7 +812,10 @@ impl Vault for FakeVault {
         passphrase: SecretBytes,
         unlocking: Unlocking,
     ) -> BoxFuture<'_, Result<(), Error>> {
-        ready(self.open_vault(&passphrase, &unlocking))
+        ready(
+            self.open_still()
+                .and_then(|()| self.open_vault(&passphrase, &unlocking)),
+        )
     }
 
     fn tidies_signing_keys(&self) -> bool {

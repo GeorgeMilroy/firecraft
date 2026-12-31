@@ -1175,7 +1175,7 @@ pub(crate) struct Tab {
     /// Who waits for an answer.
     waiting: Arc<Mutex<Vec<std::task::Waker>>>,
     /// Whether the browser closed the database behind this tab.
-    shut: Arc<AtomicBool>,
+    pub(crate) shut: Arc<AtomicBool>,
     /// The guard of the tab that took it.
     other: Arc<Mutex<Option<Box<dyn InstanceGuard>>>>,
 }

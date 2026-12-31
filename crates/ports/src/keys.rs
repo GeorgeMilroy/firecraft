@@ -321,6 +321,14 @@ pub trait KeyProtector: MaybeSend + MaybeSync {
         natural_key: &[u8],
     ) -> BoxFuture<'_, Result<[u8; 32], Error>>;
 
+    /// Whether the platform itself closed the database of the keys, so that every later call that
+    /// needs it fails with [`STORE_CLOSED`](crate::kv::STORE_CLOSED) until the page is loaded again
+    /// (LOC-069): never when it was closed for another connection that deletes or upgrades it,
+    /// after which the next call opens it anew. `false` on desktop.
+    fn is_closed(&self) -> bool {
+        false
+    }
+
     /// The operations of the passphrase, where the adapter has them (SEC-129, SEC-130): the
     /// web's. `None` on desktop, where every one of them is `Unsupported` until SEC-004
     /// (ARC-022).

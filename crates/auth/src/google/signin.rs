@@ -14,7 +14,8 @@
 //! it with its own clock. The sign-in measures time on [`Clock::monotonic`] alone: a wake-up only
 //! makes it look again, so a sleep that ends early or late changes nothing but when. It also looks
 //! after everything else that happens, so that connections without end do not keep the listener open,
-//! and an answer that comes after the five minutes, as when the device slept, is not taken.
+//! and an answer that comes after the five minutes, as when this program was not run for a while, is
+//! not taken; whether time asleep counts is up to the system's monotonic clock.
 //!
 //! Nothing here is logged. The code and the verifier live in memory that erases itself (SEC-012);
 //! the address, with `state` in it, is ordinary memory that is freed once the browser was asked to
@@ -455,12 +456,13 @@ async fn wait_for_answer(
             Poll::Pending
         })
         .await;
-        // Only a look at the clock ends the wait, and whatever happened is followed by one: an
-        // answer that is judged late is not taken, and connections that are always ready do not
-        // keep the timer from being asked.
+        // Whatever happened is followed by a look at the clock, so that connections that are always
+        // ready do not keep the timer from being asked. Only an answer comes before it: `serve`
+        // judged it in time, and the browser was told so.
         let now = ports.clock.monotonic();
         match event {
             Event::Cancelled => return WaitEnd::Cancelled,
+            Event::Served(_, Served::Ends(answer)) => return WaitEnd::Answer(answer),
             _ if now >= deadline => return WaitEnd::TimedOut,
             // A wake-up before the deadline sleeps again for the rest.
             Event::Tick => {
@@ -477,13 +479,10 @@ async fn wait_for_answer(
                 )));
             }
             Event::Accepted(_, Err(error)) => return WaitEnd::ListenerFailed(error),
-            Event::Served(index, served) => {
+            Event::Served(index, Served::Ignored) => drop(serving.swap_remove(index)),
+            Event::Served(index, Served::Counted) => {
                 drop(serving.swap_remove(index));
-                match served {
-                    Served::Ignored => {}
-                    Served::Counted => *unexpected = unexpected.saturating_add(1),
-                    Served::Ends(answer) => return WaitEnd::Answer(answer),
-                }
+                *unexpected = unexpected.saturating_add(1);
             }
         }
     }

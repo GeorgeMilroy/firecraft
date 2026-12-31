@@ -36,6 +36,8 @@ enum Peer {
     Silent,
     /// Sends these bytes after this time, which passes on the clock while it is read.
     After(FakeClock, Duration, Vec<u8>),
+    /// Sends these bytes at once, and takes this time on the clock to read its page.
+    SlowPage(FakeClock, Duration, Vec<u8>),
 }
 
 #[derive(Clone)]
@@ -53,7 +55,7 @@ impl LoopbackStream for Connection {
         match &mut self.peer {
             Peer::After(..) => panic!("it sends by now"),
             Peer::Silent => Box::pin(std::future::pending()),
-            Peer::Sends(bytes) => {
+            Peer::Sends(bytes) | Peer::SlowPage(_, _, bytes) => {
                 let rest = bytes.split_off(max.min(bytes.len()));
                 let chunk = std::mem::replace(bytes, rest);
                 Box::pin(async move { Ok((!chunk.is_empty()).then_some(chunk)) })
@@ -62,6 +64,9 @@ impl LoopbackStream for Connection {
     }
 
     fn write(&mut self, bytes: Vec<u8>) -> BoxFuture<'_, Result<(), Error>> {
+        if let Peer::SlowPage(clock, takes, _) = &self.peer {
+            clock.advance(*takes);
+        }
         self.written.lock().unwrap().extend_from_slice(&bytes);
         Box::pin(async { Ok(()) })
     }
@@ -449,6 +454,25 @@ fn an_answer_after_five_minutes_is_not_taken() {
             }
         }
     }
+}
+
+/// An answer that came in time is taken though the five minutes end while its page is written: the
+/// browser was told that it worked (CON-080, SEC-127).
+#[test]
+fn an_answer_whose_page_ends_after_five_minutes_is_taken() {
+    covers!("CON-080", "SEC-127");
+    let mut rig = Rig::new(|_| Vec::new());
+    let clock = rig.clock.clone();
+    rig.browser.script = Box::new(move |state| {
+        let Peer::Sends(answer) = get(&format!("state={state}&code=4%2Fmade-up")) else {
+            panic!("a request is sent");
+        };
+        vec![Peer::SlowPage(clock.clone(), SIGN_IN_WAIT, answer)]
+    });
+    rig.answer_with(200, &full_answer(SUB));
+    rig.run(first(), &[]).unwrap();
+    assert!(!rig.queue.written.lock().unwrap().is_empty());
+    assert!(rig.listener_closed());
 }
 
 #[test]

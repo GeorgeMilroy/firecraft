@@ -30,8 +30,10 @@
 //! machine cannot read the log: when they are created, and also when they already exist with a
 //! wider mode (left by an older build, say), which is narrowed when the log is opened. A
 //! directory or file whose mode cannot be narrowed (one the user does not own) is refused. On
-//! Windows both inherit the access control list of `%LOCALAPPDATA%`, which grants the user, the
-//! system and administrators only.
+//! Windows both inherit the access list of the user's local application data directory, and
+//! FireCraft adds no entry to it. Whether that list admits only the user, the system and
+//! administrators is not settled (KC-346), and an administrator can widen it; the log holds no
+//! secret and no remote data by construction (SEC-040).
 //!
 //! A log directory or current file that is a symbolic link (or, on Windows, a junction) is
 //! refused, so that a link planted there cannot send the log into another file. The check comes

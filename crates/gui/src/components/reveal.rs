@@ -178,7 +178,7 @@ pub mod drawn {
     }
 
     /// Goes into a ring and notes that it was painted.
-    pub(crate) fn note() -> impl IntoElement {
+    pub fn note() -> impl IntoElement {
         canvas(
             |_, _, _| (),
             |ring, (), window, cx| {

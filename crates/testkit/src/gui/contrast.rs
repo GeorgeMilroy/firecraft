@@ -569,8 +569,15 @@ impl Seen {
     }
 
     /// Judges the frame by what the interface says of itself in `tree`, and by what is seen `later`
-    /// when something moves.
-    pub(super) fn judged(&self, tree: &Tree, scale: f32, later: Option<&Self>) -> Contrast {
+    /// when something moves. `rings` are the focus rings that can be seen whole, in points, which
+    /// are needed where [`focused_in_lower_list`] finds a list.
+    pub(super) fn judged(
+        &self,
+        tree: &Tree,
+        scale: f32,
+        later: Option<&Self>,
+        rings: &[[f32; 4]],
+    ) -> Contrast {
         let mut found = Contrast {
             measured: self.measured.clone(),
             ..Contrast::default()
@@ -600,12 +607,24 @@ impl Seen {
                         !it.drawn.is_faint() && outlines(points(it.drawn.place), false, node, &all)
                     })
                 };
+                // A line that is always around it is none, however strong.
+                let is_focus_ringed = |list: &Node| {
+                    self.edges().any(|it| {
+                        let place = points(it.drawn.place);
+                        let is_ring = |ring: &[f32; 4]| {
+                            lies_in(*ring, place, 0.5) && lies_in(place, *ring, THIN + 1.0)
+                        };
+                        !it.drawn.is_faint()
+                            && outlines(place, false, list, &all)
+                            && rings.iter().any(is_ring)
+                    })
+                };
                 owner.is_some_and(|node| {
                     let is_focused = tree.focused().is_some_and(|it| it.id == node.id);
                     CONTENT.contains(&node.role.as_str())
                         && (!is_focused
                             || is_ringed(node)
-                            || list_of_higher(node, tree).is_some_and(is_ringed))
+                            || list_of_higher(node, tree).is_some_and(is_focus_ringed))
                 })
             };
             let rule = if is_fading {
@@ -914,11 +933,18 @@ fn outlines(place: [f32; 4], is_fill: bool, node: &Node, all: &[[f32; 4]]) -> bo
 }
 
 /// The list that `item` is higher than. No ring around such an item could be seen whole, so the
-/// ring is around its list.
+/// ring is around its list. The tree tells the height of the list with the space inside of its
+/// edge: an item that is higher than the part that scrolls and no higher than the list is not
+/// taken for one, and its ring then counts as missing.
 fn list_of_higher<'a>(item: &Node, tree: &'a Tree) -> Option<&'a Node> {
     let mut nodes = tree.nodes.iter();
     let list = nodes.rfind(|node| node.role == "List" && tree.is_inside(item, node))?;
     (item.role == "ListItem" && item.height() > list.height()).then_some(list)
+}
+
+/// The list whose ring stands for that of the item in it that has the focus.
+pub(super) fn focused_in_lower_list(tree: &Tree) -> Option<&Node> {
+    tree.focused().and_then(|item| list_of_higher(item, tree))
 }
 
 /// The control that the outline at `place` belongs to, or what has the focus.
@@ -967,6 +993,7 @@ fn allowed(drawn: &Drawn, is_named: bool, owner: Option<&Node>, tree: &Tree) -> 
 
 #[cfg(test)]
 mod tests {
+    use firecraft_gui::components::drawn;
     use firecraft_gui::text::{ICONS, SANS};
     use firecraft_gui::theme::{Mode, Theme};
     use gpui::{
@@ -1707,14 +1734,18 @@ mod tests {
         focus: gpui::FocusHandle,
         height: f32,
         rings: [bool; 2],
+        /// Whether they are drawn as the ring of the focus is, and not as a line that stays.
+        of_focus: bool,
     }
 
     impl Render for Items {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             use gpui::InteractiveElement as _;
             let c = Theme::of(cx).colors;
+            let of_focus = self.of_focus;
             let ring = || {
-                let ring = div().absolute().inset_0().border(px(2.0));
+                let ring = div().children(of_focus.then(drawn::note));
+                let ring = ring.absolute().inset_0().border(px(2.0));
                 ring.rounded(px(4.0)).border_color(c.accent)
             };
             let [around_list, around_other] = self.rings;
@@ -1742,11 +1773,12 @@ mod tests {
     fn the_ring_of_a_list_stands_only_for_an_item_that_is_higher_than_it() {
         covers!(UI: "UX-064", "UX-121");
         let of_list = [true, false];
-        for (height, rings, passes) in [
-            (60.0, of_list, true),
-            (60.0, [false, false], false),
-            (60.0, [false, true], false),
-            (30.0, of_list, false),
+        for (height, rings, of_focus, passes) in [
+            (60.0, of_list, true, true),
+            (60.0, of_list, false, false),
+            (60.0, [false, false], true, false),
+            (60.0, [false, true], true, false),
+            (30.0, of_list, true, false),
         ] {
             let setup = Setup::new(200.0, 100.0).mode(Mode::Light);
             let mut stage = setup.mount(|window, cx| {
@@ -1756,6 +1788,7 @@ mod tests {
                     focus,
                     height,
                     rings,
+                    of_focus,
                 }
             });
             let found = stage.contrast();

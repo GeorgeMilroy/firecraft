@@ -802,7 +802,10 @@ impl<V: Render + 'static> Stage<V> {
         // What is weak, and what is not measured, is looked up in what the interface says of itself.
         let tree = self.tree();
         let later = self.seen_later();
-        self.seen.borrow().judged(&tree, self.scale, later.as_ref())
+        let is_asked = contrast::focused_in_lower_list(&tree).is_some();
+        let rings = if is_asked { self.rings() } else { Vec::new() };
+        let seen = self.seen.borrow();
+        seen.judged(&tree, self.scale, later.as_ref(), &rings)
     }
 
     /// What is seen a moment later, when something weak is drawn in part and may be fading: that

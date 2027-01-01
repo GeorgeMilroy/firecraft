@@ -7,7 +7,7 @@ person has checked any of them. [QA-041](../specs/012-quality-engineering.md) as
 those changes. This is it: where the outside review can begin, and what it need not take on trust.
 
 It holds every record under [docs/reviews](../reviews/README.md) whose security checklist says that a
-deep review was carried out: 70 of the 76 records up to 2027-01-01.
+deep review was carried out: 71 of the 77 records up to 2027-01-01.
 
 - **Commits** gives the hashes of up to three commits, and else their number and the first one. The
   record names all of them in full.
@@ -26,7 +26,7 @@ deep review was carried out: 70 of the 76 records up to 2027-01-01.
   2027-01-01-3 for the sign-in with Google and the time limits of a request that changes data,
   2027-01-01-4 for the second store format and the web app's store and keys, and 2027-01-01-5 for
   requirements. Each says which state of the code it judged.
-- QA-041 asks for the threats considered. 20 of the 70 records list them, or what the reviewer
+- QA-041 asks for the threats considered. 21 of the 71 records list them, or what the reviewer
   looked at. The others answer the lines of the checklist, some with a sentence on what was looked for.
 - QA-041 also asks whether the threat model needs updating. Five records say that the reviewer's report
   leaves it open (2026-12-22-4 to 2026-12-22-8), and five say nothing of it (2026-12-30-2,
@@ -35,7 +35,7 @@ deep review was carried out: 70 of the 76 records up to 2027-01-01.
   keychain, a real browser, macOS or Linux.
 - The records that name credentials, a sign-in, the vault, the passphrase or the saved data as what
   the deep review was for are, of 2026-12-22, numbers 2 to 6, 8 to 10, 12, 14 and 18, and
-  2026-12-28-2, 2026-12-31-2, 2026-12-31-4 and 2027-01-01 to 2027-01-01-5. These say only that they
+  2026-12-28-2, 2026-12-31-2, 2026-12-31-4 and 2027-01-01 to 2027-01-01-6. These say only that they
   are a deep review, and their commits change the same things: 2026-12-25-2 to 2026-12-25-6,
   2026-12-26 and 2026-12-27-2.
 - QA-041 asks for the tests added as well. Most records do not name them.
@@ -122,6 +122,7 @@ deep review was carried out: 70 of the 76 records up to 2027-01-01.
 | 2027-01-01 | [2027-01-01-3](../reviews/2027-01-01-3.md) | `7d7f58bb`, `1956fcf4` | Late review: the sign-in with a Google account, signing out, and the time limits of a request that changes data | pass with findings |
 | 2027-01-01 | [2027-01-01-4](../reviews/2027-01-01-4.md) | `95d458d4`, `f2444f9e`, `0ed35aa7` | Late review: the second store format with its migration, the settings file, the web app's store and its keys | pass with findings |
 | 2027-01-01 | [2027-01-01-5](../reviews/2027-01-01-5.md) | 4, from `1ca97f56` | Late review: requirements on storage, the web vault, jobs and undo | pass with findings |
+| 2027-01-01 | [2027-01-01-6](../reviews/2027-01-01-6.md) | 13, from `c02e4c00` | What is read of a stored record that is malformed, the macros of GPUI, the CLI's networking and the browser's answer on keeping the data: also `xtask` and `Cargo.toml` | pass with findings |
 
 ## Records that are not in it
 

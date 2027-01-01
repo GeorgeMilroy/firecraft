@@ -432,6 +432,14 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "x1
 # `gpui_derive_refineable`) and others' (`derive_more`, `strum`, `schemars`); no C code. It
 # contains unsafe code; FireCraft's own crates still forbid it.
 # Renderer: none embedded or bound; it lays out and paints a scene for a platform crate to draw.
+# Generated code: the interface uses two of `gpui-macros`' macros, `IntoElement` and `Action` (also
+# through `actions!`). What they write was read against ARC-081 (SEC-082;
+# docs/evidence/ARC-081/2027-01-01.md) at the version below: two functions that wrap a value in an
+# element; and an action's name, doc comment and builder, with their registration. It holds no
+# `Literal` or `Deserialize`, and prints and logs nothing. For an action that has fields and is not
+# marked `no_json` the builder would call `serde_json::from_value`; the product has none, and one is
+# reviewed before it is added. `cargo xtask rules` refuses another version in Cargo.lock.
+# Generated code reviewed (ARC-081, SEC-082): gpui-macros 0.3.0
 gpui = { version = "=0.3.0", default-features = false }
 # The windows, menus, clipboard and graphics of GPUI on Windows and on macOS, for the desktop app's
 # `firecraft-gpui` only (ADR-0019). They are named one by one, and not through `gpui_platform`,

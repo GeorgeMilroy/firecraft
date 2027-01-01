@@ -7,11 +7,13 @@
 //! `#[wasm_bindgen]` attribute generates, one form was reviewed: the bare attribute on an exported
 //! function, which only the browser test program uses. What it writes for imports, structs and
 //! enums was not read in full, and that for the imports of `js-sys` and `web-sys`, which is in
-//! the web build, is not covered. Three checks hold the build to that review:
+//! the web build, is not covered. Of `gpui-macros`, whose macros run on types of the interface, what
+//! `IntoElement` and `Action` write was reviewed. Three checks hold the build to that review:
 //!
 //! - **The reviewed versions.** The root manifest names the version of each crate of
 //!   [`REVIEWED_CRATES`] whose generated code was reviewed, in a comment line that starts with
-//!   [`REVIEWED_MARK`] above the dependency it comes with (`serde`, `schemars`, `wasm-bindgen`).
+//!   [`REVIEWED_MARK`] above the dependency it comes with (`serde`, `schemars`, `wasm-bindgen`,
+//!   `gpui`).
 //!   `Cargo.lock` may hold no other version of those crates: a new one is reviewed again before
 //!   the line changes. The manifest is the one place the versions are written; this check reads
 //!   them there.
@@ -45,15 +47,17 @@ use crate::repo;
 const ID: &str = "ARC-081";
 
 /// The crates whose generated code was reviewed: the two derives that run on the product's
-/// types, the crate through which `schemars_derive` reads serde's attributes, and the attribute
+/// types, the crate through which `schemars_derive` reads serde's attributes, the attribute
 /// macro of `wasm-bindgen` with the crate that writes its code (the first only calls the second),
-/// for the one form that the module documentation names.
+/// for the one form that the module documentation names, and the macros of `gpui` for the two
+/// that it names.
 pub const REVIEWED_CRATES: &[&str] = &[
     "serde_derive",
     "serde_derive_internals",
     "schemars_derive",
     "wasm-bindgen-macro",
     "wasm-bindgen-macro-support",
+    "gpui-macros",
 ];
 
 /// The start of a comment line of the root manifest that names a reviewed version, followed by
@@ -444,19 +448,22 @@ schemars = \"1\"
 # Generated code reviewed (ARC-081, SEC-082): wasm-bindgen-macro 0.2.130
 # Generated code reviewed (ARC-081, SEC-082): wasm-bindgen-macro-support 0.2.130
 wasm-bindgen = \"0.2\"
+# Generated code reviewed (ARC-081, SEC-082): gpui-macros 0.3.0
+gpui = \"=0.3.0\"
 ";
 
     fn lock(serde_derive: &str) -> String {
-        lock_with(serde_derive, "0.2.130")
+        lock_with(serde_derive, "0.2.130", "0.3.0")
     }
 
-    fn lock_with(serde_derive: &str, macro_support: &str) -> String {
+    fn lock_with(serde_derive: &str, macro_support: &str, gpui_macros: &str) -> String {
         format!(
             "version = 4\n\n[[package]]\nname = \"serde_derive\"\nversion = \"{serde_derive}\"\n\n\
              [[package]]\nname = \"serde_derive_internals\"\nversion = \"0.30.0\"\n\n\
              [[package]]\nname = \"schemars_derive\"\nversion = \"1.2.3\"\n\n\
              [[package]]\nname = \"wasm-bindgen-macro\"\nversion = \"0.2.130\"\n\n\
-             [[package]]\nname = \"wasm-bindgen-macro-support\"\nversion = \"{macro_support}\"\n"
+             [[package]]\nname = \"wasm-bindgen-macro-support\"\nversion = \"{macro_support}\"\n\n\
+             [[package]]\nname = \"gpui-macros\"\nversion = \"{gpui_macros}\"\n"
         )
     }
 
@@ -487,7 +494,7 @@ wasm-bindgen = \"0.2\"
             refused[0].message
         );
         // The attribute macro's code comes from its support crate, which has its own line.
-        let refused = check_versions(MANIFEST, &lock_with("1.0.230", "0.2.131"));
+        let refused = check_versions(MANIFEST, &lock_with("1.0.230", "0.2.131", "0.3.0"));
         assert_eq!(refused.len(), 1, "{refused:#?}");
         assert!(
             refused[0]
@@ -496,6 +503,17 @@ wasm-bindgen = \"0.2\"
                 && refused[0]
                     .message
                     .contains("(0.2.130, named in Cargo.toml line 7)"),
+            "{}",
+            refused[0].message
+        );
+        // The macros that run on the types of the interface.
+        let refused = check_versions(MANIFEST, &lock_with("1.0.230", "0.2.130", "0.3.1"));
+        assert_eq!(refused.len(), 1, "{refused:#?}");
+        assert!(
+            refused[0].message.contains("`gpui-macros` 0.3.1")
+                && refused[0]
+                    .message
+                    .contains("(0.3.0, named in Cargo.toml line 9)"),
             "{}",
             refused[0].message
         );

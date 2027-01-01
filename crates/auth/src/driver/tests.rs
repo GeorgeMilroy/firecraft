@@ -834,6 +834,7 @@ fn a_redirect_to_another_origin_carries_no_credential_and_one_outside_the_rules_
 fn a_change_is_not_followed_where_a_redirect_would_make_it_a_get() {
     covers!("SEC-023");
     let rig = rig();
+    let policy = EgressPolicy::fixed();
     let post = || {
         let url = probe().url().clone();
         HttpRequest::new(DestinationClass::RealProject, Method::Post, url)
@@ -848,7 +849,7 @@ fn a_change_is_not_followed_where_a_redirect_would_make_it_a_get() {
         http.respond(ScriptedResponse::new(404));
         let cutoff = RetryCutoff::AfterFirstSend(Duration::from_secs(60));
         let changing = post().with_retry_cutoff(cutoff);
-        let following = send_following(&http, &EgressPolicy::fixed(), changing);
+        let following = send_following(&http, &policy, changing);
         let response = drive(&rig.spawner, following);
         assert_eq!(response.unwrap().status, status);
         assert_eq!(http.sent().len(), 1, "{status}");
@@ -856,7 +857,7 @@ fn a_change_is_not_followed_where_a_redirect_would_make_it_a_get() {
         let http = FakeHttpClient::new(EgressPolicy::fixed());
         http.respond(redirect(status, to));
         http.respond(ScriptedResponse::new(200));
-        let following = send_following(&http, &EgressPolicy::fixed(), post());
+        let following = send_following(&http, &policy, post());
         let response = drive(&rig.spawner, following);
         assert_eq!(response.unwrap().status, 200);
         assert_eq!(http.sent()[1].method(), Method::Get, "{status}");

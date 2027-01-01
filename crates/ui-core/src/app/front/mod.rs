@@ -1586,3 +1586,155 @@ impl Front {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use firecraft_engine::commands::settings::{Set, SetParams};
+    use firecraft_engine::commands::store::{Open, OpenParams};
+    use firecraft_engine::{
+        About, BuildInfo, Caller, Command, CredentialHome, Engine, Fencing, Ports, StorePorts,
+        StoreSource, commands,
+    };
+    use firecraft_model::Error;
+    use firecraft_ports::fakes::{
+        FakeClock, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom,
+        FakeSpawner, FakeTimeFormat, block_on,
+    };
+    use firecraft_ports::{
+        BoxFuture, CapabilityReport, InstanceGuard, InstanceLock as _, KeyProtector, KvStore,
+        Logger, PlatformKind,
+    };
+    use firecraft_testkit::covers;
+
+    use super::{Front, Host};
+    use crate::app::persist::{Persistence, PersistentStorage};
+
+    struct Source(FakeKvStore, FakeKeyProtector);
+
+    impl StoreSource for Source {
+        fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+            Box::pin(async { FakeInstanceLock::new().try_acquire().await })
+        }
+
+        fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+            let kv: Arc<dyn KvStore> = Arc::new(self.0.clone());
+            Box::pin(async move { Ok(kv) })
+        }
+
+        fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+            Ok(Arc::new(self.1.clone()))
+        }
+    }
+
+    /// A browser that agrees to everything.
+    struct Agreeing;
+
+    impl PersistentStorage for Agreeing {
+        fn request(&self) -> BoxFuture<'static, Result<Persistence, Error>> {
+            Box::pin(async { Ok(Persistence::Granted) })
+        }
+
+        fn state(&self) -> BoxFuture<'static, Result<Persistence, Error>> {
+            Box::pin(async { Ok(Persistence::Granted) })
+        }
+
+        fn deletes_after_seven_days(&self) -> bool {
+            false
+        }
+    }
+
+    /// Runs a command on `engine`, whose tasks are `tasks`', to its end.
+    fn call<C: Command>(engine: &Engine, tasks: &FakeSpawner, params: C::Params) -> C::Output {
+        let mut running = engine.by(Caller::Interface).call::<C>(params);
+        tasks.run_until_stalled();
+        block_on(running.outcome()).unwrap().unwrap()
+    }
+
+    /// What the host gave to wake the view with is called when the browser answered: to the read
+    /// of Settings → Data and to the request of the first save. Nothing else draws the answer, as
+    /// the engine knows nothing of it.
+    #[test]
+    fn the_browsers_answers_wake_the_view_by_what_the_host_gave() {
+        covers!("SEC-077", "ARC-040");
+        let clock = Arc::new(FakeClock::default());
+        // The tasks of the engine, and those of the interface, which wait for the browser.
+        let (engines, own) = (FakeSpawner::new(), FakeSpawner::new());
+        let engine = Engine::with_store(
+            commands::registry(About {
+                build: BuildInfo {
+                    version: "9.8.7",
+                    commit: "0123456789abcdef0123456789abcdef01234567",
+                    date: "2026-12-19",
+                },
+                platform: PlatformKind::Web,
+                capabilities: CapabilityReport::new(),
+            })
+            .unwrap(),
+            Ports {
+                spawner: Arc::new(engines.clone()),
+                clock: clock.clone(),
+                logger: Logger::new(Arc::new(FakeLogSink::new()), clock.clone()),
+            },
+            Some(StorePorts {
+                source: Arc::new(Source(
+                    FakeKvStore::new(),
+                    FakeKeyProtector::new().deriving(),
+                )),
+                random: Arc::new(FakeRandom::with_seed(3)),
+                clock: clock.clone(),
+                fencing: Fencing::Exclusive,
+                credentials: CredentialHome::Vault,
+            }),
+            None,
+        );
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let woken = || wakes.load(Ordering::SeqCst);
+        let counted = Arc::clone(&wakes);
+        let mut front = Front::new(
+            Host {
+                platform: PlatformKind::Web,
+                capabilities: CapabilityReport::new(),
+                engine: engine.by(Caller::Interface),
+                spawner: Arc::new(own.clone()),
+                files: None,
+                opener: None,
+                storage: Some(Arc::new(Agreeing)),
+                clock,
+                time_format: Arc::new(FakeTimeFormat::default()),
+                browser: None,
+                not_canonical: None,
+                origin: None,
+                take_over: None,
+            },
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        call::<Open>(&engine, &engines, OpenParams {});
+        front.follow();
+        engines.run_until_stalled();
+        front.follow();
+        own.run_until_stalled();
+        assert_eq!(woken(), 0, "nothing was asked of the browser");
+
+        front.data_opens();
+        assert_eq!(woken(), 0);
+        own.run_until_stalled();
+        assert_eq!(woken(), 1, "the state was read");
+
+        let params = SetParams {
+            key: String::from("appearance.theme"),
+            value: "dark".into(),
+        };
+        call::<Set>(&engine, &engines, params);
+        front.follow();
+        assert_eq!(front.persist.answer(), None);
+        assert_eq!(woken(), 1);
+        own.run_until_stalled();
+        assert!(front.persist.answer().is_some());
+        assert_eq!(woken(), 2, "the request was answered");
+    }
+}

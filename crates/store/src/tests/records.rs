@@ -3,8 +3,8 @@
 use firecraft_ports::{KeyFamily, KeyId, KeyProtector};
 use firecraft_testkit::covers;
 
-use super::{Events, Notes, Rig, Tags, note, note_key, run};
-use crate::errors::{RECORD_READABLE, RECORD_UNREADABLE, WRONG_RECORD_KEY};
+use super::{Events, NoteV1, Notes, NotesV1, OLD_FAMILIES, Rig, Tags, note, note_key, run};
+use crate::errors::{MIGRATION_STOPPED, RECORD_READABLE, RECORD_UNREADABLE, WRONG_RECORD_KEY};
 use crate::family::Family;
 use crate::layout::{RECORDS, hashed_key, ordered_key};
 use crate::store::{Change, Found, RecordKey};
@@ -300,6 +300,63 @@ fn a_plaintext_that_is_not_valid_for_its_schema_version_is_set_aside() {
             pinned: false
         })
     );
+}
+
+/// The error of serde_json quotes what it could not read: a text in place of another type, and the
+/// name of an unknown member. Nothing of it is in what the store says of such a record, in an error
+/// or as a record set aside (ARC-081).
+#[test]
+fn what_a_json_error_quotes_of_a_stored_record_is_passed_on_nowhere() {
+    covers!("ARC-081", "SEC-040");
+    const MARKER: &str = "zq_marker_value_51d0";
+    let key = KeyId::Family {
+        family: Notes::SPEC.key_family(),
+        generation: 1,
+    };
+    let natural = b"note-2";
+    let set_aside = || RecordKey::Natural(natural.to_vec());
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    let hash = run(rig.keys.keyed_hash(Notes::SPEC.key_family(), natural)).unwrap();
+    let store_key = hashed_key("test_notes", 1, &hash);
+    for plaintext in [
+        format!(r#"{{"title":"x","pinned":"{MARKER}"}}"#),
+        format!(r#"{{"title":"x","pinned":true,"{MARKER}":1}}"#),
+        format!(r#""{MARKER}""#),
+    ] {
+        let quoted = serde_json::from_str::<super::Note>(&plaintext)
+            .unwrap_err()
+            .to_string();
+        assert!(quoted.contains(MARKER), "{quoted}");
+        rig.plant(key, "test_notes", &store_key, 2, plaintext.as_bytes());
+        let Found::Unreadable(record) = run(store.get::<Notes>(&set_aside())).unwrap() else {
+            panic!("the record is set aside");
+        };
+        let listed = run(store.list::<Notes>()).unwrap().unreadable;
+        assert_eq!(listed.len(), 1);
+        let error = run(store.put::<Notes>(set_aside(), note(2))).unwrap_err();
+        assert_eq!(error.code(), RECORD_UNREADABLE);
+        let shown = format!("{} {record:?} {listed:?} {error} {error:?}", record.key());
+        assert!(!shown.contains(MARKER), "{shown}");
+    }
+
+    // A migration that stops at such a record says no more.
+    let rig = Rig::new();
+    let mut old = rig
+        .open_with(&OLD_FAMILIES, crate::store::Fencing::Exclusive)
+        .unwrap();
+    let title = String::from("x");
+    run(old.put::<NotesV1>(note_key(1), NoteV1 { title })).unwrap();
+    drop(old);
+    let hash = run(rig.keys.keyed_hash(Notes::SPEC.key_family(), natural)).unwrap();
+    let store_key = hashed_key("test_notes", 1, &hash);
+    let plaintext = format!(r#"{{"title":"x","{MARKER}":1}}"#);
+    rig.plant(key, "test_notes", &store_key, 1, plaintext.as_bytes());
+    let error = run(rig.open().unwrap().migrate::<Notes>()).unwrap_err();
+    assert_eq!(error.code(), MIGRATION_STOPPED);
+    let shown = format!("{error} {error:?}");
+    assert!(!shown.contains(MARKER), "{shown}");
 }
 
 #[test]

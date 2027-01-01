@@ -464,7 +464,7 @@ impl Front {
         }
         let saved = changes.settings || !changes.connections.appeared.is_empty();
         if saved && !changes.erased && matches!(state, StoreState::Ready { .. }) {
-            self.persist.saved(&self.spawner);
+            self.persist.saved(&self.spawner, &self.wake);
         }
 
         self.connections
@@ -1259,12 +1259,20 @@ impl Front {
         self.firestore.refuses(why.as_deref().map(nothing_done))
     }
 
+    /// Settings → Data opens, also by its name inside Settings: whether the browser keeps what is
+    /// saved is read again (SEC-077).
+    pub fn data_opens(&self) {
+        self.persist.read_again(&self.spawner, &self.wake);
+    }
+
     fn perform_on_app(&mut self, action: Action, class: LayoutClass) {
         match action {
             Action::OpenSettings(section) => {
                 self.section = section;
                 self.go(Destination::Settings, class);
-                self.persist.read_again(&self.spawner);
+                if section == Some(Section::Data) {
+                    self.data_opens();
+                }
                 self.vault.read_again(&self.engine);
                 self.ask_info();
             }

@@ -68,7 +68,7 @@ pub use shell::{Destination, Region, Side, Which, shortcuts};
 
 use egui::{CentralPanel, Frame, Margin, Rect, ScrollArea, Ui, UiBuilder, Vec2, ViewportCommand};
 use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
-use firecraft_engine::{Caller, Engine, Event, Invocation, Invoker};
+use firecraft_engine::{Caller, Engine, Event, Invocation, Invoker, Notify};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 use firecraft_ports::{
@@ -174,6 +174,12 @@ pub struct App {
     following: Following,
     shell: Shell,
     screens: Screens,
+}
+
+/// What draws the app again once something has arrived outside a frame.
+fn wake(ctx: &egui::Context) -> Arc<dyn Notify> {
+    let ctx = ctx.clone();
+    Arc::new(move || ctx.request_repaint())
 }
 
 impl App {
@@ -475,7 +481,8 @@ impl App {
             let opened = before != Destination::Settings;
             if opened {
                 // Data is a part of Settings, and opens with it (SEC-077).
-                self.screens.persist.read_again(&self.screens.spawner);
+                let screens = &self.screens;
+                screens.persist.read_again(&screens.spawner, &wake(&ctx));
             }
             if opened || about_opened {
                 self.retry_app_info(&ctx);
@@ -562,7 +569,7 @@ impl App {
     fn follow_store(&mut self, ctx: &egui::Context) {
         let state = self.engine.engine().store_state();
         let changes = self.engine.engine().take_changes();
-        self.screens.follow_store(&state, &changes);
+        self.screens.follow_store(&state, &changes, &wake(ctx));
         let now = ctx.input(|input| input.time);
         if state == firecraft_engine::StoreState::Opening {
             let since = *self.opening_since.get_or_insert(now);

@@ -791,9 +791,13 @@ fn whether_the_browser_keeps_the_data_is_read_once_each_time_settings_opens() {
     assert!(everything(&harness).contains("The browser has not agreed to keep FireCraft's data"));
     click(&mut harness, "Home");
     settle(&rig, &mut harness);
-    open_data(&rig, &mut harness);
-    settle(&rig, &mut harness);
+    click(&mut harness, "Settings");
     assert_eq!(reads(), 2);
+    // The answer draws the app again by itself.
+    assert!(!harness.ctx.has_requested_repaint());
+    rig.spawner.run_until_stalled();
+    assert!(harness.ctx.has_requested_repaint());
+    harness.run_ok();
     assert!(everything(&harness).contains("The browser keeps FireCraft's data even when"));
 }
 

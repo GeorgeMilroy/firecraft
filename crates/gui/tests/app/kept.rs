@@ -208,7 +208,7 @@ fn at_an_address_that_is_not_the_sites_main_one_a_page_says_why_it_keeps_nothing
     }
 }
 
-/// A browser that gives `answer` when it is asked to keep the data.
+/// A browser that gives `answer` when it is asked to keep the data, and does not keep it before.
 struct Storage {
     answer: Persistence,
     seven_days: bool,
@@ -223,11 +223,64 @@ impl PersistentStorage for Storage {
     }
 
     fn state(&self) -> BoxFuture<'static, Result<Persistence, Error>> {
-        Box::pin(async { Ok(Persistence::NotGranted) })
+        let state = match self.asked.load(Ordering::SeqCst) {
+            0 => Persistence::NotGranted,
+            _ => self.answer,
+        };
+        Box::pin(async move { Ok(state) })
     }
 
     fn deletes_after_seven_days(&self) -> bool {
         self.seven_days
+    }
+}
+
+/// A browser that asks the user whether to keep the data, who does not answer; it counts how often
+/// its state was read.
+#[derive(Default)]
+struct Waiting {
+    asked: AtomicUsize,
+    reads: AtomicUsize,
+}
+
+impl PersistentStorage for Waiting {
+    fn request(&self) -> BoxFuture<'static, Result<Persistence, Error>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }
+
+    fn state(&self) -> BoxFuture<'static, Result<Persistence, Error>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Persistence::NotGranted) })
+    }
+
+    fn deletes_after_seven_days(&self) -> bool {
+        false
+    }
+}
+
+/// Data says what the browser does now, each time it is chosen inside Settings, also while the
+/// browser waits for the user's answer to the request of the first save.
+#[test]
+fn data_chosen_in_open_settings_says_what_a_browser_that_waits_for_the_user_does_now() {
+    covers!(UI: "SEC-077");
+    let browser = Arc::new(Waiting::default());
+    let reads = || browser.reads.load(Ordering::SeqCst);
+    let mut rig = Rig::over(PlatformKind::Web, Some(&Saved::new()));
+    rig.storage = Some(browser.clone());
+    let mut stage = open(&rig, tall(), "Appearance");
+    rig.click(&mut stage, "RadioButton", "Dark");
+    assert_eq!(browser.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(reads(), 0, "not before Data opens");
+    for times in 1..=2 {
+        rig.click(&mut stage, "Button", "Data");
+        assert_says(
+            &mut stage,
+            "The browser has not agreed to keep FireCraft's data",
+        );
+        rig.click(&mut stage, "Button", "Data");
+        assert_eq!(reads(), times, "once for each time it opens");
+        rig.click(&mut stage, "Button", "Appearance");
     }
 }
 

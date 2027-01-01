@@ -7,6 +7,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use firecraft_engine::Notify;
 use firecraft_i18n::tr;
 use firecraft_model::Error;
 use firecraft_ports::{BoxFuture, MaybeSend, MaybeSync, Spawner};
@@ -43,11 +44,11 @@ struct Heard {
     answered: Option<Answer>,
     /// The state Settings → Data shows, once there is one; read again each time Data opens.
     state: Option<Answer>,
-    /// The state is on its way, by a read or by the request.
+    /// A read is under way.
     reading: bool,
-    /// How many requests were made. A read that began before the last one is older than its
-    /// answer, and is dropped.
-    requests: u32,
+    /// How many requests were answered. A read that began before the last answer is older than
+    /// it, and is dropped; one that ends while the request still waits, as for the user, is not.
+    answers: u32,
 }
 
 /// [`Heard`], shared with the tasks that wait for the browser.
@@ -79,35 +80,36 @@ impl Persist {
         self.port.is_some()
     }
 
-    /// Asks the browser once, the first time the user saves something in this page (SEC-077).
-    pub fn saved(&mut self, spawner: &Arc<dyn Spawner>) {
+    /// Asks the browser once, the first time the user saves something in this page (SEC-077), and
+    /// wakes the interface with `wake` when it answered.
+    pub fn saved(&mut self, spawner: &Arc<dyn Spawner>, wake: &Arc<dyn Notify>) {
         let Some(port) = &self.port else {
             return;
         };
         if self.asked {
             return;
         }
-        {
-            let mut heard = lock(&self.heard);
-            heard.requests = heard.requests.wrapping_add(1);
-            heard.reading = true;
-        }
-        let shared = Arc::clone(&self.heard);
+        let (shared, wake) = (Arc::clone(&self.heard), Arc::clone(wake));
         let request = port.request();
         let spawned = spawner.spawn(Box::pin(async move {
             let answer = request.await.map_err(|_| ());
-            let mut heard = lock(&shared);
-            heard.answered = Some(answer);
-            // The answer is also the state Settings → Data shows from then on.
-            heard.state = Some(answer);
-            heard.reading = false;
+            {
+                let mut heard = lock(&shared);
+                heard.answers = heard.answers.wrapping_add(1);
+                heard.answered = Some(answer);
+                // The answer is also the state Settings → Data shows from then on.
+                heard.state = Some(answer);
+            }
+            wake.notify();
         }));
         // A request that never began asked nothing: the next save makes it.
         self.asked = spawned.is_ok();
         if spawned.is_err() {
             let mut heard = lock(&self.heard);
-            heard.reading = false;
-            let _ = heard.state.get_or_insert(Err(()));
+            // A read under way still says what it finds.
+            if !heard.reading {
+                let _ = heard.state.get_or_insert(Err(()));
+            }
         }
     }
 
@@ -130,34 +132,41 @@ impl Persist {
     }
 
     /// Reads the state again, for Settings → Data: called when it opens, and not while it is
-    /// drawn. Nothing is read while an answer is on its way.
-    pub fn read_again(&self, spawner: &Arc<dyn Spawner>) {
+    /// drawn. Nothing is read while another read is under way. `wake` wakes the interface when the
+    /// browser answered.
+    pub fn read_again(&self, spawner: &Arc<dyn Spawner>, wake: &Arc<dyn Notify>) {
         let Some(port) = &self.port else {
             return;
         };
-        let requests = {
+        let answers = {
             let mut heard = lock(&self.heard);
             if heard.reading {
                 return;
             }
             heard.reading = true;
-            heard.requests
+            heard.answers
         };
-        let shared = Arc::clone(&self.heard);
+        let (shared, woken) = (Arc::clone(&self.heard), Arc::clone(wake));
         let state = port.state();
         let spawned = spawner.spawn(Box::pin(async move {
             let answer = state.await.map_err(|_| ());
-            let mut heard = lock(&shared);
-            // A request made meanwhile has the newer answer, and says itself when it ends.
-            if heard.requests == requests {
-                heard.state = Some(answer);
+            {
+                let mut heard = lock(&shared);
                 heard.reading = false;
+                // A request answered meanwhile has the newer answer.
+                if heard.answers == answers {
+                    heard.state = Some(answer);
+                }
             }
+            woken.notify();
         }));
         if spawned.is_err() {
-            let mut heard = lock(&self.heard);
-            heard.state = Some(Err(()));
-            heard.reading = false;
+            {
+                let mut heard = lock(&self.heard);
+                heard.state = Some(Err(()));
+                heard.reading = false;
+            }
+            wake.notify();
         }
     }
 
@@ -221,6 +230,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use firecraft_engine::Notify;
     use firecraft_model::{Category, Error, error_code};
     use firecraft_ports::fakes::FakeSpawner;
     use firecraft_ports::{BoxFuture, Spawner};
@@ -236,14 +246,14 @@ mod tests {
 
     /// A browser that does not keep the data until it is asked to, or the user changes it there.
     struct Browser {
-        keeps: Mutex<Persistence>,
+        keeps: Arc<Mutex<Persistence>>,
         requests: AtomicUsize,
     }
 
     impl Browser {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                keeps: Mutex::new(Persistence::NotGranted),
+                keeps: Arc::new(Mutex::new(Persistence::NotGranted)),
                 requests: AtomicUsize::new(0),
             })
         }
@@ -256,8 +266,11 @@ mod tests {
     impl PersistentStorage for Browser {
         fn request(&self) -> BoxFuture<'static, Result<Persistence, Error>> {
             self.requests.fetch_add(1, Ordering::SeqCst);
-            self.set(Persistence::Granted);
-            Box::pin(async { Ok(Persistence::Granted) })
+            let keeps = Arc::clone(&self.keeps);
+            Box::pin(async move {
+                *keeps.lock().unwrap() = Persistence::Granted;
+                Ok(Persistence::Granted)
+            })
         }
 
         fn state(&self) -> BoxFuture<'static, Result<Persistence, Error>> {
@@ -270,110 +283,180 @@ mod tests {
         }
     }
 
-    /// What is asked of `browser`, and a spawner whose tasks run when the test says so.
-    fn over(browser: &Arc<Browser>) -> (Persist, FakeSpawner, Arc<dyn Spawner>) {
-        let fake = FakeSpawner::new();
-        let spawner: Arc<dyn Spawner> = Arc::new(fake.clone());
-        (Persist::new(Some(browser.clone())), fake, spawner)
+    /// What is asked of a browser, on a spawner whose tasks run when the test says so.
+    struct Page {
+        persist: Persist,
+        tasks: FakeSpawner,
+        wakes: Arc<AtomicUsize>,
+        wake: Arc<dyn Notify>,
     }
 
-    fn refuse_next(fake: &FakeSpawner) {
-        let error = Error::new(Category::Internal, error_code!("tests.no_task"));
-        fake.faults().fail_next(FakeSpawner::SPAWN, error);
-    }
+    impl Page {
+        fn over(browser: &Arc<Browser>) -> Self {
+            let persist = Persist::new(Some(browser.clone()));
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let (counted, heard) = (Arc::clone(&wakes), Arc::clone(&persist.heard));
+            let wake = Arc::new(move || {
+                // What is woken may look at once.
+                assert!(heard.try_lock().is_ok(), "it is woken under the lock");
+                counted.fetch_add(1, Ordering::SeqCst);
+            });
+            Self {
+                persist,
+                tasks: FakeSpawner::new(),
+                wakes,
+                wake,
+            }
+        }
 
-    /// The first sentence, which says the state.
-    fn said(persist: &Persist) -> String {
-        persist.sentences().remove(0)
+        /// Data opens, and the task of the read is `tasks`'.
+        fn opens_on(&self, tasks: &FakeSpawner) {
+            let spawner: Arc<dyn Spawner> = Arc::new(tasks.clone());
+            self.persist.read_again(&spawner, &self.wake);
+        }
+
+        fn opens(&self) {
+            self.opens_on(&self.tasks);
+        }
+
+        /// The user saves something.
+        fn saves(&mut self) {
+            let spawner: Arc<dyn Spawner> = Arc::new(self.tasks.clone());
+            self.persist.saved(&spawner, &self.wake);
+        }
+
+        /// The browser answers everything that it was asked through the page's own tasks.
+        fn answers(&self) {
+            self.tasks.run_until_stalled();
+        }
+
+        /// The task that is spawned next is refused.
+        fn refuses(&self) {
+            let error = Error::new(Category::Internal, error_code!("tests.no_task"));
+            self.tasks.faults().fail_next(FakeSpawner::SPAWN, error);
+        }
+
+        /// The first sentence, which says the state.
+        fn says(&self) -> String {
+            self.persist.sentences().remove(0)
+        }
+
+        fn woken(&self) -> usize {
+            self.wakes.load(Ordering::SeqCst)
+        }
     }
 
     #[test]
     fn the_state_is_read_each_time_data_opens_and_not_while_a_read_is_under_way() {
         covers!("SEC-077");
         let browser = Browser::new();
-        let (persist, fake, spawner) = over(&browser);
-        persist.read_again(&spawner);
-        persist.read_again(&spawner);
-        assert_eq!(fake.pending(), 1, "one read at a time");
-        assert_eq!(said(&persist), READING);
-        fake.run_until_stalled();
-        assert_eq!(said(&persist), NOT_KEPT);
+        let page = Page::over(&browser);
+        page.opens();
+        page.opens();
+        assert_eq!(page.tasks.pending(), 1, "one read at a time");
+        assert_eq!(page.says(), READING);
+        page.answers();
+        assert_eq!(page.says(), NOT_KEPT);
         // The user lets the browser keep the data, and opens Data again.
         browser.set(Persistence::Granted);
-        persist.read_again(&spawner);
-        assert_eq!(said(&persist), NOT_KEPT, "what is known stays until then");
-        fake.run_until_stalled();
-        assert_eq!(said(&persist), KEPT);
+        page.opens();
+        assert_eq!(page.says(), NOT_KEPT, "what is known stays until then");
+        page.answers();
+        assert_eq!(page.says(), KEPT);
     }
 
     #[test]
     fn a_read_that_cannot_start_says_so_and_the_next_one_is_made() {
         covers!("SEC-077");
-        let (persist, fake, spawner) = over(&Browser::new());
-        refuse_next(&fake);
-        persist.read_again(&spawner);
-        assert_eq!(said(&persist), UNKNOWN);
-        persist.read_again(&spawner);
-        fake.run_until_stalled();
-        assert_eq!(said(&persist), NOT_KEPT);
+        let page = Page::over(&Browser::new());
+        page.refuses();
+        page.opens();
+        assert_eq!(page.says(), UNKNOWN);
+        assert_eq!(page.woken(), 1);
+        page.opens();
+        page.answers();
+        assert_eq!(page.says(), NOT_KEPT);
     }
 
     #[test]
-    fn a_read_that_began_before_the_request_does_not_replace_its_answer() {
+    fn a_read_that_began_before_the_answer_to_the_request_does_not_replace_it() {
         covers!("SEC-077");
         let browser = Browser::new();
-        let (mut persist, fake, spawner) = over(&browser);
-        // The read's task runs on a spawner of its own, so that it can end last.
+        let mut page = Page::over(&browser);
+        // The read's task is another spawner's, so that it can end last.
         let slow = FakeSpawner::new();
-        let late: Arc<dyn Spawner> = Arc::new(slow.clone());
-        persist.read_again(&late);
-        persist.saved(&spawner);
-        persist.read_again(&spawner);
-        assert_eq!(fake.pending(), 1, "the request's answer is on its way");
-        fake.run_until_stalled();
-        assert_eq!(said(&persist), KEPT);
+        page.opens_on(&slow);
+        page.saves();
+        page.answers();
+        assert_eq!(page.says(), KEPT);
         assert_eq!(slow.run_until_stalled(), 1);
-        assert_eq!(said(&persist), KEPT, "the older read came last");
-        // A read that begins after the answer counts again.
+        assert_eq!(page.says(), KEPT, "the older read came last");
+        // It has ended all the same, and a read that begins after the answer counts.
         browser.set(Persistence::NotGranted);
-        persist.read_again(&spawner);
-        fake.run_until_stalled();
-        assert_eq!(said(&persist), NOT_KEPT);
+        page.opens();
+        page.answers();
+        assert_eq!(page.says(), NOT_KEPT);
     }
 
-    /// An older read that ends while the request still waits, as for the user's answer, neither
-    /// shows its state nor lets another read begin.
+    /// The browser may ask the user, who may let it wait: until then Data says what a read says,
+    /// whether it began before the request or after it.
     #[test]
-    fn a_read_that_ends_while_the_request_waits_is_dropped() {
+    fn the_state_is_read_while_the_request_waits_for_the_user() {
         covers!("SEC-077");
-        let (mut persist, fake, spawner) = over(&Browser::new());
-        let quick = FakeSpawner::new();
-        let first: Arc<dyn Spawner> = Arc::new(quick.clone());
-        persist.read_again(&first);
-        persist.saved(&spawner);
-        assert_eq!(quick.run_until_stalled(), 1);
-        assert_eq!(said(&persist), READING);
-        persist.read_again(&first);
-        assert_eq!(quick.pending(), 0);
-        fake.run_until_stalled();
-        assert_eq!(said(&persist), KEPT);
+        for opens_first in [true, false] {
+            let mut page = Page::over(&Browser::new());
+            let reads = FakeSpawner::new();
+            if opens_first {
+                page.opens_on(&reads);
+                page.saves();
+            } else {
+                page.saves();
+                page.opens_on(&reads);
+            }
+            assert_eq!(reads.run_until_stalled(), 1);
+            assert_eq!(page.says(), NOT_KEPT, "opens first: {opens_first}");
+            page.opens_on(&reads);
+            assert_eq!(reads.pending(), 1, "and is read again");
+            // The user agrees while that read is on its way.
+            page.answers();
+            assert_eq!(page.says(), KEPT);
+            reads.run_until_stalled();
+            assert_eq!(page.says(), KEPT);
+        }
+    }
+
+    #[test]
+    fn each_answer_of_the_browser_wakes_the_interface_once() {
+        covers!("SEC-077", "ARC-040");
+        let mut page = Page::over(&Browser::new());
+        page.opens();
+        assert_eq!(page.woken(), 0);
+        page.answers();
+        assert_eq!(page.woken(), 1);
+        page.saves();
+        assert_eq!(page.woken(), 1);
+        page.answers();
+        assert_eq!(page.woken(), 2);
+        page.saves();
+        page.answers();
+        assert_eq!(page.woken(), 2, "nothing was asked");
     }
 
     #[test]
     fn a_request_that_cannot_start_is_made_at_the_next_save_and_then_never_again() {
         covers!("SEC-077");
         let browser = Browser::new();
-        let (mut persist, fake, spawner) = over(&browser);
-        refuse_next(&fake);
-        persist.saved(&spawner);
-        assert_eq!(said(&persist), UNKNOWN);
-        assert_eq!(persist.answer(), None, "nothing was asked");
-        persist.saved(&spawner);
-        fake.run_until_stalled();
-        assert!(persist.answer().is_some());
-        assert_eq!(said(&persist), KEPT);
+        let mut page = Page::over(&browser);
+        page.refuses();
+        page.saves();
+        assert_eq!(page.says(), UNKNOWN);
+        assert_eq!(page.persist.answer(), None, "nothing was asked");
+        page.saves();
+        page.answers();
+        assert!(page.persist.answer().is_some());
+        assert_eq!(page.says(), KEPT);
         let asked = browser.requests.load(Ordering::SeqCst);
-        persist.saved(&spawner);
+        page.saves();
         assert_eq!(browser.requests.load(Ordering::SeqCst), asked);
     }
 

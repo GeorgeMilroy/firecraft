@@ -369,6 +369,9 @@ impl AppView {
                 };
                 place.on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(page) = &mut this.settings {
+                        if section == Section::Data && page.section != section {
+                            this.front.data_opens();
+                        }
                         page.turn_to(section);
                     }
                     cx.notify();

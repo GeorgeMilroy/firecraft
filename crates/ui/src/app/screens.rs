@@ -9,7 +9,7 @@ use egui::Ui;
 use firecraft_engine::commands::AppInfoOutput;
 use firecraft_engine::commands::store::{Open, OpenOutput, OpenParams};
 use firecraft_engine::connections::view::ConnectionView;
-use firecraft_engine::{Changes, Invocation, Invoker, StoreState};
+use firecraft_engine::{Changes, Invocation, Invoker, Notify, StoreState};
 use firecraft_i18n::tr;
 use firecraft_ports::{CapabilityReport, FilePicker, Opener, PlatformKind, Spawner};
 
@@ -152,8 +152,9 @@ impl Screens {
         self.preferences = preferences;
     }
 
-    /// Takes in the store's `state` and what the engine says changed since the last frame.
-    pub fn follow_store(&mut self, state: &StoreState, changes: &Changes) {
+    /// Takes in the store's `state` and what the engine says changed since the last frame. `wake`
+    /// draws the app again when the browser answers what it is asked here.
+    pub fn follow_store(&mut self, state: &StoreState, changes: &Changes, wake: &Arc<dyn Notify>) {
         let previous = self.store.state().clone();
         if let Some(preferences) = self.store.follow(state, changes) {
             self.show_preferences(preferences);
@@ -165,7 +166,7 @@ impl Screens {
         // The first save in this page asks the browser to keep the data (SEC-077).
         let saved = changes.settings || !changes.connections.appeared.is_empty();
         if saved && !changes.erased && matches!(state, StoreState::Ready { .. }) {
-            self.persist.saved(&self.spawner);
+            self.persist.saved(&self.spawner, wake);
         }
         self.connections
             .follow(&self.engine, state, changes, &previous);

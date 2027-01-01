@@ -7,7 +7,7 @@ person has checked any of them. [QA-041](../specs/012-quality-engineering.md) as
 those changes. This is it: where the outside review can begin, and what it need not take on trust.
 
 It holds every record under [docs/reviews](../reviews/README.md) whose security checklist says that a
-deep review was carried out: 65 of the 71 records up to 2026-12-31.
+deep review was carried out: 70 of the 76 records up to 2027-01-01.
 
 - **Commits** gives the hashes of up to three commits, and else their number and the first one. The
   record names all of them in full.
@@ -22,8 +22,11 @@ deep review was carried out: 65 of the 71 records up to 2026-12-31.
 - The list begins with 2026-12-22. Deep reviews before that day took place, but no record of them is
   in the repository ([the review of QA-041](../evidence/QA-041/2026-12-21.md), finding 1), so the
   credentials, the vault, the store and the network adapters as they were first written are in no row
-  below, only later changes to them.
-- QA-041 asks for the threats considered. 15 of the 65 records list them, or what the reviewer
+  below, only later changes to them. Three records are of a late review of nine commits of 2026-12-21:
+  2027-01-01-3 for the sign-in with Google and the time limits of a request that changes data,
+  2027-01-01-4 for the second store format and the web app's store and keys, and 2027-01-01-5 for
+  requirements. Each says which state of the code it judged.
+- QA-041 asks for the threats considered. 20 of the 70 records list them, or what the reviewer
   looked at. The others answer the lines of the checklist, some with a sentence on what was looked for.
 - QA-041 also asks whether the threat model needs updating. Five records say that the reviewer's report
   leaves it open (2026-12-22-4 to 2026-12-22-8), and five say nothing of it (2026-12-30-2,
@@ -32,16 +35,18 @@ deep review was carried out: 65 of the 71 records up to 2026-12-31.
   keychain, a real browser, macOS or Linux.
 - The records that name credentials, a sign-in, the vault, the passphrase or the saved data as what
   the deep review was for are, of 2026-12-22, numbers 2 to 6, 8 to 10, 12, 14 and 18, and
-  2026-12-28-2, 2026-12-31-2 and 2026-12-31-4. These say only that they are a deep review, and their
-  commits change the same things: 2026-12-25-2 to 2026-12-25-6, 2026-12-26 and 2026-12-27-2.
+  2026-12-28-2, 2026-12-31-2, 2026-12-31-4 and 2027-01-01 to 2027-01-01-5. These say only that they
+  are a deep review, and their commits change the same things: 2026-12-25-2 to 2026-12-25-6,
+  2026-12-26 and 2026-12-27-2.
 - QA-041 asks for the tests added as well. Most records do not name them.
-- Six records speak of a change of the threat model in
+- Eight records speak of a change of the threat model in
   [spec 003](../specs/003-security-privacy.md). 2026-12-23, 2026-12-23-2 and 2026-12-23-3 did so for
   T6, which names the activity log, undo and **Restore anyway** now, and 2026-12-23-10 for T4, which
   names documents that cannot be read. 2026-12-28 did so for the machine that runs the checks, and
   says that the change was reviewed. 2026-12-23-11 wants it extended before the second desktop
-  program, the one on the new interface, is released. That is still open on 2026-12-31: the threat
-  model does not name that program. 2026-12-23-12 repeats the point.
+  program, the one on the new interface, is released. That is still open on 2027-01-01: the threat
+  model does not name that program. 2026-12-23-12 repeats the point. 2027-01-01 corrects T13 and names
+  a store on a network drive among the remaining risks, and 2027-01-01-2 corrects T13 and T21.
 
 ## The list
 
@@ -112,6 +117,11 @@ deep review was carried out: 65 of the 71 records up to 2026-12-31.
 | 2026-12-31 | [2026-12-31](../reviews/2026-12-31.md) | 9, from `19c00666` | A blank or odd default database in a settings file | pass with findings |
 | 2026-12-31 | [2026-12-31-2](../reviews/2026-12-31-2.md) | 10, from `ed26c060` | What a clean-up of saved data leaves out when a kind of it is refused | pass with findings |
 | 2026-12-31 | [2026-12-31-4](../reviews/2026-12-31-4.md) | 10, from `e0718b41` | Removing a connection and signing an account out while saved data cannot be read, and changes without an undo | pass with findings |
+| 2027-01-01 | [2027-01-01](../reviews/2027-01-01.md) | 43, from `3bcfde62` | What the CLI writes to standard error, the question for the canonical origin, the count of seals, a link at FireCraft's own folder, and the checks: `xtask` and `Cargo.toml` | pass with findings |
+| 2027-01-01 | [2027-01-01-2](../reviews/2027-01-01-2.md) | 28, from `9ac5e214` | Corrections after the late reviews below: a sign-out beside a sign-in, redirects of a change, a store that the browser closed, the erasure of plaintext; also `Cargo.lock` and `xtask` | pass with findings |
+| 2027-01-01 | [2027-01-01-3](../reviews/2027-01-01-3.md) | `7d7f58bb`, `1956fcf4` | Late review: the sign-in with a Google account, signing out, and the time limits of a request that changes data | pass with findings |
+| 2027-01-01 | [2027-01-01-4](../reviews/2027-01-01-4.md) | `95d458d4`, `f2444f9e`, `0ed35aa7` | Late review: the second store format with its migration, the settings file, the web app's store and its keys | pass with findings |
+| 2027-01-01 | [2027-01-01-5](../reviews/2027-01-01-5.md) | 4, from `1ca97f56` | Late review: requirements on storage, the web vault, jobs and undo | pass with findings |
 
 ## Records that are not in it
 

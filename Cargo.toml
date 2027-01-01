@@ -437,8 +437,9 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "x1
 # docs/evidence/ARC-081/2027-01-01.md) at the version below: two functions that wrap a value in an
 # element; and an action's name, doc comment and builder, with their registration. It holds no
 # `Literal` or `Deserialize`, and prints and logs nothing. For an action that has fields and is not
-# marked `no_json` the builder would call `serde_json::from_value`; the product has none, and one is
-# reviewed before it is added. `cargo xtask rules` refuses another version in Cargo.lock.
+# marked `no_json` the builder calls `serde_json::from_value` and hands on its error. `cargo xtask
+# rules` refuses such an action in the product, every other macro of `gpui-macros` there, and
+# another version in Cargo.lock: review the generated code first.
 # Generated code reviewed (ARC-081, SEC-082): gpui-macros 0.3.0
 gpui = { version = "=0.3.0", default-features = false }
 # The windows, menus, clipboard and graphics of GPUI on Windows and on macOS, for the desktop app's

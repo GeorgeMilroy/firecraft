@@ -7,8 +7,8 @@
 //! `#[wasm_bindgen]` attribute generates, one form was reviewed: the bare attribute on an exported
 //! function, which only the browser test program uses. What it writes for imports, structs and
 //! enums was not read in full, and that for the imports of `js-sys` and `web-sys`, which is in
-//! the web build, is not covered. Of `gpui-macros`, whose macros run on types of the interface, what
-//! `IntoElement` and `Action` write was reviewed. Three checks hold the build to that review:
+//! the web build, is not covered. Of `gpui-macros`, whose macros run on types of the interface,
+//! what `IntoElement` and `Action` write was reviewed. Four checks hold the build to that review:
 //!
 //! - **The reviewed versions.** The root manifest names the version of each crate of
 //!   [`REVIEWED_CRATES`] whose generated code was reviewed, in a comment line that starts with
@@ -29,10 +29,15 @@
 //!   the attribute. What it generates depends on the item, so the first use in the product is
 //!   reviewed before this check lets it in.
 //!
+//! - **No other macro of the toolkit's.** No item of those same files uses a macro of `gpui-macros`
+//!   but `IntoElement` and `Action` ([`TOOLKIT_REVIEWED`]), and `Action` stands on a type without
+//!   fields or beside `#[action(no_json)]`: for any other type it writes a builder that reads the
+//!   type with `serde_json` and hands on that error, which quotes what was read.
+//!
 //! What it cannot see: an attribute that a macro of the product writes from pieces. The log text
 //! rule refuses a macro variable among a `serde(…)` attribute's arguments, and an attribute
-//! named by one. An attribute imported under another name (`use … wasm_bindgen as other`) is not
-//! recognized either.
+//! named by one. An attribute or a derive imported under another name (`use … wasm_bindgen as
+//! other`) is not recognized either.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -82,6 +87,33 @@ pub const SCHEMARS_KEYS: &[&str] = &["with"];
 
 /// The attribute that no item of the product carries.
 const BINDING: &str = "wasm_bindgen";
+
+/// What a macro of `gpui-macros` is found under, and the names by which its crates are called.
+const TOOLKIT: &str = "gpui";
+const TOOLKIT_CRATES: &[&str] = &[TOOLKIT, "gpui_macros"];
+
+/// The derives of `gpui-macros` whose generated code was reviewed, `Action` for a type without
+/// fields or with `no_json`.
+pub const TOOLKIT_REVIEWED: &[&str] = &["IntoElement", ACTION];
+const ACTION: &str = "Action";
+
+/// The other macros of `gpui-macros` by the names that no other crate's share: its derives, its
+/// attribute and what is called with `!`. `test`, `bench` and `property_test` are found by their
+/// path alone.
+const TOOLKIT_DERIVES: &[&str] = &["Render", "AppContext", "VisualContext"];
+const TOOLKIT_ATTRIBUTE: &str = "derive_inspector_reflection";
+const TOOLKIT_CALLS: &[&str] = &[
+    "register_action",
+    "style_helpers",
+    "visibility_style_methods",
+    "margin_style_methods",
+    "padding_style_methods",
+    "position_style_methods",
+    "overflow_style_methods",
+    "cursor_style_methods",
+    "border_style_methods",
+    "box_shadow_style_methods",
+];
 
 /// The directories whose files the key check reads, and those inside them it leaves out: the
 /// test kit, which no release build holds (ARC-091).
@@ -191,18 +223,20 @@ fn in_scope(path: &str) -> bool {
         && !LEFT_OUT_FOLDERS.iter().any(|folder| path.contains(folder))
 }
 
-/// One key of a `serde` or `schemars` attribute, or one `wasm_bindgen` attribute.
+/// One key of a `serde` or `schemars` attribute, one `wasm_bindgen` attribute, or one use of a
+/// macro of `gpui-macros` that was not reviewed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {
-    /// `serde`, `schemars` or `wasm_bindgen`.
+    /// `serde`, `schemars`, `wasm_bindgen` or `gpui`.
     pub attribute: String,
     /// The key, or `None` when the argument does not start with a name, and for `wasm_bindgen`.
+    /// For `gpui` the macro's name.
     pub key: Option<String>,
     pub line: usize,
 }
 
-/// Every key of a `serde` or `schemars` attribute and every `wasm_bindgen` attribute in `text`,
-/// outside items under `#[cfg(test)]`.
+/// Every key of a `serde` or `schemars` attribute, every `wasm_bindgen` attribute and every use of
+/// a macro of `gpui-macros` that was not reviewed in `text`, outside items under `#[cfg(test)]`.
 pub fn keys(text: &str) -> Result<Vec<Key>, String> {
     let stream = TokenStream::from_str(text).map_err(|error| error.to_string())?;
     let mut found = Vec::new();
@@ -237,6 +271,13 @@ fn scan(tokens: &[TokenTree], found: &mut Vec<Key>) {
                     continue;
                 }
                 attribute(&content, found);
+                toolkit(&content, &|| reads_json(tokens, at), found);
+            }
+            TokenTree::Ident(name)
+                if TOOLKIT_CALLS.contains(&unraw(name).as_str())
+                    && is_called(tokens.get(at..).unwrap_or_default()) =>
+            {
+                found.push(of_toolkit(unraw(name), name.span().start().line));
             }
             TokenTree::Group(group) => {
                 scan(&group.stream().into_iter().collect::<Vec<_>>(), found);
@@ -350,6 +391,146 @@ fn attribute(content: &[TokenTree], found: &mut Vec<Key>) {
     }
 }
 
+/// Whether what follows a name makes it the call of a macro.
+fn is_called(after: &[TokenTree]) -> bool {
+    match after {
+        [TokenTree::Punct(bang), TokenTree::Group(_), ..] => bang.as_char() == '!',
+        _ => false,
+    }
+}
+
+/// The use of the macro `name` of `gpui-macros` in `line`.
+fn of_toolkit(name: String, line: usize) -> Key {
+    Key {
+        attribute: TOOLKIT.to_owned(),
+        key: Some(name),
+        line,
+    }
+}
+
+/// The names of a path, such as `gpui::Action` or `$crate::Action`, each with its line; none when
+/// `tokens` is no path.
+fn path_names(tokens: &[TokenTree]) -> Vec<(String, usize)> {
+    let mut names = Vec::new();
+    for token in tokens {
+        match token {
+            TokenTree::Ident(name) => names.push((unraw(name), name.span().start().line)),
+            TokenTree::Punct(punct) if matches!(punct.as_char(), ':' | '$') => {}
+            _ => return Vec::new(),
+        }
+    }
+    names
+}
+
+/// The macros of `gpui-macros` that one attribute's content uses and that were not reviewed: an
+/// attribute of its own, or a derive, also inside `cfg_attr(…)`. `reads_json` says whether `Action`
+/// would read the item that follows with `serde_json`.
+fn toolkit(content: &[TokenTree], reads_json: &dyn Fn() -> bool, found: &mut Vec<Key>) {
+    let (path, inside) = match content {
+        [path @ .., TokenTree::Group(group)] => (path, group.stream().into_iter().collect()),
+        path => (path, Vec::new()),
+    };
+    let names = path_names(path);
+    let (Some((first, _)), Some((name, line))) = (names.first(), names.last()) else {
+        return;
+    };
+    if TOOLKIT_CRATES.contains(&first.as_str()) || name == TOOLKIT_ATTRIBUTE {
+        found.push(of_toolkit(name.clone(), *line));
+        return;
+    }
+    match name.as_str() {
+        "derive" => {
+            for derived in arguments(inside) {
+                let names = path_names(&derived);
+                let (Some((first, _)), Some((name, line))) = (names.first(), names.last()) else {
+                    continue;
+                };
+                let is_refused = if name == ACTION {
+                    reads_json()
+                } else {
+                    TOOLKIT_DERIVES.contains(&name.as_str())
+                        || (TOOLKIT_CRATES.contains(&first.as_str())
+                            && !TOOLKIT_REVIEWED.contains(&name.as_str()))
+                };
+                if is_refused {
+                    found.push(of_toolkit(name.clone(), *line));
+                }
+            }
+        }
+        "cfg_attr" => {
+            for nested in arguments(inside).iter().skip(1) {
+                toolkit(nested, reads_json, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the builder that `derive(Action)` writes for the item at `at`, before which more
+/// attributes may stand, reads it with `serde_json`: it is not a struct without fields, and no
+/// `#[action(…)]` says `no_json`. One under a condition (`cfg_attr`) or before the derive does not
+/// count.
+fn reads_json(tokens: &[TokenTree], at: usize) -> bool {
+    let mut rest = tokens.get(at..).unwrap_or_default();
+    while let [TokenTree::Punct(hash), TokenTree::Group(group), after @ ..] = rest {
+        if hash.as_char() != '#' || group.delimiter() != Delimiter::Bracket {
+            break;
+        }
+        if is_no_json(&group.stream().into_iter().collect::<Vec<_>>()) {
+            return false;
+        }
+        rest = after;
+    }
+    let mut item = rest.iter();
+    let is_struct = item.find_map(|token| match token {
+        TokenTree::Ident(word) => match unraw(word).as_str() {
+            "struct" => Some(true),
+            "enum" | "union" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    });
+    let is_empty = item.find_map(|token| match token {
+        TokenTree::Punct(end) if end.as_char() == ';' => Some(true),
+        TokenTree::Group(fields) if fields.delimiter() != Delimiter::Bracket => {
+            Some(fields.stream().is_empty())
+        }
+        _ => None,
+    });
+    is_struct != Some(true) || is_empty != Some(true)
+}
+
+/// Whether an attribute's content is an `action(…)` with the argument `no_json`.
+fn is_no_json(content: &[TokenTree]) -> bool {
+    let [TokenTree::Ident(name), TokenTree::Group(group)] = content else {
+        return false;
+    };
+    unraw(name) == "action"
+        && arguments(group.stream().into_iter().collect())
+            .iter()
+            .any(|argument| match argument.as_slice() {
+                [TokenTree::Ident(key)] => unraw(key) == "no_json",
+                _ => false,
+            })
+}
+
+/// Why the use of the macro `name` of `gpui-macros` is refused.
+fn toolkit_refusal(name: &str) -> String {
+    if name == ACTION {
+        return String::from(
+            "`derive(Action)` on a type with fields and without `#[action(no_json)]`: what it \
+             writes reads the type with `serde_json`, whose error quotes what it read, and was not \
+             reviewed against ARC-081 (SEC-082); add `no_json`, or review it and change the check \
+             in xtask/src/rules/derive_review.rs",
+        );
+    }
+    format!(
+        "`{name}` of `gpui-macros` on an item of the product: of that crate only what \
+         {TOOLKIT_REVIEWED:?} write was reviewed against ARC-081 (SEC-082); do without it, or \
+         review what it generates and change the check in xtask/src/rules/derive_review.rs"
+    )
+}
+
 /// The findings of one source file of the product.
 pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
     if !in_scope(path) {
@@ -363,7 +544,7 @@ pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
                 1,
                 ID,
                 format!(
-                    "cannot read this file as Rust tokens, so its serde attributes cannot be checked: {error}"
+                    "cannot read this file as Rust tokens, so its attributes cannot be checked: {error}"
                 ),
             )];
         }
@@ -389,6 +570,10 @@ pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
                              change the check in xtask/src/rules/derive_review.rs",
                         ),
                     ));
+                }
+                if attribute == TOOLKIT {
+                    let name = key.unwrap_or_default();
+                    return Some(finding(path, line, ID, toolkit_refusal(&name)));
                 }
                 let reviewed = if attribute == "serde" {
                     SERDE_KEYS
@@ -664,6 +849,92 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_macro_of_the_toolkit_that_was_not_reviewed_is_refused_in_every_spelling() {
+        covers!("ARC-081");
+        let text = r#"
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = a)]
+pub struct Fields { pub a: u8 }
+#[derive(gpui::Action)]
+pub(crate) struct Tuple(pub(crate) String);
+#[cfg_attr(unix, derive(Clone, ::gpui::Action))]
+enum Kinds { A, B }
+#[derive(Render)]
+struct View;
+#[derive(Clone, AppContext, gpui::VisualContext)]
+struct Both { a: u8 }
+#[gpui::property_test]
+fn tested() {}
+mod inner {
+    gpui::register_action!(Other);
+}
+#[derive(Action)]
+#[cfg_attr(unix, action(no_json))]
+struct Sometimes(u8);
+#[derive(gpui::Later)]
+struct New;
+#[derive_inspector_reflection]
+trait Styled {}
+"#;
+        let lines: Vec<(usize, String)> = found("crates/x/src/lib.rs", text)
+            .into_iter()
+            .map(|(line, message)| {
+                assert!(message.contains("ARC-081"), "{message}");
+                let name = message.split('`').nth(1).unwrap_or_default();
+                (line, name.to_owned())
+            })
+            .collect();
+        let expected = [
+            (2, "derive(Action)"),
+            (5, "derive(Action)"),
+            (7, "derive(Action)"),
+            (9, "Render"),
+            (11, "AppContext"),
+            (11, "VisualContext"),
+            (13, "property_test"),
+            (16, "register_action"),
+            (18, "derive(Action)"),
+            (21, "Later"),
+            (23, "derive_inspector_reflection"),
+        ]
+        .map(|(line, name)| (line, name.to_owned()));
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn the_reviewed_macros_of_the_toolkit_pass_as_they_were_reviewed() {
+        covers!("ARC-081");
+        let text = r#"
+actions!(a, [One, Two]);
+#[derive(IntoElement)]
+struct Element { a: u8 }
+#[derive(Clone, PartialEq, gpui::Action)]
+/// What it does.
+#[action(namespace = a, no_json)]
+pub(crate) struct Insert(pub(crate) String);
+#[derive(Action)]
+#[action(namespace = a)]
+pub struct Unit;
+#[derive(Action)]
+struct Empty {}
+impl Render for Element {}
+fn f(cx: &mut impl AppContext) -> bool { register_action != style_helpers }
+#[test]
+fn plain() {}
+#[cfg(test)]
+mod tests {
+    #[derive(Render)]
+    struct View;
+    #[gpui::test]
+    fn test() {}
+}
+"#;
+        let refused = found("crates/x/src/lib.rs", text);
+        assert!(refused.is_empty(), "{refused:#?}");
+        assert!(found("crates/testkit/src/x.rs", "#[derive(Render)] struct T;").is_empty());
     }
 
     #[test]

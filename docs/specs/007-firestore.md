@@ -288,13 +288,13 @@ can express (KC-506).
 | `firestore.schema.validate` | read; computed `local` when only loaded documents are checked | call | — (FS-293) | M8 |
 | `firestore.schema.save` / `firestore.schema.delete` | local | call | Not logged; a kept analysis or attached schema can be replaced or deleted (FS-291, FS-293) | M8 |
 
-The Effect column gives the effect each command declares, which is the strongest any invocation
-can have, and where an invocation can be weaker, the rule by which the engine computes its effect
-from its parameters alone before any request is sent (ARC-032); the safety policy judges the
-computed effect. A note after the effect, such as "writes to `known_names`", names what a read
-command also keeps in the store. Each command runs one way: where a change of a few named
-documents is a call in M2 and a larger change a job in M3, they are two commands. Undo of every
-command of M2 is run by `activity.undo` (FS-302).
+The Effect column gives the effect each command declares, which is the strongest any invocation can
+have, and where an invocation can be weaker, the rule by which the engine computes its effect from
+its parameters and the local records they name, before any request is sent (ARC-032); the safety
+policy judges the computed effect. A note after the effect, such as "writes to `known_names`", names
+what a read command also keeps in the store. Each command runs one way: where a change of a few
+named documents is a call in M2 and a larger change a job in M3, they are two commands. Undo of
+every command of M2 is run by `activity.undo` (FS-302).
 
 An answer that tells of a document that is not there has the field `gone_at`: the server's time at
 which there was none, in RFC 3339, or null when the server did not say or all documents are there.

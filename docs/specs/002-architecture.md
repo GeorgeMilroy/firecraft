@@ -209,19 +209,19 @@ them. `external` is a separate mark that a command carries beside its effect: a 
 documents and calls an origin the user approved is `destructive` and `external`. Where a command
 table in these specifications gives `external` alone, the effect is `local` with the mark.
 
-A command declares the strongest effect it can have. For a given invocation the engine computes
-the actual effect from the invocation's parameters alone, before any request is sent, by a rule
-that the command's table states; the computed effect is never stronger than the declared one and
-never weaker than what the invocation does (ARC-032). It may be weaker: an import with "skip
-existing" is a `write`; the same import with "overwrite" or "merge" is `destructive`. An edit that
-removes a field, or replaces a value with one from another source, is `destructive`; one that only
-adds fields or sets values the user typed, over existing values included, is a `write`. An undo has
-the effect of the requests it issues, which its log entry fixes before anything is sent: undoing a
-creation deletes, so it is `destructive`; undoing an edit puts back values from its snapshot,
-another source, so it is `destructive` whenever it puts a value over an existing one, and a
-`write` only when it recreates fields or items that are absent. A paste over existing values is
-`destructive` for the same reason: its values come from the clipboard, not from the user's
-typing. The safety policy acts on the invocation's computed effect.
+A command declares the strongest effect it can have. For a given invocation the engine computes the
+actual effect from the invocation's parameters and the local records they name, before any request
+is sent, by a rule that the command's table states; the computed effect is never stronger than the
+declared one and never weaker than what the invocation does (ARC-032). It may be weaker: an import
+with "skip existing" is a `write`; the same import with "overwrite" or "merge" is `destructive`. An
+edit that removes a field, or replaces a value with one from another source, is `destructive`; one
+that only adds fields or sets values the user typed, over existing values included, is a `write`. An
+undo has the effect of the requests it issues, which its log entry fixes before anything is sent:
+undoing a creation deletes, so it is `destructive`; undoing an edit puts back values from its
+snapshot, another source, so it is `destructive` whenever it puts a value over an existing one, and
+a `write` only when it recreates fields or items that are absent. A paste over existing values is
+`destructive` for the same reason: its values come from the clipboard, not from the user's typing.
+The safety policy acts on the invocation's computed effect.
 
 A command also runs one way: as a call or as a job. An operation that suits a call for a few items
 named in the invocation and a job for many is two commands, the call and the job, each due in its

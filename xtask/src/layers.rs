@@ -37,10 +37,11 @@
 //!   library (ARC-011 governs those, and the toolkit reaches a D-Bus client and an event loop on
 //!   Linux), or below `tokio`: `cargo metadata` unifies features across the workspace, so once the
 //!   desktop adapter turns on `tokio`'s networking, every crate that uses `tokio` appears to reach
-//!   `mio` and `socket2` through it. `tokio`'s `net` feature is allowed only in the crates of
-//!   [`TOKIO_NET_ALLOWED`], and its socket constructors are banned in `clippy.toml`. The system
-//!   crates of [`SYSTEM_SOCKETS`], which offer safe socket calls, may not be named outside the
-//!   desktop adapter; they are not followed through other crates, which use them for files and
+//!   `mio` and `socket2` through it. `tokio`'s networking is allowed only in the crates of
+//!   [`TOKIO_NET_ALLOWED`], each with the features named there, and its socket constructors are
+//!   banned in `clippy.toml`. The system crates of [`SYSTEM_SOCKETS`], which offer safe socket
+//!   calls, may not be named outside the desktop adapter; they are not followed through other
+//!   crates, which use them for files and
 //!   processes. No crate's manifest, and nothing in the resolved graph, turns on a feature of the
 //!   `windows` crate under `Networking` or `Web` ([`WINDOWS_NETWORKING`]), whose Windows Runtime
 //!   socket and HTTP classes are safe to call. Dev-dependencies and the test kit are exempt from
@@ -344,11 +345,15 @@ const NATIVE_ADAPTER: &str = "firecraft-platform-native";
 /// The adapter that may name the browser bindings.
 const WEB_ADAPTER: &str = "firecraft-platform-web";
 
-/// The crates that may turn on `tokio`'s `net` feature (directly, through `full`, or from a
-/// feature of their own). The desktop adapter needs it for its connections; the CLI needs it
-/// because `tokio`'s signal handling on Unix, with which the CLI stops cleanly on Ctrl-C, is
-/// built on the same driver and does not compile without it.
-pub const TOKIO_NET_ALLOWED: &[&str] = &[NATIVE_ADAPTER, "firecraft-cli"];
+/// The crates that may turn on `tokio`'s networking, directly or from a feature of their own, each
+/// with those of [`TOKIO_NET_FEATURES`] it may name. The desktop adapter needs it for its
+/// connections; the CLI needs `net`, and no more, because `tokio`'s signal handling on Unix, with
+/// which the CLI stops cleanly on Ctrl-C, is built on the same driver and does not compile without
+/// it.
+pub const TOKIO_NET_ALLOWED: &[(&str, &[&str])] = &[
+    (NATIVE_ADAPTER, TOKIO_NET_FEATURES),
+    ("firecraft-cli", &["net"]),
+];
 
 /// The `tokio` features that include its networking.
 const TOKIO_NET_FEATURES: &[&str] = &["net", "full"];
@@ -1011,7 +1016,12 @@ fn network_violations(from: &str, declared: &[Declared], graph: &Graph) -> Vec<V
         return Vec::new();
     }
     let mut out = Vec::new();
-    let tokio_net_allowed = TOKIO_NET_ALLOWED.contains(&from);
+    let allowed = TOKIO_NET_ALLOWED
+        .iter()
+        .find(|(name, _)| *name == from)
+        .map_or::<&[&str], _>(&[], |(_, features)| features);
+    let turns_on_networking =
+        |feature: &str| TOKIO_NET_FEATURES.contains(&feature) && !allowed.contains(&feature);
     for dependency in declared.iter().filter(|dependency| !dependency.dev) {
         let to = dependency.name.as_str();
         if NATIVE_NETWORKING.contains(&to) && from != NATIVE_ADAPTER {
@@ -1050,11 +1060,10 @@ fn network_violations(from: &str, declared: &[Declared], graph: &Graph) -> Vec<V
             ));
         }
         if to == "tokio"
-            && !tokio_net_allowed
             && dependency
                 .features
                 .iter()
-                .any(|feature| TOKIO_NET_FEATURES.contains(&feature.as_str()))
+                .any(|feature| turns_on_networking(feature.as_str()))
         {
             out.push(tokio_net_violation(from));
         }
@@ -1070,12 +1079,9 @@ fn network_violations(from: &str, declared: &[Declared], graph: &Graph) -> Vec<V
         .get(from)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if !tokio_net_allowed
-        && forwards.iter().any(|(_, dependency, feature)| {
-            tokio_keys.contains(dependency.as_str())
-                && TOKIO_NET_FEATURES.contains(&feature.as_str())
-        })
-    {
+    if forwards.iter().any(|(_, dependency, feature)| {
+        tokio_keys.contains(dependency.as_str()) && turns_on_networking(feature.as_str())
+    }) {
         out.push(tokio_net_violation(from));
     }
     out
@@ -1205,7 +1211,7 @@ fn tokio_net_violation(from: &str) -> Violation {
         "ARC-021",
         String::from(
             "turns on `tokio`'s networking (`net` or `full`), which only the crates of \
-             TOKIO_NET_ALLOWED in xtask/src/layers.rs may",
+             TOKIO_NET_ALLOWED in xtask/src/layers.rs may, each with the features named there",
         ),
     )
 }
@@ -2640,6 +2646,16 @@ mod tests {
         }
         assert_eq!(
             with_declaration("firecraft-engine", tokio(json!(["rt", "sync"])), json!({})),
+            Vec::<String>::new()
+        );
+        // The CLI needs the driver of `net` for its signals, and nothing else of `full`.
+        let found = with_declaration("firecraft-cli", tokio(json!(["full"])), json!({}));
+        assert_single(&found, "firecraft-cli -> tokio:", "ARC-021");
+        let plain = || tokio(json!(["rt", "net"]));
+        let found = with_declaration("firecraft-cli", plain(), json!({ "all": ["tokio/full"] }));
+        assert_single(&found, "firecraft-cli -> tokio:", "ARC-021");
+        assert_eq!(
+            with_declaration("firecraft-cli", plain(), json!({ "io": ["tokio/net"] })),
             Vec::<String>::new()
         );
         // A feature of the crate's own that turns it on, even when renamed and optional.

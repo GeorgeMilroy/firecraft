@@ -1294,6 +1294,33 @@ fn a_change_whose_answer_was_lost_is_settled_by_reading() {
     }
 }
 
+/// A change answered with a redirect is not followed as a reading, whose answer would pass for that
+/// of the change: it is settled by looking, whether it was made or not.
+#[test]
+fn a_change_answered_with_a_redirect_is_settled_by_reading() {
+    covers!(C: "JOB-260", "SEC-023");
+    for applied in [true, false] {
+        let project = project();
+        project.fate([Fate::Redirected { applied }]);
+        let params = project.edit("users/alice", &json!({"age": 41}), &["age"]);
+        let done = project.change(UPDATE, &params, None);
+        if applied {
+            let output = done.ok();
+            let change = output.get("change").unwrap_or(output);
+            assert_eq!(change["settled"], true);
+        } else {
+            is(&done, "firestore.write_not_applied");
+            assert_eq!(project.fields("users/alice"), Some(alice()));
+        }
+        let outcome = if applied { "succeeded" } else { "failed" };
+        assert_eq!(project.log()[0]["outcome"], outcome);
+        assert_eq!(project.commits().len(), 1, "{applied}: sent once");
+        let sent = project.rig.firestore.data_sent();
+        let followed = sent.iter().any(|sent| sent.place.starts_with("GET"));
+        assert!(!followed, "{applied}: {sent:?}");
+    }
+}
+
 #[test]
 fn a_change_that_never_arrived_is_not_called_applied() {
     covers!(C: "JOB-260");

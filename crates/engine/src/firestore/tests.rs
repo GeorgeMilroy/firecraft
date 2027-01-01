@@ -18,8 +18,8 @@ use firecraft_ports::fakes::{
     FakeClock, FakeLogSink, FakeRandom, FakeSigner, FakeSpawner, block_on,
 };
 use firecraft_ports::{
-    BodyStream, BoxFuture, ConditionalHosts, EgressPolicy, HttpClient, HttpRequest, HttpResponse,
-    Logger, PlatformKind,
+    BodyStream, BoxFuture, ConditionalHosts, EgressPolicy, Header, HttpClient, HttpRequest,
+    HttpResponse, Logger, PlatformKind,
 };
 use firecraft_store::Fencing;
 use firecraft_store::keeping::CredentialHome;
@@ -58,6 +58,8 @@ struct Sent {
 #[derive(Clone)]
 enum Reply {
     Answer(u16, String),
+    /// A 303 to this path at the same origin.
+    Redirect(String),
     /// A success whose body begins with this text and then never goes on.
     Stalled(String),
     /// The request never ends.
@@ -88,6 +90,8 @@ enum Fate {
     Fails(u16),
     /// It is applied, and no answer ever comes.
     Silent,
+    /// It is answered with a redirect to a document, and it is `applied` or not.
+    Redirected { applied: bool },
 }
 
 impl State {
@@ -118,6 +122,12 @@ impl State {
             Some(Fate::Silent) => {
                 answered(documents);
                 Some(Reply::Hang)
+            }
+            Some(Fate::Redirected { applied }) => {
+                if applied {
+                    answered(documents);
+                }
+                Some(Reply::Redirect(format!("{ROOT}/users/alice")))
             }
         }
     }
@@ -229,6 +239,16 @@ impl HttpClient for Firestore {
                     headers: Vec::new(),
                     body: Box::new(Body {
                         chunk: Some(body.into_bytes()),
+                        stalls: false,
+                    }),
+                })
+            }),
+            Some(Reply::Redirect(to)) => Box::pin(async move {
+                Ok(HttpResponse {
+                    status: 303,
+                    headers: vec![Header::new("location", to.into_bytes())?],
+                    body: Box::new(Body {
+                        chunk: None,
                         stalls: false,
                     }),
                 })

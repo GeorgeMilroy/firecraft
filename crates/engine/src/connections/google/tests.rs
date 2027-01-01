@@ -2692,6 +2692,42 @@ fn a_question_about_an_account_outlives_a_cancelled_sign_out() {
     assert_eq!(answered["account"]["id"], account);
 }
 
+/// Another tab raises the epoch: reading goes on, and the next change is refused.
+fn another_tab_takes_over(source: &Source) {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(29)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    let families = &firecraft_store::M1_FAMILIES;
+    let other = firecraft_store::Store::open(ports, families, Fencing::Epoch);
+    drop(block_on(other).unwrap().unwrap());
+}
+
+/// A sign-out that the store ends signed nobody out: the question about the account waits on, and its
+/// answer is taken (CON-106, CON-135).
+#[test]
+fn a_question_about_an_account_outlives_a_sign_out_that_the_store_ends() {
+    covers!("CON-106", "CON-135");
+    let (source, browser) = (new_source(), Browser::new());
+    let web = Made {
+        fencing: Fencing::Epoch,
+        ..DESKTOP
+    };
+    let rig = rig_with(&source, &Google::new(&source), &browser, &web);
+    let (account, decision) = asked_to_replace(&rig);
+    another_tab_takes_over(&source);
+    let params = json!({ "account": account });
+    let ended = rig.run_confirmed("connections.remove_credential", &params, Some(ADDRESS));
+    assert_eq!(code(ended), "store.epoch.lost");
+    let answered = rig
+        .run("connections.answer_sign_in", &replace(&decision))
+        .unwrap();
+    assert_eq!(answered["outcome"], "replaced");
+    assert_eq!(answered["account"]["id"], account);
+}
+
 /// A sign-out that the store ends after Google was asked says what Google answered, and the account
 /// can be signed out again (CON-106).
 #[test]
@@ -2712,16 +2748,7 @@ fn a_sign_out_that_the_store_ends_says_what_became_of_the_revocation() {
         rig.set_client();
         let account = rig.keep_account();
         google.set(|google| google.revoke = revoke);
-        // Another tab raises the epoch: reading goes on, and the deletion is refused.
-        let ports = firecraft_store::Ports {
-            kv: Arc::new(source.kv.clone()),
-            keys: Arc::new(source.keys.clone()),
-            random: Arc::new(FakeRandom::with_seed(29)),
-            clock: Arc::new(FakeClock::default()),
-        };
-        let families = &firecraft_store::M1_FAMILIES;
-        let other = firecraft_store::Store::open(ports, families, Fencing::Epoch);
-        drop(block_on(other).unwrap().unwrap());
+        another_tab_takes_over(&source);
         let params = json!({ "account": account });
         let mut running = rig.start("connections.remove_credential", &params, Some(ADDRESS));
         rig.spawner.run_until_stalled();

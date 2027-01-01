@@ -546,6 +546,14 @@ fn a_locked_tab_whose_database_the_browser_closed_opens_no_other() {
                     },
                 };
                 assert!(closed(&error), "{first}, {looked}, {id}: {error:?}");
+                // A tab that had its keys' database open says so at once, and any other from the
+                // second thing asked on.
+                if looked || id != first {
+                    let shown = tab.engine.store_state();
+                    let told = shown.error().map(Error::code);
+                    let code = firecraft_ports::kv::STORE_CLOSED;
+                    assert_eq!(told, Some(code), "{first}, {looked}, {id}: {shown:?}");
+                }
             }
             assert_eq!(tab.opened(), 0, "{first}, {looked}");
             assert_eq!(tab.browser.records(), before);

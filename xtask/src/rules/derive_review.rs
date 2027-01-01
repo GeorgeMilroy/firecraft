@@ -16,7 +16,8 @@
 //!   `gpui`).
 //!   `Cargo.lock` may hold no other version of those crates: a new one is reviewed again before
 //!   the line changes. The manifest is the one place the versions are written; this check reads
-//!   them there.
+//!   them there. Each of those crates is in `Cargo.lock`: a name that is not there any more would
+//!   be held to nothing.
 //! - **The reviewed attribute keys.** Every key of a `#[serde(…)]` or `#[schemars(…)]`
 //!   attribute in the product's crates (every `.rs` file under `crates/` and `apps/` but the
 //!   test kit's, tests, benches and examples, and outside items under `#[cfg(test)]`), also
@@ -28,7 +29,6 @@
 //!   `js-sys` and `web-sys`, and only the browser test program (an example of the web app) uses
 //!   the attribute. What it generates depends on the item, so the first use in the product is
 //!   reviewed before this check lets it in.
-//!
 //! - **No other macro of the toolkit's.** No item of those same files uses a macro of `gpui-macros`
 //!   but `IntoElement` and `Action` ([`TOOLKIT_REVIEWED`]), and `Action` stands on a type without
 //!   fields or beside `#[action(no_json)]`: for any other type it writes a builder that reads the
@@ -36,8 +36,9 @@
 //!
 //! What it cannot see: an attribute that a macro of the product writes from pieces. The log text
 //! rule refuses a macro variable among a `serde(…)` attribute's arguments, and an attribute
-//! named by one. An attribute or a derive imported under another name (`use … wasm_bindgen as
-//! other`) is not recognized either.
+//! named by one. An attribute, a derive or a macro called with `!` that is imported under another
+//! name (`use … wasm_bindgen as other`) is not recognized either, nor are `test`, `bench` and
+//! `property_test` of `gpui-macros` when they are imported and used without their path.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -99,7 +100,7 @@ const ACTION: &str = "Action";
 
 /// The other macros of `gpui-macros` by the names that no other crate's share: its derives, its
 /// attribute and what is called with `!`. `test`, `bench` and `property_test` are found by their
-/// path alone.
+/// path alone. Compare these lists with the crate's exports whenever its reviewed version changes.
 const TOOLKIT_DERIVES: &[&str] = &["Render", "AppContext", "VisualContext"];
 const TOOLKIT_ATTRIBUTE: &str = "derive_inspector_reflection";
 const TOOLKIT_CALLS: &[&str] = &[
@@ -190,6 +191,23 @@ pub fn check_versions(manifest: &str, lock: &str) -> Vec<Finding> {
         .and_then(toml::Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    for name in REVIEWED_CRATES {
+        let is_locked = packages
+            .iter()
+            .any(|package| package.get("name").and_then(toml::Value::as_str) == Some(*name));
+        if !is_locked {
+            out.push(finding(
+                LOCK,
+                1,
+                ID,
+                format!(
+                    "no package `{name}`, whose generated code was reviewed: if the crate was \
+                     renamed or replaced, review the one that generates the code now and change \
+                     the list in xtask/src/rules/derive_review.rs"
+                ),
+            ));
+        }
+    }
     for package in packages {
         let text = |key: &str| package.get(key).and_then(toml::Value::as_str);
         let (Some(name), Some(version)) = (text("name"), text("version")) else {
@@ -714,6 +732,25 @@ gpui = \"=0.3.0\"
             refused
                 .iter()
                 .any(|found| found.message.contains("`schemars_derive`"))
+        );
+    }
+
+    #[test]
+    fn a_lock_file_without_a_reviewed_crate_is_refused() {
+        covers!("ARC-081");
+        let whole = lock("1.0.230");
+        let without = whole.replace(
+            "[[package]]\nname = \"schemars_derive\"\nversion = \"1.2.3\"\n\n",
+            "",
+        );
+        assert_ne!(without, whole);
+        let refused = check_versions(MANIFEST, &without);
+        assert_eq!(refused.len(), 1, "{refused:#?}");
+        assert_eq!(refused[0].file, "Cargo.lock");
+        assert!(
+            refused[0].message.contains("no package `schemars_derive`"),
+            "{}",
+            refused[0].message
         );
     }
 

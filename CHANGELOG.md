@@ -1289,6 +1289,9 @@ All notable changes to FireCraft are recorded here. The format follows
   cleared.
 - **Settings → Data** says when there is saved data of a kind that this version does not know, and what
   removes it.
+- In the web app, **Settings → Data** reads whether the browser keeps the saved data each time you
+  open Settings. It did so once per page, so a change you made in the browser was not shown. It
+  also says so when it cannot be read, and an older answer no longer takes the place of a newer one.
 - The guide page *Your data* lists every kind of data that FireCraft keeps, with what each holds, how
   long, and how to keep less. It named three kinds and said that no data of a project is kept, while
   undo snapshots, the activity log, the query history and saved filters can hold it.

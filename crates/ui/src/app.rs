@@ -471,10 +471,15 @@ impl App {
         // Last, once every screen has had its chance to claim the keys (UX-007).
         shell::handle_window_keys(&ctx, self.screens.platform);
         let about_opened = core::mem::take(&mut self.screens.about_opened);
-        if self.shell.destination == Destination::Settings
-            && (before != Destination::Settings || about_opened)
-        {
-            self.retry_app_info(&ctx);
+        if self.shell.destination == Destination::Settings {
+            let opened = before != Destination::Settings;
+            if opened {
+                // Data is a part of Settings, and opens with it (SEC-077).
+                self.screens.persist.read_again(&self.screens.spawner);
+            }
+            if opened || about_opened {
+                self.retry_app_info(&ctx);
+            }
         }
     }
 

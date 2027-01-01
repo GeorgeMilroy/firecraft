@@ -5,7 +5,7 @@
 //! The host gives a [`PersistentStorage`] where there is such a thing (the web); the desktop
 //! gives none, and nothing of this is shown there.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use firecraft_i18n::tr;
 use firecraft_model::Error;
@@ -33,8 +33,29 @@ pub trait PersistentStorage: MaybeSend + MaybeSync {
     fn deletes_after_seven_days(&self) -> bool;
 }
 
-/// An answer that has arrived, or the failure of the call.
-type Slot = Arc<Mutex<Option<Result<Persistence, ()>>>>;
+/// What the browser answered, or that the call failed.
+type Answer = Result<Persistence, ()>;
+
+/// What is known of the browser so far.
+#[derive(Default)]
+struct Heard {
+    /// The answer to the request, once it arrived.
+    answered: Option<Answer>,
+    /// The state Settings → Data shows, once there is one; read again each time Data opens.
+    state: Option<Answer>,
+    /// The state is on its way, by a read or by the request.
+    reading: bool,
+    /// How many requests were made. A read that began before the last one is older than its
+    /// answer, and is dropped.
+    requests: u32,
+}
+
+/// [`Heard`], shared with the tasks that wait for the browser.
+type Shared = Arc<Mutex<Heard>>;
+
+fn lock(heard: &Shared) -> MutexGuard<'_, Heard> {
+    heard.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The request made at the first save, and the state read for Settings → Data.
 #[derive(Default)]
@@ -42,11 +63,7 @@ pub struct Persist {
     port: Option<Arc<dyn PersistentStorage>>,
     /// The request was made in this page.
     asked: bool,
-    /// Its answer, once it arrived.
-    answered: Slot,
-    /// The state read for Settings → Data, once read; read again each time Data opens.
-    read: Slot,
-    reading: bool,
+    heard: Shared,
 }
 
 impl Persist {
@@ -70,22 +87,33 @@ impl Persist {
         if self.asked {
             return;
         }
-        self.asked = true;
-        let slot = Arc::clone(&self.answered);
-        // The answer is also the state Settings → Data shows from then on.
-        let read = Arc::clone(&self.read);
-        self.reading = true;
+        {
+            let mut heard = lock(&self.heard);
+            heard.requests = heard.requests.wrapping_add(1);
+            heard.reading = true;
+        }
+        let shared = Arc::clone(&self.heard);
         let request = port.request();
-        let _ = spawner.spawn(Box::pin(async move {
+        let spawned = spawner.spawn(Box::pin(async move {
             let answer = request.await.map_err(|_| ());
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
-            *read.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+            let mut heard = lock(&shared);
+            heard.answered = Some(answer);
+            // The answer is also the state Settings → Data shows from then on.
+            heard.state = Some(answer);
+            heard.reading = false;
         }));
+        // A request that never began asked nothing: the next save makes it.
+        self.asked = spawned.is_ok();
+        if spawned.is_err() {
+            let mut heard = lock(&self.heard);
+            heard.reading = false;
+            let _ = heard.state.get_or_insert(Err(()));
+        }
     }
 
     /// The sentence that says what the browser answered to the request, once it has.
     pub fn answer(&self) -> Option<String> {
-        let answer = *self.answered.lock().unwrap_or_else(PoisonError::into_inner);
+        let answer = lock(&self.heard).answered;
         answer.map(|answer| match answer {
             Ok(Persistence::Granted) => {
                 tr!("The browser agreed to keep FireCraft's data when it runs short of space.")
@@ -101,21 +129,36 @@ impl Persist {
         })
     }
 
-    /// Reads the state again, for Settings → Data.
-    pub fn read_again(&mut self, spawner: &Arc<dyn Spawner>) {
+    /// Reads the state again, for Settings → Data: called when it opens, and not while it is
+    /// drawn. Nothing is read while an answer is on its way.
+    pub fn read_again(&self, spawner: &Arc<dyn Spawner>) {
         let Some(port) = &self.port else {
             return;
         };
-        if self.reading {
-            return;
-        }
-        self.reading = true;
-        let slot = Arc::clone(&self.read);
+        let requests = {
+            let mut heard = lock(&self.heard);
+            if heard.reading {
+                return;
+            }
+            heard.reading = true;
+            heard.requests
+        };
+        let shared = Arc::clone(&self.heard);
         let state = port.state();
-        let _ = spawner.spawn(Box::pin(async move {
+        let spawned = spawner.spawn(Box::pin(async move {
             let answer = state.await.map_err(|_| ());
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+            let mut heard = lock(&shared);
+            // A request made meanwhile has the newer answer, and says itself when it ends.
+            if heard.requests == requests {
+                heard.state = Some(answer);
+                heard.reading = false;
+            }
         }));
+        if spawned.is_err() {
+            let mut heard = lock(&self.heard);
+            heard.state = Some(Err(()));
+            heard.reading = false;
+        }
     }
 
     /// What Settings → Data says: the state, once read, and the warnings; empty where the host
@@ -124,7 +167,7 @@ impl Persist {
         let Some(port) = &self.port else {
             return Vec::new();
         };
-        let state = *self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = lock(&self.heard).state;
         sentences(state, port.deletes_after_seven_days())
     }
 }
@@ -175,8 +218,164 @@ pub fn sentences(state: Option<Result<Persistence, ()>>, seven_days: bool) -> Ve
 
 #[cfg(test)]
 mod tests {
-    use super::{Persistence, sentences};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use firecraft_model::{Category, Error, error_code};
+    use firecraft_ports::fakes::FakeSpawner;
+    use firecraft_ports::{BoxFuture, Spawner};
     use firecraft_testkit::covers;
+
+    use super::{Persist, Persistence, PersistentStorage, sentences};
+
+    const READING: &str = "Reading whether the browser keeps FireCraft's data.";
+    const KEPT: &str = "The browser keeps FireCraft's data even when it runs short of space.";
+    const NOT_KEPT: &str =
+        "The browser has not agreed to keep FireCraft's data when it runs short of space.";
+    const UNKNOWN: &str = "The browser does not say whether it keeps FireCraft's data.";
+
+    /// A browser that does not keep the data until it is asked to, or the user changes it there.
+    struct Browser {
+        keeps: Mutex<Persistence>,
+        requests: AtomicUsize,
+    }
+
+    impl Browser {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                keeps: Mutex::new(Persistence::NotGranted),
+                requests: AtomicUsize::new(0),
+            })
+        }
+
+        fn set(&self, keeps: Persistence) {
+            *self.keeps.lock().unwrap() = keeps;
+        }
+    }
+
+    impl PersistentStorage for Browser {
+        fn request(&self) -> BoxFuture<'static, Result<Persistence, Error>> {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            self.set(Persistence::Granted);
+            Box::pin(async { Ok(Persistence::Granted) })
+        }
+
+        fn state(&self) -> BoxFuture<'static, Result<Persistence, Error>> {
+            let keeps = *self.keeps.lock().unwrap();
+            Box::pin(async move { Ok(keeps) })
+        }
+
+        fn deletes_after_seven_days(&self) -> bool {
+            false
+        }
+    }
+
+    /// What is asked of `browser`, and a spawner whose tasks run when the test says so.
+    fn over(browser: &Arc<Browser>) -> (Persist, FakeSpawner, Arc<dyn Spawner>) {
+        let fake = FakeSpawner::new();
+        let spawner: Arc<dyn Spawner> = Arc::new(fake.clone());
+        (Persist::new(Some(browser.clone())), fake, spawner)
+    }
+
+    fn refuse_next(fake: &FakeSpawner) {
+        let error = Error::new(Category::Internal, error_code!("tests.no_task"));
+        fake.faults().fail_next(FakeSpawner::SPAWN, error);
+    }
+
+    /// The first sentence, which says the state.
+    fn said(persist: &Persist) -> String {
+        persist.sentences().remove(0)
+    }
+
+    #[test]
+    fn the_state_is_read_each_time_data_opens_and_not_while_a_read_is_under_way() {
+        covers!("SEC-077");
+        let browser = Browser::new();
+        let (persist, fake, spawner) = over(&browser);
+        persist.read_again(&spawner);
+        persist.read_again(&spawner);
+        assert_eq!(fake.pending(), 1, "one read at a time");
+        assert_eq!(said(&persist), READING);
+        fake.run_until_stalled();
+        assert_eq!(said(&persist), NOT_KEPT);
+        // The user lets the browser keep the data, and opens Data again.
+        browser.set(Persistence::Granted);
+        persist.read_again(&spawner);
+        assert_eq!(said(&persist), NOT_KEPT, "what is known stays until then");
+        fake.run_until_stalled();
+        assert_eq!(said(&persist), KEPT);
+    }
+
+    #[test]
+    fn a_read_that_cannot_start_says_so_and_the_next_one_is_made() {
+        covers!("SEC-077");
+        let (persist, fake, spawner) = over(&Browser::new());
+        refuse_next(&fake);
+        persist.read_again(&spawner);
+        assert_eq!(said(&persist), UNKNOWN);
+        persist.read_again(&spawner);
+        fake.run_until_stalled();
+        assert_eq!(said(&persist), NOT_KEPT);
+    }
+
+    #[test]
+    fn a_read_that_began_before_the_request_does_not_replace_its_answer() {
+        covers!("SEC-077");
+        let browser = Browser::new();
+        let (mut persist, fake, spawner) = over(&browser);
+        // The read's task runs on a spawner of its own, so that it can end last.
+        let slow = FakeSpawner::new();
+        let late: Arc<dyn Spawner> = Arc::new(slow.clone());
+        persist.read_again(&late);
+        persist.saved(&spawner);
+        persist.read_again(&spawner);
+        assert_eq!(fake.pending(), 1, "the request's answer is on its way");
+        fake.run_until_stalled();
+        assert_eq!(said(&persist), KEPT);
+        assert_eq!(slow.run_until_stalled(), 1);
+        assert_eq!(said(&persist), KEPT, "the older read came last");
+        // A read that begins after the answer counts again.
+        browser.set(Persistence::NotGranted);
+        persist.read_again(&spawner);
+        fake.run_until_stalled();
+        assert_eq!(said(&persist), NOT_KEPT);
+    }
+
+    /// An older read that ends while the request still waits, as for the user's answer, neither
+    /// shows its state nor lets another read begin.
+    #[test]
+    fn a_read_that_ends_while_the_request_waits_is_dropped() {
+        covers!("SEC-077");
+        let (mut persist, fake, spawner) = over(&Browser::new());
+        let quick = FakeSpawner::new();
+        let first: Arc<dyn Spawner> = Arc::new(quick.clone());
+        persist.read_again(&first);
+        persist.saved(&spawner);
+        assert_eq!(quick.run_until_stalled(), 1);
+        assert_eq!(said(&persist), READING);
+        persist.read_again(&first);
+        assert_eq!(quick.pending(), 0);
+        fake.run_until_stalled();
+        assert_eq!(said(&persist), KEPT);
+    }
+
+    #[test]
+    fn a_request_that_cannot_start_is_made_at_the_next_save_and_then_never_again() {
+        covers!("SEC-077");
+        let browser = Browser::new();
+        let (mut persist, fake, spawner) = over(&browser);
+        refuse_next(&fake);
+        persist.saved(&spawner);
+        assert_eq!(said(&persist), UNKNOWN);
+        assert_eq!(persist.answer(), None, "nothing was asked");
+        persist.saved(&spawner);
+        fake.run_until_stalled();
+        assert!(persist.answer().is_some());
+        assert_eq!(said(&persist), KEPT);
+        let asked = browser.requests.load(Ordering::SeqCst);
+        persist.saved(&spawner);
+        assert_eq!(browser.requests.load(Ordering::SeqCst), asked);
+    }
 
     /// Whether persistence exempts a site is not settled (KC-341), so no answer of the browser
     /// takes the sentence away.

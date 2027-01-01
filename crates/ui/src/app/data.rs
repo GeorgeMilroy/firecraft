@@ -362,7 +362,6 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
     // Whether the browser keeps what is saved here, with the warning of SEC-077; nothing on
     // desktop, whose host gives no persistent storage.
     if screens.persist.offered() {
-        screens.persist.read_again(&screens.spawner);
         ui.add_space(space::M);
         section_heading(ui, &palette, tr!("Keeping data in this browser"));
         for sentence in screens.persist.sentences() {

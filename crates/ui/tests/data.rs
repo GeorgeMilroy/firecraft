@@ -746,6 +746,57 @@ fn on_the_web_the_first_save_asks_the_browser_to_keep_the_data_and_shows_its_ans
     assert!(!everything(&harness).contains("Keeping data in this browser"));
 }
 
+/// A browser that does not keep the data when it is read the first time, and does from then on;
+/// it counts how often it was read.
+#[derive(Default)]
+struct Turning(std::sync::atomic::AtomicUsize);
+
+impl firecraft_ui::app::PersistentStorage for Turning {
+    fn request(
+        &self,
+    ) -> firecraft_ports::BoxFuture<'static, Result<firecraft_ui::app::Persistence, Error>> {
+        Box::pin(async { Ok(firecraft_ui::app::Persistence::NotOffered) })
+    }
+    fn state(
+        &self,
+    ) -> firecraft_ports::BoxFuture<'static, Result<firecraft_ui::app::Persistence, Error>> {
+        let before = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            Ok(if before == 0 {
+                firecraft_ui::app::Persistence::NotGranted
+            } else {
+                firecraft_ui::app::Persistence::Granted
+            })
+        })
+    }
+    fn deletes_after_seven_days(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn whether_the_browser_keeps_the_data_is_read_once_each_time_settings_opens() {
+    covers!(UI: "SEC-077");
+    let browser = Arc::new(Turning::default());
+    let reads = || browser.0.load(std::sync::atomic::Ordering::SeqCst);
+    let mut rig = Rig::with_saved(&Saved::new());
+    rig.platform = PlatformKind::Web;
+    rig.capabilities = web_store_ports(&rig);
+    rig.storage = Some(browser.clone());
+    let mut harness = mount(&rig, 1280.0);
+    assert_eq!(reads(), 0, "not before Settings opens");
+    open_data(&rig, &mut harness);
+    settle(&rig, &mut harness);
+    assert_eq!(reads(), 1, "drawing it again reads nothing");
+    assert!(everything(&harness).contains("The browser has not agreed to keep FireCraft's data"));
+    click(&mut harness, "Home");
+    settle(&rig, &mut harness);
+    open_data(&rig, &mut harness);
+    settle(&rig, &mut harness);
+    assert_eq!(reads(), 2);
+    assert!(everything(&harness).contains("The browser keeps FireCraft's data even when"));
+}
+
 // ----- Settings → Data ---------------------------------------------------------------------
 
 #[test]

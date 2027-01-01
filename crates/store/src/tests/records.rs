@@ -1,13 +1,19 @@
 //! Reading and writing records: store keys, associated data, records set aside.
 
-use firecraft_ports::{KeyFamily, KeyId, KeyProtector};
+use std::sync::Arc;
+
+use firecraft_model::Level;
+use firecraft_ports::{KeyFamily, KeyId, KeyProtector, Logger, RingBufferSink};
 use firecraft_testkit::covers;
 
-use super::{Events, NoteV1, Notes, NotesV1, OLD_FAMILIES, Rig, Tags, note, note_key, run};
+use super::{
+    Events, FAMILIES, NoteV1, Notes, NotesV1, OLD_FAMILIES, Rig, Tags, note, note_key, run,
+};
 use crate::errors::{MIGRATION_STOPPED, RECORD_READABLE, RECORD_UNREADABLE, WRONG_RECORD_KEY};
 use crate::family::Family;
 use crate::layout::{RECORDS, hashed_key, ordered_key};
-use crate::store::{Change, Found, RecordKey};
+use crate::records::{ConnectionRecord, Connections, CredentialRecord, Credentials};
+use crate::store::{Change, Fencing, Found, RecordKey, Store};
 
 fn present<R>(found: Found<R>) -> Option<R> {
     match found {
@@ -302,61 +308,111 @@ fn a_plaintext_that_is_not_valid_for_its_schema_version_is_set_aside() {
     );
 }
 
-/// The error of serde_json quotes what it could not read: a text in place of another type, and the
-/// name of an unknown member. Nothing of it is in what the store says of such a record, in an error
-/// or as a record set aside (ARC-081).
-#[test]
-fn what_a_json_error_quotes_of_a_stored_record_is_passed_on_nowhere() {
-    covers!("ARC-081", "SEC-040");
-    const MARKER: &str = "zq_marker_value_51d0";
+/// What a test looks for where nothing of a stored record may be.
+const MARKER: &str = "zq_marker_value_51d0";
+
+/// Whether the error of serde_json for `plaintext`, read as a `T`, quotes the marker.
+fn is_quoted<T: serde::de::DeserializeOwned>(plaintext: &str) -> bool {
+    serde_json::from_str::<T>(plaintext)
+        .err()
+        .is_some_and(|error| error.to_string().contains(MARKER))
+}
+
+/// Plants each of `plaintexts` as the record `note-2` of `F`, and looks for the marker in all that
+/// the store says of it: the record set aside, the listing, and the refusal to write `other` over
+/// it.
+fn expect_set_aside_without_its_text<F: Family>(
+    rig: &Rig,
+    store: &mut Store,
+    plaintexts: &[String],
+    other: &F::Record,
+) where
+    F::Record: Clone,
+{
+    let spec = F::SPEC;
+    let generation = 1;
     let key = KeyId::Family {
-        family: Notes::SPEC.key_family(),
-        generation: 1,
+        family: spec.key_family(),
+        generation,
     };
-    let natural = b"note-2";
-    let set_aside = || RecordKey::Natural(natural.to_vec());
-    let rig = Rig::new();
-    let mut store = rig.open().unwrap();
-    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
-    let hash = run(rig.keys.keyed_hash(Notes::SPEC.key_family(), natural)).unwrap();
-    let store_key = hashed_key("test_notes", 1, &hash);
-    for plaintext in [
-        format!(r#"{{"title":"x","pinned":"{MARKER}"}}"#),
-        format!(r#"{{"title":"x","pinned":true,"{MARKER}":1}}"#),
-        format!(r#""{MARKER}""#),
-    ] {
-        let quoted = serde_json::from_str::<super::Note>(&plaintext)
-            .unwrap_err()
-            .to_string();
-        assert!(quoted.contains(MARKER), "{quoted}");
-        rig.plant(key, "test_notes", &store_key, 2, plaintext.as_bytes());
-        let Found::Unreadable(record) = run(store.get::<Notes>(&set_aside())).unwrap() else {
-            panic!("the record is set aside");
+    let hash = run(rig.keys.keyed_hash(spec.key_family(), b"note-2")).unwrap();
+    let store_key = hashed_key(spec.id(), generation, &hash);
+    for plaintext in plaintexts {
+        assert!(is_quoted::<F::Record>(plaintext), "{plaintext}");
+        let version = spec.schema_version();
+        rig.plant(key, spec.id(), &store_key, version, plaintext.as_bytes());
+        let Found::Unreadable(record) = run(store.get::<F>(&note_key(2))).unwrap() else {
+            panic!("{plaintext} is not set aside");
         };
-        let listed = run(store.list::<Notes>()).unwrap().unreadable;
+        let listed = run(store.list::<F>()).unwrap().unreadable;
         assert_eq!(listed.len(), 1);
-        let error = run(store.put::<Notes>(set_aside(), note(2))).unwrap_err();
+        let error = run(store.put::<F>(note_key(2), other.clone())).unwrap_err();
         assert_eq!(error.code(), RECORD_UNREADABLE);
         let shown = format!("{} {record:?} {listed:?} {error} {error:?}", record.key());
         assert!(!shown.contains(MARKER), "{shown}");
     }
+}
 
-    // A migration that stops at such a record says no more.
+/// The error of serde_json quotes what it could not read: a text in place of another type, and the
+/// name of an unknown member. Nothing of it is in what the store says of such a record, in an
+/// error, in the log or as a record set aside (ARC-081).
+#[test]
+fn what_a_json_error_quotes_of_a_stored_record_is_passed_on_nowhere() {
+    covers!("ARC-081", "SEC-040");
+    // A family that reads its versions itself.
     let rig = Rig::new();
-    let mut old = rig
-        .open_with(&OLD_FAMILIES, crate::store::Fencing::Exclusive)
-        .unwrap();
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    let text = format!(r#""{MARKER}""#);
+    let plaintexts = [
+        format!(r#"{{"title":"x","pinned":{text}}}"#),
+        format!(r#"{{"title":"x","pinned":true,{text}:1}}"#),
+        text.clone(),
+    ];
+    expect_set_aside_without_its_text::<Notes>(&rig, &mut store, &plaintexts, &note(2));
+
+    // A family that is read as the families of the product are by default.
+    let rig = Rig::new();
+    let mut store = rig.open_with(&OLD_FAMILIES, Fencing::Exclusive).unwrap();
     let title = String::from("x");
-    run(old.put::<NotesV1>(note_key(1), NoteV1 { title })).unwrap();
-    drop(old);
-    let hash = run(rig.keys.keyed_hash(Notes::SPEC.key_family(), natural)).unwrap();
-    let store_key = hashed_key("test_notes", 1, &hash);
-    let plaintext = format!(r#"{{"title":"x","{MARKER}":1}}"#);
-    rig.plant(key, "test_notes", &store_key, 1, plaintext.as_bytes());
-    let error = run(rig.open().unwrap().migrate::<Notes>()).unwrap_err();
+    let old = NoteV1 { title };
+    run(store.put::<NotesV1>(note_key(1), old.clone())).unwrap();
+    let plaintexts = [text.clone(), format!(r#"{{"title":"x",{text}:1}}"#)];
+    expect_set_aside_without_its_text::<NotesV1>(&rig, &mut store, &plaintexts, &old);
+    drop(store);
+
+    // A migration stops at the last of those records and says no more, in the log either.
+    let sink = Arc::new(RingBufferSink::default());
+    let logger =
+        Logger::new(sink.clone(), Arc::new(rig.clock.clone())).with_max_level(Level::Debug);
+    let opening = Store::open_logged(rig.ports(), &FAMILIES, Fencing::Exclusive, &logger);
+    let mut store = run(opening).unwrap();
+    let error = run(store.migrate::<Notes>()).unwrap_err();
     assert_eq!(error.code(), MIGRATION_STOPPED);
-    let shown = format!("{error} {error:?}");
+    let logged: Vec<String> = sink.entries().iter().map(ToString::to_string).collect();
+    assert!(!logged.is_empty());
+    let shown = format!("{error} {error:?} {logged:?}");
     assert!(!shown.contains(MARKER), "{shown}");
+    // It was that record alone: with a valid one in its place the migration goes on.
+    let key = KeyId::Family {
+        family: Notes::SPEC.key_family(),
+        generation: 1,
+    };
+    let hash = run(rig.keys.keyed_hash(Notes::SPEC.key_family(), b"note-2")).unwrap();
+    let store_key = hashed_key("test_notes", 1, &hash);
+    rig.plant(key, "test_notes", &store_key, 1, br#"{"title":"x"}"#);
+    run(store.migrate::<Notes>()).unwrap();
+    assert_eq!(run(store.list::<Notes>()).unwrap().records.len(), 2);
+
+    // The families of the product that read their versions themselves.
+    for plaintext in [text.clone(), format!("{{{text}:1}}")] {
+        assert!(is_quoted::<ConnectionRecord>(&plaintext), "{plaintext}");
+        assert!(is_quoted::<CredentialRecord>(&plaintext), "{plaintext}");
+        for version in [1, 2] {
+            assert!(Connections::decode(version, plaintext.as_bytes()).is_none());
+            assert!(Credentials::decode(version, plaintext.as_bytes()).is_none());
+        }
+    }
 }
 
 #[test]
